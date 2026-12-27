@@ -36,6 +36,25 @@ describe('Shared p-value formatting contract', () => {
   };
 
   const pCells = target => Array.from(target.querySelectorAll('tbody td:nth-child(2)'));
+  const pCellTexts = target => pCells(target).map(cell => window.Shared.chartStyle.readMathText(cell));
+
+  test('indexed table metadata is JSON-stable at render and DOM recapture boundaries', () => {
+    const { target, rendered } = renderPValueTable([
+      { term: 'Slope', value: { type:'pValue', value:0.012, operator:'=' } },
+      { term: 'Intercept', value: { type:'pValue', value:0, operator:'=' } }
+    ]);
+    const api=window.Shared.statsReporting;
+    expect(rendered.model.cellMetaRows).toStrictEqual([
+      [null,{pValueRaw:0.012,pValueOperator:'='}],
+      [null,{pValueRaw:0,pValueOperator:'='}]
+    ]);
+    const before=api.capturePanelModel(target);
+    expect(JSON.parse(JSON.stringify(before))).toStrictEqual(before);
+    const card=target.querySelector('.stats-table-card');
+    delete card.__statsTableModel;
+    const captured=api.capturePanelModel(target);
+    expect(JSON.parse(JSON.stringify(captured))).toStrictEqual(captured);
+  });
 
   test('calculated values retain equality as their source operator when display-thresholded', () => {
     const formatted = window.Shared.formatPValue(0, { scientific: false });
@@ -59,13 +78,13 @@ describe('Shared p-value formatting contract', () => {
     ]);
 
     expect(rendered.model.cellMetaRows.map(row => row[1].pValueOperator)).toEqual(['=', '=']);
-    expect(pCells(target).map(cell => cell.textContent)).toEqual(['< 0.001', '< 0.001']);
+    expect(pCellTexts(target)).toEqual(['< 0.001', '< 0.001']);
 
     window.Shared.statsReporting.enhancePanelNow(target, 'first-pass');
     window.Shared.statsReporting.enhancePanelNow(target, 'second-pass');
 
     // One spacing policy survives enhancement: a bound is always "< 0.001".
-    expect(pCells(target).map(cell => cell.childNodes[0]?.textContent)).toEqual(['< 0.001', '< 0.001']);
+    expect(pCellTexts(target)).toEqual(['< 0.001', '< 0.001']);
     expect(pCells(target).every(cell => cell.querySelector('.stats-significance-badge') === null)).toBe(true);
     expect(target.textContent).not.toContain('<0*');
   });
@@ -78,10 +97,12 @@ describe('Shared p-value formatting contract', () => {
 
     window.Shared.statsReporting.setPanelPValueFormatScientific(target, true);
     window.Shared.statsTable.refreshPValueFormatting(target);
-    expect(pCells(target).map(cell => cell.textContent)).toEqual([
+    expect(pCellTexts(target)).toEqual([
       '< 1 × 10⁻⁴',
       '1.87499 × 10⁻⁶²'
     ]);
+    expect(pCells(target).every(cell => cell.querySelector('sup.stats-math-sup'))).toBe(true);
+    expect(pCells(target).every(cell => !/[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]/.test(cell.textContent || ''))).toBe(true);
     expect(rendered.model.rows.map(row => row[1])).toEqual([
       '< 1 × 10⁻⁴',
       '1.87499 × 10⁻⁶²'
@@ -89,7 +110,7 @@ describe('Shared p-value formatting contract', () => {
 
     window.Shared.statsReporting.setPanelPValueFormatScientific(target, false);
     window.Shared.statsTable.refreshPValueFormatting(target);
-    expect(pCells(target).map(cell => cell.textContent)).toEqual(['< 0.001', '< 0.001']);
+    expect(pCellTexts(target)).toEqual(['< 0.001', '< 0.001']);
     expect(target.textContent).not.toContain('<0<');
   });
 
@@ -109,14 +130,14 @@ describe('Shared p-value formatting contract', () => {
 
     window.Shared.statsReporting.setPanelPValueFormatScientific(restored, true);
     window.Shared.statsReporting.enhancePanelNow(restored, 'serialized-scientific');
-    expect(pCells(restored).map(cell => cell.childNodes[0]?.textContent)).toEqual([
+    expect(pCellTexts(restored)).toEqual([
       '< 1 × 10⁻⁴',
       '1.87499 × 10⁻⁶²'
     ]);
 
     window.Shared.statsReporting.setPanelPValueFormatScientific(restored, false);
     window.Shared.statsReporting.enhancePanelNow(restored, 'serialized-decimal');
-    expect(pCells(restored).map(cell => cell.childNodes[0]?.textContent)).toEqual(['< 0.001', '< 0.001']);
+    expect(pCellTexts(restored)).toEqual(['< 0.001', '< 0.001']);
   });
 
   test('explicit probability bounds remain bounds instead of becoming display thresholds', () => {
@@ -126,11 +147,11 @@ describe('Shared p-value formatting contract', () => {
       { term: 'Underflow bound', value: { type: 'pValue', value: 0, operator: '<' } }
     ]);
 
-    expect(pCells(target).map(cell => cell.textContent)).toEqual(['> 0.000001', '≤ 0.00000123', '< 0.001']);
+    expect(pCellTexts(target)).toEqual(['> 0.000001', '≤ 0.00000123', '< 0.001']);
 
     window.Shared.statsReporting.setPanelPValueFormatScientific(target, true);
     window.Shared.statsTable.refreshPValueFormatting(target);
-    expect(pCells(target).map(cell => cell.textContent)).toEqual(['> 1 × 10⁻⁶', '≤ 1.23 × 10⁻⁶', '< 1 × 10⁻³']);
+    expect(pCellTexts(target)).toEqual(['> 1 × 10⁻⁶', '≤ 1.23 × 10⁻⁶', '< 1 × 10⁻³']);
   });
 
   test('the table compatibility path preserves explicit bounds', () => {
@@ -142,7 +163,7 @@ describe('Shared p-value formatting contract', () => {
       { term: 'Invalid bound', value: { type: 'pValue', value: 1.4, operator: '<' } }
     ]);
 
-    expect(pCells(target).map(cell => cell.textContent)).toEqual([
+    expect(pCellTexts(target)).toEqual([
       '> 0',
       '≥ 1 × 10⁻³⁰',
       '< 0.0001',

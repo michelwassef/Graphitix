@@ -1,4 +1,5 @@
 require('../../js/shared/workspaceToolbar.js');
+require('../../js/shared/chartStyle.js');
 
 describe('workspace toolbar numeric wheel editing', () => {
   let originalMain;
@@ -127,6 +128,36 @@ describe('workspace toolbar numeric wheel editing', () => {
     jest.restoreAllMocks();
     document.body.innerHTML = '';
     window.Main = originalMain;
+  });
+
+  test('ordinary dimension keyboard and focused wheel step the effective owner value without authoring unavailable geometry',()=>{
+    const {surface,input}=mountNumber('config-panel');
+    surface.dataset.workspaceTabId='test-tab';
+    const field=window.Shared.chartStyle.dimensionField;
+    field.configure(input,{unit:'px',min:1,increment:0.5});
+    field.project(input,{effective:26.125});
+    const events=[];
+    input.addEventListener('input',()=>events.push(['input',input.value]));
+    input.addEventListener('change',()=>events.push(['change',input.value]));
+    const key=()=>input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+    wheel(input,-100);
+    expect(input.value).toBe('');
+    input.focus();
+    expect(key()).toBe(false);
+    expect(events).toEqual([['input','26.625'],['change','26.625']]);
+    field.project(input,{effective:26.125});
+    wheel(input,-100);
+    flushLiveFrame();
+    finishIdleGesture();
+    expect(events.slice(2)).toEqual([['input','26.625'],['change','26.625']]);
+    field.project(input);
+    expect(key()).toBe(false);
+    expect(input.value).toBe('');
+    field.project(input,{effective:26.125});
+    surface.dataset.workspaceTabId='other-tab';
+    expect(key()).toBe(false);
+    expect(input.value).toBe('');
+    expect(events).toHaveLength(4);
   });
 
   test.each([
@@ -554,7 +585,9 @@ describe('workspace toolbar numeric wheel editing', () => {
     canonical.addEventListener(toolbarApi().numericWheelEndEventName, event => {
       events.push(`end:${event.detail.committed}:${event.detail.reason}`);
     });
+    canonical.dataset.undoIgnore = '1';
     const cleanup = toolbarApi().bindNumericInputMirror(mirror, canonical);
+    expect(mirror.dataset.undoIgnore).toBe('1');
 
     wheel(mirror, -1);
     wheel(mirror, -1);

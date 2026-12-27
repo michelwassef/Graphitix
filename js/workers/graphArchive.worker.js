@@ -361,7 +361,7 @@
       const layout = tab.layout || null;
       const rawDataResolver = Shared.dataViewPersistence?.resolveRawDataForPersistence;
       const archiveRawData = typeof rawDataResolver === 'function'
-        ? rawDataResolver(rawPayload?.dataViews || null, rawPayload ? rawPayload.data : null)
+        ? rawDataResolver(rawPayload?.dataViews || null, rawPayload ? rawPayload.data : null,rawPayload?.sourceAxes)
         : (rawPayload ? rawPayload.data : null);
       const payloadWithCanonicalRawData = rawPayload && Array.isArray(archiveRawData)
         ? { ...payloadData, data: archiveRawData }
@@ -394,14 +394,15 @@
         renderCache: hasArchiveRenderCache,
         uiState: hasUiState
       });
-      const { manifest: tabManifest, record: tabRecord } = archiveSchema.buildTabRecords(tab, payloadData, {
+      const { manifest: tabManifest, record: tabRecord } = archiveSchema.buildTabRecords(tab, payloadWithCanonicalRawData, {
         index,
         title: tabTitle,
         folder: folderPath,
         runtimeTabId,
         rawDataMode: rawData.mode,
         payloadMode,
-        files: tabFiles
+        files: tabFiles,
+        encodedPayload: payloadForArchive
       });
       zip.file(tabManifest.files.tab, JSON.stringify(tabRecord));
       zip.file(tabManifest.files.payload, JSON.stringify(payloadForArchive));

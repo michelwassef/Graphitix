@@ -6,8 +6,10 @@ const JSZip = require('../../libs/jszip.min.js');
 const prismBinary = require('../../js/shared/prismBinary.js');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
-const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
+const { activateToolbarSection, activateTab } = require('../helpers/uiDriver');
 const { buildWorkspaceArchive, parseWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+const { installPrismCopyProbe, exportPrismCopy } = require('../helpers/prismCopyDriver');
 
 const expectedTabs = [
     { title: 'Grouped: Entering replicate data', type: 'box' },
@@ -44,9 +46,11 @@ const prismV1SingleFixtures = [
   { file: 'violin-chart2.prism', type: 'box' },
   { file: 'x_y_no_rep.pzfx', type: 'scatter' }
 ];
+// Independent regression oracle: the Dec 2 native export calibration is
+// expressed in CSS pixels, not the former typographic-point width.
 const prismThicknessToCssPixels = points => points === 0
   ? 0
-  : 0.7182 * points + 0.7194;
+  : 0.9576 * points + 0.9592;
 
 test('keeps dismissal visible while scrolling a long Prism import report', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 585 });
@@ -158,8 +162,8 @@ test('imports Prism marker styles for the matching condition and axis thickness'
   await page.waitForFunction(() => {
     const state = window.Components?.box?.__getState?.();
     const svg = document.querySelector('#boxPlot svg');
-    const plotWidth = Number(svg?.dataset?.boxPlotW);
-    const plotHeight = Number(svg?.dataset?.boxPlotH);
+    const plotWidth = Number(svg?.dataset?.cartesianPlotWidth);
+    const plotHeight = Number(svg?.dataset?.cartesianPlotHeight);
     return document.querySelector('#boxGraphType')?.value === 'strip'
       && state?.pointStyles?.[2]?.shape === 'square'
       && state?.pointStyles?.[2]?.fill === '#ff0000'
@@ -187,8 +191,8 @@ test('imports Prism marker styles for the matching condition and axis thickness'
       pointStyles: state?.pointStyles || {},
       axisStrokeWidth: state?.axisSettings?.strokeWidth,
       axisLineWidths: axisLines.map(line => Number(line.getAttribute('stroke-width'))),
-      plotWidth: Number(svg?.dataset?.boxPlotW),
-      plotHeight: Number(svg?.dataset?.boxPlotH),
+      plotWidth: Number(svg?.dataset?.cartesianPlotWidth),
+      plotHeight: Number(svg?.dataset?.cartesianPlotHeight),
       fonts: window.Shared?.fontControls?.exportScopeStyles?.('box', { tabId }) || {},
       markers
     };
@@ -366,7 +370,7 @@ test('renders saved automatic Prism axes in Scatter, Box and Survival', async ({
       yMax: document.querySelector('#boxYMax')?.value || ''
     };
   }, boxTabId);
-  expect(box.axis.y.autoRangeHint).toEqual({ min: 0, max: 10, tickInterval: 2, tickStart: 0 });
+  expect(box.axis.y.autoRangeHint).toEqual({ min: 0, max: 10, logBase: 0, tickInterval: 2, tickStart: 0 });
   expect(box.yTicks).toEqual(['0', '2', '4', '6', '8', '10']);
   expect({ yMin: box.yMin, yMax: box.yMax }).toEqual({ yMin: '', yMax: '' });
   await page.close();
@@ -485,6 +489,48 @@ test('imports and renders Prism manual axis bounds and tick starts in Scatter, B
   expect(survival.payloadAxis).toMatchObject({ xMin: 10, xMax: 90, tickStartX: 10, yMin: 0.2, yMax: 0.8, tickStartY: 0.2, tickLabelMultiplierY: 100 });
   expect(survival.xTicks).toEqual(['10', '30', '50', '70', '90']);
   expect(survival.yTicks).toEqual(['20', '40', '60', '80']);
+  await activateToolbarSection(page, 'survival', 'Format');
+  const input = page.locator('#survivalPage:not([hidden]) #survivalTimeMax');
+  await expect(input).toHaveValue('90');
+  const readManual = id => page.evaluate(id => {
+    const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+    const owner = Components.survival.__testHooks.getSession(id);
+    const root = Shared.workspaceTabs.getMountedRoot(id, 'survival');
+    return { timeMax: owner.state.controls.timeMax, savedTimeMax: tab.payload.config.timeMax,
+      x: owner.state.axisSettings.x, y: owner.state.axisSettings.y,
+      saved: tab.payload.config.axis, data: tab.payload.data,
+      xTicks: Array.from(root.querySelectorAll('#survivalSvg [data-font-role="xTick"]'), node => node.textContent.trim()) };
+  }, id);
+  const original = await readManual(survivalTabId);
+  expect(original.timeMax).toBe('90');
+  expect(original.savedTimeMax).toBe('90');
+  const ready = id => waitForComponentOwnerReady(page, 'survival', {
+    expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
+  });
+  await input.fill('95');
+  await input.press('Tab');
+  await ready(survivalTabId);
+  const edited = await readManual(survivalTabId);
+  expect(edited).toEqual({ ...original, timeMax: '95', savedTimeMax: '95',
+    x: { ...original.x, max: 95 }, saved: { ...original.saved, xMax: 95 } });
+  expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), survivalTabId)).toBe(true);
+  await ready(survivalTabId);
+  expect(await readManual(survivalTabId)).toEqual(original);
+  expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), survivalTabId)).toBe(true);
+  await ready(survivalTabId);
+  expect(await readManual(survivalTabId)).toEqual(edited);
+  await input.fill('');
+  await input.press('Tab');
+  await ready(survivalTabId);
+  const cleared = await readManual(survivalTabId);
+  expect(cleared).toMatchObject({ timeMax: '', savedTimeMax: '', x: { min: 10, max: null },
+    saved: { xMin: 10, xMax: null }, y: original.y, data: original.data });
+  expect(cleared.xTicks[0]).toBe('10');
+  const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'survival' });
+  const reopenedId = await page.evaluate(() => Main.session.getActiveTab().id);
+  await ready(reopenedId);
+  expect(await readManual(reopenedId)).toEqual(cleared);
   await page.close();
 });
 
@@ -1214,6 +1260,48 @@ for(const component of ['line', 'scatter']){
   });
 }
 
+test('Box manual range receipt reads the authoritative value-axis controls', async ({ page }) => {
+  test.setTimeout(120_000);
+  const file = 'individual-baseline-boxplot.prism';
+  const bytes = await createPrismAxisRangeVariant(file, {
+    x: { min: 0, max: 10, tickInterval: 2, tickStart: 0 },
+    y: { min: 0, max: 15, tickInterval: 5, tickStart: 0 }
+  });
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => {
+    window.__boxRangeReceipts = [];
+    window.Shared.tableImport.setPrismImportTrace(true);
+    window.Shared.tableImport.setPrismImportTraceSink(record => {
+      if(record.event === 'application') window.__boxRangeReceipts.push(record);
+    });
+  });
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#welcomeGraphFileInput').setInputFiles({
+    name: file, mimeType: 'application/octet-stream', buffer: bytes
+  });
+  await expect.poll(() => page.evaluate(() => window.__boxRangeReceipts.length)).toBeGreaterThan(0);
+  await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
+  const result = await page.evaluate(() => {
+    const tab = window.Main.session.getActiveTab();
+    const owner = window.Components.box.__testHooks.getSession(tab.id);
+    const config = tab.payload.config;
+    const axes = owner.state.layout.axisSettings;
+    return {
+      min: config.yMin, max: config.yMax,
+      axes: [axes.x, axes.y].map(axis => ['min', 'max'].filter(key => Object.hasOwn(axis, key))),
+      fields: window.__boxRangeReceipts.find(record => record.targetOwnerTabId === tab.id)?.fieldFidelity || []
+    };
+  });
+  expect(result).toMatchObject({ min: '0', max: '15', axes: [[], []] });
+  expect(result.fields).toEqual(expect.arrayContaining([
+    expect.objectContaining({ nativePath: 'graph.axes.ranges.primaryY.min', status: 'applied', GraphitixConfigPath: 'config.yMin' }),
+    expect.objectContaining({ nativePath: 'graph.axes.ranges.primaryY.max', status: 'applied', GraphitixConfigPath: 'config.yMax' }),
+    expect.objectContaining({ nativePath: 'graph.axes.ranges.x.min', status: 'unsupported', reason: 'categorical-manual-range-not-representable' }),
+    expect.objectContaining({ nativePath: 'graph.axes.ranges.x.max', status: 'unsupported', reason: 'categorical-manual-range-not-representable' })
+  ]));
+});
+
 test('Box keeps imported Prism axes narrower than its normal readability minimum', async ({ page }) => {
   test.setTimeout(120_000);
   const fixture = await createPrismAxisRangeVariant('individual-baseline-boxplot.prism', {}, { x: 59.04 });
@@ -1459,7 +1547,11 @@ for(const scenario of [
       const session = window.Components?.box?.__testHooks?.getSession?.(id) || null;
       return window.Main?.session?.workspaceState?.activeTabId === id
         && !!svg
-        && root?.querySelector('#boxShowFrame')?.checked === showFrame
+        && root?.querySelector('[data-cartesian-axis-presentation-host="box"] [data-axis-presentation-field="frameStyle"]')?.value
+          === window.Shared.cartesianAxisPresentation.fromControls(session?.state?.controls).frameStyle
+        && window.Shared.cartesianAxisPresentation.toLegacyShowFrame(
+          window.Shared.cartesianAxisPresentation.fromControls(session?.state?.controls)
+        ) === showFrame
         && root?.querySelector('#boxShowGrid')?.checked === showGrid
         && session?.state?.controls?.showFrame === showFrame
         && session?.state?.controls?.showGrid === showGrid
@@ -1470,7 +1562,8 @@ for(const scenario of [
       const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'box') || null;
       const svg = root?.querySelector('#boxPlot svg') || null;
       const frame = svg?.querySelector('[data-box-frame="1"]') || null;
-      const frameLines = Array.from(frame?.querySelectorAll('[data-box-frame-side]') || []);
+      const frameLines = frame && getComputedStyle(frame).display !== 'none'
+        ? Array.from(frame.querySelectorAll('[data-presentation-part="frame"][data-frame-edge]')) : [];
       const gridLayer = svg?.querySelector('[data-layer="box-grid"]') || null;
       return {
         frameLinesVisible: frameLines.filter(line => getComputedStyle(line).display !== 'none').length,
@@ -1478,9 +1571,7 @@ for(const scenario of [
           ? gridLayer.childElementCount : 0
       };
     }, tabId);
-    if(scenario.showFrame){
-      expect(rendered.frameLinesVisible).toBeGreaterThan(0);
-    }
+    expect(rendered.frameLinesVisible).toBe(scenario.showFrame ? 2 : 0);
     expect(rendered.gridLinesVisible > 0).toBe(scenario.showGrid);
   });
 }
@@ -2111,8 +2202,8 @@ for (const extension of ['prism', 'pzfx']) {
       expect(result.stroke).toBe('#000000');
       expect(result.width).toBeGreaterThan(0);
       await trace.dispatchEvent('click');
-      await expect(page.locator('#pieBorderWidth')).toHaveValue(String(0.7182 * 0.5 + 0.7194));
-      await expect(page.locator('.pie-trace-controls')).toContainText('1.08');
+      await expect(page.locator('#pieBorderWidth')).toHaveValue(String(prismThicknessToCssPixels(0.5)));
+      await expect(page.locator('.pie-trace-controls')).toContainText('1.44');
     };
     await check();
     const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
@@ -2898,7 +2989,7 @@ for (const extension of ['prism', 'pzfx']) {
         };
       }, { id: tabId, mode: type }), { timeout: 30_000 }).toEqual({ control: type, payload: type, traces: 5 });
       await expect.poll(() => page.evaluate(() => Number(window.Components.pie.getPayload()?.config?.borderWidth)))
-        .toBeCloseTo(0.7182 + 0.7194, 4);
+        .toBeCloseTo(prismThicknessToCssPixels(1), 4);
       const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
       await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'pie' });
       await expect.poll(() => page.evaluate(mode => ({
@@ -3033,12 +3124,12 @@ test('imports Prism Pie internal and outer borders independently', async ({ page
     };
   }, threePointTab);
   expect(enabled.color).toBe('#000000');
-  expect(enabled.width).toBeCloseTo(0.7182 * 0.5 + 0.7194, 5);
+  expect(enabled.width).toBeCloseTo(prismThicknessToCssPixels(0.5), 5);
   expect(enabled.persisted).toEqual({
     color: '#000000',
-    width: 0.7182 * 0.5 + 0.7194,
+    width: prismThicknessToCssPixels(0.5),
     outerColor: '#000000',
-    outerWidth: 0.7182 * 3 + 0.7194,
+    outerWidth: prismThicknessToCssPixels(3),
     outerEnabled: true
   });
   expect(enabled.renderedColor).toBe('#000000');
@@ -3072,7 +3163,7 @@ test('preserves a disabled Prism outer Pie border and its internal border', asyn
   }, disabledTab);
   expect(disabled).toEqual({
     enabled: false,
-    width: 0.7182 * 0.5 + 0.7194,
+    width: prismThicknessToCssPixels(0.5),
     traceCount: 4,
     perimeterCount: 0
   });
@@ -3467,3 +3558,1330 @@ test('persists delayed single-series Prism color and italic titles in the inacti
   expect(restored.config.fill).toBe('#ff00ff');
   expect(restored.x).toEqual({ text: 'MKI67', style: 'italic' });
 });
+
+
+for (const type of ['line', 'scatter']) {
+  test(type + ' prepared axis endpoint gesture and publication refusal', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const id = await importControlledFixture(page, type + '-graph.prism', type);
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      tabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    await ready();
+    await activateToolbarSection(page, type, 'Format');
+    const input = page.locator('#' + type + 'Page:not([hidden])')
+      .getByLabel('Y axis minimum', { exact: true });
+    const read = () => page.evaluate(({ id, type }) => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+      const owner = Components[type].__testHooks.getSession(id);
+      const config = tab.payload.config;
+      return {
+        limit: type === 'line' ? owner.state.controls.yMin : String(owner.state.axisSettings.y.manualMin ?? ''),
+        savedLimit: config.yMin,
+        hint: owner.state.axisSettings.y.autoRangeHint,
+        savedHint: config.axis.autoRangeHintY,
+        data: tab.payload.data,
+        revision: tab.userRevision,
+        history: Shared.undoManager.getTabHistoryInfo(id)
+      };
+    }, { id, type });
+    const initial = await read();
+    await input.fill('');
+    await input.pressSequentially('250');
+    expect(await read()).toEqual(initial);
+    await input.press('Tab');
+    await ready();
+    const edited = await read();
+    expect(edited.limit).toBe('250');
+    expect(edited.savedLimit).toBe('250');
+    expect(edited.hint).toEqual({ ...initial.hint, min: null });
+    expect(edited.savedHint).toEqual(edited.hint);
+    expect(edited.history.stackLength).toBe(initial.history.stackLength + 1);
+    expect(edited.revision).toBe(initial.revision + 1);
+    await input.fill('250.0');
+    await input.press('Tab');
+    expect(await read()).toEqual(edited);
+    await expect(input).toHaveValue('250');
+
+    const wheel = () => input.evaluate(node => {
+      for (let i = 0; i < 3; i++){
+        node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+      }
+      return node.value;
+    });
+    const draft = await wheel();
+    expect(Number(draft)).toBeGreaterThan(250);
+    await page.waitForFunction(type => {
+      const node = document.querySelector('#' + type + 'YMin');
+      return Shared.workspaceToolbar.getNumericWheelPhase(node) === null;
+    }, type);
+    await ready();
+    const wheeled = await read();
+    expect(wheeled.limit).toBe(draft);
+    expect(wheeled.history.stackLength).toBe(edited.history.stackLength + 1);
+    expect(wheeled.revision).toBe(edited.revision + 1);
+
+    // Cancel within the same event turn, before the idle deadline.
+    const cancelled = await input.evaluate(node => {
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+      const draft = node.value;
+      Shared.workspaceToolbar.flushNumericWheelGesture({ commit: false, reason: 'test-cancel' });
+      return draft;
+    });
+    expect(cancelled).not.toBe(wheeled.limit);
+    expect(await read()).toEqual(wheeled);
+    await expect(input).toHaveValue(wheeled.limit);
+    await input.fill('280');
+    await input.press('Escape');
+    await input.press('Tab');
+    await expect(input).toHaveValue(wheeled.limit);
+    expect(await read()).toEqual(wheeled);
+    await input.evaluate(node => {
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+      node.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+    });
+    await expect(input).toHaveValue(wheeled.limit);
+    expect(await read()).toEqual(wheeled);
+
+    const setRefusal = reject => page.evaluate(({ type, reject }) => {
+      const session = Main.session;
+      if(reject){
+        const commit = session.commitTabPayload;
+        window.__axisEndpointOriginalCommit = commit;
+        session.commitTabPayload = function(tab, payload, meta){
+          if(meta?.reason === type + '-axis-limit-change') return false;
+          return commit.call(this, tab, payload, meta);
+        };
+      }else{
+        session.commitTabPayload = window.__axisEndpointOriginalCommit;
+        delete window.__axisEndpointOriginalCommit;
+      }
+    }, { type, reject });
+    await setRefusal(true);
+    try{
+      await input.fill('270');
+      await input.press('Tab');
+      expect(await read()).toEqual(wheeled);
+      await expect(input).toHaveValue(wheeled.limit);
+      expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(false);
+      expect(await read()).toEqual(wheeled);
+    }finally{
+      await setRefusal(false);
+    }
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready();
+    const undone = await read();
+    expect(undone.limit).toBe(edited.limit);
+    expect(undone.hint).toEqual(edited.hint);
+    expect(undone.data).toEqual(initial.data);
+    await setRefusal(true);
+    try{
+      expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(false);
+      expect(await read()).toEqual(undone);
+    }finally{
+      await setRefusal(false);
+    }
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    await ready();
+    await expect(input).toHaveValue(wheeled.limit);
+    expect((await read()).data).toEqual(initial.data);
+  });
+
+  test(type + ' prepared axis endpoint logarithmic replay and ordinary peer isolation', async ({ page }, testInfo) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const id = await importControlledFixture(page, type + '-graph.prism', type);
+    const ready = tabId => waitForComponentOwnerReady(page, type, {
+      expectedTabId: tabId, requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    await ready(id);
+    await activateToolbarSection(page, type, 'Format');
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    const input = root.getByLabel('Y axis minimum', { exact: true });
+    const log = root.locator('#' + type + 'LogY');
+    const logBase = root.locator('#' + type + 'LogBaseY');
+    const warning = root.getByRole('alert').filter({ hasText: 'Cannot enable log scale on the Y axis' });
+    const read = tabId => page.evaluate(({ tabId, type }) => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === tabId);
+      const owner = Components[type].__testHooks.getSession(tabId);
+      const c = tab.payload.config;
+      return {
+        data: tab.payload.data,
+        saved: { min: c.yMin, max: c.yMax, log: c.logY, base: c.logBaseY,
+          origin: c.originMode, zero: c.includeZeroY, axis: c.axis },
+        runtime: { axis: owner.state.axisSettings.y,
+          min: type === 'line' ? owner.state.controls.yMin : String(owner.state.axisSettings.y.manualMin ?? ''),
+          log: type === 'line' ? owner.state.controls.logY : owner.state.axisSettings.y.logEnabled,
+          zero: type === 'line' ? owner.state.controls.includeZeroY : owner.state.axisSettings.origin.includeZeroY }
+      };
+    }, { tabId, type });
+    await log.check();
+    const dialog = page.getByRole('dialog', { name: 'Logarithmic scale' });
+    if(await dialog.isVisible()){
+      await dialog.locator('input[value="hide"]').check();
+      await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+    }
+    await expect(log).toBeChecked();
+    await logBase.selectOption('2');
+    await ready(id);
+    await expect.poll(async () => (await read(id)).saved.log).toBe(true);
+    await expect.poll(async () => (await read(id)).saved.base).toBe(2);
+    const original = await read(id);
+    expect(original.saved.base).toBe(2);
+    await input.fill('250');
+    await input.press('Tab');
+    await ready(id);
+    const positive = await read(id);
+    expect(positive.saved.log).toBe(true);
+    expect(positive.runtime.log).toBe(true);
+    await input.fill('0');
+    await input.press('Tab');
+    await ready(id);
+    const edited = await read(id);
+    expect(edited.saved.min).toBe('0');
+    expect(edited.runtime.min).toBe('0');
+    expect(edited.saved.log).toBe(false);
+    expect(edited.runtime.log).toBe(false);
+    expect(edited.saved.base).toBe(2);
+    expect(edited.runtime.axis.autoRangeHint).toEqual(positive.runtime.axis.autoRangeHint);
+    await expect(log).not.toBeChecked();
+    await expect(warning).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath('log-transition-desktop.png') });
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready(id);
+    expect(await read(id)).toEqual(positive);
+    await expect(log).toBeChecked();
+    await expect(warning).toBeHidden();
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready(id);
+    expect(await read(id)).toEqual(original);
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    await ready(id);
+    expect(await read(id)).toEqual(positive);
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    await ready(id);
+    expect(await read(id)).toEqual(edited);
+
+    await openComponentFromWelcome(page, { type, pageId: type + 'Page' }, { first: false });
+    const peerId = await page.evaluate(() => Main.session.getActiveTab().id);
+    expect(peerId).not.toBe(id);
+    await ready(peerId);
+    await activateToolbarSection(page, type, 'Format');
+    // A freshly created empty owner can legitimately have no payload until
+    // its first accepted edit. Assert the displayed default independently.
+    const peerBefore = await page.evaluate(({ peerId, type }) => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === peerId);
+      const state = Components[type].__testHooks.getSession(peerId).state;
+      return { payload: tab.payload, limit: type === 'line' ? state.controls.yMin : String(state.axisSettings.y.manualMin ?? '') };
+    }, { peerId, type });
+    expect(peerBefore.limit).toBe('');
+    await expect(input).toHaveValue(peerBefore.limit);
+    await input.fill('12');
+    await input.press('Tab');
+    await ready(peerId);
+    const peerEdited = await read(peerId);
+    expect(peerEdited.saved.min).toBe('12');
+    expect(await read(id)).toEqual(edited);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    expect(await read(id)).toEqual(positive);
+    expect(await read(peerId)).toEqual(peerEdited);
+    await expect(input).toHaveValue('12');
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    expect(await read(peerId)).toEqual(peerEdited);
+    await activateTab(page, id, type, { requireMountedRoot: true });
+    await ready(id);
+    expect(await read(id)).toEqual(edited);
+    await expect(input).toHaveValue('0');
+    await page.setViewportSize({ width: 1200, height: 850 });
+    await input.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('log-transition-narrow.png') });
+    const titles = await page.evaluate(({ id, peerId }) => [id, peerId].map(ownerId =>
+      Main.session.workspaceState.tabs.find(tab => tab.id === ownerId).title), { id, peerId });
+    expect(titles[0]).not.toBe(titles[1]);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    const reopenedIds = await page.evaluate(({ titles, type }) => titles.map(title =>
+      Main.session.workspaceState.tabs.find(tab => tab.type === type && tab.title === title)?.id), { titles, type });
+    expect(reopenedIds.every(Boolean)).toBe(true);
+    expect(reopenedIds[0]).not.toBe(reopenedIds[1]);
+    await activateTab(page, reopenedIds[0], type, { requireMountedRoot: true });
+    await ready(reopenedIds[0]);
+    expect(await read(reopenedIds[0])).toEqual(edited);
+    await activateTab(page, reopenedIds[1], type, { requireMountedRoot: true });
+    await ready(reopenedIds[1]);
+    expect(await read(reopenedIds[1])).toEqual(peerEdited);
+    await expect(input).toHaveValue('12');
+  });
+
+  for (const endpoint of ['min', 'max']) {
+    test(type + ' ordinary independent axis endpoint ' + endpoint + ' preserves the opposite saved hint', async ({ page }) => {
+      test.setTimeout(120000);
+      const id = await importControlledFixture(page, type + '-graph.prism', type);
+      const ready = () => waitForComponentOwnerReady(page, type, {
+        requireMountedRoot: true, requirePublished: true, requireIdle: true
+      });
+      const read = () => page.evaluate(({ type, endpoint }) => {
+        const tab = Main.session.getActiveTab();
+        const owner = Components[type].__testHooks.getSession(tab.id);
+        const root = Shared.workspaceTabs.getMountedRoot(tab.id, type);
+        const get = key => root.querySelector('#' + type + 'Y' + key).value;
+        return {
+          controls: { min: get('Min'), max: get('Max') },
+          hint: owner.state.axisSettings.y.autoRangeHint,
+          savedHint: tab.payload.config.axis.autoRangeHintY,
+          ticks: Array.from(root.querySelectorAll('#' + type + 'Svg [data-font-role="yTick"]'), node => node.textContent.trim())
+        };
+      }, { type, endpoint });
+      await ready();
+      const original = { min: 200, max: 400, tickInterval: 50, tickStart: 200 };
+      await expect.poll(async () => (await read()).hint).toEqual(original);
+      const initial = await read();
+      expect(initial.controls).toEqual({ min: '', max: '' });
+      expect(initial.ticks).toEqual(['200', '250', '300', '350', '400']);
+      expect(id).toBeTruthy();
+      await activateToolbarSection(page, type, 'Format');
+      const root = page.locator('#' + type + 'Page:not([hidden])');
+      const input = root.getByLabel(endpoint === 'min' ? 'Y axis minimum' : 'Y axis maximum', { exact: true });
+      const entered = endpoint === 'min' ? '250' : '350';
+      await input.fill(entered);
+      await input.press('Tab');
+      await ready();
+      const expected = { ...original, [endpoint]: null };
+      const edited = await read();
+      expect(edited.hint).toEqual(expected);
+      expect(edited.savedHint).toEqual(expected);
+      expect(edited.controls).toEqual({ ...initial.controls, [endpoint]: entered });
+      expect(edited.ticks).toEqual(endpoint === 'min' ? ['250', '300', '350', '400'] : ['200', '250', '300', '350']);
+      // Exact replay is a separate gate; retain failure rather than
+      // substituting a freshly imported range after undo.
+      expect.soft(await page.evaluate(() => Shared.undoManager.undo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+      await ready();
+      expect.soft(await read()).toEqual(initial);
+      expect.soft(await page.evaluate(() => Shared.undoManager.redo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+      await ready();
+      expect.soft(await read()).toEqual(edited);
+      await input.fill('');
+      await input.press('Tab');
+      await ready();
+      const cleared = await read();
+      expect(cleared.controls).toEqual(initial.controls);
+      expect(cleared.hint).toEqual(expected);
+      expect(cleared.savedHint).toEqual(expected);
+      const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+      await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+      await ready();
+      expect(await read()).toEqual(cleared);
+    });
+  }
+}
+
+
+// Ordinary major spacing uses the same prepared owner transaction as limits.
+for (const type of ['line', 'scatter', 'box', 'survival', 'hist', 'pie', 'pca', 'roc']) {
+  test(type + ' prepared major tick interval gesture and archive isolation', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    const component = { type, pageId: type + 'Page' };
+    await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+    const activeId = () => page.evaluate(() => Main.session.getActiveTab().id);
+    const id = await activeId();
+    const ready = ownerId => waitForComponentOwnerReady(page, type, {
+      expectedTabId: ownerId, requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    const input = page.locator('#' + component.pageId + ':not([hidden]) .axis-controls-panel__field--tick-interval input');
+    const openAxis = async () => {
+      if (!await input.isVisible()) {
+        await page.locator('#' + component.pageId + ':not([hidden]) [data-axis-control="1"][data-axis-key="y"]').first().dispatchEvent('click');
+      }
+      await expect(input).toBeVisible();
+      await expect(input).toBeEnabled();
+    };
+    const read = ownerId => page.evaluate(({ ownerId, type }) => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === ownerId);
+      const owner = Components[type].__testHooks.getSession(ownerId);
+      const axes = type === 'box' ? owner.state.layout.axisSettings
+        : type === 'pca' ? owner.state.state.axisSettings : owner.state.axisSettings;
+      const config = tab.payload.config;
+      return {
+        interval: axes.y.tickInterval,
+        hint: axes.y.autoRangeHint,
+        saved: type === 'box' ? config.axis.tickInterval.y : config.axis.tickIntervalY,
+        savedHint: type === 'box' ? config.axis.autoRangeHint.y : config.axis.autoRangeHintY,
+        otherInterval: axes.x.tickInterval,
+        otherHint: axes.x.autoRangeHint,
+        data: tab.payload.data,
+        limits: [config.xMin, config.xMax, config.yMin, config.yMax, config.timeMax]
+      };
+    }, { ownerId, type });
+    const history = ownerId => page.evaluate(ownerId => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === ownerId);
+      return { revision: tab.userRevision, history: Shared.undoManager.getTabHistoryInfo(ownerId) };
+    }, ownerId);
+    await ready(id);
+    if(type === 'pie'){
+      await page.locator('#pieChartType').selectOption('stacked');
+      await ready(id);
+    }
+    await openAxis();
+    const initial = await read(id);
+    const initialHistory = await history(id);
+    expect(initial.interval).toBeNull();
+    const displayed = await input.inputValue();
+    const cancelled = await input.evaluate(node => {
+      node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+      const draft = node.value;
+      Shared.workspaceToolbar.flushNumericWheelGesture({ commit: false, reason: 'test-cancel' });
+      return draft;
+    });
+    expect(cancelled).not.toBe(displayed);
+    expect(await read(id)).toEqual(initial);
+    expect(await history(id)).toEqual(initialHistory);
+    await expect(input).toHaveValue(displayed);
+
+    const requested = ['survival', 'pca', 'roc'].includes(type) ? '0.2' : '12';
+    await input.fill('');
+    await input.pressSequentially(requested);
+    expect(await read(id)).toEqual(initial);
+    await input.press('Tab');
+    await ready(id);
+    const edited = await read(id);
+    expect(edited).toEqual({ ...initial, interval: Number(requested), saved: Number(requested) });
+    const editedHistory = await history(id);
+    expect(editedHistory.revision).toBe(initialHistory.revision + 1);
+    expect(editedHistory.history.stackLength).toBe(initialHistory.history.stackLength + 1);
+    await openAxis();
+    await expect(input).toHaveValue(requested);
+    await input.fill(requested + (requested.includes('.') ? '0' : '.0'));
+    await input.press('Tab');
+    expect(await history(id)).toEqual(editedHistory);
+    await input.fill('17');
+    await input.press('Escape');
+    await input.press('Tab');
+    await expect(input).toHaveValue(requested);
+    expect(await read(id)).toEqual(edited);
+    expect(await history(id)).toEqual(editedHistory);
+
+    await page.evaluate(type => {
+      const session = Main.session;
+      window.__tickOriginalCommit = session.commitTabPayload;
+      session.commitTabPayload = function(tab, payload, meta){
+        return meta?.reason === type + '-axis-tick-interval' ? false : window.__tickOriginalCommit.call(this, tab, payload, meta);
+      };
+    }, type);
+    try {
+      await input.fill('19');
+      await input.press('Tab');
+      expect(await read(id)).toEqual(edited);
+      await expect(input).toHaveValue(requested);
+      expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(false);
+      expect(await history(id)).toEqual(editedHistory);
+    } finally {
+      await page.evaluate(() => {
+        Main.session.commitTabPayload = window.__tickOriginalCommit;
+        delete window.__tickOriginalCommit;
+      });
+    }
+
+    const wheelDraft = await input.evaluate(node => {
+      for (let i = 0; i < 3; i++){
+        node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+      }
+      return node.value;
+    });
+    await expect.poll(() => page.evaluate(() => {
+      const node = document.querySelector('.axis-controls-panel[data-open="1"] .axis-controls-panel__field--tick-interval input');
+      return Shared.workspaceToolbar.getNumericWheelPhase(node);
+    })).toBeNull();
+    await ready(id);
+    const wheeled = await read(id);
+    expect(wheeled).toEqual({ ...edited, interval: Number(wheelDraft), saved: Number(wheelDraft) });
+    const wheelHistory = await history(id);
+    expect(wheelHistory.revision).toBe(editedHistory.revision + 1);
+    expect(wheelHistory.history.stackLength).toBe(editedHistory.history.stackLength + 1);
+    await openAxis();
+    await input.fill('');
+    await input.press('Tab');
+    await ready(id);
+    expect(await read(id)).toEqual(initial);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready(id);
+    expect(await read(id)).toEqual(wheeled);
+
+    await openComponentFromWelcome(page, component, { first: false, loadExample: true });
+    const peerId = await activeId();
+    await ready(peerId);
+    if(type === 'pie'){
+      await page.locator('#pieChartType').selectOption('stacked');
+      await ready(peerId);
+    }
+    await openAxis();
+    const peerInterval = ['survival', 'pca', 'roc'].includes(type) ? '0.3' : '3';
+    await input.fill(peerInterval);
+    await input.press('Tab');
+    await ready(peerId);
+    const peer = await read(peerId);
+    expect(peer.saved).toBe(Number(peerInterval));
+    expect(await read(id)).toEqual(wheeled);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    expect(await read(id)).toEqual(edited);
+    expect(await read(peerId)).toEqual(peer);
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    expect(await read(id)).toEqual(wheeled);
+    expect(await read(peerId)).toEqual(peer);
+    await activateTab(page, id, type, { requireMountedRoot: true });
+    await ready(id);
+    await openAxis();
+    await expect(input).toHaveValue(wheelDraft);
+
+    const titles = await page.evaluate(ids => ids.map(ownerId =>
+      Main.session.workspaceState.tabs.find(tab => tab.id === ownerId).title), [id, peerId]);
+    expect(titles[0]).not.toBe(titles[1]);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    const ids = await page.evaluate(({ titles, type }) => titles.map(title =>
+      Main.session.workspaceState.tabs.find(tab => tab.type === type && tab.title === title)?.id), { titles, type });
+    expect(ids.every(Boolean)).toBe(true);
+    for (const [ownerId, snapshot] of [[ids[0], wheeled], [ids[1], peer]]) {
+      await activateTab(page, ownerId, type, { requireMountedRoot: true });
+      await ready(ownerId);
+      expect(await read(ownerId)).toEqual(snapshot);
+      await openAxis();
+      await expect(input).toHaveValue(String(snapshot.interval));
+    }
+  });
+}
+
+
+for (const scenario of [
+  { type: 'line', file: 'line-graph.prism', axis: 'y', limit: '#lineYMin', bound: '250', step: 25, ticks: [250, 275, 300, 325, 350, 375, 400] },
+  { type: 'scatter', file: 'scatter-graph.prism', axis: 'y', limit: '#scatterYMin', bound: '250', step: 25, ticks: [250, 275, 300, 325, 350, 375, 400] },
+  { type: 'box', file: 'individual-baseline-boxplot.prism', axis: 'x', limit: '#boxYMax', bound: '12', step: 3, ticks: [0, 3, 6, 9, 12] },
+  { type: 'survival', file: 'survival-baseline-20261026.prism', axis: 'x', limit: '#survivalTimeMax', bound: '500', step: 125, ticks: [0, 125, 250, 375, 500] }
+]) {
+  test(scenario.type + ' ordinary major tick spacing preserves imported independent bounds', async ({ page }) => {
+    test.setTimeout(120000);
+    const { type, file, axis, limit, bound, step, ticks } = scenario;
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const id = await importControlledFixture(page, file, type);
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    const intervalInput = root.locator('.axis-controls-panel__field--tick-interval input');
+    const openAxis = async () => {
+      if(!await intervalInput.isVisible()){
+        await root.locator('[data-axis-control="1"][data-axis-key="' + axis + '"]').first().dispatchEvent('click');
+      }
+      await expect(intervalInput).toBeVisible();
+      await expect(intervalInput).toBeEnabled();
+    };
+    const read = () => page.evaluate(({ type, axis }) => {
+      const tab = Main.session.getActiveTab();
+      const owner = Components[type].__testHooks.getSession(tab.id);
+      const axes = type === 'box' ? owner.state.layout.axisSettings : owner.state.axisSettings;
+      const config = tab.payload.config;
+      const other = axis === 'y' ? 'x' : 'y';
+      const root = Shared.workspaceTabs.getMountedRoot(tab.id, type);
+      const selector = type === 'box' ? 'text[data-box-axis-tick="' + axis + '"]'
+        : '#' + type + 'Svg [data-font-role="' + axis + 'Tick"]';
+      return {
+        interval: axes[axis].tickInterval,
+        hint: axes[axis].autoRangeHint,
+        saved: type === 'box' ? config.axis.tickInterval[axis] : config.axis['tickInterval' + axis.toUpperCase()],
+        savedHint: type === 'box' ? config.axis.autoRangeHint[axis] : config.axis['autoRangeHint' + axis.toUpperCase()],
+        other: axes[other],
+        data: tab.payload.data,
+        limits: [config.xMin, config.xMax, config.yMin, config.yMax, config.timeMax],
+        ticks: Array.from(root.querySelectorAll(selector), node => Number(node.textContent.trim()))
+      };
+    }, { type, axis });
+    await ready();
+    if(type === 'box'){
+      await root.locator('#boxFlipAxes').check();
+      await ready();
+    }
+    await activateToolbarSection(page, type, 'Format');
+    const limitInput = root.locator(limit);
+    await limitInput.fill(bound);
+    await limitInput.press('Tab');
+    await ready();
+    const initial = await read();
+    expect(initial.hint).toBeTruthy();
+    expect(initial.hint.tickInterval).toBeGreaterThan(0);
+    expect(initial.savedHint).toEqual(initial.hint);
+    await openAxis();
+    await intervalInput.fill(String(step));
+    await intervalInput.press('Tab');
+    await ready();
+    const edited = await read();
+    const hint = { ...initial.hint, tickInterval: null };
+    expect(edited).toEqual({ ...initial, interval: step, saved: step, hint, savedHint: hint, ticks });
+    await openAxis();
+    await intervalInput.fill('');
+    await intervalInput.press('Tab');
+    await ready();
+    const cleared = await read();
+    expect(cleared).toEqual({ ...edited, interval: null, saved: null, ticks: cleared.ticks });
+    await openAxis();
+    await expect(intervalInput).toHaveAttribute('data-uses-default', '1');
+    expect(cleared.ticks.length).toBeGreaterThan(1);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready();
+    expect(await read()).toEqual(edited);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(true);
+    await ready();
+    expect(await read()).toEqual(initial);
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    await ready();
+    expect(await read()).toEqual(edited);
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id)).toBe(true);
+    await ready();
+    expect(await read()).toEqual(cleared);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    await ready();
+    expect(await read()).toEqual(cleared);
+    await openAxis();
+    await expect(intervalInput).toHaveAttribute('data-uses-default', '1');
+  });
+}
+
+
+// Hydrate a saved automatic spacing observation into an otherwise ordinary
+// Graphitix archive. No native file or private runtime-state injection is used.
+for(const type of ['line', 'scatter', 'box', 'survival']){
+  test(type + ' spacing-only observation in a fully manual frame survives ordinary archive history', async ({ page }, testInfo) => {
+    test.setTimeout(150000);
+    const component = { type, pageId: type + 'Page' };
+    const axis = type === 'survival' ? 'x' : 'y';
+    const maximum = type === 'line' ? 400 : type === 'survival' ? 300 : 100;
+    const hint = { min: null, max: null, logBase: 0,
+      tickInterval: type === 'line' ? 73 : type === 'survival' ? 70 : 23,
+      tickStart: type === 'line' ? 15 : type === 'survival' ? 10 : 5 };
+    const ticks = type === 'line' ? [15, 88, 161, 234, 307, 380]
+      : type === 'survival' ? [10, 80, 150, 220, 290] : [5, 28, 51, 74, 97];
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requireIdle: true, requirePublished: true
+    });
+    const root = page.locator('#' + component.pageId + ':not([hidden])');
+    const input = root.locator('.axis-controls-panel__field--tick-interval input');
+    const maxInput = root.locator('#' + type + (type === 'survival' ? 'TimeMax' : 'YMax'));
+    const set = async (control, value) => {
+      await control.fill(String(value));
+      await control.press('Tab');
+      await ready();
+    };
+    await ready();
+    await activateToolbarSection(page, type, 'Format');
+    if(type !== 'survival') await set(root.locator('#' + type + 'YMin'), 0);
+    await set(maxInput, maximum);
+    const ordinary = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    const saved = (await parseWorkspaceArchive(page, ordinary.base64)).session.tabs.find(tab => tab.type === type);
+    const seed = await page.evaluate(async ({ saved, type, axis, hint }) => {
+      const cfg = saved.payload.config.axis;
+      if(type === 'box'){
+        cfg.autoRangeHint[axis] = hint;
+        cfg.tickInterval[axis] = null;
+        cfg.tickStart[axis] = null;
+      }else{
+        const suffix = axis.toUpperCase();
+        cfg['autoRangeHint' + suffix] = hint;
+        cfg['tickInterval' + suffix] = null;
+        cfg['tickStart' + suffix] = null;
+        // Survival exposes an ordinary upper bound; the archive also stores
+        // its existing independent lower-bound setting.
+        if(type === 'survival') cfg.xMin = 0;
+      }
+      delete saved.archiveRenderCache;
+      delete saved.previewMarkup;
+      const blob = await Shared.graphArchive.buildArchiveBlob({
+        scope: 'workspace', activeIndex: 0, useWorker: false, tabs: [saved]
+      });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }, { saved, type, axis, hint });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(seed), { componentType: type });
+    await ready();
+    const id = await page.evaluate(() => Main.session.getActiveTab().id);
+    const read = ownerId => page.evaluate(({ ownerId, type, axis }) => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === ownerId);
+      const owner = Components[type].__testHooks.getSession(ownerId);
+      const axes = type === 'box' ? owner.state.layout.axisSettings : owner.state.axisSettings;
+      const cfg = tab.payload.config;
+      const suffix = axis.toUpperCase();
+      return {
+        hint: axes[axis].autoRangeHint,
+        interval: axes[axis].tickInterval,
+        savedHint: type === 'box' ? cfg.axis.autoRangeHint[axis] : cfg.axis['autoRangeHint' + suffix],
+        savedInterval: type === 'box' ? cfg.axis.tickInterval[axis] : cfg.axis['tickInterval' + suffix],
+        limits: type === 'survival' ? [cfg.axis.xMin, Number(cfg.timeMax)] : [Number(cfg.yMin), Number(cfg.yMax)],
+        other: axes[axis === 'x' ? 'y' : 'x'],
+        data: tab.payload.data
+      };
+    }, { ownerId, type, axis });
+    const initial = await read(id);
+    expect(initial).toMatchObject({ hint, savedHint: hint, interval: null, savedInterval: null, limits: [0, maximum] });
+    expect(initial.data).toEqual(saved.payload.data);
+    const labels = () => root.locator(type === 'box'
+      ? 'text[data-box-axis-tick="' + axis + '"]'
+      : '#' + type + 'Svg [data-font-role="' + axis + 'Tick"]').allTextContents()
+      .then(values => values.map(Number).sort((a,b) => a - b));
+    const axisTarget = root.locator('[data-axis-hit-target="1"][data-axis-key="' + axis + '"]').first();
+    const open = async () => {
+      if(!await input.isVisible()){
+        await axisTarget.scrollIntoViewIfNeeded();
+        await axisTarget.click();
+      }
+      await expect(input).toBeVisible();
+      await expect(input).toBeEnabled();
+    };
+    await expect.poll(labels).toEqual(ticks);
+    await open();
+    await expect(input).toHaveValue(String(hint.tickInterval));
+    await expect(input).toHaveAttribute('data-uses-default', '1');
+    await page.screenshot({ path: testInfo.outputPath('spacing-desktop.png') });
+    const revision = await page.evaluate(() => Main.session.getActiveTab().userRevision);
+    await set(input, type === 'survival' ? 50 : 20);
+    const edited = await read(id);
+    expect(edited).toEqual({ ...initial, hint: null, savedHint: null,
+      interval: type === 'survival' ? 50 : 20, savedInterval: type === 'survival' ? 50 : 20 });
+    expect(await page.evaluate(() => Main.session.getActiveTab().userRevision)).toBe(revision + 1);
+    const undo = () => page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id);
+    const redo = () => page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id);
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read(id)).toEqual(initial);
+    await expect.poll(labels).toEqual(ticks);
+    await open();
+    await set(input, '');
+    const cleared = await read(id);
+    expect(cleared).toEqual({ ...initial, hint: null, savedHint: null });
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read(id)).toEqual(initial);
+    await page.keyboard.press('Escape');
+    await activateToolbarSection(page, type, 'Format');
+    await set(maxInput, maximum + 10);
+    expect(await read(id)).toEqual({ ...initial, hint: null, savedHint: null, limits: [0, maximum + 10] });
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read(id)).toEqual(initial);
+    await expect.poll(labels).toEqual(ticks);
+    await openComponentFromWelcome(page, component, { first: false, loadExample: true });
+    await ready();
+    const peerId = await page.evaluate(() => Main.session.getActiveTab().id);
+    const peer = await read(peerId);
+    expect(peerId).not.toBe(id);
+    expect(peer.hint).toBeNull();
+    expect(await redo()).toBe(true);
+    expect((await read(id)).hint).toBeNull();
+    expect(await read(peerId)).toEqual(peer);
+    expect(await undo()).toBe(true);
+    expect(await read(id)).toEqual(initial);
+    expect(await read(peerId)).toEqual(peer);
+    await activateTab(page, id, type, { requireMountedRoot: true });
+    await ready();
+    await expect.poll(labels).toEqual(ticks);
+    const titles = await page.evaluate(ids => ids.map(ownerId =>
+      Main.session.workspaceState.tabs.find(tab => tab.id === ownerId).title), [id, peerId]);
+    expect(titles[0]).not.toBe(titles[1]);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    const ids = await page.evaluate(({ titles, type }) => titles.map(title =>
+      Main.session.workspaceState.tabs.find(tab => tab.type === type && tab.title === title)?.id), { titles, type });
+    expect(ids.every(Boolean)).toBe(true);
+    await activateTab(page, ids[1], type, { requireMountedRoot: true });
+    await ready();
+    expect(await read(ids[1])).toEqual(peer);
+    await activateTab(page, ids[0], type, { requireMountedRoot: true });
+    await ready();
+    expect(await read(ids[0])).toEqual(initial);
+    await expect.poll(labels).toEqual(ticks);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open();
+    await expect(input).toHaveValue(String(hint.tickInterval));
+    await expect(input).toHaveAttribute('data-uses-default', '1');
+    await input.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('spacing-narrow.png') });
+  });
+}
+
+
+for(const type of ['box', 'survival']){
+  test(type + ' spacing-only observation follows the numeric axis role after reopen', async ({ page }) => {
+    test.setTimeout(120000);
+    const axis = type === 'box' ? 'x' : 'y';
+    const hint = { min: null, max: null, logBase: 0,
+      tickInterval: type === 'box' ? 23 : 0.23, tickStart: type === 'box' ? 5 : 0.05 };
+    const ticks = type === 'box' ? [5, 28, 51, 74, 97] : [0.05, 0.28, 0.51, 0.74, 0.97];
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type, pageId: type + 'Page' }, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requireIdle: true, requirePublished: true
+    });
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    await ready();
+    const ordinary = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    const saved = (await parseWorkspaceArchive(page, ordinary.base64)).session.tabs.find(tab => tab.type === type);
+    const seed = await page.evaluate(async ({ saved, type, hint }) => {
+      const cfg = saved.payload.config;
+      if(type === 'box'){
+        cfg.yMin = '0';
+        cfg.yMax = '100';
+        cfg.axis.autoRangeHint.y = hint;
+        cfg.axis.tickInterval.y = null;
+        cfg.axis.tickStart.y = null;
+      }else{
+        Object.assign(cfg.axis, { yMin: 0, yMax: 1, autoRangeHintY: hint, tickIntervalY: null, tickStartY: null });
+      }
+      delete saved.archiveRenderCache;
+      delete saved.previewMarkup;
+      const blob = await Shared.graphArchive.buildArchiveBlob({ scope: 'workspace', activeIndex: 0, useWorker: false, tabs: [saved] });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }, { saved, type, hint });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(seed), { componentType: type });
+    await ready();
+    if(type === 'box'){
+      await activateToolbarSection(page, type, 'Format');
+      await root.locator('#boxFlipAxes').check();
+      await ready();
+    }
+    const labels = () => root.locator(type === 'box'
+      ? 'text[data-box-axis-tick="x"]' : '#survivalSvg [data-font-role="yTick"]').allTextContents()
+      .then(values => values.map(Number).sort((a,b) => a - b));
+    const read = () => page.evaluate(({type, axis}) => {
+      const tab = Main.session.getActiveTab();
+      const owner = Components[type].__testHooks.getSession(tab.id);
+      const axes = type === 'box' ? owner.state.layout.axisSettings : owner.state.axisSettings;
+      const cfg = tab.payload.config;
+      return { hint: axes[axis].autoRangeHint, step: axes[axis].tickInterval,
+        otherHint: axes[axis === 'x' ? 'y' : 'x'].autoRangeHint,
+        savedHint: type === 'box' ? cfg.axis.autoRangeHint.x : cfg.axis.autoRangeHintY,
+        limits: type === 'box' ? [Number(cfg.yMin), Number(cfg.yMax)] : [cfg.axis.yMin, cfg.axis.yMax],
+        data: tab.payload.data };
+    }, {type,axis});
+    const initial = await read();
+    expect(initial).toMatchObject({ hint, savedHint: hint, step: null, otherHint: null,
+      limits: [0, type === 'box' ? 100 : 1] });
+    await expect.poll(labels).toEqual(ticks);
+    await root.locator('[data-axis-hit-target="1"][data-axis-key="' + axis + '"]').first().click();
+    const input = root.locator('.axis-controls-panel__field--tick-interval input');
+    await expect(input).toHaveValue(String(hint.tickInterval));
+    await expect(input).toHaveAttribute('data-uses-default', '1');
+    const step = type === 'box' ? 27 : 0.3;
+    await input.fill(String(step));
+    await input.press('Tab');
+    await ready();
+    expect(await read()).toEqual({ ...initial, hint: null, savedHint: null, step });
+    await expect.poll(labels).toEqual(type === 'box' ? [0, 27, 54, 81] : [0, 0.3, 0.6, 0.9]);
+    expect(await page.evaluate(() => Shared.undoManager.undo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+    await ready();
+    expect(await read()).toEqual(initial);
+    await expect.poll(labels).toEqual(ticks);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    await ready();
+    expect(await read()).toEqual(initial);
+    await expect.poll(labels).toEqual(ticks);
+    if(type === 'box'){
+      await activateToolbarSection(page, type, 'Format');
+      await root.locator('#boxFlipAxes').uncheck();
+      await ready();
+      await expect.poll(async () => (await root.locator('text[data-box-axis-tick="y"]').allTextContents()).map(Number).sort((a,b) => a - b)).toEqual(ticks);
+      expect((await read()).otherHint).toEqual(hint);
+    }
+  });
+}
+
+for(const type of ['line','scatter']){
+  test(type+' source history owns imported automatic range retirement',async({page})=>{
+    test.setTimeout(150000);
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({width:1600,height:1000});
+    await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+    const component={type,pageId:type+'Page'};
+    await openComponentFromWelcome(page,component,{first:true,loadExample:true});
+    const ready=()=>waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requireIdle:true,requirePublished:true});
+    await ready();
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot'});
+    const saved=(await parseWorkspaceArchive(page,archive.base64)).session.tabs.find(tab=>tab.type===type);
+    const x={min:-10,max:1000,logBase:0,tickInterval:100,tickStart:0};
+    const y={min:-10,max:1000,logBase:0,tickInterval:100,tickStart:0};
+    const seed=await page.evaluate(async({saved,x,y})=>{
+      Object.assign(saved.payload.config.axis,{autoRangeHintX:x,autoRangeHintY:y});
+      delete saved.archiveRenderCache;delete saved.previewMarkup;
+      const blob=await Shared.graphArchive.buildArchiveBlob({scope:'workspace',activeIndex:0,useWorker:false,tabs:[saved]});
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    },{saved,x,y});
+    await openWorkspaceArchiveBuffer(page,Buffer.from(seed),{componentType:type});await ready();
+    const id=await page.evaluate(()=>Main.session.getActiveTab().id);
+    const read=ownerId=>page.evaluate(({type,ownerId})=>{
+      const tab=Main.session.workspaceState.tabs.find(item=>item.id===ownerId);
+      const axis=tab.payload.config.axis,live=Components[type].__testHooks.getSession(ownerId).state.axisSettings;
+      return {data:tab.payload.data,x:axis.autoRangeHintX,y:axis.autoRangeHintY,
+        liveX:live.x.autoRangeHint,liveY:live.y.autoRangeHint};
+    },{type,ownerId});
+    const initial=await read(id);
+    expect(initial).toMatchObject({x,y,liveX:x,liveY:y});
+    const edit=async(column,value)=>{
+      const cell=page.locator('#'+type+'Page:not([hidden]) #'+type+'Hot .ag-row[row-index="1"] .ag-cell[col-id="c'+column+'"]');
+      await cell.dblclick();const input=cell.locator('input');await expect(input).toBeFocused();
+      await input.fill(String(value));await input.press('Enter');
+      await expect.poll(async()=> (await read(id)).data.some(row=>Number(row[column])===value)).toBe(true);
+      await ready();
+    };
+    await edit(1,901);
+    const afterY=await read(id);
+    expect(afterY).toMatchObject({x,y:null,liveX:x,liveY:null});
+    await edit(0,902);
+    const afterX=await read(id);
+    expect(afterX).toMatchObject({x:null,y:null,liveX:null,liveY:null});
+    const undo=()=>page.evaluate(id=>Shared.undoManager.undo({tabId:id}),id);
+    const redo=()=>page.evaluate(id=>Shared.undoManager.redo({tabId:id}),id);
+    await openComponentFromWelcome(page,component,{first:false,loadExample:true});await ready();
+    const peer=await page.evaluate(()=>Main.session.getActiveTab().id),peerBefore=await read(peer);
+    expect(await undo()).toBe(true);expect(await read(id)).toEqual(afterY);
+    expect(await undo()).toBe(true);expect(await read(id)).toEqual(initial);
+    expect(await redo()).toBe(true);expect(await read(id)).toEqual(afterY);
+    expect(await read(peer)).toEqual(peerBefore);
+    await activateTab(page,id,type);await ready();expect(await read(id)).toEqual(afterY);
+    const editedArchive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot'});
+    const parsedEditedArchive=await parseWorkspaceArchive(page,editedArchive.base64);
+    expect(parsedEditedArchive.session.tabs.filter(tab=>tab.type===type)).toHaveLength(2);
+    await openWorkspaceArchiveBuffer(page,Buffer.from(editedArchive.base64,'base64'));
+    await waitForDocumentOpenComplete(page);
+    await ready();
+    const restored=await page.evaluate(()=>Main.session.getActiveTab().id);
+    expect(await read(restored)).toEqual(afterY);
+  });
+}
+
+for(const type of ['line', 'scatter', 'box']){
+  test(type + ' automatic spacing inside a manual frame ignores clipped data edits', async ({ page }) => {
+    test.setTimeout(120000);
+    const maximum = type === 'box' ? 100 : 400;
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type, pageId: type + 'Page' }, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    await ready();
+    await activateToolbarSection(page, type, 'Format');
+    for(const [suffix, value] of [['YMin', 0], ['YMax', maximum]]){
+      const input = root.locator('#' + type + suffix);
+      await input.fill(String(value));
+      await input.press('Tab');
+      await ready();
+    }
+    const read = () => page.evaluate(type => {
+      const tab = Main.session.getActiveTab();
+      const cfg = tab.payload.config;
+      const svg = document.querySelector('#' + type + 'Page:not([hidden]) #' + type + 'Svg');
+      return {
+        bounds: [Number(cfg.yMin), Number(cfg.yMax)],
+        interval: type === 'box' ? cfg.axis.tickInterval.y : cfg.axis.tickIntervalY,
+        hint: type === 'box' ? cfg.axis.autoRangeHint.y : cfg.axis.autoRangeHintY,
+        ticks: Array.from(svg.querySelectorAll(type === 'box'
+          ? 'text[data-box-axis-tick="y"]' : '[data-font-role="yTick"]'), node => Number(node.textContent))
+          .sort((a, b) => a - b),
+        data: tab.payload.data
+      };
+    }, type);
+    const before = await read();
+    expect(before).toMatchObject({ bounds: [0, maximum], interval: null, hint: null });
+    expect(before.ticks.length).toBeGreaterThan(2);
+    const table = root.locator(type === 'box' ? '#hot' : '#' + type + 'Hot');
+    const cell = table.locator('.ag-center-cols-container .ag-row[row-index="1"] .ag-cell[col-id="c' +
+      (type === 'box' ? '1' : '2') + '"]');
+    const original = Number((await cell.innerText()).trim());
+    expect(Number.isFinite(original)).toBe(true);
+    expect(original).toBeGreaterThanOrEqual(0);
+    expect(original).toBeLessThanOrEqual(maximum);
+    await cell.dblclick();
+    const editor = cell.locator('input');
+    await expect(editor).toBeFocused();
+    await editor.fill('100000');
+    await editor.press('Enter');
+    await expect.poll(async () => (await read()).data.some(row => row.some(value => Number(value) === 100000)))
+      .toBe(true);
+    await ready();
+    const after = await read();
+    expect(after.data).not.toEqual(before.data);
+    expect(after).toEqual({ ...before, data: after.data });
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    await ready();
+    expect(await read()).toEqual(after);
+  });
+}
+
+for(const profile of [
+  { type: 'line', axis: 'y', max: 403, step: 73 },
+  { type: 'scatter', axis: 'y', max: 103, step: 23 },
+  { type: 'box', axis: 'y', max: 103, step: 23 },
+  { type: 'box', axis: 'x', max: 103, step: 23 },
+  { type: 'survival', axis: 'x', max: 303, step: 73 }
+]){
+  test(profile.type + ' ' + profile.axis + ' explicit major spacing never expands a manual frame', async ({ page }) => {
+    test.setTimeout(120000);
+    const { type, axis, max, step } = profile;
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type, pageId: type + 'Page' }, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    const set = async (control, value) => {
+      await control.fill(String(value));
+      await control.press('Tab');
+      await ready();
+    };
+    await ready();
+    await activateToolbarSection(page, type, 'Format');
+    if(type !== 'survival') await set(root.locator('#' + type + 'YMin'), 0);
+    await set(root.locator('#' + type + (type === 'survival' ? 'TimeMax' : 'YMax')), max);
+    if(type === 'box' && axis === 'x'){
+      await root.locator('#boxFlipAxes').check();
+      await ready();
+    }
+    const readFrame = () => page.evaluate(({type, axis}) => {
+      const root = document.querySelector('#' + type + 'Page:not([hidden])');
+      // Only the published graph owns the visible scene. A replacement
+      // can be staged between separate readiness and observation calls.
+      const frames = root.querySelectorAll('#' + type + 'Svg');
+      if(frames.length !== 1) throw Error('Expected exactly one published graph');
+      const svg = frames[0];
+      if(svg.dataset.graphFramePublication === 'staged' || svg.getAttribute('aria-hidden') === 'true'
+        || getComputedStyle(svg).visibility !== 'visible'){
+        throw Error('Expected the visible committed graph');
+      }
+      const labels = type === 'box' ? 'text[data-box-axis-tick="' + axis + '"]'
+        : '[data-font-role="' + axis + 'Tick"]';
+      const spine = svg.querySelector(type === 'box' ? 'line[data-box-primary-axis="' + axis + '"]'
+        : 'line[data-axis-control="1"][data-axis-key="' + axis + '"]');
+      const tickValues = Array.from(svg.querySelectorAll(labels), node => ({
+        value: Number(node.textContent.trim()), position: Number(node.getAttribute(axis))
+      })).filter(tick => Number.isFinite(tick.value) && Number.isFinite(tick.position))
+        .sort((a,b) => a.value - b.value);
+      if(!spine || tickValues.length < 2) throw Error('Missing numeric tick anchors or spine');
+      const first = tickValues[0];
+      const last = tickValues.at(-1);
+      const slope = (last.value - first.value) / (last.position - first.position);
+      const at = position => first.value + (position - first.position) * slope;
+      const ends = [at(Number(spine.getAttribute(axis + '1'))), at(Number(spine.getAttribute(axis + '2')))];
+      return { min: Math.min(...ends), max: Math.max(...ends), ticks: tickValues.map(t => t.value) };
+    }, {type,axis});
+    const target = root.locator('[data-axis-hit-target="1"][data-axis-key="' + axis + '"]').first();
+    await target.click();
+    const input = root.locator('.axis-controls-panel__field--tick-interval input');
+    await expect(input).toBeVisible();
+    await set(input, step);
+    const frame = await readFrame();
+    expect.soft(frame.max).toBeCloseTo(max, 1);
+    if(type !== 'survival') expect.soft(frame.min).toBeCloseTo(0, 1);
+    expect(frame.ticks.every(tick => tick <= max + 1e-9)).toBe(true);
+    expect(frame.ticks.at(-1)).toBeLessThan(max);
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: type });
+    await ready();
+    expect(await readFrame()).toEqual(frame);
+  });
+}
+
+for(const profile of [
+  { type: 'line', axis: 'y', max: 400, step: 73, origin: -25 },
+  { type: 'scatter', axis: 'y', max: 100, step: 20, origin: -5 },
+  { type: 'box', axis: 'y', max: 100, step: 20, origin: -5 },
+  { type: 'box', axis: 'x', max: 100, step: 20, origin: -5 },
+  { type: 'survival', axis: 'x', max: 400, step: 80, origin: -25 }
+]){
+  test(profile.type + ' ' + profile.axis + ' ordinary independent tick origin preserves bounds and history', async ({ page }, testInfo) => {
+    test.setTimeout(120000);
+    const {type,axis,max,step,origin} = profile;
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({width:1600,height:1000});
+    await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+    await openComponentFromWelcome(page,{type,pageId:type+'Page'},{first:true,loadExample:true});
+    const ready = () => waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requirePublished:true,requireIdle:true});
+    const root = page.locator('#'+type+'Page:not([hidden])');
+    const set = async (control,value) => {
+      await control.fill(value === null ? '' : String(value));
+      await control.press('Tab');
+      await ready();
+    };
+    await ready();
+    await activateToolbarSection(page,type,'Format');
+    if(type !== 'survival') await set(root.locator('#'+type+'YMin'),0);
+    await set(root.locator('#'+type+(type === 'survival' ? 'TimeMax' : 'YMax')),max);
+    if(type === 'box' && axis === 'x'){
+      await root.locator('#boxFlipAxes').check();
+      await ready();
+    }
+    const target = root.locator('[data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first();
+    const openAxis = async () => {
+      await target.click();
+      await expect(root.locator('.axis-controls-panel__field--tick-origin input')).toBeVisible();
+    };
+    await openAxis();
+    const intervalInput = root.locator('.axis-controls-panel__field--tick-interval input');
+    const originInput = root.locator('.axis-controls-panel__field--tick-origin input');
+    const read = () => page.evaluate(({type,axis}) => {
+      const tab = Main.session.getActiveTab();
+      const cfg = tab.payload.config;
+      const owner = Components[type].__testHooks.getSession(tab.id);
+      const setting = type === 'box' ? owner.state.layout.axisSettings[axis] : owner.state.axisSettings[axis];
+      const suffix = axis.toUpperCase();
+      const saved = type === 'box'
+        ? {origin:cfg.axis.tickStart[axis],interval:cfg.axis.tickInterval[axis]}
+        : {origin:cfg.axis['tickStart'+suffix],interval:cfg.axis['tickInterval'+suffix]};
+      const svg = document.querySelector('#'+type+'Page:not([hidden]) #'+type+'Svg');
+      const labels = type === 'box' ? 'text[data-box-axis-tick="'+axis+'"]' : '[data-font-role="'+axis+'Tick"]';
+      const spine = svg.querySelector(type === 'box' ? 'line[data-box-primary-axis="'+axis+'"]'
+        : 'line[data-axis-control="1"][data-axis-key="'+axis+'"]');
+      const ticks = Array.from(svg.querySelectorAll(labels),node=>({
+        value:Number(node.textContent.trim().replace(/\u2212/g,'-')),
+        position:Number(node.getAttribute(axis))
+      })).sort((a,b)=>a.value-b.value);
+      if(!spine || ticks.length < 2) throw Error('Missing published numeric scale');
+      const first=ticks[0],last=ticks.at(-1);
+      const slope=(last.value-first.value)/(last.position-first.position);
+      const ends=[1,2].map(n=>first.value+(Number(spine.getAttribute(axis+n))-first.position)*slope).sort((a,b)=>a-b);
+      const policy=type==='box'?cfg.axis.tickOriginPolicy?.[axis]:cfg.axis['tickOriginPolicy'+suffix];
+      return {origin:setting.tickStart,interval:setting.tickInterval,saved,policy:setting.tickOriginPolicy??null,savedPolicy:policy??null,
+        bounds:ends.map(value=>Number(value.toFixed(5)) + 0),ticks:ticks.map(t=>t.value),data:tab.payload.data};
+    },{type,axis});
+    await set(intervalInput,step);
+    const initial=await read();
+    expect(initial).toMatchObject({origin:null,interval:step,saved:{origin:null,interval:step}});
+    expect(initial.bounds[1]).toBeCloseTo(max,4);
+    await set(originInput,origin);
+    const anchored=await read();
+    expect(anchored).toMatchObject({origin,interval:step,saved:{origin,interval:step},bounds:initial.bounds,data:initial.data});
+    expect(anchored.ticks).not.toEqual(initial.ticks);
+    for(const tick of anchored.ticks) expect((tick-origin)/step).toBeCloseTo(Math.round((tick-origin)/step),8);
+    await set(originInput,0);
+    expect(await read()).toMatchObject({origin:0,interval:step,saved:{origin:0,interval:step},bounds:initial.bounds});
+    const undo=()=>page.evaluate(()=>Shared.undoManager.undo({tabId:Main.session.getActiveTab().id}));
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read()).toEqual(anchored);
+    await set(intervalInput,null);
+    const automatic=await read();
+    expect(automatic).toMatchObject({origin,interval:null,saved:{origin,interval:null},bounds:initial.bounds,data:initial.data});
+    const effective=automatic.ticks[1]-automatic.ticks[0];
+    expect(effective).toBeGreaterThan(0);
+    for(const tick of automatic.ticks) expect((tick-origin)/effective).toBeCloseTo(Math.round((tick-origin)/effective),8);
+    await set(originInput,null);
+    expect(await read()).toMatchObject({origin:null,interval:null,saved:{origin:null,interval:null}});
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read()).toEqual(automatic);
+    await root.screenshot({path:testInfo.outputPath('origin-desktop.png')});
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot'});
+    await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:type});
+    await ready();
+    expect(await read()).toEqual(automatic);
+    await openAxis();
+    await expect(originInput).toHaveValue(String(origin));
+    await page.setViewportSize({width:1024,height:850});
+    await ready();
+    await expect(originInput).toBeVisible();
+    await root.screenshot({path:testInfo.outputPath('origin-narrow.png')});
+    // Exercise both ordinary automatic anchors on a nonaligned frame.
+    // Survival has only a public maximum control; its automatic lower
+    // endpoint is measured from the published spine.
+    await page.setViewportSize({width:1600,height:1000});
+    await set(originInput,null);
+    await set(intervalInput,step);
+    if(type!=='survival'){
+      await activateToolbarSection(page,type,'Format');
+      await set(root.locator('#'+type+'YMin'),3);
+      await openAxis();
+    }
+    const policyControl=root.getByRole('combobox',{name:'Automatic tick alignment'});
+    const legacy=await read();
+    expect(legacy).toMatchObject({origin:null,interval:step,policy:null,savedPolicy:null});
+    const checkPolicy=async policy=>{
+      const state=await read();
+      expect(state).toMatchObject({origin:null,interval:step,policy,savedPolicy:policy,bounds:legacy.bounds,data:legacy.data});
+      const anchor=policy==='zero'?0:state.bounds[0];
+      const ticks=[];
+      for(let i=Math.ceil((state.bounds[0]-anchor)/step-1e-8);i<=Math.floor((state.bounds[1]-anchor)/step+1e-8);i++){
+        ticks.push(anchor+i*step);
+      }
+      expect(state.ticks).toEqual(ticks);
+      return state;
+    };
+    await policyControl.selectOption('zero');
+    await ready();
+    const zero=await checkPolicy('zero');
+    await policyControl.selectOption('frame');
+    await ready();
+    const frame=await checkPolicy('frame');
+    await set(originInput,origin);
+    await expect(policyControl).toBeDisabled();
+    expect(await read()).toMatchObject({origin,policy:'frame',savedPolicy:'frame',bounds:frame.bounds});
+    await set(originInput,null);
+    await expect(policyControl).toBeEnabled();
+    expect(await read()).toEqual(frame);
+    await policyControl.selectOption('');
+    await ready();
+    expect(await read()).toEqual(legacy);
+    expect(await undo()).toBe(true);
+    await ready();
+    expect(await read()).toEqual(frame);
+    const owner=await page.evaluate(()=>({id:Main.session.getActiveTab().id,title:Main.session.getActiveTab().title}));
+    await openComponentFromWelcome(page,{type,pageId:type+'Page'},{loadExample:true});
+    await ready();
+    const peer=await page.evaluate(()=>Main.session.getActiveTab().payload);
+    expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),owner.id)).toBe(true);
+    expect(await page.evaluate(()=>Main.session.getActiveTab().payload)).toEqual(peer);
+    expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),owner.id)).toBe(true);
+    expect(await page.evaluate(()=>Main.session.getActiveTab().payload)).toEqual(peer);
+    await page.evaluate(id=>Main.tabs.activateTab(id,{reason:'origin-policy-reactivate'}),owner.id);
+    await ready();
+    expect(await read()).toEqual(frame);
+    await openAxis();
+    await policyControl.selectOption('zero');
+    await ready();
+    expect(await read()).toEqual(zero);
+    await root.screenshot({path:testInfo.outputPath('origin-policy-desktop.png')});
+    const policyArchive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot'});
+    await openWorkspaceArchiveBuffer(page,Buffer.from(policyArchive.base64,'base64'),{componentType:type});
+    const restored=await page.evaluate(title=>Main.session.workspaceState.tabs.find(tab=>tab.title===title)?.id,owner.title);
+    expect(restored).toBeTruthy();
+    await page.evaluate(id=>Main.tabs.activateTab(id,{reason:'origin-policy-cold-reopen'}),restored);
+    await ready();
+    expect(await read()).toEqual(zero);
+    await openAxis();
+    await expect(policyControl).toHaveValue('zero');
+    await page.setViewportSize({width:1024,height:850});
+    await ready();
+    await expect(policyControl).toBeVisible();
+    await root.screenshot({path:testInfo.outputPath('origin-policy-narrow.png')});
+  });
+}
+
+for(const profile of [
+  { type: 'scatter', file: 'stale', uid: '425B6327-6132-4E4B-AC19-380AA57B5495', bounds: [0,30], step: 10, ticks: [0,10,20,30] },
+  { type: 'scatter', file: 'fixed', uid: '425B6327-6132-4E4B-AC19-380AA57B5495', bounds: [0,30], step: 2, ticks: Array.from({length:16},(_,i)=>i*2), fixed: true },
+  { type: 'line', file: 'line-visible', uid: '6F17C452-2A15-4927-A826-2FA3DABF89EB', bounds: [180,420], step: 50, ticks: [200,250,300,350,400] },
+  { type: 'box', file: 'box-visible', uid: '7092CC33-3024-4C80-A6A5-A3C702137AC3', bounds: [0,12], step: 5, ticks: [0,5,10] },
+  { type: 'box', file: 'box-safe', uid: '7092CC33-3024-4C80-A6A5-A3C702137AC3', bounds: [0,15], step: 5, ticks: [0,5,10,15] },
+  { type: 'survival', file: 'survival-visible', uid: '1F1E3DE6-AB0C-4E76-BC8B-BC12D6DB5E7E', bounds: [0,1], step: 0.2, ticks: [0,20,40,60,80,100] }
+]){
+  test(profile.type + ' native major spacing ' + profile.file + ' preserves ordinary authority and cold reopen', async ({ page }, testInfo) => {
+    test.setTimeout(120000);
+    const { type, file, uid, bounds, step, ticks, fixed } = profile;
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    const sourcePath = path.join(__dirname, '../../__tests__/fixtures/prism-binary/v10/controlled', 'axis-major-spacing-' + file + '.prism');
+    const source = fs.readFileSync(sourcePath);
+    await page.locator('#welcomeGraphFileInput').setInputFiles(sourcePath);
+    await expect.poll(() => page.evaluate(() => Main.session.getActiveTab()?.prismBinding?.graphId), {timeout:30000}).toBe(uid);
+    const ready = () => waitForComponentOwnerReady(page, type, {
+      requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    const root = page.locator('#' + type + 'Page:not([hidden])');
+    const svg = root.locator('#' + type + 'Svg');
+    await ready();
+    const read = () => page.evaluate(type => {
+      const tab = Main.session.getActiveTab();
+      const cfg = tab.payload.config;
+      const owner = Components[type].__testHooks.getSession(tab.id);
+      const axis = type === 'box' ? owner.state.layout.axisSettings.y : owner.state.axisSettings.y;
+      const svg = document.querySelector('#' + type + 'Page:not([hidden]) #' + type + 'Svg');
+      const saved = type === 'box' ? { hint: cfg.axis.autoRangeHint.y, step: cfg.axis.tickInterval.y, start: cfg.axis.tickStart.y }
+        : { hint: cfg.axis.autoRangeHintY, step: cfg.axis.tickIntervalY, start: cfg.axis.tickStartY };
+      return { graphId: tab.prismBinding?.graphId, bounds: type === 'survival' ? [cfg.axis.yMin,cfg.axis.yMax] : [Number(cfg.yMin),Number(cfg.yMax)],
+        hint: axis.autoRangeHint, step: axis.tickInterval, start: axis.tickStart, saved,
+        ticks: Array.from(svg.querySelectorAll(type === 'box' ? 'text[data-box-axis-tick="y"]' : '[data-font-role="yTick"]'), node => Number(node.textContent.trim().replace(/\u2212/g,'-').replace('%',''))).sort((a,b)=>a-b),
+        data: tab.payload.data };
+    }, type);
+    const initial = await read();
+    await testInfo.attach('initial-owner', { body: JSON.stringify(initial), contentType: 'application/json' });
+    await svg.screenshot({path:testInfo.outputPath('native-import.png')});
+    const hint = fixed ? null : { min:null,max:null,logBase:0,tickInterval:step,tickStart:0 };
+    const settings = { hint, step: fixed ? step : null, start: fixed ? 0 : null };
+    expect(initial).toMatchObject({ graphId:uid,bounds,ticks,...settings,saved:settings });
+    await root.locator('[data-axis-hit-target="1"][data-axis-key="y"]').first().click();
+    const input = root.locator('.axis-controls-panel__field--tick-interval input');
+    await expect(input).toHaveValue(String(step));
+    if(!fixed) await expect(input).toHaveAttribute('data-uses-default','1');
+    else await expect(input).not.toHaveAttribute('data-uses-default','1');
+    const edited = fixed ? step * 2 : { scatter: 5, line: 60, box: 3, survival: 0.25 }[type];
+    await input.fill(String(edited));
+    await input.press('Tab');
+    await ready();
+    expect(await read()).toMatchObject({ hint:null,step:edited,saved:{hint:null,step:edited},bounds,data:initial.data });
+    const editedState = await read();
+    let copy;
+    if(file === 'box-visible'){
+      const refusal = await page.evaluate(async () => {
+        const tab = Main.session.getActiveTab();
+        const descriptor = Main.session.workspaceState.sourceDocuments.find(item => item.sourceId === tab.prismBinding.sourceId);
+        const result = await Main.prismDocuments.preflightSaveToPrism(Main.tabs.getSessionActionsContext(), {
+          initiatingTabId: tab.id, sourceId: descriptor.sourceId, sourceGeneration: descriptor.sourceGeneration
+        });
+        return { status: result.status, result: result.result };
+      });
+      expect(refusal.status).not.toBe('ready');
+      expect(JSON.stringify(refusal)).toContain('automatic minor tick subdivisions');
+      expect(await read()).toEqual(editedState);
+      expect(fs.readFileSync(sourcePath)).toEqual(source);
+    }else if(!fixed){
+      await installPrismCopyProbe(page, 'majorSpacingCopy', source.toString('base64'), path.basename(sourcePath));
+      await root.getByRole('tab', { name: 'General', exact: true }).click();
+      await root.getByRole('button', { name: 'Save changes', exact: true }).click();
+      copy = await exportPrismCopy(page, 'majorSpacingCopy');
+      const before = await JSZip.loadAsync(source, { checkCRC32: true });
+      const after = await JSZip.loadAsync(copy, { checkCRC32: true });
+      expect(Object.keys(after.files).sort()).toEqual(Object.keys(before.files).sort());
+      const changed = [];
+      for(const [name, entry] of Object.entries(after.files)){
+        if(!entry.dir && !(await entry.async('nodebuffer')).equals(await before.file(name).async('nodebuffer'))) changed.push(name);
+      }
+      const graph = 'graphs/' + uid + '/data.bin';
+      expect(changed).toEqual([graph]);
+      const outer = prismBinary.parseOuter(await after.file(graph).async('uint8array'));
+      expect(prismBinary.extractAxisSemantics(outer).primaryY.majorTickSpacing).toEqual({ mode: 'explicit' });
+      expect(prismBinary.locateAxisNumericFields(outer).y.range.settingsFlags.value).toBe(1);
+      expect(fs.readFileSync(sourcePath)).toEqual(source);
+      fs.writeFileSync(testInfo.outputPath('ordinary-interval-copy.prism'), copy);
+      await svg.screenshot({path:testInfo.outputPath('ordinary-interval.png')});
+    }
+    expect(await page.evaluate(() => Shared.undoManager.undo({tabId:Main.session.getActiveTab().id}))).toBe(true);
+    await ready();
+    expect(await read()).toEqual(initial);
+    const archive = await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot'});
+    await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:type});
+    await ready();
+    expect(await read()).toEqual(initial);
+    await svg.screenshot({path:testInfo.outputPath('native-reopened.png')});
+    if(copy){
+      await page.reload({waitUntil:'domcontentloaded'});
+      await page.locator('#welcomeGraphFileInput').setInputFiles({
+        name: 'ordinary-interval-copy.prism', mimeType: 'application/octet-stream', buffer: copy
+      });
+      await expect.poll(() => page.evaluate(() => Main.session.getActiveTab()?.prismBinding?.graphId), {timeout:30000}).toBe(uid);
+      await ready();
+      const reimported = await read();
+      expect(reimported).toMatchObject({ graphId:uid, bounds, step:edited, hint:null, ticks:editedState.ticks, data:initial.data });
+      await svg.screenshot({path:testInfo.outputPath('ordinary-interval-native-reimport.png')});
+    }
+  });
+}

@@ -681,68 +681,42 @@
     return !meta.type || meta.type === name;
   }
 
+  // A loaded component is not an initialization receipt. Return the component
+  // only after its current owner's setup succeeds; null means not admitted.
   function ensureComponent(name, options = {}) {
-    if (!isEnsureOwnerCurrent(name, options)) return resolveComponentFromGlobal(name);
-    const component = installComponentLifecycleDefaults(name, resolveComponentFromGlobal(name));
-    if (component && WORKSPACES?.[name]) {
-      publishLifecycleCapabilities(name, WORKSPACES[name], component);
-    }
-    if (component && !options.forceReload) {
-      try {
-        let ensureResult = null;
-        const ensureOptions = normalizeComponentEnsureOptions(component, options.ensureOptions);
-        if (typeof component.ensure === 'function') {
-          ensureResult = component.ensure(ensureOptions);
-        } else if (typeof component.init === 'function') {
-          ensureResult = component.init(ensureOptions);
-        }
-        if (ensureResult && typeof ensureResult.then === 'function') {
-          return ensureResult.then(() => {
-            logDebug('Debug: ensureComponent resolved async (cached)', { name, ready: !!component.ready });
-            return component;
-          });
-        }
-        logDebug('Debug: ensureComponent resolved synchronously (cached)', { name, ready: !!component.ready });
+    const fail = err => {
+      console.error('ensureComponent error', { name, message: err?.message || String(err) });
+      return null;
+    };
+    const initialize = candidate => {
+      if (!candidate || !isEnsureOwnerCurrent(name, options)) return null;
+      const component = installComponentLifecycleDefaults(name, candidate);
+      if (WORKSPACES?.[name]) {
+        publishLifecycleCapabilities(name, WORKSPACES[name], component);
+      }
+      const ensureOptions = normalizeComponentEnsureOptions(component, options.ensureOptions);
+      const handler = typeof component.ensure === 'function' ? component.ensure : component.init;
+      const complete = result => {
+        if (result === false || !isEnsureOwnerCurrent(name, options)) return null;
+        logDebug('Debug: ensureComponent resolved', { name, ready: !!component.ready });
         return component;
-      } catch (err) {
-        console.error('ensureComponent error during cached component ensure', {
-          name,
-          message: err?.message || String(err)
-        });
-        return component;
-      }
+      };
+      const result = typeof handler === 'function' ? handler.call(component, ensureOptions) : undefined;
+      // Existing component setup handlers may legitimately return void.
+      return result && typeof result.then === 'function'
+        ? Promise.resolve(result).then(complete, fail)
+        : complete(result);
+    };
+    if (!isEnsureOwnerCurrent(name, options)) return null;
+    try {
+      const component = resolveComponentFromGlobal(name);
+      if (component && !options.forceReload) return initialize(component);
+      return Promise.resolve(loadComponentBundle(name, options))
+        .then(() => initialize(resolveComponentFromGlobal(name)))
+        .catch(fail);
+    } catch (err) {
+      return fail(err);
     }
-
-    return loadComponentBundle(name, options).then(() => {
-      // Bundle loading is asynchronous. Recheck before invoking setup, not merely
-      // after it has already rebound controls, table managers and active mirrors.
-      if (!isEnsureOwnerCurrent(name, options)) return resolveComponentFromGlobal(name);
-      const loadedComponent = installComponentLifecycleDefaults(name, resolveComponentFromGlobal(name));
-      if (loadedComponent && WORKSPACES?.[name]) {
-        publishLifecycleCapabilities(name, WORKSPACES[name], loadedComponent);
-      }
-      if (!loadedComponent) {
-        logDebug('Debug: ensureComponent missing global export', { name });
-        return null;
-      }
-      let ensureResult = null;
-      const ensureOptions = normalizeComponentEnsureOptions(loadedComponent, options.ensureOptions);
-      if (typeof loadedComponent.ensure === 'function') {
-        ensureResult = loadedComponent.ensure(ensureOptions);
-      } else if (typeof loadedComponent.init === 'function') {
-        ensureResult = loadedComponent.init(ensureOptions);
-      }
-      return Promise.resolve(ensureResult).then(() => {
-        logDebug('Debug: ensureComponent resolved', { name, ready: !!loadedComponent.ready }); // Debug: ensure completion
-        return loadedComponent;
-      });
-    }).catch(err => {
-      console.error('ensureComponent error', {
-        name,
-        message: err?.message || String(err)
-      });
-      return resolveComponentFromGlobal(name) || null;
-    });
   }
 
   function ensureWorkspaceComponent(type, options) {
@@ -898,10 +872,12 @@
       const root = meta?.root
         || Shared.workspaceTabs?.getMountedRoot?.(meta?.tab || meta?.tabId || null, type)
         || null;
+      const tabId = meta?.tabId || meta?.tab?.id || null;
       return validator(root, {
         selectors: scopedSelectors,
         contentSelectors: scopedContentSelectors,
-        allowText: false
+        allowText: false,
+        ...(tabId ? { owner: { tabId, component: type } } : {})
       });
     };
   }

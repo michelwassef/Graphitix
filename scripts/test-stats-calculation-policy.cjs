@@ -11,12 +11,14 @@ const types = ['box', 'scatter', 'line', 'pie', 'hist', 'roc', 'survival', 'venn
 // Exercise the real scheduler with a deterministic clock and owner publication
 // barrier. No browser, component DOM, or numerical engine is replaced in the
 // browser regression suite; this test isolates the cross-component policy.
-function fixture(type = 'box') {
+function fixture(type = 'box', outputsCurrent, invalidateOutputs) {
   const records = new WeakMap();
   const timers = new Map();
   const runs = [];
   const presentations = [];
-  const tabs = [1, 2].map(n => ({ id: `${type}-${n}`, type, payload: {}, uiState: {} }));
+  const captures = [];
+  const tabs = [1, 2].map(n => ({ id: `${type}-${n}`, type, payload: { type }, uiState: {} }));
+  let capture = tab => { tab.payloadDirty = false; };
   let active = tabs[0];
   let counter = 0;
   let barrier = async () => ({ ok: true });
@@ -29,7 +31,8 @@ function fixture(type = 'box') {
   const context = {
     console, setTimeout(fn, delay) { assert.equal(delay, 300); timers.set(++counter, fn); return counter; },
     clearTimeout(id) { timers.delete(id); },
-    Main: { session: { workspaceState, getActiveTab: () => active, markTabUserModified() {} } },
+    Main: { session: { workspaceState, getActiveTab: () => active, markTabUserModified() {},
+      persistActiveTabState(tab, options) { captures.push({tab, options}); return capture(tab); } } },
     Shared: {
       workspaceTabs: { ensureSessionRecord: ensureRecord, getSessionRecord: tab => records.get(tab),
         getMountedRoot: tab => ({ querySelector: () => ({ tabId: tab.id }) }) },
@@ -41,7 +44,7 @@ function fixture(type = 'box') {
   };
   vm.runInNewContext(source, context, { filename: 'componentLifecycle.js' });
   const policy = context.Shared.componentLifecycle.statsCalculation;
-  policy.register(type, { buttonId: `${type}ComputeStats`, run(id) { runs.push(id); return calculate(id); } });
+  policy.register(type, { buttonId: `${type}ComputeStats`, outputsCurrent, invalidateOutputs, run(id) { runs.push(id); return calculate(id); } });
   const project = (tab, phase = 'ready', disabled = false) => policy.project(type, tab, phase, disabled);
   const flush = async () => {
     const callbacks = [...timers.entries()];
@@ -49,8 +52,88 @@ function fixture(type = 'box') {
   };
   const switchTo = tab => { policy.pause(active); active = tab; policy.resume(tab); };
   return { tabs, workspaceState, policy, project, runs, presentations, timers, flush, switchTo,
-    setBarrier: fn => { barrier = fn; }, setCalculate: fn => { calculate = fn; } };
+    setBarrier: fn => { barrier = fn; }, setCalculate: fn => { calculate = fn; },
+    captures, setCapture: fn => { capture = fn; } };
 }
+
+test('committed calculation source checkpoints only its active registered owner', () => {
+  for(const type of types){
+    const f = fixture(type);
+    const [a,b] = f.tabs;
+    const prepare = owner => f.policy.prepareCommittedSource(type, owner);
+    a.userRevision = 7;
+    b.payloadDirty = true;
+    assert.equal(prepare(a), true);
+    assert.equal(f.captures.length, 0);
+    assert.equal(prepare(b), false);
+    assert.equal(prepare({...a}), false);
+    assert.equal(f.policy.prepareCommittedSource('unregistered', a), false);
+    a.payloadDirty = true;
+    assert.equal(prepare(a), true);
+    assert.equal(f.captures.length, 1);
+    assert.equal(f.captures[0].tab, a);
+    assert.equal(f.captures[0].options.origin, 'lifecycle');
+    assert.equal(f.captures[0].options.snapshotIntent.captureLivePayload, true);
+    assert.equal(f.captures[0].options.snapshotIntent.allowSkipLivePayloadCapture, false);
+    assert.equal(a.userRevision, 7);
+    assert.equal(b.payloadDirty, true);
+    a.linkedDatasetProjectionPending = true;
+    assert.equal(prepare(a), false);
+    assert.equal(f.captures.length, 1);
+    a.linkedDatasetProjectionPending = false;
+    a.payloadDirty = true;
+    f.setCapture(() => true);
+    assert.equal(prepare(a), false);
+    assert.equal(a.payloadDirty, true);
+    f.setCapture(tab => { tab.payloadDirty = false; f.switchTo(b); });
+    assert.equal(prepare(a), false);
+    assert.equal(b.payloadDirty, true);
+    f.switchTo(a);
+    a.payload = {type:'foreign'};
+    assert.equal(prepare(a), false);
+  }
+});
+
+test('current fit cannot complete stale output intent or skip the existing automatic scheduler', async () => {
+  const current=new Set(['line-1','line-2']);
+  const invalidations=[];
+  const f=fixture('line',id=>current.has(id),(id,reason)=>{current.delete(id);invalidations.push([id,reason]);});
+  const [a,b]=f.tabs;
+  f.project(a,'current');
+  f.policy.settingsChanged('line',a);
+  assert.deepEqual(invalidations,[[a.id,'settings']]);
+  assert.equal(f.project(a,'current').phase,'invalidated');
+  assert.equal(f.policy.succeeded('line',a),false);
+  assert.equal(f.policy.read('line',a).confirmationRequired,true);
+  f.switchTo(b);
+  assert.equal(f.project(b,'current').phase,'current');
+  f.switchTo(a);
+  current.add(a.id);
+  assert.equal(f.policy.succeeded('line',a),true);
+  assert.equal(f.policy.read('line',a).confirmationRequired,false);
+  f.policy.sourceChanged(a);
+  assert.deepEqual(invalidations,[[a.id,'settings'],[a.id,'source']]);
+  assert.equal(f.project(a,'current').phase,'recalculating');
+  f.setCalculate(async id=>{current.add(id);return f.project(a,'current');});
+  await f.flush();
+  assert.deepEqual(f.runs,[a.id]);
+  assert.equal(f.policy.presentation('line',a).phase,'current');
+  assert.equal(f.policy.read('line',a).pendingData,false);
+});
+
+test('report-only intent invalidates outputs without releasing a busy fit',()=>{
+  let current=true;
+  const f=fixture('scatter',()=>current,()=>{current=false;});
+  const [a]=f.tabs;
+  f.project(a,'current');
+  f.project(a,'calculating',true);
+  f.policy.settingsChanged('scatter',a,{outputOnly:true});
+  assert.equal(f.policy.presentation('scatter',a).phase,'calculating');
+  assert.equal(f.policy.read('scatter',a).confirmationRequired,true);
+  assert.equal(f.project(a,'current',false).phase,'invalidated');
+  current=true;
+  assert.equal(f.project(a,'current',false).phase,'current');
+});
 
 for (const type of types) {
   test(`${type}: first calculation, settings confirmation, debounced source edits, opt-out`, async () => {

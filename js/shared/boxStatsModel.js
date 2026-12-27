@@ -1853,6 +1853,40 @@
       moments
     };
   }
+  // Descriptive results have a different scientific dependency from inference.
+  // Never reuse an unqualified trace.summary or mutate a calculation context.
+  function buildDescriptiveSummary(traces, quartileMethod){
+    const source = Array.isArray(traces) ? traces : [];
+    if(source.some(trace => trace.enteredSummary)){
+      const format = value => Number.isFinite(value) ? String(Number(value.toPrecision(8))) : '—';
+      return {
+        columnKeys: ['name', 'n', 'mean', 'sd'],
+        rows: source.map(trace => ({
+          name: trace.name,
+          n: format(trace.enteredSummary.sampleCount),
+          mean: trace.enteredSummary.centerKind === 'mean' ? format(trace.enteredSummary.centerValue) : '—',
+          sd: trace.summaryMoments ? format(Math.sqrt(trace.summaryMoments.M2 / (trace.summaryMoments.n - 1))) : '—'
+        })),
+        footnotes: ['Entered means and sample sizes; sample SD obtained directly or calculated from SEM and N. No observation-level distribution statistics inferred.']
+      };
+    }
+    const method = quartileMethod === 'prism' ? 'prism' : 'linear';
+    const rows = source.map(trace => {
+      const summary = computeTraceSummary(trace.rawY, { quartileMethod: method });
+      const row = { name: trace.name, n: String(summary.count) };
+      for(const key of ['mean', 'median', 'sd', 'min', 'q1', 'q3', 'max']){
+        row[key] = summary.count && Number.isFinite(summary[key]) ? summary[key].toFixed(2) : '—';
+      }
+      return row;
+    });
+    return {
+      rows,
+      footnotes: [method === 'prism'
+        ? 'Quartiles and IQR use Hyndman–Fan type 6 (Prism compatibility; plotting positions k/(n + 1)).'
+        : 'Quartiles and IQR use Hyndman–Fan type 7 (linear interpolation; plotting positions (k − 1)/(n − 1)).']
+    };
+  }
+
   // Exact equal-tailed, distribution-free median interval. Use the
   // narrowest symmetric rank interval attaining the requested coverage;
   // when no finite interval can attain it, report the widest finite interval
@@ -6543,6 +6577,53 @@
     return { ...base, subjectMeans, asMeans, bsMeans, sstotal };
   }
 
+  // Append included observations while preserving physical row identities.
+  // Drawing can yield between ranges; synchronous statistics use one range.
+  function collectRawColumnObservations(matrix, columnIndex, { startRow, endRow, parseValue, onProgress }, result = {
+    rawY: [], rowIndices: [], hasNonPositiveRaw: false
+  }){
+    for(let row = startRow; row < endRow; row++){
+      const raw = matrix[row]?.[columnIndex];
+      if(raw == null) continue;
+      const value = parseValue(raw);
+      if(Number.isFinite(value)){
+        result.rawY.push(value);
+        result.rowIndices.push(row);
+        if(value <= 0) result.hasNonPositiveRaw = true;
+      }
+      if(onProgress && row % 10000 === 0) onProgress(row);
+    }
+    return result;
+  }
+
+  // Project collected physical cells into the existing grouped category order.
+  // Empty cells do not create plotted categories; factor identity remains in
+  // groupIndex, replicateIndex and columnIndex, independent of display names.
+  function projectGroupedRawTraces(entries, layoutMode){
+    const traces = [], axisLabels = [], axisGroupIndices = [];
+    const separated = layoutMode === 'separated';
+    const ordered = entries.slice().sort((a,b) => separated
+      ? a.groupIndex - b.groupIndex || a.replicateIndex - b.replicateIndex
+      : a.replicateIndex - b.replicateIndex || a.groupIndex - b.groupIndex);
+    let previousCondition = null;
+    for(const entry of ordered){
+      if(!entry.rawY.length) continue;
+      const categoryName = entry.replicateName || `Category ${axisLabels.length + 1}`;
+      if(separated || entry.replicateIndex !== previousCondition){
+        axisLabels.push(categoryName);
+        axisGroupIndices.push(separated && Number.isFinite(entry.groupIndex) ? entry.groupIndex : null);
+      }
+      previousCondition = entry.replicateIndex;
+      traces.push({
+        name: separated ? categoryName : `${entry.groupName} – ${categoryName}`,
+        rawY: entry.rawY, rowIndices: entry.rowIndices, groupName: entry.groupName,
+        groupIndex: entry.groupIndex, categoryName, categoryIndex: axisLabels.length - 1,
+        replicateIndex: entry.replicateIndex, columnIndex: entry.columnIndex
+      });
+    }
+    return { traces, axisLabels, axisGroupIndices, traceLabels: traces.map(trace => trace.name) };
+  }
+
   // Both ordinary grouped inference and native recipe preflight read the
   // same physical cells. Complete rows remain separate for matched designs.
   function collectGroupedObservations(matrix, {groupsCount,conditionsCount,headerRows,parseValue}){
@@ -10431,6 +10512,7 @@
     computeSingleStatsModel,
     computeSwarmOffsets,
     computeTraceSummary,
+    buildDescriptiveSummary,
     resolveTraceSummary,
     resolveDisplayedBarErrorInterval,
     computeAssumptionDiagnostics,
@@ -10484,6 +10566,8 @@
     computeNemenyiComparisons,
     computeControlSidakComparisons,
     computeDunnComparisons,
+    collectRawColumnObservations,
+    projectGroupedRawTraces,
     collectGroupedObservations,
     fitIndependentFactorial,
     analyzeTwoWayAnova,

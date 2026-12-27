@@ -14,6 +14,8 @@
     renderTabs: null,
     dom: {},
     isOpen: false,
+    applying: false,
+    promptVersion: 0,
     activeSourceId: null,
     defaultPayloadCache: {}
   };
@@ -180,7 +182,7 @@
     if (!patch || typeof patch !== 'object') return false;
     const hasConfig = isNonEmptyObject(patch.config);
     const hasStyle = isNonEmptyObject(patch.style);
-    return !!(hasConfig || hasStyle || patch.layout);
+    return !!(hasConfig || hasStyle || patch.layout || patch.replacements?.paths.length);
   }
 
   function deepDiff(source, baseline) {
@@ -228,8 +230,29 @@
     return cloneValue(payload);
   }
 
+  // These optional axis preferences have semantic absence: the original
+  // alignment or interior-only minor geometry. A selected Axes group
+  // transfers their complete values, including that absence.
+  const MINOR_EXTENT_PATHS = ['config.axis.minorTickExtentX', 'config.axis.minorTickExtentY'];
+  const XY_AXIS_POLICY_PATHS = [...MINOR_EXTENT_PATHS, 'config.axis.tickOriginPolicyX', 'config.axis.tickOriginPolicyY'];
+  const XY_TICK_APPEARANCE_PATHS = ['X', 'Y'].flatMap(suffix =>
+    ['minorTickLengthPercent', 'minorTickStroke', 'tickLengthReference'].map(field => 'config.axis.' + field + suffix));
+  function xyFontStylePatch(payload) {
+    const cfg = payload?.config || {};
+    const configPatch = {};
+    setIfDefined(configPatch, 'fontSize', cfg.fontSize);
+    // Occurrence-local typography belongs to a physical owner, not a
+    // general graph style. A graph/collection font remains matchable.
+    const legend = window.Shared.datasetPresentation.legendOccurrences;
+    const styles = Object.fromEntries(Object.entries(cfg.fontStyles || {})
+      .filter(([key]) => !legend.parseFontKey(key)
+        && (cfg.viewMode === '3d' || !legend.isLegacyFontKey(key))));
+    if(Object.keys(styles).length) configPatch.fontStyles = cloneValue(styles);
+    return { config: configPatch };
+  }
   const STYLE_SCHEMAS = {
     line: {
+      atomicGroups: { axes: [...XY_AXIS_POLICY_PATHS, ...XY_TICK_APPEARANCE_PATHS], legends: ['config.legendLayout'], appearance: ['config.markerSizePolicy'] },
       groups: {
         appearance: payload => {
           const cfg = payload?.config || {};
@@ -248,28 +271,11 @@
           setIfDefined(configPatch, 'showIntervals', cfg.showIntervals);
           setIfDefined(configPatch, 'showDiagnostics', cfg.showDiagnostics);
           setIfDefined(configPatch, 'showPlotStats', cfg.showPlotStats);
-          if (cfg.regression && hasOwn(cfg.regression, 'mode')) {
-            configPatch.regression = Object.assign({}, configPatch.regression || {}, {
-              mode: cfg.regression.mode
-            });
-          }
-          if (cfg.forecast) {
-            const forecastPatch = {};
-            setIfDefined(forecastPatch, 'horizon', cfg.forecast.horizon);
-            setIfDefined(forecastPatch, 'seasonLength', cfg.forecast.seasonLength);
-            setIfDefined(forecastPatch, 'autoTune', cfg.forecast.autoTune);
-            setIfDefined(forecastPatch, 'criterion', cfg.forecast.criterion);
-            if (Object.keys(forecastPatch).length) {
-              configPatch.forecast = forecastPatch;
-            }
-          }
           return { config: configPatch };
         },
         axes: payload => {
           const cfg = payload?.config || {};
           const configPatch = {};
-          setIfDefined(configPatch, 'logX', cfg.logX);
-          setIfDefined(configPatch, 'logY', cfg.logY);
           setIfDefined(configPatch, 'xMin', cfg.xMin);
           setIfDefined(configPatch, 'xMax', cfg.xMax);
           setIfDefined(configPatch, 'yMin', cfg.yMin);
@@ -278,19 +284,11 @@
           setIfDefined(configPatch, 'originX', cfg.originX);
           setIfDefined(configPatch, 'originY', cfg.originY);
           if (cfg.axis && typeof cfg.axis === 'object') {
-            configPatch.axis = cloneValue(cfg.axis);
+            configPatch.axis = cloneValue(window.Shared.regressionTools.selectXYAxisAppearance(cfg.axis));
           }
           return { config: configPatch };
         },
-        fonts: payload => {
-          const cfg = payload?.config || {};
-          const configPatch = {};
-          setIfDefined(configPatch, 'fontSize', cfg.fontSize);
-          if (cfg.fontStyles && typeof cfg.fontStyles === 'object') {
-            configPatch.fontStyles = cloneValue(cfg.fontStyles);
-          }
-          return { config: configPatch };
-        },
+        fonts: xyFontStylePatch,
         titles: payload => {
           const cfg = payload?.config || {};
           const configPatch = {};
@@ -307,6 +305,7 @@
       }
     },
     scatter: {
+      atomicGroups: { axes: [...XY_AXIS_POLICY_PATHS, ...XY_TICK_APPEARANCE_PATHS], legends: ['config.legendLayout'], appearance: ['config.markerSizePolicy'] },
       groups: {
         appearance: payload => {
           const cfg = payload?.config || {};
@@ -326,21 +325,11 @@
           setIfDefined(configPatch, 'showIntervals', cfg.showIntervals);
           setIfDefined(configPatch, 'showDiagnostics', cfg.showDiagnostics);
           setIfDefined(configPatch, 'showPlotStats', cfg.showPlotStats);
-          setIfDefined(configPatch, 'graphType', cfg.graphType);
-          setIfDefined(configPatch, 'log2fcThreshold', cfg.log2fcThreshold);
-          setIfDefined(configPatch, 'negLogPThreshold', cfg.negLogPThreshold);
-          if (cfg.regression && hasOwn(cfg.regression, 'mode')) {
-            configPatch.regression = Object.assign({}, configPatch.regression || {}, {
-              mode: cfg.regression.mode
-            });
-          }
           return { config: configPatch };
         },
         axes: payload => {
           const cfg = payload?.config || {};
           const configPatch = {};
-          setIfDefined(configPatch, 'logX', cfg.logX);
-          setIfDefined(configPatch, 'logY', cfg.logY);
           setIfDefined(configPatch, 'xMin', cfg.xMin);
           setIfDefined(configPatch, 'xMax', cfg.xMax);
           setIfDefined(configPatch, 'yMin', cfg.yMin);
@@ -349,19 +338,11 @@
           setIfDefined(configPatch, 'originX', cfg.originX);
           setIfDefined(configPatch, 'originY', cfg.originY);
           if (cfg.axis && typeof cfg.axis === 'object') {
-            configPatch.axis = cloneValue(cfg.axis);
+            configPatch.axis = cloneValue(window.Shared.regressionTools.selectXYAxisAppearance(cfg.axis));
           }
           return { config: configPatch };
         },
-        fonts: payload => {
-          const cfg = payload?.config || {};
-          const configPatch = {};
-          setIfDefined(configPatch, 'fontSize', cfg.fontSize);
-          if (cfg.fontStyles && typeof cfg.fontStyles === 'object') {
-            configPatch.fontStyles = cloneValue(cfg.fontStyles);
-          }
-          return { config: configPatch };
-        },
+        fonts: xyFontStylePatch,
         titles: payload => {
           const cfg = payload?.config || {};
           const configPatch = {};
@@ -375,6 +356,7 @@
       }
     },
     hist: {
+      atomicGroups: { axes: MINOR_EXTENT_PATHS, legends: ['config.showLegend', 'config.legendUserOverride'] },
       groups: {
         appearance: payload => {
           const cfg = payload?.config || {};
@@ -420,6 +402,7 @@
       }
     },
     pie: {
+      atomicGroups: { axes: MINOR_EXTENT_PATHS },
       groups: {
         appearance: payload => {
           const cfg = payload?.config || {};
@@ -463,6 +446,7 @@
       }
     },
     box: {
+      atomicGroups: { axes: ['config.axis.minorTickExtent', 'config.axis.tickOriginPolicy'], legends: ['config.legendLayout'] },
       groups: {
         appearance: payload => {
           const cfg = payload?.config || {};
@@ -552,6 +536,7 @@
       }
     },
     pca: {
+      atomicGroups: { axes: MINOR_EXTENT_PATHS },
       groups: {
         appearance: payload => pickPaths(payload || {}, [
           'config.dotSize', 'config.fill', 'config.colorScheme', 'config.textColor', 'config.backgroundColor',
@@ -568,22 +553,31 @@
       }
     },
     heatmap: {
+      atomicGroups: { appearance: ['config.colors', 'config.valueScale', 'config.matrixExtentPt', 'config.matrixAppearance'] },
       groups: {
         appearance: payload => pickPaths(payload || {}, [
-          'config.view', 'config.useAbsolute', 'config.maskLower', 'config.showValues',
+          'config.maskLower', 'config.showValues',
           'config.showSignificance', 'config.significanceDisplay', 'config.decimals',
-          'config.colors', 'config.cellSize', 'config.dendrogram', 'config.colorScheme'
+          'config.cellSize', 'config.dendrogram', 'config.colorScheme'
         ]),
-        fonts: payload => pickPaths(payload || {}, ['config.fontSize', 'config.fontStyles']),
+        fonts: payload => {
+          const patch=pickPaths(payload || {}, ['config.fontSize']);
+          const styles=Object.fromEntries(Object.entries(payload?.config?.fontStyles||{})
+            .filter(([key])=>!window.Shared.linkedDatasets?.isGroupedRoleFontKey?.(key)
+              && !/^(row|column)-label-\d+$/.test(key)));
+          if(Object.keys(styles).length) (patch.config ||= {}).fontStyles=cloneValue(styles);
+          return patch;
+        },
         titles: payload => pickPaths(payload || {}, ['config.title']),
         layout: () => ({ layout: true })
       }
     },
     surface: {
+      atomicGroups: { appearance: ['config.settings.colorRamp'] },
       groups: {
         appearance: payload => pickPaths(payload || {}, [
           'config.colorScheme', 'config.textColor', 'config.backgroundColor',
-          'config.settings.colorRamp', 'config.settings.colorScheme', 'config.settings.textColor',
+          'config.settings.colorScheme', 'config.settings.textColor',
           'config.settings.backgroundColor', 'config.settings.axisColor', 'config.settings.axisStroke',
           'config.gridStyle'
         ]),
@@ -594,6 +588,7 @@
       }
     },
     roc: {
+      atomicGroups: { axes: MINOR_EXTENT_PATHS },
       groups: {
         appearance: payload => pickPaths(payload || {}, [
           'config.colorScheme', 'config.borderWidth',
@@ -608,6 +603,7 @@
       }
     },
     survival: {
+      atomicGroups: { axes: XY_AXIS_POLICY_PATHS },
       groups: {
         appearance: payload => pickPaths(payload || {}, [
           'config.colorScheme',
@@ -778,7 +774,9 @@
       const used = new Set();
       const pending = [];
       Object.keys(patchMap).forEach(key => {
-        if (targetKeys.includes(key)) {
+        if (path === 'config.overlayStyles' && key === 'displaySupport') {
+          mapped[key] = cloneValue(patchMap[key]);
+        } else if (targetKeys.includes(key)) {
           mapped[key] = cloneValue(patchMap[key]);
           used.add(key);
         } else {
@@ -824,6 +822,58 @@
     return out;
   }
 
+  // A trend color and its inheritance intent form one semantic choice.
+  // Match Styles still copies non-default differences, but cannot split
+  // an included paint choice or retain the destination's previous intent.
+  function visitXYOverlayRoles(overlays, visit) {
+    const visitScope = (roles, key) => {
+      for (const role of ['trend', 'confidence', 'prediction']) {
+        if (roles?.[role]) visit(roles, role, key);
+      }
+    };
+    visitScope(overlays, null);
+    for (const [key, roles] of Object.entries(overlays?.bySeries || {})) {
+      visitScope(roles, key);
+    }
+  }
+
+  function completeXYOverlayPaintPatch(source, patch) {
+    visitXYOverlayRoles(patch, (roles, role, key) => {
+      const paint = roles[role];
+      const origin = (key === null ? source : source.bySeries[key])[role];
+      if (role === 'trend') {
+        if (hasOwn(paint, 'color') || hasOwn(paint, 'colorIntent')) paint.color = origin.color;
+      } else {
+        // An included interval is one appearance choice. Missing boundary
+        // fields mean inheritance/default visibility, not destination paint.
+        roles[role] = cloneValue(origin);
+      }
+    });
+  }
+
+  function mergeStyleConfig(type, target, patch) {
+    const merged = deepMerge(target, patch);
+    if (type !== 'line' && type !== 'scatter') return merged;
+    if (patch.overlayStyles && hasOwn(patch.overlayStyles, 'displaySupport')) {
+      merged.overlayStyles.displaySupport = cloneValue(patch.overlayStyles.displaySupport);
+    }
+    visitXYOverlayRoles(patch.overlayStyles, (sourceRoles, role, key) => {
+      const paint = sourceRoles[role];
+      const roles = key === null ? merged.overlayStyles : merged.overlayStyles.bySeries[key];
+      if (role !== 'trend') {
+        roles[role] = cloneValue(paint);
+        return;
+      }
+      if (!hasOwn(paint, 'color')) return;
+      // Preserve the established field-local trend contract.
+      const style = { ...roles.trend };
+      if (paint.colorIntent === 'explicit') style.colorIntent = 'explicit';
+      else delete style.colorIntent;
+      roles.trend = style;
+    });
+    return merged;
+  }
+
   function buildStylePatch(type, payload, groups, options) {
     const schema = STYLE_SCHEMAS[type];
     if (!schema) {
@@ -855,6 +905,9 @@
     const defaultStyle = defaultPatch?.style || undefined;
     const configDiff = stripUndefinedFromPatch(deepDiff(sourceConfig, defaultConfig));
     const styleDiff = stripUndefinedFromPatch(deepDiff(sourceStyle, defaultStyle));
+    if (type === 'line' || type === 'scatter') {
+      completeXYOverlayPaintPatch(sourceConfig?.overlayStyles, configDiff?.overlayStyles);
+    }
     const patch = {};
     if (isNonEmptyObject(configDiff)) patch.config = configDiff;
     if (isNonEmptyObject(styleDiff)) patch.style = styleDiff;
@@ -864,6 +917,12 @@
     }
     if (isNonEmptyObject(absolutePatch?.style)) {
       patch.style = deepMerge(patch.style, absolutePatch.style);
+    }
+    // Explicit group ownership distinguishes a complete choice (including
+    // absence) from the ordinary sparse, non-default style patch.
+    const paths = [...new Set(activeGroups.flatMap(group => schema.atomicGroups?.[group] || []))];
+    if (paths.length) {
+      patch.replacements = { paths, values: pickPaths(payload, paths) };
     }
     if (activeGroups.includes('titles')) {
       const titleScopes = options?.titleScopes;
@@ -917,7 +976,7 @@
     if (!applyBtn) return;
     const groups = collectSelectedGroups(schema);
     const targets = collectSelectedTargets();
-    const enabled = !!schema && groups.length > 0;
+    const enabled = !state.applying && !!schema && groups.length > 0;
     applyBtn.disabled = !enabled;
     console.debug('Debug: styleSync apply state evaluated', {
       enabled,
@@ -983,6 +1042,7 @@
       const label = document.createElement('label');
       const checkbox = document.createElement('input');
       checkbox.type = 'checkbox';
+      checkbox.setAttribute('data-undo-ignore', '1');
       checkbox.value = tab.id;
       checkbox.dataset.tabType = tab.type;
       checkbox.addEventListener('change', () => {
@@ -1081,87 +1141,8 @@
     });
   }
 
-  function applyLayoutToTab(tab, layoutClone) {
-    if (!tab) return;
-    tab.layoutState = layoutClone ? cloneValue(layoutClone) : null;
-    if (typeof state.session.serializePayloadSignature === 'function') {
-      tab.layoutSignature = state.session.serializePayloadSignature(tab.layoutState);
-    }
-  }
-
-  function applyPatchToActiveWorkspace(tab, payload, patch, layoutClone) {
-    if (!tab || !state.workspaces) return;
-    const config = state.workspaces[tab.type];
-    if (!config) {
-      console.debug('Debug: styleSync active workspace apply skipped', { reason: 'missing-config', type: tab.type });
-      return;
-    }
-    const applyAfterEnsure = () => {
-      if (state.domControls && typeof state.domControls.applyWorkspacePayload === 'function') {
-        try {
-          const cloneFn = state.session?.fastClonePayload || state.session?.clonePayload;
-          const payloadClone = cloneFn?.call(state.session, payload) || cloneValue(payload);
-          state.domControls.applyWorkspacePayload(config, payloadClone, {
-            reason: 'style-sync',
-            tabId: tab.id,
-            styleOnly: true,
-            skipDataLoad: true,
-            viewOnly: true
-          });
-        } catch (err) {
-          console.error('styleSync applyWorkspacePayload error', { type: tab.type, err });
-        }
-      }
-      if (patch?.layout && typeof config.applyLayoutState === 'function') {
-        try {
-          config.applyLayoutState(layoutClone ? cloneValue(layoutClone) : null, {
-            reason: 'style-sync',
-            resetStyles: true,
-            resetDataset: true
-          });
-        } catch (err) {
-          console.error('styleSync applyLayoutState error', { type: tab.type, err });
-        }
-      }
-      try {
-        if (typeof config.draw === 'function') {
-          config.draw();
-        }
-      } catch (err) {
-        console.error('styleSync redraw error', { type: tab.type, err });
-      }
-      if (state.previews && typeof state.previews.updateTabPreviewFromWorkspace === 'function') {
-        try {
-          state.previews.updateTabPreviewFromWorkspace(tab, config, { reason: 'style-sync', forceCapture: true });
-        } catch (err) {
-          console.error('styleSync preview update error', { type: tab.type, err });
-        }
-      }
-    };
-
-    let ensurePromise = null;
-    if (typeof config.ensure === 'function') {
-      try {
-        const ensureResult = config.ensure();
-        if (ensureResult && typeof ensureResult.then === 'function') {
-          ensurePromise = ensureResult;
-        }
-      } catch (err) {
-        console.error('styleSync ensure error', { type: tab.type, err });
-      }
-    }
-
-    if (ensurePromise && typeof ensurePromise.then === 'function') {
-      ensurePromise.then(() => applyAfterEnsure()).catch(err => {
-        console.error('styleSync ensure async error', { type: tab.type, err });
-        applyAfterEnsure();
-      });
-    } else {
-      applyAfterEnsure();
-    }
-  }
-
-  function applyStyles() {
+  async function applyStyles() {
+    if (state.applying) return;
     const sourceTab = getTabById(state.activeSourceId);
     if (!sourceTab) {
       setStatus('Select a graph to copy styles from.', 'error');
@@ -1171,6 +1152,13 @@
       setStatus('Open the example graph at least once before copying its style.', 'error');
       console.debug('Debug: styleSync apply aborted - source missing payload', { tabId: sourceTab.id });
       return;
+    }
+    if (sourceTab.linkedDatasetProjectionPending) {
+      if (state.workspaceState.activeTabId === sourceTab.id) {
+        setStatus('The example graph is still loading its shared source.', 'error');
+        return;
+      }
+      state.session.projectLinkedDatasetTab(sourceTab);
     }
     const schema = STYLE_SCHEMAS[sourceTab.type];
     if (!schema) {
@@ -1188,119 +1176,134 @@
       setStatus('Select at least one target graph before applying styles.', 'error');
       return;
     }
+    const needsLayout = selectedGroups.includes('layout') || selectedGroups.includes('fonts');
+    // Layout/font preparation cannot start from a retained stale live snapshot.
+    const captureExact = tab => {
+      const captureReceipt = {};
+      state.session.persistActiveTabState(tab, {
+        reason:'style-sync-pre', origin:'lifecycle', forcePreviewCapture:true, captureReceipt,
+        snapshotIntent:{captureLivePayload:true,allowSkipLivePayloadCapture:false,lifecycleSnapshot:false,reasonSkippable:false}
+      });
+      return captureReceipt.captured && captureReceipt.exactLayout;
+    };
+    if(needsLayout && state.workspaceState.activeTabId === sourceTab.id && !captureExact(sourceTab)){
+      setStatus('The source graph layout is not available yet.','error');
+      return;
+    }
     const titleScopes = collectSelectedTitleScopes();
     const stylePatch = buildStylePatch(sourceTab.type, sourceTab.payload, selectedGroups, { titleScopes });
-    if (!stylePatch || (!stylePatch.config && !stylePatch.style && !stylePatch.layout)) {
+    if (!stylePatch) {
       setStatus('The selected properties did not produce any style updates.', 'error');
       console.debug('Debug: styleSync apply aborted - empty patch', { groups: selectedGroups });
       return;
     }
+
     const applied = [];
     const skipped = [];
-    const undoManager = window.Shared?.undoManager || null;
-    const beforeStates = new Map();
-    let copiedLayout = null;
-    if (stylePatch.layout) {
-      const cloneFn = state.session?.fastClonePayload || state.session?.clonePayload;
-      copiedLayout = cloneFn?.call(state.session, sourceTab.layoutState) || cloneValue(sourceTab.layoutState);
-      if (!copiedLayout) {
-        console.debug('Debug: styleSync layout copy missing - source lacks layout', { tabId: sourceTab.id });
-      }
-    }
-    targetIds.forEach(targetId => {
-      const targetTab = getTabById(targetId);
-      if (!targetTab) {
-        skipped.push({ id: targetId, reason: 'missing-tab' });
-        return;
-      }
-      if (targetTab.type !== sourceTab.type) {
-        skipped.push({ id: targetId, reason: 'type-mismatch' });
-        return;
-      }
-      if (!targetTab.payload) {
-        skipped.push({ id: targetId, reason: 'no-payload' });
-        console.debug('Debug: styleSync target skipped - missing payload', { tabId: targetTab.id });
-        return;
-      }
-      if (undoManager && typeof undoManager.captureTabState === 'function') {
-        const beforeState = undoManager.captureTabState(targetTab, {
-          reason: 'style-sync-pre',
-          persistActive: true,
-          forcePreviewCapture: true
-        });
-        if (beforeState) {
-          beforeStates.set(targetTab.id, beforeState);
+    const history = window.Shared.undoManager.presentation;
+    const sourcePayload = sourceTab.payload;
+    const sourceReceipt = history.captureOwner(sourceTab);
+    const promptVersion = state.promptVersion;
+    const token = state.domControls.getActivationSequence();
+    const operationCurrent = () => state.isOpen && state.promptVersion === promptVersion
+      && state.activeSourceId === sourceTab.id && state.domControls.isActivationCurrent(token)
+      && history.current(sourceReceipt);
+    const sourceLayout = stylePatch.layout ? sourceTab.layoutState : undefined;
+    state.applying = true;
+    updateApplyState(schema);
+    try {
+      for (const targetId of targetIds) {
+        const targetTab = getTabById(targetId);
+        if (!operationCurrent() || !targetTab || targetTab.type !== sourceTab.type || !targetTab.payload) {
+          skipped.push({ id: targetId, reason: 'unavailable-owner' });
+          continue;
         }
-      }
-      const cloneFn = state.session?.fastClonePayload || state.session?.clonePayload;
-      const nextPayload = cloneFn?.call(state.session, targetTab.payload) || cloneValue(targetTab.payload);
-      const mappedPatch = remapPatchMaps(sourceTab.type, stylePatch, sourceTab.payload, nextPayload);
-      if (mappedPatch.config) {
-        nextPayload.config = deepMerge(nextPayload.config, mappedPatch.config);
-      }
-      if (mappedPatch.style) {
-        nextPayload.style = deepMerge(nextPayload.style, mappedPatch.style);
-      }
-      const changed = state.session?.updateTabPayload
-        ? state.session.updateTabPayload(targetTab, () => nextPayload, {
-            reason: 'style-sync',
-            origin: 'user'
-          })
-        : (state.session?.assignTabPayload
-          ? state.session.assignTabPayload(targetTab, nextPayload, { reason: 'style-sync' })
-          : (() => { targetTab.payload = nextPayload; return true; })());
-      if (stylePatch.layout) {
-        applyLayoutToTab(targetTab, copiedLayout || null);
-      }
-      if (changed || stylePatch.layout) {
-        if (stylePatch.layout && !changed && typeof state.session?.markTabUserModified === 'function') {
-          state.session.markTabUserModified(targetTab, 'style-sync-layout', {
-            origin: 'user',
-            affectsPayload: false,
-            captureCanonical: false
+        const active = state.workspaceState.activeTabId === targetTab.id;
+        if (targetTab.linkedDatasetProjectionPending) {
+          if (active) {
+            skipped.push({ id: targetId, reason: 'pending-source-projection' });
+            continue;
+          }
+          state.session.projectLinkedDatasetTab(targetTab);
+        }
+        if (active) {
+          if(needsLayout){
+            if(!captureExact(targetTab)){
+              skipped.push({id:targetId,reason:'exact-layout-unavailable'});
+              continue;
+            }
+          }else state.session.persistActiveTabState(targetTab, {
+            reason: 'style-sync-pre', origin: 'lifecycle', forcePreviewCapture: true
           });
         }
+        const beforePayload = targetTab.payload;
+        const receipt = history.captureOwner(targetTab);
+        const targetCurrent = () => operationCurrent() && history.current(receipt);
+        const nextPayload = state.session.fastClonePayload(beforePayload);
+        const mappedPatch = remapPatchMaps(sourceTab.type, stylePatch, sourcePayload, nextPayload);
+        if (mappedPatch.config) nextPayload.config = mergeStyleConfig(sourceTab.type, nextPayload.config, mappedPatch.config);
+        if (mappedPatch.style) nextPayload.style = deepMerge(nextPayload.style, mappedPatch.style);
+        for (const path of mappedPatch.replacements?.paths || []) {
+          const value = getPathValue(mappedPatch.replacements.values, path);
+          if (value === undefined) unsetPathValue(nextPayload, path);
+          else setPathValue(nextPayload, path, value);
+        }
+        const fontPath = targetTab.type === 'venn' ? 'style.fontsize'
+          : targetTab.type === 'surface' ? 'config.settings.fontSize' : 'config.fontSize';
+        const fontPt = Number(getPathValue(nextPayload,fontPath));
+        const fontChanged = selectedGroups.includes('fonts') && Number.isFinite(fontPt) && fontPt > 0
+          && fontPt !== Number(getPathValue(beforePayload,fontPath));
+        const beforeLayout = stylePatch.layout || fontChanged ? targetTab.layoutState : undefined;
+        let nextLayout;
+        if(stylePatch.layout || fontChanged){
+          nextLayout = window.Shared.componentLayout.prepareMatchedLayout(beforeLayout, {
+            ...(stylePatch.layout ? {sourceLayout:sourceLayout || null} : {}),
+            ...(fontChanged ? {fontPt} : {})
+          });
+          if(!nextLayout){
+            skipped.push({id:targetId,reason:'layout-plan-unavailable'});
+            continue;
+          }
+        }
+        if (deepEqual(beforePayload, nextPayload) && deepEqual(beforeLayout, nextLayout)) continue;
+        if (active) {
+          const config = state.workspaces[targetTab.type];
+          try {
+            const result = await config.ensure({
+              tab: targetTab, tabId: targetTab.id, type: targetTab.type,
+              workspaceActivationToken: token, reason: 'style-sync'
+            });
+            if (result === false || result === null || !targetCurrent()) {
+              skipped.push({ id: targetId, reason: 'initialization-refused-or-superseded' });
+              continue;
+            }
+          } catch (error) {
+            console.error('styleSync initialization failed', { tabId: targetId, error });
+            skipped.push({ id: targetId, reason: 'initialization-failed' });
+            continue;
+          }
+        }
+        const changed = await history.commit(targetTab, nextPayload, nextLayout, {
+          reason: 'style-sync', receipt, isCurrent: targetCurrent
+        });
+        if (!changed) {
+          skipped.push({ id: targetId, reason: 'projection-refused-or-superseded' });
+          continue;
+        }
+        history.record({
+          tab: targetTab, label: `style-sync:${selectedGroups.join(',')}`,
+          beforePayload, afterPayload: nextPayload, beforeLayout,
+          afterLayout: nextLayout === undefined ? undefined : targetTab.layoutState,
+          undoReason: 'undo-style-sync', redoReason: 'redo-style-sync'
+        });
         applied.push(targetTab);
       }
-      if (state.workspaceState?.activeTabId === targetTab.id) {
-        applyPatchToActiveWorkspace(targetTab, nextPayload, mappedPatch, copiedLayout || null);
-      }
-      if (state.previews && typeof state.previews.syncTabPreviewIndicator === 'function') {
-        state.previews.syncTabPreviewIndicator(targetTab);
-      }
-      if ((changed || stylePatch.layout) && undoManager && typeof undoManager.captureTabState === 'function' && typeof undoManager.recordTabStateChange === 'function') {
-        const beforeState = beforeStates.get(targetTab.id) || null;
-        const afterState = undoManager.captureTabState(targetTab, {
-          reason: 'style-sync-post',
-          persistActive: true,
-          forcePreviewCapture: true
-        });
-        if (beforeState && afterState) {
-          undoManager.recordTabStateChange({
-            tabId: targetTab.id,
-            label: `style-sync:${selectedGroups.join(',')}`,
-            scope: targetTab.type,
-            from: beforeState,
-            to: afterState,
-            undoReason: 'undo-style-sync',
-            redoReason: 'redo-style-sync'
-          });
-        }
-      }
-    });
-    if (applied.length) {
-      if (typeof state.session.markSessionDirty === 'function' && typeof state.session.updateTabPayload !== 'function') {
-        state.session.markSessionDirty('style-sync-applied', {
-          sourceId: sourceTab.id,
-          targetCount: applied.length,
-          groups: selectedGroups,
-          origin: 'user'
-        });
-      }
-      if (typeof state.renderTabs === 'function') {
-        state.renderTabs();
-      }
+    } finally {
+      state.applying = false;
+      updateApplyState(STYLE_SCHEMAS[getTabById(state.activeSourceId)?.type]);
     }
+    if (state.promptVersion !== promptVersion || !state.isOpen) return;
+    if (applied.length && typeof state.renderTabs === 'function') state.renderTabs();
     const appliedTitles = applied.map(tab => tab.title || tab.id);
     const skippedDetails = skipped.map(item => `${item.id}: ${item.reason}`).join('; ');
     const successMessage = applied.length
@@ -1312,7 +1315,7 @@
       appliedIds: applied.map(tab => tab.id),
       skipped,
       groups: selectedGroups,
-      copiedLayout: !!copiedLayout,
+      copiedLayout: !!sourceLayout,
       titles: appliedTitles,
       skippedDetails
     });
@@ -1397,6 +1400,7 @@
       prompt.removeAttribute('hidden');
       prompt.setAttribute('aria-hidden', 'false');
     }
+    state.promptVersion += 1;
     state.isOpen = true;
     const sourceTab = populateSourceOptions(activeTab?.id || state.activeSourceId);
     state.activeSourceId = sourceTab ? sourceTab.id : null;
@@ -1455,6 +1459,9 @@
       styleSyncApply: options.dom?.styleSyncApply || document.querySelector('#styleSyncPrompt [data-style-sync-apply]'),
       styleSyncCancel: options.dom?.styleSyncCancel || document.querySelector('#styleSyncPrompt [data-style-sync-cancel]')
     };
+    state.dom.styleSyncPrompt?.querySelectorAll('input, select, textarea').forEach(element => {
+      element.setAttribute('data-undo-ignore', '1');
+    });
     if (state.dom.styleSyncSource) {
       state.dom.styleSyncSource.addEventListener('change', handleSourceChange);
     }

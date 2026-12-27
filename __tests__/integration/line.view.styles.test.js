@@ -35,7 +35,7 @@ describe('Line view — style and table edits', () => {
     const updatedPrimaryMarker = findRenderedMarker(document.getElementById('lineSvg'), seriesName);
     expect(updatedPrimaryMarker?.getAttribute('fill')?.toLowerCase()).toBe('#ffaa00');
 
-    const lineColorInput = Array.from(document.querySelectorAll('.font-toolbar-host--line-dual .additional-line-controls-panel__color-input')).pop();
+    const lineColorInput = document.querySelector('.font-toolbar-host--line-dual .workspace-toolbar__panel--additional-line .additional-line-controls-panel__color-input');
     expect(lineColorInput).toBeTruthy();
     lineColorInput.value = '#00aaee';
     lineColorInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -151,19 +151,21 @@ describe('Line view — style and table edits', () => {
     primaryMarker.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     await flushAll(5);
 
-    document.querySelectorAll('.font-toolbar-host--line-dual select').forEach(select => {
-      if(!Array.from(select.options || []).some(option => option.value === 'global')){
-        return;
-      }
-      select.value = 'global';
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const host = document.querySelector('.font-toolbar-host--line-dual');
+    const markerScope = host?.querySelector('.line-point-controls .additional-line-controls-panel__field--scope select');
+    const lineScope = host?.querySelector('.workspace-toolbar__panel--additional-line .additional-line-controls-panel__field--scope select');
+    expect(markerScope).toBeTruthy();
+    expect(lineScope).toBeTruthy();
+    markerScope.value = 'global';
+    markerScope.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAll(5);
-    expect(Array.from(document.querySelectorAll('.font-toolbar-host--line-dual select'))
-      .filter(select => Array.from(select.options || []).some(option => option.value === 'global'))
-      .map(select => select.value)).toEqual(['global', 'global']);
+    expect(markerScope.value).toBe('global');
+    expect(lineScope.value).toBe('global');
+    const component = window.Components.line;
+    const ownerId = component.__testHooks.getActiveSession().tabId;
+    const uncertaintyBefore = component.getXYUncertaintyAppearance(ownerId);
 
-    const lineColorInput = Array.from(document.querySelectorAll('.font-toolbar-host--line-dual .additional-line-controls-panel__color-input')).pop();
+    const lineColorInput = document.querySelector('.font-toolbar-host--line-dual .workspace-toolbar__panel--additional-line .additional-line-controls-panel__color-input');
     expect(lineColorInput).toBeTruthy();
     lineColorInput.value = '#cc00aa';
     expect(lineColorInput.value).toBe('#cc00aa');
@@ -177,6 +179,7 @@ describe('Line view — style and table edits', () => {
     expect(renderedLines.map(node => node.getAttribute('stroke')?.toLowerCase())).toEqual(
       renderedLines.map(() => '#cc00aa')
     );
+    expect(component.getXYUncertaintyAppearance(ownerId)).toEqual(uncertaintyBefore);
   });
 
   test('line draw requests carry explicit impact for style, layout, and data changes', async () => {

@@ -45,3 +45,29 @@ test('real Scatter worker preserves nonlinear inference through structured clone
   }
   expect(results[1].actual.coefficientStats.some(r=>r.estimateStatus==='representative')).toBe(true);
 });
+
+test('real Scatter worker preserves independent OLS curve coverage and coefficient inference',async({page})=>{
+  test.setTimeout(90000);await installLocalCdnOverrides(page);await page.goto('/index.html');
+  await openComponentFromWelcome(page,getComponentByType('scatter'),{first:true,loadExample:true});
+  const result=await page.evaluate(async()=>{
+    const tools=Shared.regressionTools,points=Array.from({length:12},(_,x)=>({x,y:2+3*x+Math.sin(x)}));
+    const mode='linear',fitSpec={confidenceLevel:95,curveConfidenceLevel:90};
+    const owner=Main.session.getActiveTab(),context=Shared.jobs.createExecutionContext({component:'scatter',tabId:owner.id});
+    const options=context.workerOptions('regression-curve-confidence-witness');
+    const portable=model=>JSON.parse(JSON.stringify(tools.createSummary(model)));
+    try{
+      const expected=tools.fitRegression(points,{mode,fitSpec});
+      const baseline=tools.fitRegression(points,{mode,fitSpec:{confidenceLevel:95}});
+      const worker=await Shared.Workers.runTask({...options,url:'js/workers/scatter.worker.js',action:'scatter-stats',
+        payload:{points,regressionMode:mode,fitSpec},timeoutMs:20000});
+      context.assertCurrent();
+      return {expected:portable(expected),actual:portable(worker.regression),baseline:portable(baseline),
+        curveSamples:worker.regression.intervals.samples};
+    }finally{Shared.Workers.terminate(options.name);}
+  });
+  expect(result.actual).toEqual(result.expected);
+  expect(result.actual.coefficientStats).toEqual(result.baseline.coefficientStats);
+  expect(result.actual.intervals.alpha).toBeCloseTo(.1,10);
+  expect(result.actual.fitSpec.curveConfidenceLevel).toBe(90);
+  expect(result.curveSamples.length).toBeGreaterThan(1);
+});

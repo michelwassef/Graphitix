@@ -251,6 +251,68 @@ describe('componentLifecycle — primary graph publication detection', () => {
     root.remove();
   });
 
+  test('a valid raster data mark may occupy a fractional screen pixel without admitting empty or hidden canvases', () => {
+    const root = markRenderable(document.createElement('div'));
+    const plot = markRenderable(document.createElement('div'));
+    plot.id = 'plot';
+    const canvas = markRenderable(document.createElement('canvas'), 0.117, 288);
+    canvas.width = 3;
+    canvas.height = 2048;
+    plot.appendChild(canvas);
+    root.appendChild(plot);
+    document.body.appendChild(root);
+    const options = { selectors: ['#plot'], contentSelectors: ['canvas'], allowText: false };
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(true);
+    canvas.width = 1;
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(true);
+    canvas.width = 0;
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    canvas.width = 3;
+    markRenderable(canvas, 0, 288);
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    markRenderable(canvas, 0.117, 288);
+    canvas.hidden = true;
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    root.remove();
+  });
+
+  test('an exact committed Cartesian owner scene is published without data marks', () => {
+    require('../../js/shared/dom.js');
+    require('../../js/shared/cartesianLayout.js');
+    const root = markRenderable(document.createElement('div'));
+    const plot = markRenderable(document.createElement('div'));
+    plot.id = 'plot';
+    root.appendChild(plot);
+    document.body.appendChild(root);
+    const owner = { tabId: 'tab-a', component: 'line', generation: 7 };
+    const options = { selectors: ['#plot'], contentSelectors: ['[data-series]'], allowText: false, owner };
+    const svg = markRenderable(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));
+    svg.innerHTML = '<line x1="10" y1="100" x2="200" y2="100"/>';
+    const stage = window.Shared.framePublication.stage({ container: plot, frame: svg, ...owner, canCommit: () => true });
+    const plan = window.Shared.cartesianLayout.planCartesianLayout({ owner, userFrame: { width: 320, height: 240 },
+      baselineMargins: { left: 30, right: 20, top: 20, bottom: 40 } });
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    expect(stage.commit()).toBe(true);
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    expect(window.Shared.cartesianLayout.publishCartesianLayout(svg, plan, owner)).toBe(true);
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(true);
+    expect(lc.hasRenderableGraphContent(root, { ...options, owner: { ...owner, tabId: 'tab-b' } })).toBe(false);
+    expect(lc.hasRenderableGraphContent(root, { ...options, owner: { ...owner, generation: 8 } })).toBe(false);
+    expect(lc.hasRenderableGraphContent(root, { ...options, owner: { ...owner, component: 'scatter' } })).toBe(false);
+    svg.style.visibility = 'hidden';
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    svg.style.visibility = '';
+    const clone = markRenderable(svg.cloneNode(true));
+    svg.replaceWith(clone);
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(true);
+    clone.dataset.graphFrameOwnerTabId = 'tab-b';
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    clone.dataset.graphFrameOwnerTabId = owner.tabId;
+    clone.dataset.cartesianPlotWidth = '0';
+    expect(lc.hasRenderableGraphContent(root, options)).toBe(false);
+    root.remove();
+  });
+
   test('a selected SVG root is validated directly instead of only through descendants', () => {
     const root = markRenderable(document.createElement('div'));
     const surfaceSvg = markRenderable(document.createElementNS('http://www.w3.org/2000/svg', 'svg'));

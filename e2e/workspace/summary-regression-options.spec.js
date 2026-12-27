@@ -5,13 +5,14 @@ const {openComponentFromWelcome,waitForDocumentOpenComplete}=require('../helpers
 const {waitForOwnerReady}=require('../../test-support/readiness');
 const {buildWorkspaceArchive,openWorkspaceArchiveBuffer}=require('../helpers/archiveDriver');
 const {getComponentByType}=require('../../test-support/componentCatalog');
-const schema={layout:'xy',datasets:1,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}};
-const matrix=[['X','Response','',''],...Array.from({length:13},(_,i)=>{
-  const x=-3+i/2; return [x,2+8/(1+10**((.25-x)*1.1))+.12*Math.sin(i),.15+.02*i,3+i%3];
-})];
-while(matrix.length<53) matrix.push(Array(4).fill(''));
-for(const type of ['scatter','line']){
-  test(type+' ordinary summary regression options remain owner-local across archive reopen',async({page,browser,baseURL})=>{
+for(const type of ['scatter','line'])for(const datasets of [1,2]){
+  const schema={layout:'xy',datasets,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}};
+  const matrix=[['X',...Array.from({length:datasets},()=>['Response','','']).flat()],...Array.from({length:13},(_,i)=>{
+    const x=-3+i/2;
+    return [x,...Array.from({length:datasets},(_,d)=>[2+d+8/(1+10**((.25-x)*1.1))+.12*Math.sin(i),.15+.02*i,3+i%3]).flat()];
+  })];
+  while(matrix.length<53)matrix.push(Array(1+datasets*3).fill(''));
+  test(type+' ordinary summary regression options remain owner-local across archive reopen ('+datasets+' datasets)',async({page,browser,baseURL})=>{
     test.setTimeout(150000);
     await installLocalCdnOverrides(page);
     await page.goto('/index.html');
@@ -21,6 +22,29 @@ for(const type of ['scatter','line']){
       const id=await page.evaluate(()=>Main.session.getActiveTab().id);
       await waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
       return id;
+    };
+    const readSource=p=>p.evaluate(type=>{
+      const tab=Main.session.getActiveTab();
+      const session=Components[type].__testHooks.getSession(tab.id);
+      const context=type==='scatter'?session.cache.statsRuntime?.context:session.state.statsState?.context;
+      const series=type==='scatter'?context?.groupedSeries:context?.series;
+      return {axes:tab.payload.sourceAxes,series:series?.map(entry=>({
+        dataset:entry.sourceDataset,firstPoint:entry.points?.[0]?.sourceBinding
+      }))};
+    },type);
+    const assertSource=source=>{
+      expect(source.axes.sourceId).toBeTruthy();
+      expect(source.series).toHaveLength(datasets);
+      expect(new Set(source.series.map(entry=>entry.dataset.datasetId)).size).toBe(datasets);
+      source.series.forEach(({dataset,firstPoint},i)=>{
+        expect(dataset.sourceIdentity).toBe(source.axes.sourceId);
+        expect(dataset.sourceRevision).toBe(source.axes.revision);
+        expect(dataset.columnIds).toEqual(source.axes.columnIds.slice(1+3*i,4+3*i));
+        expect(dataset.xColumnIds).toEqual(source.axes.columnIds.slice(0,1));
+        expect(firstPoint.columnIds).toEqual(dataset.columnIds);
+        expect(firstPoint.xColumnIds).toEqual(dataset.xColumnIds);
+        expect(firstPoint.rowId).toBe(source.axes.rowIds[1]);
+      });
     };
     const mode=type==='scatter'?'doseResponse4pl':'linear';
     const a=await make();
@@ -50,6 +74,8 @@ for(const type of ['scatter','line']){
       await constraints.dispatchEvent('change');
     }
     const before=await compute();
+    const sourceA=await readSource(page);
+    assertSource(sourceA);
     const config=(p)=>type==='scatter'?p.stats:p.regression;
     expect(config(before).summaryObservationUnit).toBe('mean');
     if(type==='scatter')expect(before.regression.fitSpec.parameters.Bottom.value).toBe(0);
@@ -61,6 +87,10 @@ for(const type of ['scatter','line']){
     await root.locator('#'+type+'RegressionMode').selectOption(mode);
     await expect(unit).toHaveValue('individual');
     const other=await compute();
+    const sourceB=await readSource(page);
+    assertSource(sourceB);
+    expect(sourceB.axes.sourceId).not.toBe(sourceA.axes.sourceId);
+    expect(sourceB.series[0].dataset.datasetId).not.toBe(sourceA.series[0].dataset.datasetId);
     expect(config(other).summaryObservationUnit).toBe('individual');
     await expect(results).toContainText('Total N');
     if(type==='scatter')expect(other.regression.fitSpec.parameters).toBeUndefined();
@@ -69,6 +99,7 @@ for(const type of ['scatter','line']){
     await selectStats();
     await expect(unit).toHaveValue('mean');
     const current=await payload();
+    expect(await readSource(page)).toEqual(sourceA);
     expect(config(current).summaryObservationUnit).toBe('mean');
     if(type==='scatter')expect(current.regression.fitSpec.parameters).toEqual(before.regression.fitSpec.parameters);
     const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
@@ -81,9 +112,11 @@ for(const type of ['scatter','line']){
       await waitForDocumentOpenComplete(reopened);
       const restored=await reopened.evaluate(type=>Main.session.workspaceState.tabs.filter(t=>t.type===type && t.payload.config.inputData).map(t=>({
         unit:type==='scatter'?t.payload.config.stats.summaryObservationUnit:t.payload.config.regression.summaryObservationUnit,
-        spec:t.payload.config.regression.fitSpec
+        spec:t.payload.config.regression.fitSpec,
+        sourceAxes:t.payload.sourceAxes
       })),type);
       expect(restored.map(t=>t.unit)).toEqual(['mean','individual']);
+      expect(restored.map(t=>t.sourceAxes)).toEqual([sourceA.axes,sourceB.axes]);
       if(type==='scatter')expect(restored[0].spec.parameters).toEqual(before.regression.fitSpec.parameters);
     }finally{await fresh.close();}
   });

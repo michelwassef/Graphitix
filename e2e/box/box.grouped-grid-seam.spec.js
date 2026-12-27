@@ -110,3 +110,45 @@ test('Box grouped empty headers retain edits in the third and later groups', asy
   expect(headers).toEqual({ third: 'Third group', fourth: 'Fourth group' });
   expect(issues.critical).toEqual([]);
 });
+
+
+
+test('Box grouped source adapters derive headers from the candidate without reading the live table', async ({ page }) => {
+  test.setTimeout(90000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', {waitUntil:'domcontentloaded'});
+  await openComponentFromWelcome(page, {type:'box',pageId:'boxPage'}, {first:true});
+  await selectReplicateMode(page,'box','grouped');
+  await clickExampleButton(page,'box');
+  await page.waitForFunction(() => {
+    const owner=Main.session.getActiveTab();
+    return owner.payload?.config?.tableFormat==='grouped' && owner.payload.data?.length>2
+      && Shared.hot.getOwnedTable(owner)?.getDataAtCell(0,0);
+  });
+  const result=await page.evaluate(() => {
+    const owner=Main.session.getActiveTab(), hot=Shared.hot.getOwnedTable(owner);
+    const before=JSON.parse(JSON.stringify(owner.payload));
+    const grid=hot.getSourceData();
+    const getData=hot.getData;
+    let reads=0;
+    hot.getData=(...args)=>{reads++;return getData.apply(hot,args);};
+    let changes, replacement;
+    try{
+      changes=Components.box.applyTablePayloadChanges(JSON.parse(JSON.stringify(before)),
+        [{row:0,col:0,value:'Proposed group'}],{tab:owner,hotInstance:hot});
+      const matrix=before.data.map(row=>row.slice());
+      matrix[0][0]='Replacement group';
+      replacement=Components.box.applyTablePayloadData(JSON.parse(JSON.stringify(before)),matrix,
+        {tab:owner,hotInstance:hot});
+    }finally{
+      hot.getData=getData;
+    }
+    return {reads,changes:changes.config.grouped.groups[0],replacement:replacement.config.grouped.groups[0],
+      samePayload:JSON.stringify(owner.payload)===JSON.stringify(before),
+      sameGrid:JSON.stringify(hot.getSourceData())===JSON.stringify(grid)};
+  });
+  expect.soft(result.changes).toBe('Proposed group');
+  expect.soft(result.replacement).toBe('Replacement group');
+  expect.soft(result.reads).toBe(0);
+  expect(result.samePayload && result.sameGrid).toBe(true);
+});

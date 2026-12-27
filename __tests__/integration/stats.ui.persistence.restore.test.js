@@ -228,9 +228,11 @@ async function prepareSurvivalStats(){
   const hazardToggle = document.getElementById('survivalShowHazardRatios');
   const coxToggle = document.getElementById('survivalFitCox');
   hazardToggle.checked = true;
-  coxToggle.checked = true;
   hazardToggle.dispatchEvent(new Event('change', { bubbles: true }));
+  await waitForIntegrationOwnerReady({type:'survival', condition:()=> window.Components?.survival?.__getState?.()?.controls?.showHazardRatios === true});
+  coxToggle.checked = true;
   coxToggle.dispatchEvent(new Event('change', { bubbles: true }));
+  await waitForIntegrationOwnerReady({type:'survival', condition:()=> window.Components?.survival?.__getState?.()?.controls?.fitCoxModel === true});
   await flushAsyncWork(20);
   const survival = window.Components?.survival;
   await survival.draw();
@@ -630,7 +632,8 @@ describe('UI stats persistence and restore', () => {
     groupedPayload.data[0][2] = 'Foreign group B';
     groupedPayload.data[1][0] = 'Foreign condition A';
     groupedPayload.data[1][2] = 'Foreign condition B';
-    box.loadFromPayload(groupedPayload, {
+    Main.session.assignTabPayload(groupedTab, groupedPayload, { reason: 'grouped-owner-before-single-reopen' });
+    await box.loadFromPayload(groupedPayload, {
       source: 'grouped-owner-before-single-reopen',
       tab: groupedTab,
       tabId: groupedTab.id
@@ -655,7 +658,8 @@ describe('UI stats persistence and restore', () => {
     });
     await flushAsyncWork(20);
     const reopenedSession = box.__testHooks.getSession(reopenedTab.id, { create: false });
-    box.loadFromPayload(savedPayload, {
+    Main.session.assignTabPayload(reopenedTab, savedPayload, { reason: 'single-box-reopen-after-grouped-owner' });
+    await box.loadFromPayload(savedPayload, {
       source: 'single-box-reopen-after-grouped-owner',
       tab: reopenedTab,
       tabId: reopenedTab.id
@@ -675,16 +679,30 @@ describe('UI stats persistence and restore', () => {
     expect(reopenedSession.state.results.panelModel.resultsModel).toBeTruthy();
     expect(box.__getState().statsCustomPairs).toEqual([{ ai: 2, bi: 1 }]);
 
-    // Moving the final paired observation preserves its values and order but
-    // changes pairing. Historical results must become invalid in the live owner.
+    // This witness checks invalidation without automatic replacement of the
+    // historical result. Use the same owner-local preference as the UI.
+    const automatic = getBoxNode('boxComputeStats').closest('.stats-action-row')
+      .querySelector('.stats-auto-recalculation input');
+    expect(automatic.checked).toBe(true);
+    automatic.click();
+    expect(automatic.checked).toBe(false);
+    expect(reopenedTab.uiState.statisticsCalculation.autoRecalculate).toBe(false);
+    // Move an observation in the actual selected pair, retaining values and
+    // order but changing subject correspondence.
     const hot = box.__getState().hot;
     const data = hot.getData();
+    const column = 2;
     let lastRow = data.length - 1;
-    while(lastRow > 0 && (data[lastRow]?.[0] == null || data[lastRow][0] === '')) lastRow -= 1;
-    const finalValue = data[lastRow][0];
-    hot.setDataAtCell([[lastRow, 0, ''], [lastRow + 1, 0, finalValue]], 'edit');
+    while(lastRow > 0 && (data[lastRow]?.[column] == null || data[lastRow][column] === '')) lastRow -= 1;
+    const finalValue = data[lastRow][column];
+    const originalContext = reopenedSession.cache.statsContext.signature;
+    expect(hot.setDataAtCell([[lastRow, column, ''], [lastRow + 1, column, finalValue]], 'edit')).not.toBe(false);
+    expect(hot.getDataAtCell(lastRow, column)).toBe('');
+    expect(hot.getDataAtCell(lastRow + 1, column)).toBe(finalValue);
     await box.draw();
     await flushAsyncWork(30);
+    expect(reopenedSession.cache.statsContext.signature).not.toBe(originalContext);
+    expect(reopenedSession.cache.statsContext.traces.find(trace => trace.name === data[0][column]).rowIndices).toContain(lastRow + 1);
     expect(reopenedSession.state.results.hasResults).toBe(false);
 
     // Changed observations or inference settings cannot reuse archived results.
@@ -695,7 +713,8 @@ describe('UI stats persistence and restore', () => {
       }else{
         changedPayload.config.stats.ciLevel = 0.9;
       }
-      box.loadFromPayload(changedPayload, { tab: reopenedTab, tabId: reopenedTab.id });
+      Main.session.assignTabPayload(reopenedTab, changedPayload, { reason: 'historical-input-change' });
+      await box.loadFromPayload(changedPayload, { tab: reopenedTab, tabId: reopenedTab.id });
       await box.draw();
       await flushAsyncWork(30);
       expect(reopenedSession.state.results.hasResults).toBe(false);

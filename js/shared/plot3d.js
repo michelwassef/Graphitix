@@ -484,7 +484,7 @@
     const tickLabelGap = Number.isFinite(Number(opts.tickLabelGap))
       ? Math.max(0, Number(opts.tickLabelGap))
       : (typeof chartStyle.resolveTickLabelGap === 'function'
-        ? Math.max(0, Number(chartStyle.resolveTickLabelGap(fontSize)) || 0)
+        ? Math.max(0, Number(chartStyle.resolveTickLabelGap(fontSize, axisStrokeWidth)) || 0)
         : Math.max(2, Math.round(fontSize * 0.2)));
     const axisTitleGap = resolveAxisTitleGap(fontSize, opts.axisTitleGap);
     const textHeight = size => Math.max(1, size * 1.2);
@@ -1481,7 +1481,11 @@
         }
       }
       if(text){
-        el.textContent = text;
+        if(tag === 'text' && typeof chartStyle.setSvgMathText === 'function'){
+          chartStyle.setSvgMathText(el, text);
+        }else{
+          el.textContent = text;
+        }
       }
       (target || labelTarget || svg).appendChild(el);
       return el;
@@ -1492,7 +1496,7 @@
     const tickLabelGap = Number.isFinite(cfg.tickLabelGap)
       ? cfg.tickLabelGap
       : (typeof chartStyle.resolveTickLabelGap === 'function'
-        ? chartStyle.resolveTickLabelGap(fontSize)
+        ? chartStyle.resolveTickLabelGap(fontSize, axisStrokeWidth)
         : Math.max(2, Math.round(fontSize * 0.2)));
     const axisTitleGap = resolveAxisTitleGap(fontSize, cfg.axisTitleGap);
     const tickTextColor = cfg.tickTextColor || chartStyle.TEXT_COLOR || '#333';
@@ -2062,9 +2066,7 @@
       const axisBackWidth = showFrame ? backWidth : axisStrokeWidth * 0.9;
       const axisAttrs = {
         stroke: axisStroke,
-        'stroke-width': isOccludedAxis ? axisBackWidth : axisFrontWidth,
-        'data-axis-line': '1',
-        'data-axis-key': def.key
+        'stroke-width': isOccludedAxis ? axisBackWidth : axisFrontWidth
       };
       if(isOccludedAxis){
         if(backDash && backDash.length){
@@ -2077,13 +2079,10 @@
         axisAttrs['stroke-opacity'] = frontOpacity;
       }
       const axisLineTarget = (isOccludedAxis && backAxisTarget) ? backAxisTarget : axisTarget;
-      if(showFrame && edgeKey && frameEdgeLines.has(edgeKey)){
-        const frameAxisLine = frameEdgeLines.get(edgeKey);
-        frameAxisLine.setAttribute('data-axis-line', '1');
-        frameAxisLine.setAttribute('data-axis-key', def.key);
-      }else{
-        appendLine(startRot, endRot, axisAttrs, axisLineTarget);
-      }
+      const axisLine = (showFrame && frameEdgeLines.get(edgeKey)) || appendLine(startRot, endRot, axisAttrs, axisLineTarget);
+      axisLine.setAttribute('data-axis-line', '1');
+      axisLine.setAttribute('data-axis-key', def.key);
+      axisLine.setAttribute('stroke-linecap', 'square');
       const axisVector = {
         x: def.end.x - def.start.x,
         y: def.end.y - def.start.y,
@@ -2130,10 +2129,13 @@
       const startAxisValue = Number(def.start[def.key]);
       const endAxisValue = Number(def.end[def.key]);
       const axisSpan = endAxisValue - startAxisValue;
-      const tickStrokeWidth = Math.max(0.6, axisStrokeWidth * 0.8);
       const tickLabelOffset = tickLength + tickLabelGap;
       let tickCount = 0;
       if(Number.isFinite(axisSpan) && Math.abs(axisSpan) > 0 && tickValues.length){
+        const tickPaint = {};
+        for(const name of ['stroke', 'stroke-width', 'stroke-linecap', 'stroke-opacity', 'stroke-dasharray']){
+          if(axisLine.hasAttribute(name)) tickPaint[name] = axisLine.getAttribute(name);
+        }
         const seen = new Set();
         for(let tIdx = 0; tIdx < tickValues.length; tIdx += 1){
           const tickValue = tickValues[tIdx];
@@ -2154,27 +2156,15 @@
             y: tickPos.y + outwardPerp.y * tickLength
           };
           const tickLineAttrs = {
+            ...tickPaint,
             x1: tickPos.x,
             y1: tickPos.y,
             x2: tickEnd.x,
             y2: tickEnd.y,
-            stroke: axisStroke,
-            'stroke-width': tickStrokeWidth,
             'data-axis-tick': '1',
             'data-axis-key': def.key
           };
-          if(isOccludedAxis){
-            if(backDash && backDash.length){
-              tickLineAttrs['stroke-dasharray'] = backDash.join(' ');
-            }
-            if(Number.isFinite(backOpacity)){
-              tickLineAttrs['stroke-opacity'] = backOpacity;
-            }
-          } else if(showFrame && Number.isFinite(frontOpacity) && frontOpacity < 1){
-            tickLineAttrs['stroke-opacity'] = frontOpacity;
-          }
-          const tickTarget = (isOccludedAxis && backAxisTarget) ? backAxisTarget : axisTarget;
-          createElement('line', tickLineAttrs, null, tickTarget);
+          createElement('line', tickLineAttrs, null, axisLine.parentNode);
           const labelText = formatTickLabel(def.key, tickValue);
           if(labelText !== '' && labelText != null){
             const labelX = tickPos.x + outwardPerp.x * tickLabelOffset;

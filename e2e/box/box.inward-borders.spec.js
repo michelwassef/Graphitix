@@ -1,3 +1,4 @@
+const { clickPaintedSvgTarget } = require('../helpers/svgGeometry');
 const fs = require('fs');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
@@ -54,19 +55,7 @@ for (const horizontal of [false, true]) {
         semanticWidth: window.Shared.svgGeometry.getStrokeWidth(node), renderedWidth: Number(node.getAttribute('stroke-width')), stroke: getComputedStyle(node).stroke };
     });
     const thickness = async width => {
-      await body().scrollIntoViewIfNeeded();
-      // Locator quads include the double stroke outside the clipped silhouette.
-      // Find an actual painted hit target, avoiding summary marks on top.
-      const point = await body().evaluate(node => {
-        const b = node.getBBox();
-        for(const fx of [0.4, 0.6, 0.25, 0.75]) for(const fy of [0.35, 0.65, 0.25, 0.75]) {
-          const p = new DOMPoint(b.x + b.width * fx, b.y + b.height * fy).matrixTransform(node.getScreenCTM());
-          if(document.elementFromPoint(p.x, p.y) === node) return { x: p.x, y: p.y };
-        }
-        return null;
-      });
-      expect(point).not.toBeNull();
-      await page.mouse.click(point.x, point.y);
+      await clickPaintedSvgTarget(page, body());
       await page.locator('.box-shape-controls .shared-border-style-chip').click();
       const input = page.locator('.shared-color-picker[data-visible="1"] input[aria-label="Border thickness"]');
       await input.fill(String(width));

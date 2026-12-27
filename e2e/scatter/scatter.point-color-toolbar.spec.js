@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
@@ -17,7 +18,7 @@ for (const mode of ['2d', '3d', 'density']) {
     await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true });
     if (mode === '3d') {
       await page.locator('#scatterViewMode').selectOption('3d');
-      await page.locator('#scatterLoadExample').click();
+      await clickExampleButton(page, 'scatter');
     }
     if (mode === 'density') await page.locator('#scatterColorMode').selectOption('density');
     await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true });

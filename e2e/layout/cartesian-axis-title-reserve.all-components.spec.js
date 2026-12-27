@@ -120,6 +120,8 @@ async function captureCartesianTitleGeometry(svg, targetRole = 'graphTitle'){
         requiredBottom: Number(node.dataset.cartesianRequiredBottom),
         plotBottom: Number(node.dataset.cartesianPlotY) + Number(node.dataset.cartesianPlotHeight),
         planBottomReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionBottom),
+        planLeftReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionLeft),
+        planTopReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionTop),
         planRightReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionRight),
         titleLineExtensions: node.__cartesianLayoutPlan?.titleLineExtensions || null
       },
@@ -152,17 +154,19 @@ async function captureCartesianTitleGeometry(svg, targetRole = 'graphTitle'){
 
 function expectViewportToMatchMeasuredOverflow(before, after, componentType, role){
   const expected = {
-    left: Math.max(before.reserves.left, -after.contentBounds.minX, 0),
+    left: Math.max(before.reserves.left, -after.contentBounds.minX, after.layout.planLeftReserve || 0, 0),
     right: Math.max(
       before.reserves.right,
       after.contentBounds.maxX - after.baseWidth,
+      after.layout.planRightReserve || 0,
       0
     ),
-    top: Math.max(before.reserves.top, -after.contentBounds.minY, 0),
+    top: Math.max(before.reserves.top, -after.contentBounds.minY, after.layout.planTopReserve || 0, 0),
     bottom: Math.max(
       before.reserves.bottom,
       after.contentBounds.maxY - after.baseHeight + after.summaryCarry,
       after.summaryReserve,
+      after.layout.planBottomReserve || 0,
       0
     )
   };
@@ -255,6 +259,8 @@ async function addTitleLines(page, svg, role, componentType, addedLineCount = 3)
         requiredBottom: Number(node.dataset.cartesianRequiredBottom),
         plotBottom: Number(node.dataset.cartesianPlotY) + Number(node.dataset.cartesianPlotHeight),
         planBottomReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionBottom),
+        planLeftReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionLeft),
+        planTopReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionTop),
         planRightReserve: Number(node.__cartesianLayoutPlan?.contentEnvelope?.extensionRight),
         titleLineExtensions: node.__cartesianLayoutPlan?.titleLineExtensions || null
       },

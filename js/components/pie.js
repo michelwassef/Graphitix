@@ -212,8 +212,6 @@
     }
   }
   const DEFAULT_AXIS_COLOR = '#000000';
-  const MIN_MINOR_TICK_SUBDIVISIONS = 1;
-  const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
     ? chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS
     : 3;
@@ -291,6 +289,7 @@
       title: 'Proportion graph',
       chartType: 'pie',
       stackOrder: 'bottom-up',
+      stackWidthFraction: null,
       showPercents: false,
       showTotal: false,
       showFrame: false,
@@ -322,14 +321,6 @@
     };
   }
 
-  function clampMinorTickSubdivisions(value){
-    const numeric = Number(value);
-    if(!Number.isFinite(numeric)){
-      return DEFAULT_MINOR_TICK_SUBDIVISIONS;
-    }
-    const rounded = Math.round(numeric);
-    return Math.max(MIN_MINOR_TICK_SUBDIVISIONS, Math.min(MAX_MINOR_TICK_SUBDIVISIONS, rounded));
-  }
 
   function attachPieSelectAutoSize(select, label){
     if(!select){ return; }
@@ -379,9 +370,16 @@
     return {
       strokeWidth: 1,
       color: DEFAULT_AXIS_COLOR,
+      prismAxisTargetPx: null,
+      cartesianFrameLayout: null,
       x: { tickInterval: null, majorTickLength: null, labelAngle: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' },
       y: { tickInterval: null, majorTickLength: null, minorTicks: false, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, minorTickSpacing: 'auto' }
     };
+  }
+
+  function normalizePieAxisLengthTarget(value){
+    const x=Number(value?.x),y=Number(value?.y);
+    return Number.isFinite(x)&&x>0&&Number.isFinite(y)&&y>0?{x,y}:null;
   }
 
   function normalizeOwnedAxisSettings(settings){
@@ -395,7 +393,8 @@
           : (Number.isFinite(tickInterval) && tickInterval > 0 ? tickInterval : null),
         majorTickLength: chartStyle.normalizeOptionalMajorTickLength(axis.majorTickLength),
         minorTicks: !!axis.minorTicks,
-        minorTickSubdivisions: clampMinorTickSubdivisions(axis.minorTickSubdivisions),
+        minorTickSubdivisions: chartStyle.normalizeMinorTickCount(axis.minorTickSubdivisions),
+        minorTickExtent: chartStyle.normalizeMinorTickExtent(axis.minorTickExtent),
         minorTickSpacing: chartStyle.normalizeMinorTickSpacing(axis.minorTickSpacing)
       };
       if(options.includeLabelAngle === true){
@@ -407,6 +406,8 @@
     return {
       strokeWidth: Number.isFinite(strokeWidth) && strokeWidth > 0 ? strokeWidth : 1,
       color: typeof source.color === 'string' && source.color.trim() ? source.color : DEFAULT_AXIS_COLOR,
+      prismAxisTargetPx: normalizePieAxisLengthTarget(source.prismAxisTargetPx),
+      cartesianFrameLayout: Shared.cartesianLayout.resolveEditableFrameLayout(source.cartesianFrameLayout||source.prismFrameGeometry),
       x: normalizeAxis(source.x, { includeLabelAngle: true }),
       y: normalizeAxis(source.y)
     };
@@ -462,16 +463,30 @@
     return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
   }
 
-  function updateAxisTickInterval(axis, value, session = null){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const result = mutateAxisSettingsForOwner(session, `pie-${axis}-tick-interval-change`, settings => {
-      const numeric = Number(value);
-      settings[axis].tickInterval = value === null || value === undefined || value === ''
-        ? null
-        : (Number.isFinite(numeric) && numeric > 0 ? numeric : null);
+  function updateAxisTickSetting(axis, value, owner, setting = 'interval'){
+    if(axis !== 'y' || !owner?.state?.axisSettings?.[axis]) return false;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    const reason = 'pie-axis-tick-' + setting;
+    return Shared.styleUndo.commitAxisTickSetting({
+      tab, axis, value, setting,
+      read: () => setting === 'interval'
+        ? { interval: owner.state.axisSettings[axis].tickInterval ?? null }
+        : { [setting]: owner.state.axisSettings[axis][setting] ?? null },
+      isLive: () => pieSessionsByTabId.get(owner.tabId) === owner && owner.state.controls.chartType === 'stacked',
+      captureInitialPayload: () => pie.getPayload({ tab, tabId: owner.tabId }),
+      project(snapshot){
+        const settings = owner.state.axisSettings;
+        owner.state.axisSettings = { ...settings, [axis]: { ...settings[axis], ...(setting === 'interval' ? { tickInterval: snapshot.interval } : { [setting]: snapshot[setting] }) } };
+        owner.updatedAt = Date.now();
+        if(isPieSessionActive(owner)) state.axisSettings = cloneSimple(owner.state.axisSettings);
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('pie', { tabId: owner.tabId, reason });
+        if(isPieSessionActive(owner)){
+          schedulePieDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+        }
+      }
     });
-    pieDebug('Debug: pie axis tick interval updated',{ axis, tickInterval: result.settings[axis].tickInterval });
-    scheduleAxisSettingsDraw(result, `pie-${axis}-tick-interval-change`);
   }
 
   function getAxisMajorTickLength(axis, session = null){
@@ -519,27 +534,6 @@
     return owner?.state?.axisSettings?.[axis] || null;
   }
 
-  function updateOwnedMinorTickSetting(axis, field, value, owner){
-    if(axis !== 'y' || !owner?.tabId || getPieSession(owner.tabId, {}, { create: false }) !== owner) return false;
-    const previous = getOwnedMinorTickSettings(axis, owner);
-    if(!previous) return false;
-    const next = field === 'minorTicks' ? value === true
-      : field === 'minorTickSubdivisions' ? clampMinorTickSubdivisions(value)
-      : chartStyle.normalizeMinorTickSpacing(value);
-    if(Object.is(previous[field] ?? null, next)) return false;
-    const settings = { ...owner.state.axisSettings, [axis]: { ...previous, [field]: next } };
-    owner.state.axisSettings = settings;
-    owner.updatedAt = Date.now();
-    if(isPieSessionActive(owner)) state.axisSettings = cloneSimple(settings);
-    const reason = 'pie-axis-minor-ticks';
-    Shared.componentLifecycle.persistOwnedUserState('pie', owner, {
-      reason,
-      payloadPatch: { config: { axis: { [field + axis.toUpperCase()]: next } } }
-    });
-    schedulePieDrawForSession(owner, { reason, renderImpact: 'layout' });
-    return true;
-  }
-
   function getAxisStrokeWidthBase(session = null){
     return resolveAxisSettingsForOwner(session).strokeWidth;
   }
@@ -551,16 +545,7 @@
     });
     pieDebug('Debug: pie axis stroke width updated',{ strokeWidth: result.settings.strokeWidth });
     const tabId = result.owner?.tabId || getPieProjectionTabId() || null;
-    const svg = getPieNodeById('pieSvg', tabId) || getPieNodeById('pieSvg');
-    const projected = Shared.visualProjection?.apply?.(svg, {
-      component: 'pie',
-      channel: 'axis',
-      tabId,
-      attributes: { strokeWidth: result.settings.strokeWidth }
-    });
-    if(!projected){
-      schedulePieViewRefresh('pie-axis-stroke-width-change', { tabId, renderImpact: 'layout' });
-    }
+    schedulePieViewRefresh('pie-axis-stroke-width-change', { tabId, renderImpact: 'layout' });
   }
 
   function getAxisColor(session = null){
@@ -591,7 +576,7 @@
       axis,
       scopeId: 'pie',
       tabId: owner?.tabId || null,
-      getTickInterval: () => getAxisTickInterval(axis, owner),
+      getTickInterval: () => owner?.state?.axisSettings?.[axis]?.tickInterval ?? null,
       getEffectiveTickInterval: () => axisMeta?.effectiveTickInterval ?? null,
       getMajorTickLength: () => getAxisMajorTickLength(axis, owner),
       onMajorTickLengthChange: value => updateAxisMajorTickLength(axis, value, owner),
@@ -605,14 +590,16 @@
       isTickIntervalEnabled: () => axis === 'y',
       getTickIntervalDisabledMessage: () => 'Tick interval is managed automatically for categorical axes.',
       tickPlaceholder: 'Auto',
-      onTickIntervalChange: value => updateAxisTickInterval(axis, value, owner),
+      onTickIntervalChange: value => updateAxisTickSetting(axis, value, owner),
       getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis, owner)?.minorTicks === true,
-      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis, 'minorTicks', value, owner),
+      onMinorTicksChange: value => updateAxisTickSetting(axis, value, owner, 'minorTicks'),
       isMinorTicksSupported: () => axis === 'y',
-      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
-      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSubdivisions', value, owner),
+      getMinorTickSubdivisions: () => chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickSubdivisions'),
+      getMinorTickExtent: () => chartStyle.normalizeMinorTickExtent(getOwnedMinorTickSettings(axis, owner)?.minorTickExtent),
+      onMinorTickExtentChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickExtent'),
       getMinorTickSpacing: () => getOwnedMinorTickSettings(axis, owner)?.minorTickSpacing ?? null,
-      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSpacing', value, owner),
+      onMinorTickSpacingChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickSpacing'),
       onThicknessChange: value => updateAxisStrokeWidth(value, owner),
       onColorChange: value => updateAxisColor(value, owner)
     };
@@ -621,6 +608,8 @@
   function applyAxisSettings(settings){
     const base = createDefaultAxisSettings();
     if(settings && typeof settings === 'object'){
+      base.prismAxisTargetPx=normalizePieAxisLengthTarget(settings.prismAxisTargetPx);
+      base.cartesianFrameLayout=Shared.cartesianLayout.resolveEditableFrameLayout(settings.cartesianFrameLayout||settings.prismFrameGeometry);
       const strokeCandidate = Number(settings.strokeWidth ?? settings.axisThickness);
       if(Number.isFinite(strokeCandidate) && strokeCandidate > 0){
         base.strokeWidth = strokeCandidate;
@@ -641,8 +630,9 @@
       base.y.minorTicks = !!(settings.minorTicksY ?? settings.y?.minorTicks ?? false);
       const xMinorSubdiv = settings.minorTickSubdivisionsX ?? settings.minorSubdivisionsX ?? settings.x?.minorTickSubdivisions ?? settings.x?.minorSubdivisions ?? null;
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
-      base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
-      base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      base.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(xMinorSubdiv);
+      base.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(yMinorSubdiv);
+      for(const axis of ['x','y']) base[axis].minorTickExtent=chartStyle.readMinorTickExtent(settings,axis);
       for(const axis of ['x', 'y']){
         const field = 'minorTickSpacing' + axis.toUpperCase();
         base[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(
@@ -853,12 +843,6 @@ let state = {
       lockRatioEnforcePrevious: (src.lockRatioEnforcePrevious === true || src.lockRatioEnforcePrevious === false)
         ? !!src.lockRatioEnforcePrevious
         : null,
-      resizeState: cloneSimple(src.resizeState) || {
-        active: false,
-        phase: null,
-        dragging: false,
-        observeMuteUntil: 0
-      },
       controls: normalizePieRuntimeControls({
         ...(src.controls || src.runtimeControls || {}),
         showTotal: (src.controls || src.runtimeControls)?.showTotal ?? (src.prismTotalVisible === true)
@@ -1226,23 +1210,12 @@ let state = {
     return activeSession || (tabId ? getPieSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'pie-deactivate-active-session' }, { create: false }) : null);
   }
 
-  function clearPieResizeSessionState(session = null){
-    if(!session){ return; }
-    const resizeState = cloneSimple(session.state?.resizeState) || {};
-    resizeState.active = false;
-    resizeState.phase = null;
-    resizeState.dragging = false;
-    session.state.resizeState = resizeState;
-    session.updatedAt = Date.now();
-  }
-
   function capturePieSessionForDeactivation(tab, meta = {}){
     const tabId = getPieDeactivationTabId(tab, meta);
     const activeSession = getActivePieSessionForState();
     const activeTabId = getPieProjectionTabId() || activeSession?.tabId || null;
     const targetSession = getPieDeactivationSession(tab, meta);
     if(tabId && activeTabId && String(tabId) !== String(activeTabId)){
-      clearPieResizeSessionState(targetSession);
       pieDebug('Debug: pie inactive-tab deactivate skipped active mirror capture', {
         tabId,
         activeTabId,
@@ -1255,7 +1228,6 @@ let state = {
         reason: meta?.reason || 'pie-deactivate',
         captureStats: true
       });
-      clearPieResizeSessionState(targetSession);
     }
     return targetSession;
   }
@@ -1385,7 +1357,6 @@ let state = {
       colorSignature: state.colorSignature,
       xTickRotateVertical: state.xTickRotateVertical,
       lockRatioEnforcePrevious: state.lockRatioEnforcePrevious,
-      resizeState: state.resizeState,
       controls: state.controls,
       drawPending: state.drawPending === true
     });
@@ -1421,8 +1392,7 @@ let state = {
     state.xTickRotateVertical = durable.xTickRotateVertical === true;
     state.lockRatioEnforcePrevious = durable.lockRatioEnforcePrevious;
     pieLockRatioEnforcePrevious = state.lockRatioEnforcePrevious;
-    state.resizeState = cloneSimple(durable.resizeState) || state.resizeState;
-    normalizePieResizeState();
+    state.resizeState = { active: false, phase: null, dragging: false, observeMuteUntil: 0 };
     state.controls = normalizePieRuntimeControls(durable.controls || {});
     state.drawPending = durable.drawPending === true;
     state.fileName = durable.fileName || 'pie.graph';
@@ -1551,10 +1521,12 @@ let state = {
     return {
       chartType: 'pie',
       stackOrder: 'bottom-up',
+      stackWidthFraction: null,
       showPercents: true,
       showTotal: false,
       showFrame: false,
       showLegend: true,
+      legendLayout: null,
       showStatsSummary: false,
       startAngle: '0',
       borderColor: '#ffffff',
@@ -1566,6 +1538,47 @@ let state = {
     };
   }
 
+  function normalizePieStackWidthFraction(value){
+    const number=Number(value);
+    return Number.isFinite(number)&&number>0&&number<=1?number:null;
+  }
+
+  function consumePiePrismAxisLengthTarget(plan,session,frame,svgBox, publishedSvg = null){
+    const target=resolveAxisSettingsForOwner(session).prismAxisTargetPx;
+    if(!session?.tabId || !isPieSessionActive(session) || !target || !plan?.axisFrameModel) return false;
+    const owner = { tabId: session.tabId, component: 'pie', generation: plan.owner.generation };
+    const outcome = publishedSvg
+      ? (Shared.cartesianLayout.confirmPublishedAxisLengthTarget({ svgBox, svg: publishedSvg, owner, target }) ? 'settled' : 'pending')
+      : Shared.cartesianLayout.applyAxisLengthTarget({
+          plan, target, frame, svgBox, reason: 'pie-prism-axis-length-import', owner
+        });
+    if(outcome === 'invalid' || (publishedSvg && outcome === 'settled')){
+      mutateAxisSettingsForOwner(session,'pie-prism-axis-length-target-consumed',settings=>{
+        settings.prismAxisTargetPx=null;
+      });
+    }
+    if(outcome!=='applied') return false;
+    schedulePieDrawForSession(session,{
+      tabId:session.tabId,force:true,reason:'pie-prism-axis-length-followup',renderImpact:'layout'
+    });
+    return true;
+  }
+
+  function planPieStackBands(start,width,count,fontScale,fraction){
+    // Historical automatic layout retains its exact gap and center positions.
+    // Explicit widths occupy a fraction of an equal category band.
+    const gap=Math.max(6,Math.round(10*fontScale));
+    const bandWidth=count?width/count:0;
+    const barWidth=fraction==null
+      ? (count?Math.max(0,width-(count+1)*gap)/count:0)
+      : bandWidth*fraction;
+    return Array.from({length:count},(_,index)=>{
+      const left=fraction==null?start+gap+index*(barWidth+gap)
+        :start+bandWidth*(index+0.5)-barWidth/2;
+      return {left,width:barWidth,center:left+barWidth/2};
+    });
+  }
+
   function normalizePieRuntimeControls(source = {}){
     const defaults = createDefaultPieRuntimeControls();
     const src = source && typeof source === 'object' ? source : {};
@@ -1575,11 +1588,13 @@ let state = {
         ? 'stacked'
         : (chartType === 'donut' || chartType === 'doughnut' ? 'donut' : 'pie'),
       stackOrder: src.stackOrder === 'top-down' ? 'top-down' : defaults.stackOrder,
+      stackWidthFraction: normalizePieStackWidthFraction(src.stackWidthFraction),
       showPercents: Object.prototype.hasOwnProperty.call(src, 'showPercents') ? !!src.showPercents : defaults.showPercents,
       showTotal: src.showTotal === true,
       showFrame: Object.prototype.hasOwnProperty.call(src, 'showFrame') ? !!src.showFrame : defaults.showFrame,
       axisPresentation2d: Shared.cartesianAxisPresentation.fromControls(src),
       showLegend: Object.prototype.hasOwnProperty.call(src, 'showLegend') ? src.showLegend !== false : defaults.showLegend,
+      legendLayout: chartStyle.normalizeLegendLayout(src.legendLayout),
       showStatsSummary: Object.prototype.hasOwnProperty.call(src, 'showStatsSummary') ? !!src.showStatsSummary : defaults.showStatsSummary,
       startAngle: src.startAngle != null ? String(src.startAngle) : defaults.startAngle,
       borderColor: src.borderColor != null ? String(src.borderColor) : defaults.borderColor,
@@ -1642,10 +1657,11 @@ let state = {
       }
       chartStyle.renderFontSizeLabel({ element: fontValueLabel, pt: Number(fontInput.value), input: fontInput, manual: true });
     }
+    refreshPieAppearancePanels(getActivePieSessionForState());
     syncPieAspectControls('runtime-controls');
     syncPieChartTypeControlVisibility();
     Shared.cartesianAxisPresentationControls.project(getPieAxisPresentationHost(), controls.axisPresentation2d, {
-      showFrame: controls.showFrame, visible: controls.chartType === 'stacked'
+      showFrame: controls.showFrame, visible: controls.chartType === 'stacked', numericX: false
     });
   }
   function syncPieRuntimeControlsFromDom(session = null){
@@ -1867,7 +1883,10 @@ let state = {
     const normalizedPhase = typeof phase === 'string' ? phase : '';
     if(normalizedPhase === 'start'){
       const owner = ensurePieSessionOwnershipShape(getActivePieSessionForState());
-      if(owner?.state) owner.state.prismRadialDiameterPx = null;
+      if(owner?.state){
+        owner.state.prismRadialDiameterPx=null;
+        mutateAxisSettingsForOwner(owner,'pie-resize-axis-target-cleared',settings=>{settings.prismAxisTargetPx=null;});
+      }
     }
     resizeState.phase = normalizedPhase || null;
     if(normalizedPhase === 'start' || normalizedPhase === 'move'){
@@ -2245,8 +2264,6 @@ let state = {
     const stackedOptions = axisPresentationHost?.closest('[data-cartesian-stacked-only]');
     if(stackedOptions) stackedOptions.hidden = !hideRadialControls;
     if(axisPresentationHost) axisPresentationHost.hidden = !hideRadialControls;
-    const totalLabel = getPieNodeById('pieShowTotal')?.closest('label');
-    if(totalLabel) totalLabel.hidden = hideRadialControls;
     const radialFrameLabel = getPieNodeById('pieShowFrame')?.closest('label');
     if(radialFrameLabel) radialFrameLabel.hidden = hideRadialControls;
     const stackOrderLabel = getPieNodeById('pieStackOrder')?.closest('label');
@@ -2254,6 +2271,7 @@ let state = {
     if(pieStartAngleToolbarField){
       pieStartAngleToolbarField.hidden = hideRadialControls;
     }
+    refreshPieAppearancePanels(getActivePieSessionForState());
   }
 
   function setPieStartAngleFromToolbar(value){
@@ -2300,6 +2318,212 @@ let state = {
     pieStartAngleToolbarField = field;
     syncPieChartTypeControlVisibility();
   }
+
+  function refreshPieAppearancePanels(owner){
+    if(!owner || !isPieSessionActive(owner)) return;
+    const host=Shared.workspaceToolbar?.resolveHost('pie');
+    const panel=host?.querySelector(':scope > [data-pie-perimeter-panel]');
+    if(panel?.dataset.ownerTabId===owner.tabId){
+      panel.refreshPerimeter();
+      syncPieStackWidthPanel(host,owner);
+    }
+  }
+
+  function commitPieLabelPosition(owner, key, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner?.tabId);
+    if(!tab || !owner?.state) return false;
+    const reason = 'pie-' + key + '-position';
+    return Shared.styleUndo.commitLabelPosition({
+      tab, key, value,
+      read: () => normalizePieLabelPositions(owner.state.labelPositions)[key] ?? null,
+      isLive: () => pieSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => pie.getPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        patchPieLabelPosition(owner, key, next, { reason });
+        if(isPieSessionActive(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('pie', { tabId: owner.tabId, reason });
+        if(isPieSessionActive(owner)) schedulePieDrawForSession(owner, { reason, tabId: owner.tabId, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
+
+  function commitPieLegendLayout(owner, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner?.tabId);
+    if(!tab || !owner?.state) return false;
+    const reason = 'pie-legend-layout';
+    return Shared.styleUndo.commitLegendLayout({
+      tab, value,
+      read: () => normalizePieRuntimeControls(owner.state.controls || {}).legendLayout,
+      isLive: () => pieSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => pie.getPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        owner.state.controls = normalizePieRuntimeControls({ ...(owner.state.controls || {}), legendLayout: next });
+        owner.updatedAt = Date.now();
+        if(isPieSessionActive(owner)){
+          state.controls = normalizePieRuntimeControls(owner.state.controls);
+          Shared.graphPresentationToolbar?.refresh?.();
+        }
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('pie', { tabId: owner.tabId, reason });
+        if(isPieSessionActive(owner)){
+          schedulePieDrawForSession(owner, { reason, tabId: owner.tabId, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+        }
+      }
+    });
+  }
+
+  function editPieAppearanceControls(owner,patch,label){
+    if(!owner?.tabId || getPieSession(owner.tabId,{}, {create:false})!==owner) return;
+    const prior=normalizePieRuntimeControls(owner.state.controls);
+    const next=normalizePieRuntimeControls({...prior,...patch});
+    const keys=Object.keys(patch).filter(key=>prior[key]!==next[key]);
+    if(!keys.length) return;
+    const from=Object.fromEntries(keys.map(key=>[key,prior[key]]));
+    const to=Object.fromEntries(keys.map(key=>[key,next[key]]));
+    const reason=Object.hasOwn(patch,'stackWidthFraction')?'pie-stack-width':'pie-perimeter';
+    const apply=fields=>{
+      if(getPieSession(owner.tabId,{}, {create:false})!==owner) return false;
+      owner.state.controls=normalizePieRuntimeControls({...owner.state.controls,...fields});
+      if(isPieSessionActive(owner)){
+        state.controls=normalizePieRuntimeControls(owner.state.controls);
+        refreshPieAppearancePanels(owner);
+      }
+      const config={...fields};
+      if(Object.hasOwn(config,'outerBorderWidth')) config.outerBorderWidth=Number(config.outerBorderWidth);
+      if(!Shared.componentLifecycle.persistOwnedUserState('pie',owner,{reason,payloadPatch:{config}})) return false;
+      schedulePieDrawForSession(owner,{reason,tabId:owner.tabId,renderImpact:'layout'});
+      return true;
+    };
+    if(apply(to)) pieUndoManager?.recordStateChange({
+      label,scope:'pieGraphPanel',tabId:owner.tabId,from,to,apply
+    });
+  }
+
+  function syncPiePerimeterPanel(host,owner){
+    if(!host || !owner || !isPieSessionActive(owner)) return false;
+    let panel=host.querySelector(':scope > [data-pie-perimeter-panel]');
+    if(panel && panel.dataset.ownerTabId!==owner.tabId){panel.remove();panel=null;}
+    if(!panel){
+      const api=Shared.workspaceToolbar,doc=host.ownerDocument;
+      const parts=api.createSubPanel({panelClass:'additional-line-controls-panel',
+        title:'Outer border',rowClass:'additional-line-controls-panel__row'});
+      panel=parts.panel;
+      panel.dataset.piePerimeterPanel='1';panel.dataset.ownerTabId=owner.tabId;
+      parts.title.classList.add('additional-line-controls-panel__title');
+      const enabled=doc.createElement('input');enabled.type='checkbox';
+      enabled.setAttribute('aria-label','Show outer border');
+      const paint=api.createBorderStyleControl({chipTitle:'Edit outer border color',chipAriaLabel:'Outer border color'});
+      paint.value.hidden=true;
+      const width=doc.createElement('input');
+      Object.assign(width,{type:'number',min:'0',step:'any',
+        className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
+      width.setAttribute('aria-label','Outer border width');
+      for(const input of [enabled,paint.colorInput,width]){
+        input.dataset.undoIgnore='1';input.dataset.sessionIgnoreDirty='1';
+      }
+      for(const [label,control] of [['Show',enabled],['Color',paint.control],['Width',width]]){
+        parts.row.appendChild(api.createLabeledField({
+          fieldClass:'additional-line-controls-panel__field',label,
+          labelClass:'additional-line-controls-panel__field-label',control
+        }).field);
+      }
+      const live=()=>panel.isConnected&&isPieSessionActive(owner)
+        &&getPieSession(owner.tabId,{}, {create:false})===owner;
+      const commit=(patch,label)=>{
+        if(live()) editPieAppearanceControls(owner,patch,label);
+        panel.refreshPerimeter();
+      };
+      panel.refreshPerimeter=()=>{
+        if(!live()) return;
+        const controls=normalizePieRuntimeControls(owner.state.controls);
+        enabled.checked=controls.outerBorderEnabled;
+        width.value=controls.outerBorderWidth;
+        paint.colorInput.value=/^#[0-9a-f]{6}$/i.test(controls.outerBorderColor)?controls.outerBorderColor:'#000000';
+        paint.preview.style.background=controls.outerBorderColor;
+      };
+      enabled.addEventListener('change',()=>{
+        const controls=normalizePieRuntimeControls(owner.state.controls);
+        commit({outerBorderEnabled:enabled.checked,
+          ...(enabled.checked&&!(Number(controls.outerBorderWidth)>0)?{outerBorderWidth:'1'}:{})},'Outer border visibility');
+      });
+      width.addEventListener('change',()=>{
+        if(width.value.trim()&&Number.isFinite(Number(width.value))){
+          commit({outerBorderWidth:String(Math.max(0,Number(width.value)))},'Outer border width');
+        }else panel.refreshPerimeter();
+      });
+      paint.colorInput.addEventListener('change',()=>commit({outerBorderColor:paint.colorInput.value},'Outer border color'));
+      paint.chip.addEventListener('click',event=>{
+        event.preventDefault();event.stopPropagation();
+        if(!live()) return;
+        Shared.openColorPicker({anchor:paint.chip,color:owner.state.controls.outerBorderColor,
+          onChange:value=>commit({outerBorderColor:value},'Outer border color')});
+      });
+      host.appendChild(panel);
+    }
+    panel.refreshPerimeter();
+    return true;
+  }
+
+  function syncPieStackWidthPanel(host,owner){
+    if(!host || !owner || !isPieSessionActive(owner)) return;
+    let panel=host.querySelector(':scope > [data-pie-stack-width-panel]');
+    if(panel && (panel.dataset.ownerTabId!==owner.tabId || owner.state.controls.chartType!=='stacked')){
+      panel.remove();panel=null;
+    }
+    if(owner.state.controls.chartType!=='stacked') return;
+    if(!panel){
+      const api=Shared.workspaceToolbar,doc=host.ownerDocument;
+      const parts=api.createSubPanel({panelClass:'additional-line-controls-panel',
+        title:'Stack geometry',rowClass:'additional-line-controls-panel__row'});
+      panel=parts.panel;
+      panel.dataset.pieStackWidthPanel='1';panel.dataset.ownerTabId=owner.tabId;
+      parts.title.classList.add('additional-line-controls-panel__title');
+      const width=doc.createElement('input');
+      Object.assign(width,{type:'number',min:'0.01',max:'100',step:'any',placeholder:'Auto',
+        className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
+      width.setAttribute('aria-label','Stack width (%)');
+      width.title='Percent of the category band. Leave empty for automatic spacing.';
+      width.dataset.undoIgnore='1';width.dataset.sessionIgnoreDirty='1';
+      parts.row.appendChild(api.createLabeledField({
+        fieldClass:'additional-line-controls-panel__field',label:'Width (%)',
+        labelClass:'additional-line-controls-panel__field-label',control:width
+      }).field);
+      const live=()=>panel.isConnected&&isPieSessionActive(owner)
+        &&getPieSession(owner.tabId,{}, {create:false})===owner;
+      panel.refreshStackWidth=()=>{
+        if(!live()) return;
+        const fraction=normalizePieStackWidthFraction(owner.state.controls.stackWidthFraction);
+        width.value=fraction==null?'':String(Number((fraction*100).toPrecision(12)));
+      };
+      width.addEventListener('change',()=>{
+        if(!live()) return;
+        const value=width.value.trim();
+        const fraction=value===''?null:normalizePieStackWidthFraction(Number(value)/100);
+        if(value===''||fraction!=null){
+          editPieAppearanceControls(owner,{stackWidthFraction:fraction},'Stack width');
+        }
+        panel.refreshStackWidth();
+      });
+      host.appendChild(panel);
+    }
+    panel.refreshStackWidth();
+  }
+
+  pie.openDefaultFormatToolbar=function openDefaultFormatToolbar(tabId,section){
+    const owner=getPieSession(tabId,{}, {create:false});
+    const api=Shared.workspaceToolbar,host=api.resolveHost('pie');
+    if(!owner || !isPieSessionActive(owner) || !host || !section.contains(host)) return false;
+    if(host.dataset.workspaceTabId!==tabId || !host.classList.contains('font-toolbar-host--visible')){
+      api.mountPanels(host,[]);
+    }
+    if(!syncPiePerimeterPanel(host,owner)) return false;
+    syncPieStackWidthPanel(host,owner);
+    api.showHost(host,{ownerTabId:tabId,hostClass:'font-toolbar-host--line-dual'});
+    return true;
+  };
 
   function showPieTraceFormatControls(target){
     const doc = global.document;
@@ -2475,6 +2699,8 @@ let state = {
       }
     });
     mountPieStartAngleTraceToolbar(toolbar);
+    syncPiePerimeterPanel(Shared.workspaceToolbar.resolveHost('pie'),toolbarOwnerSession);
+    syncPieStackWidthPanel(Shared.workspaceToolbar.resolveHost('pie'),toolbarOwnerSession);
     pieDebug('Debug: pie trace format controls opened', {
       targetTraceLabel: targetTraceLabel || null,
       startAngleVisible: !!(pieStartAngleToolbarField && !pieStartAngleToolbarField.hidden)
@@ -2552,15 +2778,14 @@ let state = {
       positionAnchor: chartStyle.LEGEND_POSITION_ANCHOR,
       deferInitialConstraint: metrics.deferInitialConstraint,
       undoLabel: 'pie-legend',
-      onCommit: (position, dragOwner) => {
-        patchPieLabelPosition(dragOwner, 'legend', position, { reason: 'pie-legend-position' });
-        if(!dragOwner || isPieSessionActive(dragOwner)){
-          capturePieSessionStateFromActive(dragOwner || getPieProjectionSession({ reason: 'pie-legend-position-capture' }), {
-            reason: 'legend-position-change',
-            captureStats: false
-          });
-        }
-      }
+      preparedPosition: true,
+      onCommit: (value, dragOwner) => Shared.styleUndo.commitLegendPosition({
+        owner:dragOwner,value,
+        isLive:()=>pieSessionsByTabId.get(dragOwner.tabId) === dragOwner,
+        read:()=>normalizePieLabelPositions(dragOwner.state.labelPositions).legend,
+        project:position=>patchPieLabelPosition(dragOwner,'legend',position,{reason:'pie-legend-position'}),
+        redraw:reason=>schedulePieDrawForSession(dragOwner,{reason,renderImpact:'layout',userInitiated:true,silentOverlay:true})
+      })
     }) === true;
   }
 
@@ -3641,10 +3866,10 @@ let state = {
         return stats.scope !== 'gof' && estimatePieStatsComparisonCount() > 0;
       },
       source: 'pie-stats-inference',
-      onChange: ({ key }) => {
-        requestPieStatsContextRefresh(key === 'targetFdr' ? 'target-fdr-change' : 'alpha-change');
-        const model = state.statsDataModel || buildPieStatsDataModel(getPieStatsDataMatrix());
-        renderPieStatsControls(model, { force: true, reason: 'inference-change' });
+      commit: ({next,tabId,reason}) => {
+        const owner=getActivePieSessionForState();
+        if(owner?.tabId!==tabId || !isPieSessionActive(owner)) return false;
+        return commitPieScientificSettings(owner,{},reason,{inference:next});
       }
     });
   }
@@ -3706,11 +3931,11 @@ let state = {
       }
       return;
     }
-    if(reason !== 'table-edit' && reason !== 'columns-update'){
+    if(reason !== 'table-edit' && options.settingsPrepared !== true){
       Shared.componentLifecycle?.statsCalculation?.settingsChanged('pie', options.session || getActivePieSessionForState());
     }
     const stats = getPieStatsConfig();
-    const hadResults = !!stats.lastRunSignature || pieStatsPanelHasRenderedResults(options.session);
+    const hadResults = options.hadResults ?? (!!stats.lastRunSignature || pieStatsPanelHasRenderedResults(options.session));
     stats.contextSignature = null;
     stats.pending = false;
     stats.restorePending = null;
@@ -3724,6 +3949,54 @@ let state = {
     if(pieDebugEnabled()){
       pieDebug('Debug: pie stats context refresh requested', { reason: reason || 'unspecified' });
     }
+  }
+
+  function selectPieScientificRecipe(source){
+    const config=composePieStatsConfig(source);
+    const keys=['scope','test','correction','sparseThreshold','yatesCorrection','referenceColumn',
+      'valueColumn','expectedColumn','selectedColumns','selectionInitialized','customPairs'];
+    return Object.fromEntries(keys.map(key=>[key,config[key]]));
+  }
+
+  function commitPieScientificSettings(owner,patch,reason,{inference,applyingAdvice=false}={}){
+    if(!isPieSessionActive(owner)) return false;
+    const dataModel=state.statsDataModel || buildPieStatsDataModel(getPieStatsDataMatrix());
+    const changingInference=inference!==undefined;
+    const read=()=>({recipe:selectPieScientificRecipe(owner.state.stats),
+      ...(changingInference?{inference:Shared.statsInference.captureTabState(owner.tabId)}:{})});
+    const draft=normalizePieStatsSettings({...read().recipe,...patch});
+    ensurePieStatsSelections(dataModel,draft);
+    if(applyingAdvice && draft.scope==='reference' && !draft.selectedCols.has(draft.referenceColumn)){
+      draft.referenceColumn=Array.from(draft.selectedCols).sort((a,b)=>a-b)[0]??null;
+    }
+    const recipe=selectPieScientificRecipe(draft);
+    const legacyColumns=source=>({valueColumn:source.valueColumn==null?'':String(source.valueColumn),
+      expectedColumn:source.expectedColumn==null?'':String(source.expectedColumn)});
+    const accepted=Shared.componentLifecycle.statsCalculation.commitSettings('pie',owner,{
+      read,next:{recipe,...(changingInference?{inference}:{})},
+      isLive:()=>getPieSession(owner.tabId,{reason},{create:false})===owner,
+      selectConfig:config=>({stats:selectPieScientificRecipe(config.stats),
+        ...Object.fromEntries(['valueColumn','expectedColumn'].filter(key=>Object.hasOwn(config,key)).map(key=>[key,config[key]]))}),
+      configChange:{stats:recipe,...legacyColumns(recipe)},
+      ...(changingInference?Shared.statsInference.ownedFields(inference):{}),
+      label:'pie:analysis-setting',scope:'pieStats',reason,outputKeys:[],
+      preparePayload(payload){
+        return {...payload,config:{...payload.config,stats:{...payload.config.stats,
+          contextSignature:null,lastRunSignature:null,resultsModel:null,reportModel:null}}};
+      },
+      project(_value,_phase,prepared){
+        const hadResults=!!getPieStatsConfig().lastRunSignature || pieStatsPanelHasRenderedResults(owner);
+        applyPieStatsConfig(prepared.payload.config.stats,owner);
+        ensurePieStatsSelections(dataModel);
+        renderPieStatsControls(dataModel,{force:true,reason,session:owner});
+        requestPieStatsContextRefresh(reason,{session:owner,settingsPrepared:true,hadResults,persist:false});
+      },
+      afterCommit(){
+        if(owner.state.controls?.showStatsSummary) schedulePieDrawForSession(owner,{reason,renderImpact:'analysis'});
+      }
+    });
+    if(!accepted) renderPieStatsControls(dataModel,{force:true,reason,session:owner});
+    return accepted;
   }
 
   function primePieStatsComputation(options = {}){
@@ -4134,43 +4407,15 @@ let state = {
       actions.className = 'stats-advisor__actions';
       const applyBtn = document.createElement('button');
       applyBtn.type = 'button';
+      applyBtn.dataset.undoIgnore = '1';
+      applyBtn.dataset.sessionIgnoreDirty = '1';
       applyBtn.textContent = 'Apply recommendation';
       applyBtn.disabled = !recommendation.ready || !recommendation.apply;
       applyBtn.addEventListener('click', () => {
         view.apply({
           readContext:readCurrentContext, decide:computePieAdvisorRecommendation,
           refresh:() => renderPieStatsControls(dataModel, { force:true, session:advisorSession }),
-          commit:(recommendation) => {
-            const stats = getPieStatsConfig();
-            stats.scope = sanitizePieStatsScope(recommendation.apply.scope ?? stats.scope);
-            stats.test = sanitizePieStatsTest(recommendation.apply.test ?? stats.test);
-            if(Object.prototype.hasOwnProperty.call(recommendation.apply, 'correction')){
-              stats.correction = sanitizePieStatsCorrection(recommendation.apply.correction);
-            }
-            if(Object.prototype.hasOwnProperty.call(recommendation.apply, 'yatesCorrection')){
-              stats.yatesCorrection = !!recommendation.apply.yatesCorrection;
-            }
-            ensurePieStatsSelections(dataModel);
-            if(stats.scope === 'gof'){
-              stats.valueColumn=recommendation.apply.valueColumn;
-              stats.expectedColumn=recommendation.apply.expectedColumn;
-            }else if(stats.scope === 'reference'){
-              const selected = Array.from(stats.selectedCols || []).sort((a, b) => a - b);
-              if(!selected.includes(stats.referenceColumn)){ stats.referenceColumn = selected[0] ?? null; }
-            }
-            if(pieDebugEnabled()){
-              pieDebug('Debug: pie statsAdvisor applied', {
-                scope: stats.scope,
-                test: stats.test,
-                correction: stats.correction,
-                yatesCorrection: stats.yatesCorrection,
-                answers: { ...answers }
-              });
-            }
-            rememberPieStatsState('pie-advisor-apply', { syncControls: false, session: advisorSession });
-            renderPieStatsControls(dataModel, { force: true, reason: 'advisor-apply', session: advisorSession });
-            requestPieStatsContextRefresh('advisor-apply', { session: advisorSession });
-          }
+          commit:recommendation=>commitPieScientificSettings(advisorSession,recommendation.apply,'pie-advisor-apply',{applyingAdvice:true})
         });
       });
       actions.appendChild(applyBtn);
@@ -4381,14 +4626,16 @@ let state = {
     if(obs.length !== exp.length){
       return { ok: false, message: 'Observed and expected vectors must have the same length.' };
     }
-    if(exp.some(value => !Number.isFinite(value) || value < 0) || obs.some(value => !Number.isFinite(value) || value < 0)
-      || exp.every(value => value === 0)){
+    if(exp.some(value => !Number.isFinite(value) || value < 0) || obs.some(value => !Number.isFinite(value) || value < 0)){
       return { ok: false, message: 'Observed values must be non-negative and expected counts must be non-negative with a positive total.' };
     }
     const observedTotal = obs.reduce((sum, value) => sum + value, 0);
     const expectedTotal = exp.reduce((sum, value) => sum + value, 0);
     if(!(observedTotal > 0)){
       return { ok: false, message: 'Observed total must be greater than zero.' };
+    }
+    if(!(expectedTotal > 0)){
+      return { ok: false, message: 'Observed values must be non-negative and expected counts must be non-negative with a positive total.' };
     }
     const totalTolerance = Math.max(1e-9, observedTotal * 1e-9);
     if(Math.abs(observedTotal - expectedTotal) > totalTolerance){
@@ -4681,9 +4928,9 @@ let state = {
         tableModel.columns.forEach(column => {
           const td = document.createElement('td');
           const cellValue = row[column.key];
-          td.textContent = cellValue && typeof cellValue === 'object'
+          chartStyle.setHtmlMathText(td, String(cellValue && typeof cellValue === 'object'
             ? (cellValue.fallback ?? cellValue.value ?? '')
-            : (cellValue ?? '');
+            : (cellValue ?? '')));
           tr.appendChild(td);
         });
         body.appendChild(tr);
@@ -4796,7 +5043,9 @@ let state = {
     const overallInferenceSpec = createPieOverallInferenceSpec();
     const rejectComputation = (message, status = 'ready') => {
       discardUnverifiedPieStats(statsSession);
-      stats.contextSignature = null;
+      // The attempted context is known even when it cannot produce a result.
+      // A render of those same inputs must not erase the rejection message.
+      stats.contextSignature = signature;
       stats.pending = false;
       clearPieStatsOutputs(message);
       setPieStatsStatus(status === 'failed' ? 'Failed to compute statistics.'
@@ -5144,18 +5393,17 @@ let state = {
       input.type = 'checkbox';
       input.id = `pieStatCol${column.index}`;
       input.checked = stats.selectedCols.has(column.index);
+      input.dataset.undoIgnore='1';
+      input.dataset.sessionIgnoreDirty='1';
       input.addEventListener('change', event => {
         runPieControlOwner(event, 'pie-stats-selection-change', session => {
-          const activeStats = getPieStatsConfig();
+          const selected=new Set(normalizePieStatsSettings(session.state.stats).selectedCols);
           if(input.checked){
-            activeStats.requestedSelectedCols.add(column.index);
+            selected.add(column.index);
           }else{
-            activeStats.requestedSelectedCols.delete(column.index);
+            selected.delete(column.index);
           }
-          activeStats.selectionInitialized = true;
-          ensurePieStatsSelections(dataModel);
-          renderPieStatsControls(dataModel, { force: true, reason: 'selection-change', session });
-          requestPieStatsContextRefresh('selection-change', { session });
+          commitPieScientificSettings(session,{selectedColumns:Array.from(selected),selectionInitialized:true},'pie-stats-selection-change');
         });
       });
       const label = document.createElement('label');
@@ -5189,6 +5437,8 @@ let state = {
         control.id = `pieStatsControl-${controlLabelSequence}`;
       }
       label.htmlFor = control.id;
+      control.dataset.undoIgnore='1';
+      control.dataset.sessionIgnoreDirty='1';
       row.appendChild(label);
       row.appendChild(control);
       host.appendChild(row);
@@ -5209,9 +5459,7 @@ let state = {
     });
     scopeSelect.addEventListener('change', event => {
       runPieControlOwner(event, 'pie-stats-scope-change', session => {
-        getPieStatsConfig().scope = sanitizePieStatsScope(scopeSelect.value);
-        renderPieStatsControls(dataModel, { force: true, reason: 'scope-change', session });
-        requestPieStatsContextRefresh('scope-change', { session });
+        commitPieScientificSettings(session,{scope:scopeSelect.value},'pie-stats-scope-change');
       });
     });
     appendRow(leftColumn, 'Comparison scope', scopeSelect);
@@ -5231,8 +5479,7 @@ let state = {
     });
     testSelect.addEventListener('change', event => {
       runPieControlOwner(event, 'pie-stats-test-change', session => {
-        getPieStatsConfig().test = sanitizePieStatsTest(testSelect.value);
-        requestPieStatsContextRefresh('test-change', { session });
+        commitPieScientificSettings(session,{test:testSelect.value},'pie-stats-test-change');
       });
     });
     appendRow(leftColumn, 'Choose test', testSelect);
@@ -5254,10 +5501,7 @@ let state = {
       });
       observedSelect.addEventListener('change', event => {
         runPieControlOwner(event, 'pie-stats-gof-observed-change', session => {
-          getPieStatsConfig().valueColumn = Number.parseInt(observedSelect.value, 10);
-          ensurePieStatsSelections(dataModel);
-          renderPieStatsControls(dataModel, { force: true, reason: 'gof-observed-change', session });
-          requestPieStatsContextRefresh('gof-observed-change', { session });
+          commitPieScientificSettings(session,{valueColumn:Number.parseInt(observedSelect.value,10)},'pie-stats-gof-observed-change');
         });
       });
       appendRow(leftColumn, 'Observed column', observedSelect);
@@ -5292,10 +5536,7 @@ let state = {
           });
         expectedSelect.addEventListener('change', event => {
           runPieControlOwner(event, 'pie-stats-gof-expected-change', session => {
-            getPieStatsConfig().expectedColumn = expectedSelect.value === 'equal-proportions' ? null : Number.parseInt(expectedSelect.value, 10);
-            ensurePieStatsSelections(dataModel);
-            renderPieStatsControls(dataModel, { force: true, reason: 'gof-expected-change', session });
-            requestPieStatsContextRefresh('gof-expected-change', { session });
+            commitPieScientificSettings(session,{expectedColumn:expectedSelect.value==='equal-proportions'?null:Number.parseInt(expectedSelect.value,10)},'pie-stats-gof-expected-change');
           });
         });
         appendRow(leftColumn, 'Expected column', expectedSelect);
@@ -5319,8 +5560,7 @@ let state = {
       });
       referenceSelect.addEventListener('change', event => {
         runPieControlOwner(event, 'pie-stats-reference-change', session => {
-          getPieStatsConfig().referenceColumn = Number.parseInt(referenceSelect.value, 10);
-          requestPieStatsContextRefresh('reference-change', { session });
+          commitPieScientificSettings(session,{referenceColumn:Number.parseInt(referenceSelect.value,10)},'pie-stats-reference-change');
         });
       });
       appendRow(leftColumn, 'Reference condition', referenceSelect);
@@ -5341,11 +5581,11 @@ let state = {
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.checked = true;
+        input.dataset.undoIgnore='1';
+        input.dataset.sessionIgnoreDirty='1';
         input.addEventListener('change', event => {
           runPieControlOwner(event, 'pie-stats-custom-pair-remove', session => {
-            getPieStatsConfig().customPairs.delete(key);
-            renderPieStatsControls(dataModel, { force: true, reason: 'custom-pair-remove', session });
-            requestPieStatsContextRefresh('custom-pair-remove', { session });
+            commitPieScientificSettings(session,{customPairs:session.state.stats.customPairs.filter(pair=>pair!==key)},'pie-stats-custom-pair-remove');
           });
         });
         label.append(input, `Unavailable comparison (columns ${pair.a + 1} and ${pair.b + 1})`);
@@ -5367,16 +5607,17 @@ let state = {
           input.type = 'checkbox';
           input.id = `pieCustomPair${a}_${b}`;
           input.checked = stats.customPairs.has(key);
+          input.dataset.undoIgnore='1';
+          input.dataset.sessionIgnoreDirty='1';
           input.addEventListener('change', event => {
             runPieControlOwner(event, 'pie-stats-custom-pair-toggle', session => {
-              const activeStats = getPieStatsConfig();
+              const pairs=new Set(session.state.stats.customPairs);
               if(input.checked){
-                activeStats.customPairs.add(key);
+                pairs.add(key);
               }else{
-                activeStats.customPairs.delete(key);
+                pairs.delete(key);
               }
-              renderPieStatsControls(dataModel, { force: true, reason: 'custom-pair-toggle', session });
-              requestPieStatsContextRefresh('custom-pair-toggle', { session });
+              commitPieScientificSettings(session,{customPairs:Array.from(pairs)},'pie-stats-custom-pair-toggle');
             });
           });
           const label = document.createElement('label');
@@ -5413,9 +5654,7 @@ let state = {
       : '';
     correctionSelect.addEventListener('change', event => {
       runPieControlOwner(event, 'pie-stats-correction-change', session => {
-        getPieStatsConfig().correction = sanitizePieStatsCorrection(correctionSelect.value);
-        ensurePieStatsInferenceControls();
-        requestPieStatsContextRefresh('correction-change', { session });
+        commitPieScientificSettings(session,{correction:correctionSelect.value},'pie-stats-correction-change');
       });
     });
     appendRow(rightColumn, correctionSelect.disabled ? 'Saved multiplicity preference' : 'Multiplicity control', correctionSelect);
@@ -5435,6 +5674,7 @@ let state = {
       if(currentAdvanced !== event.currentTarget){
         return;
       }
+      if(getPieStatsConfig().advancedOpen === event.currentTarget.open) return;
       getPieStatsConfig().advancedOpen = event.currentTarget.open;
       rememberPieStatsState('advanced-toggle', { syncControls: false, session: ownerSession });
     });
@@ -5453,14 +5693,13 @@ let state = {
     sparseInput.min = '1';
     sparseInput.max = '100';
     sparseInput.step = '1';
+    sparseInput.dataset.undoIgnore='1';
+    sparseInput.dataset.sessionIgnoreDirty='1';
     sparseInput.value = String(stats.sparseThreshold);
     sparseInput.style.width = '180px';
     sparseInput.addEventListener('change', event => {
       runPieControlOwner(event, 'pie-stats-sparse-threshold-change', session => {
-        const activeStats = getPieStatsConfig();
-        activeStats.sparseThreshold = sanitizePieStatsSparseThreshold(sparseInput.value);
-        sparseInput.value = String(activeStats.sparseThreshold);
-        requestPieStatsContextRefresh('sparse-threshold-change', { session });
+        commitPieScientificSettings(session,{sparseThreshold:sparseInput.value},'pie-stats-sparse-threshold-change');
       });
     });
     sparseRow.appendChild(sparseLabel);
@@ -5474,11 +5713,12 @@ let state = {
     yatesLabel.textContent = 'Use Yates (2x2)';
     const yatesInput = document.createElement('input');
     yatesInput.type = 'checkbox';
+    yatesInput.dataset.undoIgnore='1';
+    yatesInput.dataset.sessionIgnoreDirty='1';
     yatesInput.checked = !!stats.yatesCorrection;
     yatesInput.addEventListener('change', event => {
       runPieControlOwner(event, 'pie-stats-yates-change', session => {
-        getPieStatsConfig().yatesCorrection = !!yatesInput.checked;
-        requestPieStatsContextRefresh('yates-change', { session });
+        commitPieScientificSettings(session,{yatesCorrection:!!yatesInput.checked},'pie-stats-yates-change');
       });
     });
     yatesRow.appendChild(yatesLabel);
@@ -5515,8 +5755,10 @@ let state = {
     const ownerSettings = normalizePieStatsSettings(context.owner?.state?.stats || {});
     const stats = context.canUseLiveProjection ? getPieStatsConfig() : ownerSettings;
     const previousPanel = normalizePieStatsPanelModel(context.owner?.results?.statsPanelModel || {});
-    let panelModel = previousPanel;
-    if(context.target && Shared.statsReporting && typeof Shared.statsReporting.capturePanelModel === 'function'){
+    let panelModel = stats.lastRunSignature ? previousPanel : normalizePieStatsPanelModel({});
+    // A diagnostic message is not a computed statistics result. Only a
+    // completed calculation may publish a result model into owner state.
+    if(stats.lastRunSignature && context.target && Shared.statsReporting && typeof Shared.statsReporting.capturePanelModel === 'function'){
       const captured = normalizePieStatsPanelModel(Shared.statsReporting.capturePanelModel(context.target) || {});
       if(pieStatsPanelModelHasContent(captured)){
         panelModel = captured;
@@ -5908,27 +6150,6 @@ let state = {
     syncPieSessionRefsFromActive();
   }
 
-  function hasPiePlottableData(hotInstance){
-    const matrix = hotInstance?.getData?.();
-    if(!Array.isArray(matrix) || matrix.length < 2){
-      return false;
-    }
-    for(let r = 1; r < matrix.length; r += 1){
-      const row = matrix[r];
-      if(!Array.isArray(row)){
-        continue;
-      }
-      const label = row[0];
-      const value = row[1];
-      const hasLabel = typeof label === 'string' ? !!label.trim() : (label != null && String(label).trim() !== '');
-      const numericValue = Number(value);
-      if(hasLabel && Number.isFinite(numericValue)){
-        return true;
-      }
-    }
-    return false;
-  }
-
   function ensurePieDataViewsForHot(hotInstance, options = {}){
     const ownerSession = getPieSessionForHot(hotInstance, { reason: 'pie-dataviews-owner' }, { create: true })
       || getActivePieSessionForState();
@@ -5946,7 +6167,7 @@ let state = {
       createOptions: {
         componentKey: 'pie',
         maxViews: PIE_DATA_VIEW_MAX,
-        initialData: hotInstance?.getData?.() || [],
+        initialData: Shared.hot.readDataViewsInputMatrix(hotInstance),
         onActiveViewChanged(view, meta){
           if(!view || !hotInstance || typeof hotInstance.loadData !== 'function'){
             return;
@@ -6026,6 +6247,22 @@ let state = {
       belongsToSession: pieDataViewsManagerBelongsToSession,
       reason
     });
+  }
+
+  function appendPiePerimeter(parent,shape,geometry,paint){
+    if(!paint.enabled || !(paint.width>0)) return;
+    const perimeter=parent.ownerDocument.createElementNS(NS,shape);
+    for(const [key,value] of Object.entries(geometry)) perimeter.setAttribute(key,String(value));
+    perimeter.setAttribute('fill','none');
+    perimeter.setAttribute('stroke',paint.color);
+    perimeter.setAttribute('stroke-width',String(paint.width));
+    perimeter.setAttribute('data-pie-outer-border','true');
+    perimeter.setAttribute('pointer-events','none');
+    parent.appendChild(perimeter);
+  }
+
+  function formatPieTotalLabel(total){
+    return 'Total='+total;
   }
 
   function editPieTotalVisibility(owner, visible){
@@ -6147,15 +6384,25 @@ let state = {
     const pieAxisPresentationHost = getPieAxisPresentationHost();
     Shared.cartesianAxisPresentationControls.mount(pieAxisPresentationHost);
     Shared.cartesianAxisPresentationControls.getInputs(pieAxisPresentationHost).forEach(input => {
+      input.dataset.undoIgnore = '1';
+      input.dataset.sessionIgnoreDirty = '1';
       input.addEventListener('change', event => {
         runPieControlOwner(event, 'cartesian-axis-presentation', session => {
-          const prior = normalizePieRuntimeControls(session.state.controls || {});
-          const presentation = Shared.cartesianAxisPresentationControls.read(pieAxisPresentationHost, prior.axisPresentation2d, { showFrame: prior.showFrame });
-          const next = normalizePieRuntimeControls({ ...prior, axisPresentation2d: presentation });
-          session.state.controls = next;
-          state.controls = next;
-          Shared.cartesianAxisPresentationControls.project(pieAxisPresentationHost, presentation, { showFrame: next.showFrame, visible: next.chartType === 'stacked' });
-          schedulePieViewRefresh('cartesian-axis-presentation', { tabId: session.tabId, renderImpact: 'layout' });
+          if(!session?.state) return;
+          Shared.styleUndo.commitOwnerCartesianAxisPresentation({
+            owner: session, host: pieAxisPresentationHost,
+            readControls: () => session.state.controls,
+            isLive: () => pieSessionsByTabId.get(session.tabId) === session,
+            isActive: () => isPieSessionActive(session),
+            writeControls(axisPresentation2d, showFrame){
+              session.state.controls = normalizePieRuntimeControls({ ...session.state.controls, axisPresentation2d, showFrame });
+              session.updatedAt = Date.now();
+              if(isPieSessionActive(session)) state.controls = session.state.controls;
+            },
+            frameControl: () => getPieNodeById('pieShowFrame'),
+            projectOptions: () => ({visible: session.state.controls.chartType === 'stacked', numericX: false}),
+            redraw: options => schedulePieDrawForSession(session, options)
+          });
         });
       });
     });
@@ -6276,7 +6523,8 @@ let state = {
             styleOwner.state.controls = normalizePieRuntimeControls({
               ...styleOwner.state.controls,
               chartType: style.graphType,
-              ...(style.graphType === 'stacked' ? { ...prismAxisStyle.presentationControls, stackOrder: style.stackOrder } : {})
+              ...(style.graphType === 'stacked' ? { ...prismAxisStyle.presentationControls, stackOrder: style.stackOrder,
+                stackWidthFraction:style.pieStackWidthFraction } : {})
             });
             if(ownerActive){
               syncPieRuntimeControlsFromState(styleOwner.state.controls);
@@ -6332,10 +6580,17 @@ let state = {
             mutateAxisSettingsForOwner(styleOwner, 'pie-prism-axis-color', settings => { settings.color = axisColor; });
           }
           if(prismAxisStyle?.axisTargetPx && styleOwner?.state){
-            const target = prismAxisStyle.axisTargetPx;
-            const diameter = Math.min(Number(target.x), Number(target.y));
-            if(Number.isFinite(diameter) && diameter > 0){
-              styleOwner.state.prismRadialDiameterPx = diameter;
+            const target=prismAxisStyle.axisTargetPx;
+            if(style.graphType==='stacked'){
+              const layout=Shared.cartesianLayout.resolveEditableFrameLayout(prismAxisStyle.graphFrame);
+              mutateAxisSettingsForOwner(styleOwner,'pie-prism-axis-length-target',settings=>{
+                settings.cartesianFrameLayout=layout;
+                settings.prismAxisTargetPx=layout?normalizePieAxisLengthTarget(target):null;
+              });
+              styleOwner.state.prismRadialDiameterPx=null;
+            }else{
+              const diameter=Math.min(Number(target.x),Number(target.y));
+              if(Number.isFinite(diameter)&&diameter>0) styleOwner.state.prismRadialDiameterPx=diameter;
             }
           }
           if(prismAxisStyle?.strokeWidth != null){
@@ -6432,6 +6687,8 @@ let state = {
           }
           if(style.stackOrder) recordField('graph.stackOrder', 'config.stackOrder', style.stackOrder,
             styleOwner.state.controls?.stackOrder);
+          if(style.pieStackWidthFraction!=null) recordField('graph.pieStackWidthFraction','config.stackWidthFraction',
+            style.pieStackWidthFraction,styleOwner.state.controls?.stackWidthFraction);
           if(Number.isFinite(fontSizeValue) && fontSizeValue > 0){
             recordField('graph.text.objects.fontSize', 'config.fontSize', fontSizeValue,
               Number(styleOwner.state.controls?.fontSize));
@@ -6493,7 +6750,8 @@ let state = {
               showTotal: controls.showTotal,
               chartType: controls.chartType,
               ...(controls.chartType === 'stacked' ? {
-                stackOrder: controls.stackOrder, showFrame: controls.showFrame, axisPresentation2d: controls.axisPresentation2d
+                stackOrder: controls.stackOrder, stackWidthFraction:controls.stackWidthFraction,
+                showFrame: controls.showFrame, axisPresentation2d: controls.axisPresentation2d
               } : {}),
               ...(Object.hasOwn(style, 'title') ? { title } : {}),
               ...(Number.isFinite(fontSizeValue) && fontSizeValue > 0 ? { fontSize: String(fontSizeValue) } : {}),
@@ -6507,6 +6765,8 @@ let state = {
               axis: {
                 strokeWidth: axisSettings.strokeWidth,
                 color: axisSettings.color,
+                prismAxisTargetPx: axisSettings.prismAxisTargetPx,
+                cartesianFrameLayout: axisSettings.cartesianFrameLayout,
                 tickIntervalX: axisSettings.x?.tickInterval ?? null,
                 tickIntervalY: axisSettings.y?.tickInterval ?? null,
                 majorTickLengthX: axisSettings.x?.majorTickLength ?? null,
@@ -6514,8 +6774,9 @@ let state = {
                 xLabelAngle: axisSettings.x?.labelAngle ?? null,
                 minorTicksX: axisSettings.x?.minorTicks ?? false,
                 minorTicksY: axisSettings.y?.minorTicks ?? false,
-                minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-                minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+                ...chartStyle.serializeMinorTickExtent(axisSettings),
+                minorTickSubdivisionsX: chartStyle.normalizeMinorTickCount(axisSettings.x?.minorTickSubdivisions),
+                minorTickSubdivisionsY: chartStyle.normalizeMinorTickCount(axisSettings.y?.minorTickSubdivisions),
                 minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
                 minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing)
               }
@@ -6595,7 +6856,8 @@ let state = {
         || liveTableData;
       const payload = {
         type:'pie',
-        data: includeDataViews ? payloadSourceData : Shared.hot.trimTrailingEmptyCols(payloadSourceData),
+        data: includeDataViews ? payloadSourceData : (Shared.hot.resolveCommittedRawPayloadMatrix(activeHot, payloadSourceData)
+          || Shared.hot.trimTrailingEmptyCols(payloadSourceData)),
         exclusions: activeHot?.exportExclusions?.() || Shared.hot.exportExclusions(activeHot),
         filters: activeHot?.exportFilters?.() || Shared.hot.exportFilters(activeHot),
         dataViews: includeDataViews ? dataViewsPayload : undefined,
@@ -6779,7 +7041,7 @@ let state = {
       const nextControls = styleOnly
         ? { ...normalizePieRuntimeControls(payloadSession?.state?.controls || {}) }
         : { ...createDefaultPieRuntimeControls() };
-      ['chartType', 'stackOrder', 'startAngle', 'borderColor', 'borderWidth', 'outerBorderEnabled', 'outerBorderColor', 'outerBorderWidth', 'fontSize'].forEach(key => {
+      ['chartType', 'stackOrder', 'startAngle', 'borderColor', 'borderWidth', 'outerBorderEnabled', 'outerBorderColor', 'outerBorderWidth', 'fontSize', 'legendLayout'].forEach(key => {
         if(config[key] != null){
           nextControls[key] = config[key];
         }
@@ -6790,6 +7052,7 @@ let state = {
         }
       });
       const totalConfig = meta?.unmergedConfig ?? config;
+      if(Object.hasOwn(totalConfig,'stackWidthFraction')) nextControls.stackWidthFraction=totalConfig.stackWidthFraction;
       if(typeof totalConfig.showTotal === 'boolean') nextControls.showTotal = totalConfig.showTotal;
       else if(typeof totalConfig.prismTotalVisible === 'boolean') nextControls.showTotal = totalConfig.prismTotalVisible;
       nextControls.showStatsSummary = Object.prototype.hasOwnProperty.call(config, 'showStatsSummary')
@@ -6816,6 +7079,7 @@ let state = {
         const sourceAxis = (meta?.unmergedConfig ?? config).axis || (meta?.unmergedConfig ?? config).axisSettings || {};
       const nextAxis = { ...axisConfig };
       for(const axis of ['x', 'y']){
+        nextAxis['minorTickExtent'+axis.toUpperCase()]=chartStyle.readMinorTickExtent(sourceAxis,axis);
         const field = 'minorTickSpacing' + axis.toUpperCase();
         nextAxis[field] = Object.prototype.hasOwnProperty.call(sourceAxis, field) ? sourceAxis[field]
           : sourceAxis[axis]?.minorTickSpacing ?? (styleOnly ? state.axisSettings?.[axis]?.minorTickSpacing : null);
@@ -6909,6 +7173,7 @@ let state = {
         axisTitleOverrides: normalizePieAxisTitleOverrides(state.axisTitleOverrides),
         chartType: controls.chartType,
         stackOrder: controls.stackOrder,
+        stackWidthFraction: controls.stackWidthFraction,
         stackedAspectLocked: (stackedAspectLocked === true || stackedAspectLocked === false)
           ? stackedAspectLocked
           : undefined,
@@ -6916,6 +7181,7 @@ let state = {
         showFrame: !!controls.showFrame,
         axisPresentation2d: controls.axisPresentation2d,
         showLegend: controls.showLegend !== false,
+        ...(controls.legendLayout ? { legendLayout: controls.legendLayout } : {}),
         showStatsSummary: !!controls.showStatsSummary,
         startAngle: controls.startAngle,
         borderColor: controls.borderColor || '#ffffff',
@@ -6933,6 +7199,8 @@ let state = {
         axis: {
           strokeWidth: axisSettings.strokeWidth,
           color: axisSettings.color,
+          prismAxisTargetPx: axisSettings.prismAxisTargetPx,
+          cartesianFrameLayout: axisSettings.cartesianFrameLayout,
           tickIntervalX: axisSettings.x?.tickInterval ?? null,
           tickIntervalY: axisSettings.y?.tickInterval ?? null,
           majorTickLengthX: axisSettings.x?.majorTickLength ?? null,
@@ -6940,8 +7208,9 @@ let state = {
           xLabelAngle: axisSettings.x?.labelAngle ?? null,
           minorTicksX: axisSettings.x?.minorTicks ?? false,
           minorTicksY: axisSettings.y?.minorTicks ?? false,
-          minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-          minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+          ...chartStyle.serializeMinorTickExtent(axisSettings),
+          minorTickSubdivisionsX: chartStyle.normalizeMinorTickCount(axisSettings.x?.minorTickSubdivisions),
+          minorTickSubdivisionsY: chartStyle.normalizeMinorTickCount(axisSettings.y?.minorTickSubdivisions),
           minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
           minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing)
         },
@@ -6955,7 +7224,9 @@ let state = {
     pie.loadFromPayload = function loadFromPayload(payload, options = {}){
       if(!applyPiePayload(payload, { source: 'payload', ...options })){
         console.warn('pie payload application failed', { source: 'payload' });
+        return false;
       }
+      return true;
     };
   }
 
@@ -7088,44 +7359,6 @@ let state = {
     }catch(err){ console.error('updatePieStats error',err); }
   }
 
-  function updatePieColumns(header, matrix){
-    const dataModel = buildPieStatsDataModel(Array.isArray(matrix) ? matrix : []);
-    state.statsDataModel = dataModel;
-    ensurePieStatsSelections(dataModel);
-    renderPieStatsControls(dataModel, { force: true, reason: 'columns-update' });
-    if(getPieStatsConfig().restorePending){
-      if(pieDebugEnabled()){
-        pieDebug('Debug: pie stats column refresh preserved restored results', {
-          count: dataModel.columns?.length || 0,
-          rows: dataModel.rows?.length || 0
-        });
-      }
-      return;
-    }
-    // Rendering refreshes the derived statistics context. Table/control edits
-    // already persist their user mutation; a redraw must not create another.
-    requestPieStatsContextRefresh('columns-update', { persist: false });
-    if(pieDebugEnabled()){
-      pieDebug('Debug: pie stats columns refreshed', {
-        count: dataModel.columns?.length || 0,
-        rows: dataModel.rows?.length || 0
-      });
-    }
-  }
-
-  function updatePieColumnsIfNeeded(header, matrix){
-    const signature = Array.isArray(matrix)
-      ? matrix.map(row => Array.isArray(row) ? row.map(value => value == null ? '' : String(value)).join('\u0002') : '').join('\u0001')
-      : (Array.isArray(header)
-        ? header.map(value => value == null ? '' : String(value)).join('\u0001')
-        : '');
-    if(signature === state.columnSignature){
-      return;
-    }
-    state.columnSignature = signature;
-    updatePieColumns(Array.isArray(header) ? header : [], matrix);
-  }
-
   const pieOverlayController = Shared.loadingOverlay?.createPendingController?.({
     component: 'pie',
     message: 'Rendering proportion graph...',
@@ -7175,6 +7408,31 @@ let state = {
     set('stats-advisor-open', !!stats.advisor?.open);
   }
 
+  async function runPieOwnedDraw(options, owner){
+    const tabId = owner?.tabId || options?.tabId || null;
+    const reason = options?.reason || 'pie-draw';
+    const preview = isPieResizePreviewActive(options);
+    const publication = preview ? null : Shared.componentLifecycle.beginOwnerDrawPublication('pie', tabId);
+    let status = 'cancelled';
+    try{
+      const result = await draw(options);
+      if(result === true && (!owner || isPieSessionActive(owner))){
+        if(!preview) capturePieSessionStateFromActive(owner, { reason, captureStats: false });
+        status = 'complete';
+      }
+      return result;
+    }catch(error){
+      status = 'error';
+      throw error;
+    }finally{
+      pieOverlayController?.resolve({ reason: status, status, tabId });
+      if(!preview) Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
+        componentKey: 'pie', tabId, action: 'draw-settled', reason, phase: status,
+        details: { source: 'pie.draw', renderImpact: resolvePieRenderImpact(options), viewOnly: isPiePresentationDraw(options) }
+      });
+    }
+  }
+
   async function draw(drawOptions = {}){
     const drawSession = ensurePieSessionOwnershipShape(getPieSessionForDrawOptions(drawOptions, { reason: drawOptions?.reason || 'pie-draw-session' }));
     drawOptions = sanitizePieDrawOptions(drawOptions, {
@@ -7192,6 +7450,9 @@ let state = {
     }, { apply: false });
     const drawGeneration = bumpPieDrawGeneration(drawSession);
     const drawTabId = drawSession?.tabId || drawOptions?.tabId || getPieProjectionTabId() || null;
+    const pieGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('pie', {
+      tabId: drawTabId
+    }) === true;
     const execution = Shared.jobs?.createExecutionContext?.({
       component: 'pie',
       tabId: drawTabId || '',
@@ -7227,7 +7488,7 @@ let state = {
     const pieFontInput=getPieNodeById('pieFontSize', drawTabId);
     const pieFontSizeVal=getPieNodeById('pieFontSizeVal', drawTabId);
     const rawPieFontSize = controls.fontSize || String(DEFAULT_PIE_FONT_SIZE_PT);
-    const fontInfo=chartStyle.resolveScaledFontSize({
+    const fontInfo=chartStyle.prepareScaledFontSize({
       rawSize: rawPieFontSize,
       width: drawableFrame.width,
       height: drawableFrame.height,
@@ -7236,7 +7497,6 @@ let state = {
       input: pieFontInput
     });
     const fs=fontInfo.scaledPx || DEFAULT_PIE_FONT_SIZE_PT;
-    chartStyle.renderFontSizeLabel({ element: pieFontSizeVal, fontInfo, input: pieFontInput });
     pieDebug('Debug: pie font scaling applied',{
       input:controls.fontSize,
       fontSizePt:fontInfo.pt,
@@ -7247,8 +7507,6 @@ let state = {
       containerHeight:drawableFrame.height
     });
     const styleScaleInfo=fontInfo.scaleInfo;
-    const axisMetrics=chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
-    pieDebug('Debug: pie axis metrics',axisMetrics);
     const fontScale=styleScaleInfo?.styleScale || styleScaleInfo?.scale || 1;
     const pieFontStyles = exportFontStyles('pie', { tabId: drawTabId });
     const pieGraphTitleText = String(state.titleText ?? '');
@@ -7267,6 +7525,7 @@ let state = {
     const outerBorderColor = controls.outerBorderColor || '#000000';
     const outerBorderWidthBase = Math.max(0, Number.parseFloat(controls.outerBorderWidth) || 0);
     const outerBorderWidth = chartStyle.scaleStrokeWidth(outerBorderWidthBase, styleScaleInfo, { context: 'pie-outer-border', min: 0 });
+    const perimeterPaint={enabled:outerBorderEnabled,color:outerBorderColor,width:outerBorderWidth};
     pieDebug('Debug: pie border settings',{ borderColor, borderWidthBase, borderWidth });
     const showPerc=!!controls.showPercents;
     const showFrame=!!controls.showFrame;
@@ -7279,14 +7538,16 @@ let state = {
       ? state.hot.getIncludedDataMatrix()
       : (Shared.hot?.getIncludedDataMatrix ? Shared.hot.getIncludedDataMatrix(state.hot) : []);
     if(!isResizePreview){
-      updatePieColumnsIfNeeded(data[0]||[], data);
+      // Admit statistics against the included observations and analysis
+      // settings, not against a previous rendering's table signature.
+      primePieStatsComputation({ matrix: data, reason: 'draw-data' });
     }
 
 
     // Pie and Donut are explicit exclusions from the Cartesian transaction.
     // Clear only this owner's derived stacked publication before rendering an
     // excluded mode so stale Lock metadata cannot survive a mode transition.
-    if(type!=='stacked'){
+    if(type!=='stacked' && !pieGraphHidden){
       Shared.cartesianLayout?.clearPublishedLayout?.(state.svgBox, {
         tabId: execution?.tabId || drawSession?.tabId || drawTabId || drawOptions?.tabId || null,
         component: 'pie'
@@ -7320,14 +7581,14 @@ let state = {
       if(!barHeaders.length||!segmentLabels.length){
         if(typeof Shared.renderPlotNotice === 'function'){
           Shared.renderPlotNotice(plotEl, Shared.getEmptyPlotNoticeMessage ? Shared.getEmptyPlotNoticeMessage() : null, { resetAspect: true, show: true });
-        }else{
+        }else if(!pieGraphHidden){
           plotEl.innerHTML='<i>Add data to the input table to generate a plot.</i>';
         }
-        if(!isResizePreview){
-          primePieStatsComputation({ matrix: data, reason: 'draw-stacked-empty' });
-        }
-        return;
+        chartStyle.publishPreparedFontSize(fontInfo, pieFontSizeVal);
+        return true;
       }
+      const barTotals=barHeaders.map((_,barIndex)=>segmentValues.reduce((sum,row)=>sum+(row[barIndex]||0),0));
+      const totalLabels = controls.showTotal ? barTotals.map(formatPieTotalLabel) : [];
       ensurePieColorsIfNeeded(segmentLabels);
       const palette = getDefaultPalette();
       const stackedLegendEntries = showLegend ? segmentLabels.map((lab,i)=>({
@@ -7338,6 +7599,9 @@ let state = {
       })) : [];
       const stackedLegendLayout = chartStyle.computeLegendLayout({
         entries: stackedLegendEntries,
+        legendLayout: controls.legendLayout,
+        fontStyles: pieFontStyles,
+        svgBox: state.svgBox,
         fontSize: fs,
         viewportHeight: drawableFrame.height,
         scaleInfo: styleScaleInfo,
@@ -7355,10 +7619,12 @@ let state = {
         entryCount: stackedLegendLayout.renderer.entries.length,
         legendVisible: stackedLegendVisible
       });
-      plotEl.style.display='flex';
-      plotEl.style.alignItems='flex-start';
-      const baseSvgWidth=Math.max(50,Math.floor(drawableFrame.width||50));
-      const svgHeight=Math.max(50,Math.floor(drawableFrame.height||50));
+      if(!pieGraphHidden){
+        plotEl.style.display='flex';
+        plotEl.style.alignItems='flex-start';
+      }
+      const baseSvgWidth=Math.max(50,drawableFrame.width||50);
+      const svgHeight=Math.max(50,drawableFrame.height||50);
       const stackedLegendWidthForMargin = stackedLegendVisible ? stackedLegendLayout.legendWidthForMargin : 0;
       // Stacked mode is Cartesian. The canonical SVG/user frame is never
       // widened for a legend; legend visibility is a derived envelope concern.
@@ -7407,6 +7673,7 @@ let state = {
       const axisSettings = ensureAxisSettings();
       const axisStrokeWidthBase = axisSettings.strokeWidth;
       const axisStrokeWidth = chartStyle.scaleStrokeWidth(axisStrokeWidthBase, styleScaleInfo, { context: 'pie-axis', min: 0, exact: true});
+      const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo, axisStrokeWidth);
       const axisStroke = axisSettings.color || '#000';
       const manualIntervalY = getAxisTickInterval('y');
       const axisTickTools = chartStyle.axisTicks || null;
@@ -7438,6 +7705,9 @@ let state = {
       const yTickMeasureProfile = (chartStyle && typeof chartStyle.resolveScopedLabelMeasureFont === 'function')
         ? chartStyle.resolveScopedLabelMeasureFont({ styles: pieFontStyles, role: 'yTick', fallbackPx: fs })
         : { fontSpec: fallbackTickFont, fontSizePx: fallbackTickFontSize };
+      const axisPresentation = Shared.cartesianAxisPresentation.fromControls(controls);
+      const categoryLabelsVisible = Shared.cartesianAxisPresentation.visibleAxes(axisPresentation).x;
+      const xMajorTickLength = getAxisMajorTickLength('x') ?? axisMetrics.tickLength;
       const tickFont=yTickMeasureProfile.fontSpec;
       const yLabelWidths=yTickLabels.map(lbl=>chartStyle.measureText(lbl,tickFont));
       const maxYLabelWidth=Math.max(...yLabelWidths,0);
@@ -7513,6 +7783,37 @@ let state = {
         left: margin.left,
         right: margin.right
       });
+      // A total is a series label, not a categorical axis tick. Measure and
+      // reserve its own rail before the Cartesian transaction; it remains
+      // visible when the axes are hidden and does not change the plot rails.
+      const totalFontSize = Math.max(8,fs*0.9);
+      const totalMeasureFont = chartStyle.resolveScopedLabelMeasureFont({
+        styles: pieFontStyles, role: 'seriesLabel', fallbackPx: totalFontSize
+      });
+      const totalLayout = totalLabels.length ? chartStyle.computeBottomLayout({
+        labels: totalLabels, fontSize: totalFontSize,
+        labelMeasureFont: totalMeasureFont.fontSpec, labelFontSizePx: totalMeasureFont.fontSizePx,
+        plotWidth: chartWidth, baseBottom: totalMeasureFont.fontSizePx + axisMetrics.outerPadding,
+        axisMetrics: {...axisMetrics, tickLength:0, tickLabelGap:0},
+        preservePlotRail:true, includeAxisTitleReserve:false,
+        manualLabelRotationAngleDeg:0
+      }) : null;
+      const categoryLabelOffset = xMajorTickLength + axisMetrics.tickLabelGap
+        + (Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs,xMajorTickLength,axisMetrics.tickLabelGap) : 0);
+      // Reserve a complete label rail below the painted perimeter or the
+      // projected category labels. The rail starts at the text top; the
+      // alphabetic baseline is one measured font size farther down. The
+      // legacy tick-label hanging approximation is not a top anchor.
+      // Ordinary padding is independent of perimeter visibility. Reserve
+      // additional clearance only for an authored stroke wider than that
+      // rail, retaining it while the stroke is dormant as well.
+      const categoryExtent=categoryLabelsVisible
+        ? categoryLabelOffset+bottomLayout.tickLabelFontSize+bottomLayout.activeExtra : 0;
+      const totalTopOffset=Math.max(categoryExtent+axisMetrics.outerPadding,
+        perimeterPaint.width/2+axisMetrics.tickLabelGap);
+      const totalLabelBaseline=totalTopOffset+totalMeasureFont.fontSizePx;
+      const totalReserveOffset = totalTopOffset + (categoryLabelsVisible
+        ? Math.max(0,bottomLayout.reservedExtra-bottomLayout.activeExtra) : 0);
       const pieLayoutOwner = {
         tabId: execution?.tabId || drawSession?.tabId || drawTabId || drawOptions?.tabId || null,
         component: 'pie',
@@ -7563,11 +7864,25 @@ let state = {
           behavior: 'external'
         }
       ];
+      if(totalLayout){
+        const halfBand = chartWidth / (2 * totalLabels.length);
+        const firstWidth = totalLayout.widths[0] || 0;
+        const lastWidth = totalLayout.widths[totalLayout.widths.length-1] || 0;
+        const leftInset = Math.max(firstWidth/2+axisMetrics.outerPadding-margin.left-halfBand,0);
+        const rightInset = Math.max(lastWidth/2+axisMetrics.outerPadding-margin.right-halfBand,0);
+        stackedAuxiliaryReserves.push(
+          {name:'stacked-total-labels',side:'bottom',amount:Math.max(0,totalReserveOffset+totalLayout.requiredBottom-requiredMargins.bottom),behavior:'stack'},
+          {name:'stacked-total-leading',side:'left',amount:leftInset,behavior:'max',group:'category-leading'},
+          {name:'stacked-total-trailing',side:'right',amount:Math.max(0,rightInset-Math.max(categoryEndpointRightReserve,rotatedXLabelEndpointInsets.right)),behavior:'external'}
+        );
+      }
+      const importedFrameLayout=resolveAxisSettingsForOwner(drawSession).cartesianFrameLayout;
       let pieCartesianPlan = Shared.cartesianLayout?.planCartesianLayout?.({
         owner: pieLayoutOwner,
         userFrame: { width: baseSvgWidth, height: svgHeight },
-        baselineMargins: margin,
+        baselineMargins: importedFrameLayout?.baselineMargins||margin,
         requiredMargins,
+        axisFrameModel: importedFrameLayout?.axisFrameModel,
         titleBlocks: pieTitleBlocks,
         auxiliaryReserves: stackedAuxiliaryReserves,
         externalExtensions: { right: stackedLegendWidthForMargin },
@@ -7580,6 +7895,8 @@ let state = {
         minimumPlot: { width: 20, height: 20 },
         rounding: { mode: 'none', precision: 6 }
       }) || null;
+      if(pieCartesianPlan&&consumePiePrismAxisLengthTarget(pieCartesianPlan,drawSession,
+        {width:baseSvgWidth,height:svgHeight},state.svgBox)) return false;
       if(pieCartesianPlan){
         margin = {
           left: pieCartesianPlan.plotRect.x,
@@ -7622,34 +7939,34 @@ let state = {
         envelope: pieCartesianPlan?.contentEnvelope || null
       });
       const tickLen=axisMetrics.tickLength;
-      const xMajorTickLength = getAxisMajorTickLength('x') ?? tickLen;
       const yMajorTickLength = getAxisMajorTickLength('y') ?? tickLen;
       const tickGap=axisMetrics.tickLabelGap;
       const axis=document.createElementNS(NS,'g');
       const axisHost = axisLayer || svg;
       axisHost.appendChild(axis);
       const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-      const minorSubdivisionsY = clampMinorTickSubdivisions(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
+      const minorSubdivisionsY = chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
       const minorTicksY = (getOwnedMinorTickSettings('y', drawSession)?.minorTicks === true)
         ? chartStyle.computeMinorTickPositions({
+            axisLengthPx: chartHeight,
             majorTicks: percentScale.ticks,
             min: Number.isFinite(percentScale.min) ? percentScale.min : 0,
             max: Number.isFinite(percentScale.max) ? percentScale.max : 100,
             scale: 'linear',
+            majorStep: percentScale.step,
+            extent: getOwnedMinorTickSettings('y', drawSession)?.minorTickExtent,
             subdivisions: minorSubdivisionsY,
             spacing: getOwnedMinorTickSettings('y', drawSession)?.minorTickSpacing,
             notation: getOwnedMinorTickSettings('y', drawSession)?.notation
           }).filter(value => value >= 0 && value <= 100)
         : [];
-      const barGapBase=10;
-      const barGap=Math.max(6,Math.round(barGapBase*fontScale));
-      const availableWidth=Math.max(0,categoricalChartWidth-(barHeaders.length+1)*barGap);
-      const barWidth=barHeaders.length?Math.max(0,availableWidth/barHeaders.length):0;
-      const axisPresentation = Shared.cartesianAxisPresentation.fromControls(controls);
+      const stackBands=planPieStackBands(categoricalPlotStart,categoricalChartWidth,barHeaders.length,fontScale,controls.stackWidthFraction);
+      const barWidth=stackBands[0]?.width||0;
       const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
         plotRect: { x: yAxisX, y: margin.top, width: categoricalChartWidth, height: chartHeight },
-        xTicks: barHeaders.map((_, index) => categoricalPlotStart + (index + 1) * barGap + (index + 0.5) * barWidth),
+        xTicks: stackBands.map(band=>band.center),
         yTicks: percentTicks.map(value => margin.top + chartHeight - chartHeight * value / 100),
+        yUnitPx: chartHeight / 100,
         yMinorTicks: minorTicksY.map(value => margin.top + chartHeight - chartHeight * value / 100),
         yMinorTickLength: minorTickStyle.length,
         xTickLength: xMajorTickLength, yTickLength: yMajorTickLength,
@@ -7717,8 +8034,7 @@ let state = {
       yTitle.dataset.pieAxisTitleKey = 'stacked.y';
       markFontEditable(yTitle,'yTitle','yTitle');
       bindPieAxisTitleInlineInteraction(yTitle, drawSession, 'stacked.y');
-      axisRoles.y.appendChild(yTitle);
-      const barTotals=barHeaders.map((_,barIndex)=>segmentValues.reduce((sum,row)=>sum+(row[barIndex]||0),0));
+      axisRoles.yTitle.appendChild(yTitle);
       let stackedPercentFontSize=fs;
       if(showPerc){
         const percentFont=chartStyle.makeFont(fs);
@@ -7756,7 +8072,7 @@ let state = {
         }
       }
       const xLabels=[];
-      pieDebug('Debug: pie stacked layout metrics',{svgWidth,svgHeight,chartWidth,chartHeight,barCount:barHeaders.length,barWidth,barGap,fontScale});
+      pieDebug('Debug: pie stacked layout metrics',{svgWidth,svgHeight,chartWidth,chartHeight,barCount:barHeaders.length,barWidth,fontScale,stackWidthFraction:controls.stackWidthFraction});
       let stackedXTickCount = 0;
       for(let j = 0; j < barHeaders.length; j += 1){
         if((j & 15) === 0 && !(await checkpoint())){
@@ -7774,7 +8090,7 @@ let state = {
           const y=topDown?edge:edge-h;
           edge+=topDown?h:-h;
           const rect=document.createElementNS(NS,'rect');
-          rect.setAttribute('x',categoricalPlotStart+barGap+j*(barWidth+barGap));
+          rect.setAttribute('x',stackBands[j].left);
           rect.setAttribute('y',y);
           rect.setAttribute('width',barWidth);
           rect.setAttribute('height',h);
@@ -7798,7 +8114,7 @@ let state = {
           (barLayer||svg).appendChild(rect);
           if(showPerc && frac>0 && labelLayer){
             const txt=document.createElementNS(NS,'text');
-            txt.setAttribute('x',categoricalPlotStart+barGap+j*(barWidth+barGap)+barWidth/2);
+            txt.setAttribute('x',stackBands[j].center);
             txt.setAttribute('y',y+h/2);
             txt.setAttribute('text-anchor','middle');
             txt.setAttribute('dominant-baseline','middle');
@@ -7808,8 +8124,13 @@ let state = {
             labelLayer.appendChild(txt);
           }
         });
+        if(total>0&&barWidth>0){
+          appendPiePerimeter(barLayer||svg,'rect',{
+            x:stackBands[j].left,y:margin.top,width:barWidth,height:chartHeight
+          },perimeterPaint);
+        }
         const lbl=document.createElementNS(NS,'text');
-        const lx=categoricalPlotStart+barGap+j*(barWidth+barGap)+barWidth/2;
+        const lx=stackBands[j].center;
         const xTick=document.createElementNS(NS,'line');
         xTick.setAttribute('x1',lx);
         xTick.setAttribute('y1',margin.top+chartHeight);
@@ -7819,8 +8140,7 @@ let state = {
         xTick.setAttribute('stroke-width',axisStrokeWidth);
         xTick.setAttribute('data-pie-axis-style-target','1');
         axisRoles.x.appendChild(xTick);
-        const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
-        const ly=margin.top+chartHeight+xMajorTickLength+tickGap+extra;
+        const ly=margin.top+chartHeight+categoryLabelOffset;
         lbl.setAttribute('x',lx);
         lbl.setAttribute('y',ly);
         lbl.setAttribute('text-anchor','middle');
@@ -7831,6 +8151,17 @@ let state = {
         stackedXTickCount+=1;
         axisRoles.x.appendChild(lbl);
         xLabels.push(lbl);
+        if(totalLayout){
+          const totalLabel=document.createElementNS(NS,'text');
+          totalLabel.setAttribute('x',lx);
+          totalLabel.setAttribute('y',margin.top+chartHeight+totalLabelBaseline);
+          totalLabel.setAttribute('text-anchor','middle');
+          totalLabel.setAttribute('font-size',totalFontSize);
+          totalLabel.setAttribute('data-pie-total-label','1');
+          totalLabel.textContent=totalLabels[j];
+          markFontEditable(totalLabel,'seriesLabel','series-'+j);
+          (labelLayer||svg).appendChild(totalLabel);
+        }
       }
       pieDebug('Debug: pie stacked font tick binding',{ stackedXTickCount, stackedYTickCount });
       chartStyle.applyLabelOrientation(xLabels, chartStyle.resolveXAxisLabelOrientation(bottomLayout, manualXAxisLabelAngle));
@@ -7900,6 +8231,7 @@ let state = {
         });
       }
       svg.appendChild(title);
+      Shared.cartesianAxisPresentation?.positionTitle?.(title, 'title', titlePos, { x: yAxisX, y: margin.top, width: categoricalChartWidth, height: chartHeight }, axisStrokeWidth);
       renderPiePlotStatsAnnotation(svg, data, controls, {
         left: yAxisX,
         top: margin.top,
@@ -7934,6 +8266,7 @@ let state = {
           userFrame: pieCartesianPlan.userFrame,
           baselineMargins: pieCartesianPlan.baselineMargins,
           requiredMargins: pieCartesianPlan.requiredMargins,
+          axisFrameModel: pieCartesianPlan.axisFrameModel,
           titleBlocks: pieTitleBlocks,
           auxiliaryReserves: stackedAuxiliaryReserves,
           externalExtensions: { right: stackedLegendWidthForMargin },
@@ -7960,17 +8293,23 @@ let state = {
               && isPieDrawGenerationCurrent(drawSession, drawGeneration),
             projectionTarget: svg,
             commitFrame: () => framePublication.commit(),
-            commitPresentation: plan => stackedContentViewport.commit(plan)
+            presentation: stackedContentViewport
           })
         : false;
       if(pieCartesianPlan && !pieLayoutPublished){
         return false;
       }
+      if(pieLayoutPublished && !pieGraphHidden){
+        consumePiePrismAxisLengthTarget(pieCartesianPlan, drawSession, null, state.svgBox, svg);
+      }
       if(!pieCartesianPlan){
         if(!framePublication.commit()) return false;
-        stackedContentViewport.commit();
+        if(!pieGraphHidden){
+          stackedContentViewport.commit();
+        }
       }
-      if(!isResizePreview){
+      chartStyle.publishPreparedFontSize(fontInfo, pieFontSizeVal);
+      if(!isResizePreview && !pieGraphHidden){
         registerPieTraceKeyboardPoints(plotEl, svg, drawSession?.tabId || drawTabId || null);
       }
       if(stackedLegendGroup){
@@ -7983,10 +8322,7 @@ let state = {
           });
         }
       }
-      if(!isResizePreview){
-        primePieStatsComputation({ matrix: data, reason: 'draw-stacked' });
-      }
-      return false;
+      return true;
     }
 
     const header=data[0]||[];
@@ -8025,13 +8361,11 @@ let state = {
     if(!seriesColumns.length || !labels.length){
       if(typeof Shared.renderPlotNotice === 'function'){
         Shared.renderPlotNotice(plotEl, Shared.getEmptyPlotNoticeMessage ? Shared.getEmptyPlotNoticeMessage() : null, { resetAspect: true, show: true });
-      }else{
+      }else if(!pieGraphHidden){
         plotEl.innerHTML='<i>Add data to the input table to generate a plot.</i>';
       }
-      if(!isResizePreview){
-        primePieStatsComputation({ matrix: data, reason: 'draw-empty' });
-      }
-      return;
+      chartStyle.publishPreparedFontSize(fontInfo, pieFontSizeVal);
+      return true;
     }
     ensurePieColorsIfNeeded(labels);
     const palette2 = getDefaultPalette();
@@ -8043,6 +8377,9 @@ let state = {
     })) : [];
     const radialLegendLayout = chartStyle.computeLegendLayout({
       entries: radialLegendEntries,
+      legendLayout: controls.legendLayout,
+      fontStyles: pieFontStyles,
+      svgBox: state.svgBox,
       fontSize: fs,
       viewportHeight: drawableFrame.height,
       scaleInfo: styleScaleInfo,
@@ -8075,10 +8412,12 @@ let state = {
       entryCount: radialLegendLayout.renderer.entries.length,
       legendVisible: radialLegendVisible
     });
-    plotEl.style.display='flex';
-    plotEl.style.alignItems='flex-start';
-    const plotWidth=Math.max(50,Math.floor(drawableFrame.width||50));
-    const plotHeight=Math.max(50,Math.floor(drawableFrame.height||50));
+    if(!pieGraphHidden){
+      plotEl.style.display='flex';
+      plotEl.style.alignItems='flex-start';
+    }
+    const plotWidth=Math.max(50,drawableFrame.width||50);
+    const plotHeight=Math.max(50,drawableFrame.height||50);
     const horizontalEdgePadding = chartStyle.resolveGraphHorizontalEdgePadding
       ? chartStyle.resolveGraphHorizontalEdgePadding()
       : 8;
@@ -8301,18 +8640,7 @@ let state = {
         }
         startAngle=endAngle;
       });
-      if(outerBorderEnabled && outerBorderWidth > 0){
-        const perimeter = doc.createElementNS(NS, 'circle');
-        perimeter.setAttribute('cx', cx);
-        perimeter.setAttribute('cy', cy);
-        perimeter.setAttribute('r', effectiveR);
-        perimeter.setAttribute('fill', 'none');
-        perimeter.setAttribute('stroke', outerBorderColor);
-        perimeter.setAttribute('stroke-width', outerBorderWidth);
-        perimeter.setAttribute('data-pie-outer-border', 'true');
-        perimeter.setAttribute('pointer-events', 'none');
-        (radialDataLayer || svg).appendChild(perimeter);
-      }
+      appendPiePerimeter(radialDataLayer||svg,'circle',{cx,cy,r:effectiveR},perimeterPaint);
       const seriesLabel=document.createElementNS(NS,'text');
       seriesLabel.setAttribute('x',cx);
       const seriesLabelY = cy + effectiveR + seriesLabelOffset;
@@ -8321,7 +8649,7 @@ let state = {
       seriesLabel.setAttribute('font-size',Math.max(8,fs*0.9));
       const totalVisible = controls.showTotal;
       seriesLabel.textContent = totalVisible === true
-        ? `Total=${series.values.reduce((sum, value) => sum + (Number(value) || 0), 0)}`
+        ? formatPieTotalLabel(series.values.reduce((sum, value) => sum + (Number(value) || 0), 0))
         : series.label;
       markFontEditable(seriesLabel,'seriesLabel',`series-${seriesIndex}`);
       (radialLabelLayer || svg).appendChild(seriesLabel);
@@ -8380,6 +8708,7 @@ let state = {
       bindPieRadialTitleDragInteraction(title, svg, drawSession);
     }
     svg.appendChild(title);
+    Shared.cartesianAxisPresentation?.positionTitle?.(title, 'title', titlePos, { x: contentLeft, y: contentTop, width: contentWidth, height: contentHeight }, axisStrokeWidth);
     renderPiePlotStatsAnnotation(svg, data, controls, {
       left: contentLeft,
       top: contentTop,
@@ -8447,7 +8776,10 @@ let state = {
     if(!(await checkpoint()) || !framePublication.commit()){
       return false;
     }
-    legendViewport.commit();
+    if(!pieGraphHidden){
+      legendViewport.commit();
+    }
+    chartStyle.publishPreparedFontSize(fontInfo, pieFontSizeVal);
     if(isResizePreview){
       stampPieRadialResizePreview(svg, drawSession, drawableFrame);
       stampPieLegendDragMetrics(radialLegendGroup, radialLegendMetrics || {});
@@ -8462,11 +8794,8 @@ let state = {
         });
       }
     }
-    if(!isResizePreview){
+    if(!isResizePreview && !pieGraphHidden){
       registerPieTraceKeyboardPoints(plotEl, svg, drawSession?.tabId || drawTabId || null);
-    }
-    if(!isResizePreview){
-      primePieStatsComputation({ matrix: data, reason: 'draw-radial' });
     }
     return true;
     }finally{
@@ -8501,34 +8830,7 @@ let state = {
       await Shared.jobs?.nextFrame?.();
       await Shared.jobs?.nextFrame?.();
     }
-    let result;
-    let status = 'complete';
-    try{
-      result = await draw({ ...normalizedOptions, tabId: drawSession?.tabId || drawTabId || undefined, reason: nextReason });
-      if(result === false){ status = 'cancelled'; }
-    }catch(error){
-      status = 'error';
-      throw error;
-    }finally{
-      pieOverlayController?.resolve({ reason: status, status, tabId: drawSession?.tabId || drawTabId || null });
-      Shared.componentLifecycle?.emitLifecycleEvent?.({
-        componentKey: 'pie',
-        tabId: drawSession?.tabId || drawTabId || null,
-        action: 'draw-settled',
-        reason: nextReason,
-        phase: status,
-        details: {
-          source: 'pie.draw',
-          renderImpact: resolvePieRenderImpact(normalizedOptions),
-          viewOnly: isPiePresentationDraw(normalizedOptions)
-        }
-      });
-    }
-    capturePieSessionStateFromActive(drawSession, {
-      reason: nextReason,
-      captureStats: false
-    });
-    return result;
+    return runPieOwnedDraw(normalizedOptions, drawSession);
   };
   pie.cancelCurrentDraw = function cancelCurrentDraw(meta = {}){
     const tabId = meta?.tabId || getPieProjectionTabId() || null;
@@ -8782,29 +9084,7 @@ let state = {
         tabId: ownerSession?.tabId || drawTabId || null,
         reason: drawOptions?.reason || 'pie-draw'
       });
-      let status = 'complete';
-      try{
-        const result = await draw(normalizedOptions);
-        if(result === false){ status = 'cancelled'; }
-        return result;
-      }catch(error){
-        status = 'error';
-        throw error;
-      }finally{
-        pieOverlayController?.resolve({ reason: status, status, tabId: normalizedOptions?.tabId || drawTabId || null });
-        Shared.componentLifecycle?.emitLifecycleEvent?.({
-          componentKey: 'pie',
-          tabId: normalizedOptions?.tabId || drawTabId || null,
-          action: 'draw-settled',
-          reason: normalizedOptions?.reason || 'pie-draw',
-          phase: status,
-          details: {
-            source: 'pie.draw',
-            renderImpact: resolvePieRenderImpact(normalizedOptions),
-            viewOnly: isPiePresentationDraw(normalizedOptions)
-          }
-        });
-      }
+      return runPieOwnedDraw(normalizedOptions, ownerSession);
     };
     const schedulePieBase = Shared.componentLifecycle?.createTabScopedFrameDebouncer
       ? Shared.componentLifecycle.createTabScopedFrameDebouncer(pie, 'pie', runPieDrawCycle, { reason: 'pie-draw-frame' })
@@ -8997,18 +9277,7 @@ let state = {
   pie.captureRenderCache = function captureRenderCache(meta = {}){
     const owner = getPieRenderCacheOwner(meta, 'pie-render-cache-capture');
     if(!owner){ return null; }
-    let plot = getPieNodeById('piePlot');
-    const activeHot = state.ensureHotForActiveTab?.() || state.hot;
-    const hasGraphBeforeCapture = piePlotHasMeaningfulGraph(plot);
-    if(!hasGraphBeforeCapture && hasPiePlottableData(activeHot)){
-      try{
-        draw();
-        pieDebug('Debug: pie render cache capture self-healed blank graph before capture');
-      }catch(err){
-        console.error('pie captureRenderCache self-heal draw failed', err);
-      }
-      plot = getPieNodeById('piePlot');
-    }
+    const plot = getPieNodeById('piePlot');
     if(!plot || !piePlotHasMeaningfulGraph(plot)){
       pieDebug('Debug: pie render cache capture skipped', {
         reason: !plot ? 'missing-plot-host' : 'empty-graph',
@@ -9030,7 +9299,8 @@ let state = {
       });
     }
     // Render cache carries the graph only. Capturing it never changes the live frame.
-    const extra = { radialLegendPaint: 'category-fill' };
+    const extra = { radialLegendPaint: 'category-fill', stackedPerimeter:'outer-v1', stackedWidthGeometry:'band-fraction-v1' };
+    if(plot.querySelector('[data-pie-total-label="1"]')) extra.stackedTotalLabels = 'series-label-v4';
     const cacheMeta = Shared.renderCacheSchema?.createMetadata?.({ component: 'pie', tabId: owner.tabId, complete: true, extra })
       || { version: 2, component: 'pie', type: 'pie', tabId: owner.tabId || null, complete: true, ...extra };
     const cache = { plot: plotCache, __graphitixRenderCache: cacheMeta };
@@ -9042,6 +9312,14 @@ let state = {
     // Old radial caches could paint every legend entry with the perimeter
     // color. Rebuild only affected caches, without changing saved owner state.
     const config = meta.payload?.config || meta.tab?.payload?.config;
+    // Rebuild stacked total caches predating the independent label rail,
+    // including older scenes with centered totals but overlapping perimeters.
+    if(config?.chartType === 'stacked' && config.showTotal === true
+      && cache?.__graphitixRenderCache?.stackedTotalLabels !== 'series-label-v4') return false;
+    if(config?.chartType==='stacked' && normalizePieStackWidthFraction(config.stackWidthFraction)!=null
+      && cache?.__graphitixRenderCache?.stackedWidthGeometry!=='band-fraction-v1') return false;
+    if(config?.chartType==='stacked' && config.outerBorderEnabled===true && Number(config.outerBorderWidth)>0
+      && cache?.__graphitixRenderCache?.stackedPerimeter!=='outer-v1') return false;
     if(config?.outerBorderEnabled === true && config.chartType !== 'stacked'
       && config.showLegend !== false
       && cache?.__graphitixRenderCache?.radialLegendPaint !== 'category-fill') return false;
@@ -9058,7 +9336,7 @@ let state = {
       reason: meta?.reason || 'pie-idle-snapshot'
     }, { create: false }) || getActivePieSessionForState();
     if(owner && !isPieSessionActive(owner)){
-      return !(owner.state?.resizeState && owner.state.resizeState.active);
+      return true;
     }
     return !(state.resizeState && state.resizeState.active);
   };
@@ -9066,9 +9344,13 @@ let state = {
   function inspectPieInteractionBindings(owner, root){
     const svg = root?.querySelector?.('#pieSvg') || null;
     if(!owner || !svg){
+      // The completed empty-plot publication has no SVG interactions to bind.
+      const noticeReady = !!owner && Shared.componentLifecycle?.hasRenderableGraphContent?.(root, {
+        selectors: ['#piePlot [data-plot-notice="1"]'], allowText: false
+      }) === true;
       return {
-        ok: false,
-        reason: !owner ? 'missing-owner' : 'missing-svg',
+        ok: noticeReady,
+        reason: noticeReady ? 'published-notice' : (!owner ? 'missing-owner' : 'missing-svg'),
         axes: { total: 0, bound: 0 },
         hitTargets: { total: 0, bound: 0 },
         inline: { total: 0, bound: 0 },
@@ -9388,7 +9670,6 @@ let state = {
         colorSignature: durable.colorSignature || null,
         xTickRotateVertical: durable.xTickRotateVertical === true,
         lockRatioEnforcePrevious: durable.lockRatioEnforcePrevious,
-        resizeState: cloneSimple(durable.resizeState) || null,
         controls: cloneSimple(durable.controls) || createDefaultPieRuntimeControls()
       },
       advisor: normalizePieAdvisorState(owner?.advisor),
@@ -9482,8 +9763,6 @@ let state = {
           : null;
         pieLockRatioEnforcePrevious = state.lockRatioEnforcePrevious;
       }
-      state.resizeState = cloneSimple(nextState.resizeState) || state.resizeState;
-      normalizePieResizeState();
       syncPieRuntimeControlsFromState(applySession.state.controls);
     }
     if(snapshot.notes && typeof snapshot.notes === 'object'){
@@ -9555,4 +9834,25 @@ let state = {
     }
     return action() || { status: 'handled' };
   };
+  Shared.graphPresentationToolbar?.register?.('pie', {
+    titlePositions(tabId){
+      const owner = pieSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const positions = normalizePieLabelPositions(owner.state.labelPositions);
+      return { positions: { title: positions.title || null }, roles: ['title'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = pieSessionsByTabId.get(tabId);
+      if(owner?.state) commitPieLabelPosition(owner, role, value);
+    },
+    legendLayout(tabId){
+      const owner = pieSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      return { value: normalizePieRuntimeControls(owner.state.controls || {}).legendLayout, available: true };
+    },
+    commitLegendLayout(tabId, value){
+      const owner = pieSessionsByTabId.get(tabId);
+      if(owner?.state) commitPieLegendLayout(owner, value);
+    }
+  });
 })(window);

@@ -462,7 +462,7 @@ test.describe('Scatter live updates with view-only optimizations', () => {
 
     await expect(page.locator('#scatterPage:not([hidden]) #scatterDensityPalette')).toHaveValue('turbo');
     expect(await page.evaluate(() => window.Components.scatter.getPayload().config.densityPalette)).toBe('turbo');
-    expect(await page.evaluate(() => window.Components.scatter.getPayload().config.preservePrismColors)).toBe(false);
+    expect(await page.evaluate(() => window.Components.scatter.getPayload().config.colorMode)).toBe('auto');
 
     expect(summary.renderMode).toBe('canvas');
     expect(summary.canvasStrategy).toBe('indexed-sprite');

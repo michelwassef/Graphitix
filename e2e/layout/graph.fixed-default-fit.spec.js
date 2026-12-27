@@ -143,7 +143,10 @@ test('scatter: fit/manual viewing stays isolated and survives archive reopen wit
 
   const activate = async id => {
     await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
-    await expect.poll(async () => (await readFigure(page, component)).tabId).toBe(id);
+    await waitForComponentOwnerReady(page, component, {
+      expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
+    });
+    expect((await readFigure(page, component)).tabId).toBe(id);
   };
   await activate(first.tabId);
   expect((await readFigure(page, component)).view.mode).toBe('fit');
@@ -200,6 +203,9 @@ test('scatter: fit/manual viewing stays isolated and survives archive reopen wit
     return Array.from(new Uint8Array(await blob.arrayBuffer()));
   }, manualSaved);
   await openWorkspaceArchiveBuffer(page, Buffer.from(legacy), { componentType: 'scatter' });
+  await waitForComponentOwnerReady(page, component, {
+    requireMountedRoot: true, requirePublished: true, requireIdle: true
+  });
   await expect.poll(async () => (await readFigure(page, component)).base[0]).toBe(420);
   expect((await readFigure(page, component)).view).toEqual(second.view);
   expect((await readFigure(page, component)).zoom).toBe(1.25);

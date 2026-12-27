@@ -484,6 +484,44 @@ const cases = [
 ];
 const near=(a,b,tol=3e-5)=>expect(Math.abs(a-b)).toBeLessThanOrEqual(tol*Math.max(1,Math.abs(b)));
 
+function verifySerializableBasis(model,xScale='log10'){
+  const [bottom,top,location,hill]=model.coefficients;
+  const basis={kind:'dose-response-4pl',xScale,coefficients:model.coefficients};
+  const saved=JSON.parse(JSON.stringify(regression.createSummary(model)));
+  const archived=saved.predictionBasis;
+  expect(archived).toEqual(basis);
+  expect(saved.predictionGeometry).toEqual(model.predictionGeometry);
+  expect(saved.predictionGeometry.support).toEqual(xScale==='log10'?{minX:-3,maxX:3}:{minX:10**-3,maxX:10**3});
+  const targetX=xScale==='log10'?.137:10**.137;
+  const targetY=bottom+(top-bottom)/(1+10**((location-.137)*hill));
+  for(const candidate of [model,saved]){
+    const forward=regression.evaluateXYPrediction(candidate,{direction:'forward',target:targetX});
+    expect(forward.status).toBe('ok');
+    near(forward.estimate,targetY,1e-12);
+    const inverse=regression.evaluateXYPrediction(candidate,{direction:'inverse',target:targetY});
+    expect(inverse.status).toBe('ok');
+    near(inverse.estimate,targetX,1e-11);
+    const calibrated=regression.evaluateXYPrediction(candidate,{direction:'inverse',target:targetY,interval:'prediction'});
+    expect(calibrated).toMatchObject({status:'ok',intervalStatus:'available',
+      intervalMethod:'local-jacobian-t-inversion'});
+    near(calibrated.estimate,targetX,1e-11);
+    expect(calibrated.confidenceSet.intervals.some(({lower,upper})=>
+      (lower==='-infinity'||lower<=targetX)&&(upper==='+infinity'||upper>=targetX))).toBe(true);
+  }
+  expect(regression.createSummary(model,{runtime:true}).predictionBasis).toEqual(basis);
+  // Off-grid values deliberately avoid fitted observations and curve samples.
+  for(const logX of [-2.37,-.43,.137,1.82,3.3]){
+    const x=xScale==='log10'?logX:10**logX;
+    const expected=bottom+(top-bottom)/(1+10**((location-logX)*hill));
+    near(regression.predictFromBasis(archived,x),expected,1e-12);
+    expect(regression.predictFromBasis(archived,x)).toBe(model.predict(x));
+  }
+  if(xScale==='raw-concentration'){
+    expect(regression.predictFromBasis(archived,0)).toBe(hill>0?bottom:top);
+    expect(regression.predictFromBasis(archived,-1)).toBeNaN();
+  }
+}
+
 for(const oracle of cases){
   test('fixed 4PL '+oracle.unit+' '+Object.keys(oracle.parameters).join('/'),()=>{
     const options={mode:'doseResponse4pl',fitSpec:{parameters:oracle.parameters}};
@@ -495,6 +533,7 @@ for(const oracle of cases){
     expect(model.metrics.parameterCount).toBe(oracle.n-oracle.df);
     near(model.metrics.sse,oracle.sse);
     model.coefficients.forEach((v,i)=>near(v,oracle.coefficients[i]));
+    verifySerializableBasis(model);
     model.coefficientCovariance.forEach((row,i)=>row.forEach((v,j)=>near(v,oracle.covariance[i][j])));
     for(const [name,rule] of Object.entries(oracle.parameters)){
       const stat=model.coefficientStats.find(row=>row.term===name);
@@ -511,9 +550,88 @@ for(const oracle of cases){
       typed.coefficients.forEach((v,i)=>near(v,oracle.coefficients[i]));
       typed.coefficientCovariance.forEach((row,i)=>row.forEach((v,j)=>near(v,oracle.covariance[i][j])));
       near(typed.metrics.sse,oracle.sse);
+      verifySerializableBasis(typed);
     }
   });
 }
+
+test('4PL basis retains physical raw concentration and the exact zero-dose limit',()=>{
+  const options={mode:'doseResponse4pl',fitSpec:{xScale:'raw-concentration',
+    parameters:{Bottom:{fixed:true,value:2},Top:{fixed:true,value:10}}}};
+  const rawDose=raw.map(p=>({...p,x:10**p.x}));
+  const typedDose=moments.map(p=>({...p,x:10**p.x}));
+  for(const fit of [regression.fitRegression(rawDose,options),
+    regression.fitSummaryRegression(typedDose,options)]){
+    expect(fit?.ok!==false&&!!fit).toBe(true);
+    verifySerializableBasis(fit,'raw-concentration');
+  }
+  for(const xScale of ['log10','raw-concentration']){
+    const basis={kind:'dose-response-4pl',xScale,coefficients:[2,10,.25,-1.1]};
+    if(xScale==='raw-concentration') expect(regression.predictFromBasis(basis,0)).toBe(10);
+    const x=xScale==='log10'?.25:10**.25;
+    near(regression.predictFromBasis(basis,x),6,1e-12);
+  }
+  expect(regression.predictFromBasis({kind:'dose-response-4pl',xScale:'log10',
+    coefficients:[null,10,0,1]},0)).toBeNaN();
+});
+function exactDoseModel(mode,coefficients,xScale='log10',support={minX:-4,maxX:4}){
+  return {mode,fitMethod:'ols',coefficients,
+    predictionBasis:{kind:mode==='doseResponse4pl'?'dose-response-4pl':'dose-response-5pl',xScale,coefficients},
+    predictionGeometry:{kind:'dose-response',version:1,support,alpha:.05},
+    metrics:{converged:true},diagnostics:{parameterIdentification:'locally-identified'}};
+}
+test('exact nonlinear inverse distinguishes physical endpoints, asymptotes, response range and extrapolation',()=>{
+  const evaluate=(fit,target,extra={})=>regression.evaluateXYPrediction(fit,{direction:'inverse',target,...extra});
+  for(const hill of [1.1,-1.1]){
+    const log=exactDoseModel('doseResponse4pl',[2,10,.25,hill]);
+    const raw=exactDoseModel('doseResponse4pl',[2,10,.25,hill],'raw-concentration',{minX:0,maxX:10});
+    near(evaluate(log,6).estimate,.25,1e-12);
+    near(evaluate(raw,6).estimate,10**.25,1e-12);
+    expect(evaluate(raw,hill>0?2:10)).toMatchObject({status:'ok',estimate:0,extrapolated:false});
+    expect(evaluate(raw,hill>0?10:2).reason).toBe('asymptote-no-finite-inverse');
+    for(const target of [2,10]) expect(evaluate(log,target).reason).toBe('asymptote-no-finite-inverse');
+    for(const target of [1,11]) expect(evaluate(log,target).reason).toBe('outside-response-range');
+    expect(regression.evaluateXYPrediction(raw,{direction:'forward',target:-1}).reason).toBe('outside-model-domain');
+    const narrow={...log,predictionGeometry:{...log.predictionGeometry,support:{minX:1,maxX:4}}};
+    expect(evaluate(narrow,6).reason).toBe('outside-fit-support');
+    expect(evaluate(narrow,6,{allowExtrapolation:true})).toMatchObject({status:'ok',estimate:.25,extrapolated:true});
+  }
+  const constant=exactDoseModel('doseResponse4pl',[2,10,.25,0]);
+  expect(evaluate(constant,6).reason).toBe('no-unique-inverse');
+  expect(evaluate(constant,5).reason).toBe('outside-response-range');
+  const overflow=exactDoseModel('doseResponse4pl',[2,10,400,1],'raw-concentration',{minX:0,maxX:10});
+  expect(evaluate(overflow,6,{allowExtrapolation:true}).reason).toBe('unrepresentable-estimate');
+  const underflow=exactDoseModel('doseResponse4pl',[2,10,-400,1],'raw-concentration',{minX:0,maxX:10});
+  expect(evaluate(underflow,6,{allowExtrapolation:true}).reason).toBe('unrepresentable-estimate');
+});
+test('5PL inversion preserves location, asymmetry and extreme representable log coordinates',()=>{
+  const inverse=(fit,target,extra={})=>regression.evaluateXYPrediction(fit,{direction:'inverse',target,...extra});
+  for(const hill of [1.1,-1.1]) for(const asymmetry of [.05,1,2,12]){
+    const fit=exactDoseModel('doseResponse5pl',[2,10,.25,hill,asymmetry]);
+    const target=6;
+    const expected=.25-Math.log10(Math.expm1(Math.LN2/asymmetry))/hill;
+    const solved=inverse(fit,target,{allowExtrapolation:true});
+    expect(solved.status).toBe('ok');
+    near(solved.estimate,expected,1e-11);
+    near(regression.evaluateXYPrediction(fit,{direction:'forward',target:solved.estimate,allowExtrapolation:true}).estimate,target,1e-11);
+    if(asymmetry===2) near(inverse(fit,4).estimate,.25,1e-12);
+  }
+  const extreme=exactDoseModel('doseResponse5pl',[0,1,0,1e300,1e-300]);
+  const solved=inverse(extreme,.5);
+  expect(solved.status).toBe('ok');
+  near(solved.estimate,-Math.LN2/Math.LN10,1e-12);
+  near(regression.evaluateXYPrediction(extreme,{direction:'forward',target:solved.estimate}).estimate,.5,1e-12);
+  const fit=exactDoseModel('doseResponse5pl',[2,10,.25,1.1,2]);
+  expect(inverse({...fit,predictionGeometry:null},6).reason).toBe('unsupported-or-unverified-fit');
+  expect(inverse({...fit,metrics:{converged:false}},6).reason).toBe('unsupported-or-unverified-fit');
+  expect(inverse({...fit,coefficients:[2,10,.25,1.1,3]},6).reason).toBe('unsupported-or-unverified-fit');
+  expect(inverse({...fit,diagnostics:{parameterIdentification:'ill-conditioned'}},6))
+    .toMatchObject({status:'ok',estimateStatus:'representative',estimateReason:'ill-conditioned'});
+  expect(inverse(fit,6,{interval:'mean'})).toMatchObject({status:'ok',intervalStatus:'unavailable',
+    intervalReason:'inference-unavailable',confidenceSet:null});
+  expect(inverse(fit,6,{interval:'prediction',newObservationCount:null}).intervalReason).toBe('unknown-observation-count');
+  expect(inverse(fit,6,{interval:'prediction',newObservationCount:0}).reason).toBe('invalid-observation-count');
+});
 test('rejects unsupported, contradictory and fully fixed 4PL specifications',()=>{
   for(const parameters of [
     {Unknown:{fixed:true,value:0}},

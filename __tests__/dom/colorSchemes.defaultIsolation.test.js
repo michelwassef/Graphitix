@@ -167,3 +167,38 @@ test('completed owner activation projects the restored appearance without delaye
   expect(owner.payload).toBe(dark);
   expect(schedule).not.toHaveBeenCalled();
 });
+
+test('tab-list selection reads the canonical cold owner until activation completes', async () => {
+  jest.resetModules();
+  delete window.Shared;
+  document.body.innerHTML = '<div id="workspaceTabsList"></div><div id="scatterPage"><div class="config-panel"></div><div class="svgbox"></div></div>';
+  require('../../js/shared/theme/themeCatalog.js');
+  require('../../js/shared/colorSchemes.js');
+  const cs = window.Shared.colorSchemes;
+  const root = document.getElementById('scatterPage');
+  const payload = cs.applyToPayload('scatter', { type: 'scatter', data: [['Label', 'X', 'Y'], ['A', 1, 2]], config: {} }, 'normal');
+  const restored = cs.applyAppearanceToPayload('scatter', payload, 'dark');
+  const owner = { id: 'cold-scatter', type: 'scatter', payload: restored };
+  let active = { id: 'welcome', isWelcome: true };
+  let mounted = false;
+  const getPayload = jest.fn(() => {
+    if (!mounted) throw new Error('Cold editor must not be captured');
+    return owner.payload;
+  });
+  const subscribe = jest.fn();
+  const schedule = jest.fn();
+  window.Shared.workspaceTabs = { resolveTabScopedRoot: () => root };
+  window.Shared.componentLifecycle = { onLifecycleEvent: subscribe, scheduleComponentTimeout: schedule };
+  window.Main = { session: { getActiveTab: () => active }, components: { get: () => ({ getPayload }) } };
+  cs.init();
+  active = owner;
+  document.getElementById('workspaceTabsList').appendChild(document.createElement('button'));
+  await Promise.resolve();
+  expect(getPayload).not.toHaveBeenCalled();
+  expect(schedule).not.toHaveBeenCalled();
+  expect(root.querySelector('[data-color-appearance-select="1"]').value).toBe('dark');
+  mounted = true;
+  subscribe.mock.calls[0][0]({ action: 'activate-complete', componentKey: 'scatter', tabId: owner.id });
+  expect(getPayload).toHaveBeenCalledWith(expect.objectContaining({ tabId: owner.id, type: 'scatter' }));
+  expect(owner.payload).toBe(restored);
+});

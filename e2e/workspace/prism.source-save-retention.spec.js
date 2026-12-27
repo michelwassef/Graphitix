@@ -688,7 +688,7 @@ for (const [source, from, to, reference] of [
     const diagnostic = await page.evaluate(() => ({ config: window.Components.box.getPayload().config,
       baseline: window.Main.session.getActiveTab().prismBinding.savebackProof.styleFields }));
     fs.writeFileSync(path.join(directory, 'graphitix-state.json'), JSON.stringify(diagnostic, null, 2));
-    await workspace.locator('#boxPlot').screenshot({ path: path.join(directory, 'graphitix.png') });
+    await workspace.locator('#boxPlot svg').screenshot({ path: path.join(directory, 'graphitix.png') });
     await workspace.getByRole('tab', { name: 'General', exact: true }).click();
     await workspace.getByRole('button', { name: 'Save changes', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: 'Save changes', exact: true });
@@ -894,13 +894,19 @@ for (const [component, fixture, folder = 'controlled'] of [
       await toolbar.locator('.shared-border-style-chip').click();
       const picker = page.getByRole('dialog', { name: 'Color picker' });
       const thickness = picker.locator('input[aria-label="Thickness"]');
-      await thickness.fill('2.874');
+      // The independent Prism-authored 3 pt median uses compact code 11.
+      // Ordinary Graphitix widths are CSS pixels, not native point values.
+      await thickness.fill('3.832');
       await thickness.press('Enter');
       const hex = picker.getByRole('textbox', { name: 'Enter a hex color' });
       await hex.fill('#ff0000');
       await hex.press('Enter');
       await page.keyboard.press('Escape');
       await expect(summary).toHaveAttribute('stroke', /#ff0000/i);
+      await expect.poll(async () => Number(await summary.getAttribute('stroke-width'))).toBeCloseTo(3.832, 3);
+      await expect.poll(() => page.evaluate(id => {
+        return window.Components.box.__testHooks.getSession(id).state.styles.summaryStyles[1]?.thickness;
+      }, targetId)).toBeCloseTo(3.832, 3);
       await page.keyboard.press('Escape');
     }
     if (component === 'line') {
@@ -964,7 +970,11 @@ for (const [component, fixture, folder = 'controlled'] of [
     if (component === 'box') {
       if (fixture === 'xy-individual-values-baseline') {
         expect(saved.series.find(series => series.dataSetIndex === 1))
-          .toMatchObject({ lineColor: { hex: '#ff0000' }, plotLineThicknessCode: 11 });
+          .toMatchObject({ lineColor: { hex: '#ff0000' }, plotLineThicknessCode: 11,
+            plotLineThickness: { points: 3, mode: 'explicit' } });
+        expect(saved.series.find(series => series.dataSetIndex === 0))
+          .toMatchObject({ lineColor: { hex: '#000000' }, plotLineThicknessCode: 9,
+            plotLineThickness: { points: 1, mode: 'explicit' } });
       }
       const data = await page.evaluate(async () => {
         const bytes = window.__prismSharedWrite.bytes();
@@ -992,12 +1002,12 @@ for (const [component, fixture, folder = 'controlled'] of [
         requestedEdits: [{ path: '/payload/config/title', value: saved.title },
           ...(fixture === 'xy-individual-values-baseline' ? [
             { path: '/payload/config/summaryStyles/1/color', value: '#ff0000' },
-            { path: '/payload/config/summaryStyles/1/thickness', value: 2.874 }
+            { path: '/payload/config/summaryStyles/1/thickness', value: 3.832 }
           ] : [])],
         visibleColorChecks: fixture === 'xy-individual-values-baseline'
           ? [{ label: 'red median line', rgb: [255, 0, 0], minPixels: 5 }] : undefined
       }], null, 2));
-      await workspace.locator('#boxPlot').screenshot({ path: path.join(directory, 'graphitix.png') });
+      await workspace.locator('#boxPlot svg').screenshot({ path: path.join(directory, 'graphitix.png') });
     }
     if (component === 'line') {
       const savedRows = await page.evaluate(async () => {
@@ -1098,7 +1108,7 @@ test('Prism sources survive toolbar Save, reopen, tab export, append and recover
   await page.mouse.click(axisPosition.x, axisPosition.y);
   await page.locator('.axis-controls-panel__field--style .shared-border-style-chip').click();
   const thickness = page.getByRole('spinbutton', { name: 'Thickness', exact: true });
-  await thickness.fill(String(0.7182 * 3 + 0.7194));
+  await thickness.fill(String(3.832));
   await thickness.press('Tab');
   await page.waitForFunction(() => window.Components.box.isIdleForSnapshot());
   const boxPage = page.locator('#boxPage:not([hidden])');
@@ -1251,16 +1261,16 @@ test('updates the original Prism file after changing Box axis thickness', async 
   const choice = page.getByRole('dialog', { name: 'Save changes', exact: true });
   await width.fill('1');
   await expect(width).toHaveAttribute('aria-invalid', 'true');
-  await expect(width).toHaveAttribute('title', /1\.0785 px/);
+  await expect(width).toHaveAttribute('title', /1\.1986 px/);
   await width.press('Tab');
   await expect.poll(() => page.evaluate(() => window.Components.box.getPayload()?.config?.axis?.strokeWidth))
-    .toBeCloseTo(1.4376, 4);
-  await expect(width).toHaveValue('1.4376');
+    .toBeCloseTo(1.9168, 4);
+  await expect(width).toHaveValue('1.9168');
 
-  await width.fill('1.0785');
+  await width.fill('1.438');
   await width.press('Tab');
   await expect.poll(() => page.evaluate(() => window.Components.box.getPayload()?.config?.axis?.strokeWidth))
-    .toBeCloseTo(1.0785, 4);
+    .toBeCloseTo(1.438, 4);
   await page.locator('#boxPage text[data-font-role="yTick"]').first().click();
   await page.locator('.font-controls-panel[data-open="1"]')
     .getByRole('button', { name: 'Toggle bold' }).click();
@@ -1312,10 +1322,10 @@ test('updates the original Prism file after changing Box axis thickness', async 
 
   await page.mouse.click(axisPosition.x, axisPosition.y);
   await page.locator('.axis-controls-panel__field--style .shared-border-style-chip').click();
-  await page.getByRole('spinbutton', { name: 'Thickness', exact: true }).fill(String(0.7182 * 2 + 0.7194));
+  await page.getByRole('spinbutton', { name: 'Thickness', exact: true }).fill(String(2.8744));
   await page.getByRole('spinbutton', { name: 'Thickness', exact: true }).press('Tab');
   await expect.poll(() => page.evaluate(() => window.Components.box.getPayload()?.config?.axis?.strokeWidth))
-    .toBeCloseTo(0.7182 * 2 + 0.7194, 3);
+    .toBeCloseTo(2.8744, 3);
   await page.waitForFunction(() => window.Components.box.isIdleForSnapshot());
   await page.locator('#boxPage').getByRole('tab', { name: 'General', exact: true }).click();
   await page.locator('#saveBox').click();

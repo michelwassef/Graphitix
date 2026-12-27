@@ -104,9 +104,10 @@
         session.projectLinkedDatasetTab?.(sourceTab);
         const clonedPayload = cloneFn.call(session, sourceTab.payload);
         const clonedLayout = cloneFn.call(session, sourceTab.layoutState);
-        session.assignTabPayload(tab, clonedPayload, { reason: `${reasonPrefix}-reuse` });
+        session.assignTabPayload(tab, clonedPayload, { reason: `${reasonPrefix}-reuse`, sourceMutation: {kind:'fork',sourceOwnerId:sourceTab.id} });
         window.Shared?.componentLifecycle?.statsCalculation?.copyForDuplicate(type, sourceTab.id, tab.id);
         tab.layoutState = clonedLayout;
+        session.copyPanelVisibility(sourceTab, tab);
         tab.layoutSignature = session.serializePayloadSignature
           ? session.serializePayloadSignature(clonedLayout)
           : null;

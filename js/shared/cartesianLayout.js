@@ -5,6 +5,53 @@
   const namespace = Shared.cartesianLayout = Shared.cartesianLayout || {};
   const SIDES = Object.freeze(['top', 'right', 'bottom', 'left']);
   const PLAN_VERSION = 1;
+  const DEFAULT_ADJACENT_GAP_PERCENT = 50;
+  const MAX_ADJACENT_GAP_PERCENT = 10000;
+  // Include all valid converted legacy slot ratios.
+  const MAX_BODY_GAP_PERCENT = 1010000;
+  const GROUP_SPACING_VERSION = 2;
+
+  // Persist ordinary interleaved gaps as percentages of nominal dataset
+  // width. Unversioned archives used center-pitch ratios.
+  function normalizeCategoricalGroupSpacing(value){
+    const read = (number, minimum, maximum) => typeof number === 'number' && Number.isFinite(number)
+      && number >= minimum && number <= maximum ? number : null;
+    const adjacent = read(value?.adjacentGapPercent,0,MAX_ADJACENT_GAP_PERCENT)
+      ?? DEFAULT_ADJACENT_GAP_PERCENT;
+    let additional,edge,autoBasis;
+    if(value?.version === GROUP_SPACING_VERSION){
+      additional = read(value.additionalGapPercent,0,MAX_BODY_GAP_PERCENT);
+      edge = read(value.edgeGapPercent,0,MAX_BODY_GAP_PERCENT);
+      autoBasis = read(value.autoGapBasisPercent,0,MAX_ADJACENT_GAP_PERCENT)
+        ?? DEFAULT_ADJACENT_GAP_PERCENT;
+    }else{
+      const between = read(value?.betweenClusters,1,100);
+      const inset = read(value?.endInset,0.5,100);
+      const pitchInBodies = 1 + adjacent / 100;
+      const percent = ratio => Number((ratio * 100).toPrecision(15));
+      additional = between == null ? null : percent((between - 1) * pitchInBodies);
+      edge = inset == null ? null : percent(inset * pitchInBodies - 0.5);
+      // Preserve the archived reference for adaptive Auto gaps.
+      autoBasis = adjacent;
+    }
+    const keepBasis = (additional == null || edge == null) && autoBasis !== DEFAULT_ADJACENT_GAP_PERCENT;
+    if(additional == null && edge == null && adjacent === DEFAULT_ADJACENT_GAP_PERCENT && !keepBasis) return null;
+    return {
+      version:GROUP_SPACING_VERSION,
+      additionalGapPercent:additional,
+      edgeGapPercent:edge,
+      ...(adjacent === DEFAULT_ADJACENT_GAP_PERCENT ? {} : {adjacentGapPercent:adjacent}),
+      ...(keepBasis ? {autoGapBasisPercent:autoBasis} : {})
+    };
+  }
+
+  namespace.categoricalGroupSpacing = Object.freeze({
+    version: GROUP_SPACING_VERSION,
+    defaultAdjacentGapPercent: DEFAULT_ADJACENT_GAP_PERCENT,
+    limits: Object.freeze({adjacentGapPercent:MAX_ADJACENT_GAP_PERCENT,
+      additionalGapPercent:MAX_BODY_GAP_PERCENT, edgeGapPercent:MAX_BODY_GAP_PERCENT}),
+    normalize: normalizeCategoricalGroupSpacing
+  });
 
   function finite(value, fallback = 0){
     const number = Number(value);
@@ -263,6 +310,13 @@
         fit: fitMap[input.plotConstraint.fit] || input.plotConstraint.fit
       };
     }
+    if(input.renderedGeometry){
+      const transposeRect = rect => ({ x: rect.y, y: rect.x, width: rect.height, height: rect.width });
+      output.renderedGeometry = {
+        allocationRect: transposeRect(input.renderedGeometry.allocationRect),
+        plotRect: transposeRect(input.renderedGeometry.plotRect)
+      };
+    }
     if(input.axisFrameModel && typeof input.axisFrameModel === 'object'){
       output.axisFrameModel = {
         x: input.axisFrameModel.y ? { ...input.axisFrameModel.y } : undefined,
@@ -414,6 +468,39 @@
     };
   }
 
+  // Categorical renderers allocate a rail before applying dataset spacing.
+  // The actual painted rail may be shorter or longer than that allocation.
+  // Both share an origin; the allocation owns the frame-to-axis transform.
+  function resolveRenderedGeometry(value, userFrame, minimumPlot){
+    if(value == null) return null;
+    const readRect = rect => {
+      if(!rect || !['x', 'y', 'width', 'height'].every(key => typeof rect[key] === 'number' && Number.isFinite(rect[key]))
+        || rect.width <= 0 || rect.height <= 0){
+        throw new TypeError('Invalid Cartesian rendered geometry rectangle');
+      }
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    };
+    const allocationRect = readRect(value.allocationRect);
+    const plotRect = readRect(value.plotRect);
+    if(allocationRect.x !== plotRect.x || allocationRect.y !== plotRect.y){
+      throw new TypeError('Cartesian allocation and rendered plot must share an origin');
+    }
+    const model = (span, length, frameLength, minimum) => ({
+      count: span / length,
+      fixed: frameLength - span,
+      minimum
+    });
+    return {
+      allocationRect,
+      plotRect,
+      axisFrameModel: {
+        x: model(allocationRect.width, plotRect.width, userFrame.width, minimumPlot.width),
+        y: model(allocationRect.height, plotRect.height, userFrame.height, minimumPlot.height)
+      },
+      axisLengths: { x: plotRect.width, y: plotRect.height }
+    };
+  }
+
   function deriveFrameInsets(userFrame, plotRect){
     return {
       horizontal: userFrame.width - plotRect.width,
@@ -449,6 +536,45 @@
     return model.fixed + (model.count * Math.max(model.minimum, axisLength));
   }
 
+  function readAxisInset(value){
+    const gapPx = Number(value?.gapPx);
+    const requestedPx = Number(value?.requestedPx);
+    return Number.isFinite(gapPx) && gapPx > 0 && Number.isFinite(requestedPx) && requestedPx >= gapPx
+      ? { gapPx, requestedPx } : null;
+  }
+
+  function resolveInsetPlotConstraint(baseRect, presentation, constraint, minimumPlot){
+    const inset = Shared.cartesianAxisPresentation?.resolveInsetGeometry(presentation, baseRect);
+    if(!inset?.gapPx) return null;
+    const constrain = gap => resolvePlotConstraint({
+      x: baseRect.x + gap, y: baseRect.y,
+      width: baseRect.width - gap, height: baseRect.height - gap
+    }, constraint, minimumPlot);
+    let gapPx = inset.gapPx;
+    let constrained = constrain(gapPx);
+    // A metric constraint operates on the effective coordinate rectangle.
+    // If it shortens the other dimension, resolve the same quarter-span gap
+    // against that rectangle, rather than distorting its requested ratio.
+    const fits = (gap, rect) => gap * 3 <= Math.min(rect.width, rect.height) + 1e-9;
+    if(!fits(gapPx, constrained.rect)){
+      let low = 0;
+      let high = gapPx;
+      for(let i = 0; i < 40; i += 1){
+        const candidate = (low + high) / 2;
+        if(fits(candidate, constrain(candidate).rect)) low = candidate;
+        else high = candidate;
+      }
+      gapPx = low;
+      constrained = constrain(gapPx);
+    }
+    const rect = constrained.rect;
+    return {
+      constrained,
+      axisInset: { gapPx, requestedPx: inset.requestedPx },
+      allocationRect: { x: rect.x - gapPx, y: rect.y, width: rect.width + gapPx, height: rect.height + gapPx }
+    };
+  }
+
   namespace.resolveFrameSizeForAxisLengths = function resolveFrameSizeForAxisLengths(plan, target){
     const model = plan?.axisFrameModel;
     const x = Number(target?.x);
@@ -456,6 +582,8 @@
     if(!model || !Number.isFinite(x) || x <= 0 || !Number.isFinite(y) || y <= 0){
       return null;
     }
+    const inset = readAxisInset(plan.axisInset);
+    const gapDelta = inset ? Math.min(inset.requestedPx, x / 3, y / 3) - inset.gapPx : 0;
     const resolve = (axis, length) => {
       const entry = model[axis] || {};
       const count = Number(entry.count);
@@ -465,7 +593,7 @@
         || !Number.isFinite(minimum) || length < minimum){
         return null;
       }
-      return fixed + count * length;
+      return fixed + count * (length + gapDelta);
     };
     const width = resolve('x', x);
     const height = resolve('y', y);
@@ -487,6 +615,10 @@
     // Native objects may retain coordinates from a former frame. Only a
     // frame-bound anchor can be promoted into the owner's editable layout;
     // Prism provenance always retains the original coordinates separately.
+    const sample=legend.sampleAnchor;
+    if(Number.isFinite(sample?.gapX)&&Number.isFinite(sample?.offsetY)){
+      return {gapX:sample.gapX,offsetY:sample.offsetY,anchor:'sample-start'};
+    }
     return { gapX, offsetY };
   }
 
@@ -540,7 +672,8 @@
     const originalLegend = source.legendOffset || source.source?.legend;
     const legendOffset = Number.isFinite(Number(originalLegend?.gapX))
       && Number.isFinite(Number(originalLegend?.offsetY))
-      ? { gapX: Number(originalLegend.gapX), offsetY: Number(originalLegend.offsetY) }
+      ? { gapX: Number(originalLegend.gapX), offsetY: Number(originalLegend.offsetY),
+        ...(originalLegend.anchor==='sample-start'?{anchor:'sample-start'}:{}) }
       : null;
     return {
       version: 1,
@@ -553,48 +686,87 @@
     };
   };
 
-  namespace.resolveImportedLegendPosition = function resolveImportedLegendPosition(frameLayout, plotRect, fallback = {}){
+  namespace.resolveImportedLegendPosition = function resolveImportedLegendPosition(frameLayout, plotRect, fallback = {}, renderer){
     const legend = frameLayout?.legendOffset || frameLayout?.source?.legend;
     const plot = plotRect && typeof plotRect === 'object' ? plotRect : null;
     const gapX = Number(legend?.gapX);
     const offsetY = Number(legend?.offsetY);
     if(!plot || !Number.isFinite(gapX) || !Number.isFinite(offsetY)) return fallback;
+    const sample=legend.anchor==='sample-start'?renderer?.sampleAnchor:{x:0,y:0};
+    if(!Number.isFinite(sample?.x)||!Number.isFinite(sample?.y)) return fallback;
     return {
-      x: Number(plot.x) + Number(plot.width) + gapX,
-      y: Number(plot.y) + offsetY
+      x: Number(plot.x) + Number(plot.width) + gapX - sample.x,
+      y: Number(plot.y) + offsetY - sample.y
     };
   };
 
-  namespace.applyAxisLengthTarget = function applyAxisLengthTarget({ plan, target, frame, svgBox, reason, owner }){
-    // Never resize a graph from a stale plan belonging to another workspace
-    // tab. DOM frame measurements are only meaningful for the plan's owner.
-    if(owner && !ownerMatchesContext(plan?.owner, owner, {
+  // Axis targets and canonical frame arithmetic use the planner's existing
+  // six-decimal precision. A native unit (.16 CSS px) must never be treated
+  // as a settled neighboring physical axis length.
+  function canonicalFrameLength(value){
+    return Number.isFinite(value) ? Number(value.toFixed(6)) : NaN;
+  }
+
+  function matchesAxisLengthTarget(lengths, target){
+    return ['x', 'y'].every(axis => {
+      const expected = Number(target?.[axis]);
+      const actual = Number(lengths?.[axis]);
+      return expected > 0 && actual > 0
+        && canonicalFrameLength(actual) === canonicalFrameLength(expected);
+    });
+  }
+
+  function axisTargetOwnerMatches(plan, owner){
+    return ownerMatchesContext(plan?.owner, owner, {
       requireOwnerIdentity: true, requireContextIdentity: true
-    })) return 'pending';
-    // A nonrepresentable target cannot become valid after another draw. Drop
-    // it once, rather than keeping a native import hint in editable state.
+    });
+  }
+
+  namespace.applyAxisLengthTarget = function applyAxisLengthTarget({ plan, target, frame, svgBox, reason, owner }){
+    if(!axisTargetOwnerMatches(plan, owner)) return 'pending';
     const x = Number(target?.x);
     const y = Number(target?.y);
     if(!Number.isFinite(x) || x <= 0 || !Number.isFinite(y) || y <= 0) return 'invalid';
     if(!plan?.axisFrameModel) return 'pending';
-    const size = namespace.resolveFrameSizeForAxisLengths(plan, { x, y });
+    // Import targets describe the nominal allocation. Ordinary offset axes
+    // paint a shorter span, but the native frame must not grow by the gap.
+    const inset = readAxisInset(plan.axisInset);
+    const targetGap = inset ? Math.min(inset.requestedPx, x / 4, y / 4) : 0;
+    const effectiveTarget = { x: x - targetGap, y: y - targetGap };
+    const size = namespace.resolveFrameSizeForAxisLengths(plan, effectiveTarget);
     if(!size) return 'invalid';
     if(!svgBox || !Number.isFinite(Number(frame?.width)) || !Number.isFinite(Number(frame?.height))
       || typeof Shared.applyResizableBoxSize !== 'function') return 'pending';
-    const tolerance = 0.75;
-    if(Math.abs(plan.axisLengths.x - target.x) <= tolerance
-      && Math.abs(plan.axisLengths.y - target.y) <= tolerance) return 'settled';
+    if(matchesAxisLengthTarget(plan.axisLengths, effectiveTarget)) return 'settled';
     const chrome = namespace.resolveFrameChromeForDrawableSize(svgBox, frame);
     if(!chrome) return 'pending';
-    const width = Math.max(50, Math.round(size.width + chrome.width));
-    const height = Math.max(40, Math.round(size.height + chrome.height));
-    if(Math.abs(frame.width + chrome.width - width) <= tolerance
-      && Math.abs(frame.height + chrome.height - height) <= tolerance) return 'settled';
-    return Shared.applyResizableBoxSize(svgBox, {
-      axis: 'both', width, height, forceExact: true,
-      preserveAspectLock: false, updateAspectRatio: true, updateDefaults: false,
+    const width = canonicalFrameLength(size.width + chrome.width);
+    const height = canonicalFrameLength(size.height + chrome.height);
+    if(width < 50 || height < 40) return 'pending';
+    // An inverse proposing the same frame has not realized the target.
+    // Do not schedule another identical resize or consume its authority.
+    if(canonicalFrameLength(frame.width + chrome.width) === width
+      && canonicalFrameLength(frame.height + chrome.height) === height) return 'pending';
+    const accepted = Shared.applyResizableBoxSize(svgBox, {
+      axis: 'both', width, height, forceExact: true, requireExactFrame: true,
+      preserveAspectLock: true, updateAspectRatio: true, updateDefaults: false,
       authorityMode: 'transient', suppressOnResize: true, reason
-    }) ? 'applied' : 'pending';
+    });
+    return accepted?.baseWidth === width && accepted?.baseHeight === height ? 'applied' : 'pending';
+  };
+
+  // Resize acceptance is not render acceptance. Consume a valid target only
+  // after the matching owner has published both its frame and its SVG plan.
+  namespace.confirmPublishedAxisLengthTarget = function confirmPublishedAxisLengthTarget({ svgBox, svg, owner, target }){
+    const plan = svgBox?.__cartesianLayoutPlan;
+    if(!plan || svg?.__cartesianLayoutPlan !== plan || !axisTargetOwnerMatches(plan, owner)) return false;
+    const inset = readAxisInset(plan.axisInset);
+    const effectiveTarget = inset ? { x: Number(target.x) - inset.gapPx, y: Number(target.y) - inset.gapPx } : target;
+    if(!matchesAxisLengthTarget(plan.axisLengths, effectiveTarget)) return false;
+    const measured = Shared.axisControls?.measureCanonicalAxes?.(svg);
+    // Hidden axes have no interactive line; their allocated single-plot
+    // rectangle is still part of the published scene geometry.
+    return matchesAxisLengthTarget(measured || { x: plan.plotRect.width, y: plan.plotRect.height }, effectiveTarget);
   };
 
   namespace.resolveFrameChromeForDrawableSize = function resolveFrameChromeForDrawableSize(svgBox, drawableSize){
@@ -733,33 +905,45 @@
       externalExtensions: input.externalExtensions
     });
     const basePlotRect = buildBasePlot(userFrame, baselineMargins);
-    const constrained = resolvePlotConstraint(basePlotRect, input.plotConstraint, minimumPlot);
-    const unshiftedPlotRect = roundObject(constrained.rect, rounding);
+    const renderedGeometry = resolveRenderedGeometry(input.renderedGeometry, userFrame, minimumPlot);
+    if(renderedGeometry && (input.plotConstraint || input.axisFrameModel || input.axisLengths)){
+      throw new TypeError('Cartesian rendered geometry cannot have a second plot or axis authority');
+    }
+    const insetGeometry = !renderedGeometry && input.axisPresentation?.frameStyle === 'offset'
+      ? resolveInsetPlotConstraint(basePlotRect, input.axisPresentation, input.plotConstraint, minimumPlot) : null;
+    const axisInset = insetGeometry?.axisInset;
+    const constrained = insetGeometry?.constrained || resolvePlotConstraint(basePlotRect, input.plotConstraint, minimumPlot);
+    const allocationRect = roundObject(renderedGeometry?.allocationRect || insetGeometry?.allocationRect || constrained.rect, rounding);
+    const unshiftedPlotRect = roundObject(renderedGeometry?.plotRect || constrained.rect, rounding);
     const plotRect = roundObject({
-      ...constrained.rect,
-      x: constrained.rect.x + plotTranslation.x,
-      y: constrained.rect.y + plotTranslation.y
+      ...unshiftedPlotRect,
+      x: unshiftedPlotRect.x + plotTranslation.x,
+      y: unshiftedPlotRect.y + plotTranslation.y
     }, rounding);
     const contentEnvelope = roundObject(deriveEnvelope(
       userFrame,
-      basePlotRect,
+      renderedGeometry ? allocationRect : basePlotRect,
       unshiftedPlotRect,
       reserves,
       input.contentBounds,
       titleLineExtensions
     ), rounding);
     const lock = normalizeLock(input.lock);
-    const axisFrameModel = normalizeAxisFrameModel(input.axisFrameModel, userFrame, plotRect, minimumPlot);
-    const axisLengths = {
+    // Numeric inset axes have one effective span per allocated dimension.
+    // The gap belongs to the fixed frame cost, not the scientific scale.
+    const axisFrameModel = renderedGeometry?.axisFrameModel
+      || normalizeAxisFrameModel(axisInset ? null : input.axisFrameModel, userFrame, plotRect, minimumPlot);
+    const axisLengths = renderedGeometry?.axisLengths || (axisInset
+      ? { x: plotRect.width, y: plotRect.height } : {
       x: Number.isFinite(Number(input.axisLengths?.x)) && Number(input.axisLengths.x) > 0
         ? Number(input.axisLengths.x)
         : resolveAxisLength(userFrame.width, axisFrameModel.x),
       y: Number.isFinite(Number(input.axisLengths?.y)) && Number(input.axisLengths.y) > 0
         ? Number(input.axisLengths.y)
         : resolveAxisLength(userFrame.height, axisFrameModel.y)
-    };
+    });
     const renderedRatio = axisLengths.y > 0 ? axisLengths.x / axisLengths.y : null;
-    const lockFrameInsets = roundObject(deriveFrameInsets(userFrame, unshiftedPlotRect), rounding);
+    const lockFrameInsets = roundObject(deriveFrameInsets(userFrame, allocationRect), rounding);
     const minimumPlotSatisfied = plotRect.width >= minimumPlot.width && plotRect.height >= minimumPlot.height;
     const diagnostics = [];
     if(!minimumPlotSatisfied) diagnostics.push('minimum-plot-not-satisfied');
@@ -784,7 +968,9 @@
       titleLineExtensions: roundObject(titleLineExtensions, rounding),
       plotTranslation: roundObject(plotTranslation, rounding),
       basePlotRect: roundObject(basePlotRect, rounding),
+      allocationRect,
       plotRect,
+      ...(axisInset ? { axisInset: roundObject(axisInset, rounding) } : {}),
       axisLengths: roundObject(axisLengths, rounding),
       axisFrameModel: deepFreeze({
         x: roundObject(axisFrameModel.x, rounding),
@@ -820,6 +1006,49 @@
     return Math.min(max, Math.max(min, value));
   }
 
+  function solveInsetLockedFrame(input, { current, proposal, ratio, drive, model, bounds, inset }){
+    const nominal = Object.fromEntries(['x', 'y'].map(axis => [axis, {
+      ...model[axis], fixed: model[axis].fixed - model[axis].count * inset.gapPx
+    }]));
+    const full = Object.fromEntries(['x', 'y'].map(axis => [axis, {
+      ...nominal[axis], fixed: nominal[axis].fixed + nominal[axis].count * inset.requestedPx,
+      minimum: Math.max(nominal[axis].minimum, 3 * inset.requestedPx)
+    }]));
+    // Below the full-gap threshold, gap = shorter effective span / 3.
+    // For a fixed aspect ratio this is still an affine frame model.
+    const proportional = {
+      x: { ...nominal.x, count: nominal.x.count * (1 + Math.min(1, 1 / ratio) / 3) },
+      y: { ...nominal.y, count: nominal.y.count * (1 + Math.min(1, ratio) / 3) }
+    };
+    const maxClampedX = 3 * inset.requestedPx * Math.max(1, ratio);
+    const maxClampedY = 3 * inset.requestedPx * Math.max(1, 1 / ratio);
+    const candidates = [];
+    for(const [branch, maxX, maxY] of [[full, Infinity, Infinity], [proportional, maxClampedX, maxClampedY]]){
+      if(maxX < branch.x.minimum || maxY < branch.y.minimum) continue;
+      const minWidth = Math.max(1, nonNegative(bounds.minWidth, 1), resolveFrameLength(branch.x.minimum, branch.x));
+      const minHeight = Math.max(1, nonNegative(bounds.minHeight, 1), resolveFrameLength(branch.y.minimum, branch.y));
+      const maxWidth = Math.min(Number.isFinite(Number(bounds.maxWidth)) ? Number(bounds.maxWidth) : Infinity,
+        maxX === Infinity ? Infinity : resolveFrameLength(maxX, branch.x));
+      const maxHeight = Math.min(Number.isFinite(Number(bounds.maxHeight)) ? Number(bounds.maxHeight) : Infinity,
+        maxY === Infinity ? Infinity : resolveFrameLength(maxY, branch.y));
+      if(minWidth > maxWidth || minHeight > maxHeight) continue;
+      const solved = namespace.solveLockedUserFrame({ ...input, axisInset: null, axisFrameModel: branch,
+        bounds: { minWidth, minHeight, maxWidth, maxHeight } });
+      if(solved.valid) candidates.push(solved);
+    }
+    if(!candidates.length) return deepFreeze({ valid: false, reason: 'bounds-conflict', userFrame: current, plotRatio: null });
+    const distance = candidate => {
+      const dx = candidate.userFrame.width - finite(proposal.width, current.width);
+      const dy = candidate.userFrame.height - finite(proposal.height, current.height);
+      return drive === 'width' ? Math.abs(dx) : drive === 'height' ? Math.abs(dy) : Math.hypot(dx, dy);
+    };
+    const solved = candidates.reduce((best, candidate) => distance(candidate) < distance(best) ? candidate : best);
+    const gapPx = Math.min(inset.requestedPx, solved.axisLengths.x / 3, solved.axisLengths.y / 3);
+    return deepFreeze({ ...solved, axisFrameModel: Object.fromEntries(['x', 'y'].map(axis => [axis, {
+      ...nominal[axis], fixed: nominal[axis].fixed + nominal[axis].count * gapPx
+    }])) });
+  }
+
   namespace.solveLockedUserFrame = function solveLockedUserFrame(input = {}){
     const current = normalizeFrame(input.userFrame || input.userBox);
     const proposal = input.proposal && typeof input.proposal === 'object' ? input.proposal : {};
@@ -842,6 +1071,10 @@
     }
 
     const bounds = input.bounds && typeof input.bounds === 'object' ? input.bounds : {};
+    const inset = readAxisInset(input.axisInset);
+    if(inset){
+      return solveInsetLockedFrame(input, { current, proposal, ratio, drive, model, bounds, inset });
+    }
     const minWidth = Math.max(1, nonNegative(bounds.minWidth, 1), resolveFrameLength(model.x.minimum, model.x));
     const minHeight = Math.max(1, nonNegative(bounds.minHeight, 1), resolveFrameLength(model.y.minimum, model.y));
     const maxWidth = Number.isFinite(Number(bounds.maxWidth)) ? Math.max(minWidth, Number(bounds.maxWidth)) : Infinity;
@@ -924,6 +1157,32 @@
       || !(model.x.count > 0) || !(model.y.count > 0)){
       return deepFreeze({ valid: false, reason: 'invalid-axis-frame-model' });
     }
+    const axisInset = readAxisInset(plan.axisInset);
+    if(axisInset){
+      const sourceInsets = plan.lock?.frameInsets || {};
+      const left = finite(sourceInsets.left, plan.plotRect?.x - axisInset.gapPx);
+      const top = finite(sourceInsets.top, plan.plotRect?.y);
+      const nominalFixedX = fixedX - axisInset.gapPx;
+      const nominalFixedY = fixedY - axisInset.gapPx;
+      const right = nominalFixedX - left;
+      const bottom = nominalFixedY - top;
+      const allocationRect = { x: left, y: top, width: frame.width - nominalFixedX, height: frame.height - nominalFixedY };
+      const inset = Shared.cartesianAxisPresentation?.resolveInsetGeometry({ frameStyle: 'offset',
+        offset: { mode: 'manual', gapPx: axisInset.requestedPx } }, allocationRect);
+      const plotRect = inset?.plotRect;
+      const targetRatio = finite(input.targetRatio ?? transaction?.plotRatio ?? plan.lock?.targetRatio);
+      const renderedRatio = plotRect ? plotRect.width / plotRect.height : NaN;
+      const valid = !!plotRect && plotRect.width >= model.x.minimum && plotRect.height >= model.y.minimum
+        && [left, top, right, bottom].every(value => Number.isFinite(value) && value >= 0)
+        && targetRatio > 0 && Number.isFinite(renderedRatio);
+      if(!valid) return deepFreeze({ valid: false, reason: 'frame-bounds-conflict' });
+      return deepFreeze({ valid, reason: null, userFrame: frame,
+        margins: { top, right, bottom: bottom + inset.gapPx, left: left + inset.gapPx },
+        allocationMargins: { top, right, bottom, left }, allocationRect, plotRect,
+        axisLengths: { x: plotRect.width, y: plotRect.height },
+        axisFrameModel: normalizeAxisFrameModel(null, frame, plotRect, minimumPlot),
+        targetRatio, renderedRatio, ratioError: Math.abs(renderedRatio - targetRatio) / targetRatio });
+    }
     const totalPlotWidth = frame.width - fixedX;
     const totalPlotHeight = frame.height - fixedY;
     const axisWidth = totalPlotWidth / model.x.count;
@@ -974,7 +1233,7 @@
     'cartesianMinimumPlotWidth', 'cartesianMinimumPlotHeight',
     'cartesianAxisXCount', 'cartesianAxisXFixed', 'cartesianAxisXMinimum',
     'cartesianAxisYCount', 'cartesianAxisYFixed', 'cartesianAxisYMinimum',
-    'cartesianAxisLengthX', 'cartesianAxisLengthY',
+    'cartesianAxisLengthX', 'cartesianAxisLengthY', 'cartesianAxisInsetGap', 'cartesianAxisInsetRequested',
     'cartesianPlotConstraintApplied', 'cartesianPlotConstraintType', 'cartesianPlotConstraintRatio', 'cartesianPlotConstraintFit',
     'cartesianLockEnabled', 'cartesianLockTargetRatio', 'cartesianLockRenderedRatio', 'cartesianLockDrive',
     'cartesianLockInsetHorizontal', 'cartesianLockInsetVertical',
@@ -1027,6 +1286,14 @@
     dataset.cartesianAxisYMinimum = String(plan.axisFrameModel?.y?.minimum ?? plan.minimumPlot.height);
     dataset.cartesianAxisLengthX = String(plan.axisLengths?.x ?? plan.plotRect.width);
     dataset.cartesianAxisLengthY = String(plan.axisLengths?.y ?? plan.plotRect.height);
+    const axisInset = readAxisInset(plan.axisInset);
+    if(axisInset){
+      dataset.cartesianAxisInsetGap = String(axisInset.gapPx);
+      dataset.cartesianAxisInsetRequested = String(axisInset.requestedPx);
+    }else{
+      delete dataset.cartesianAxisInsetGap;
+      delete dataset.cartesianAxisInsetRequested;
+    }
     dataset.cartesianPlotConstraintApplied = plan.plotConstraint?.applied === true ? 'true' : 'false';
     if(plan.plotConstraint?.type) dataset.cartesianPlotConstraintType = String(plan.plotConstraint.type);
     else delete dataset.cartesianPlotConstraintType;
@@ -1054,6 +1321,12 @@
     dataset.cartesianEnvelopeMaxY = String(plan.contentEnvelope.maxY);
     dataset.cartesianLayoutComplete = 'true';
   }
+
+  namespace.projectLayoutDataset = function projectLayoutDataset(dataset, plan){
+    const next = { ...dataset };
+    writeDataset({ dataset: next }, plan);
+    return next;
+  };
 
   function clearDataset(target){
     if(!target?.dataset) return;
@@ -1161,51 +1434,61 @@
     })) return false;
     if(typeof ownerContext.canCommit === 'function' && ownerContext.canCommit() === false) return false;
     const resizerApi = target.__sharedResizableBoxApi || null;
-    if(typeof resizerApi?.canCommitCartesianLayout === 'function'
-      && resizerApi.canCommitCartesianLayout(publicationPlan, ownerContext) === false){
-      return false;
-    }
-    if(typeof ownerContext.canCommit === 'function' && ownerContext.canCommit() === false) return false;
     const projectionTargets = [ownerContext.projectionTarget]
       .concat(Array.isArray(ownerContext.projectionTargets) ? ownerContext.projectionTargets : [])
       .filter(Boolean);
+    const presentation = ownerContext.presentation || null;
+    let receipt = null;
     try{
-      // The renderer stages both graph content and presentation. Commit the
-      // owner frame only after owner + resizer preflight, then publish the
-      // presentation synchronously in the same owner turn. This prevents a
-      // stale measurement from exposing a new frame without its matching plan.
+      // Resolve the final measured envelope on the private candidate first.
+      // The exact same immutable plan is admitted by the resizer and published
+      // to the owner, candidate SVG and cache provenance.
+      if(presentation){
+        if(typeof presentation.prepare !== 'function' || typeof presentation.publish !== 'function') return false;
+        receipt = presentation.prepare(publicationPlan);
+        if(!receipt) return false;
+      }
+      publicationPlan = resolvePublishedViewportPlan(publicationPlan, projectionTargets, !!presentation);
+      if(typeof resizerApi?.canCommitCartesianLayout === 'function'
+        && resizerApi.canCommitCartesianLayout(publicationPlan, ownerContext) === false) return false;
+      if(typeof ownerContext.canCommit === 'function' && ownerContext.canCommit() === false) return false;
       if(typeof ownerContext.commitFrame === 'function'
-        && ownerContext.commitFrame(publicationPlan) === false){
-        return false;
-      }
-      if(typeof ownerContext.commitPresentation === 'function'
-        && ownerContext.commitPresentation(publicationPlan) === false){
-        return false;
-      }
-      publicationPlan = resolvePublishedViewportPlan(publicationPlan, projectionTargets,
-        typeof ownerContext.commitPresentation === 'function');
-      if(typeof resizerApi?.commitCartesianLayout === 'function'
-        && resizerApi.commitCartesianLayout(publicationPlan, { ...ownerContext, __cartesianPreflightPlan: publicationPlan }) === false){
-        return false;
-      }
-      target.__cartesianLayoutPlan = publicationPlan;
-      writeDataset(target, publicationPlan, ownerContext);
-      Array.from(new Set(projectionTargets)).forEach(node => {
-        node.__cartesianLayoutPlan = publicationPlan;
-        writeDataset(node, publicationPlan, ownerContext);
-      });
-      ownerContext.onPublished?.({
-        version: publicationPlan.version,
-        owner: publicationPlan.owner,
-        userFrame: publicationPlan.userFrame,
-        plotRect: publicationPlan.plotRect,
-        contentEnvelope: publicationPlan.contentEnvelope,
-        generation: publicationPlan.publication.generation
-      });
-      return true;
+        && ownerContext.commitFrame(publicationPlan) === false) return false;
     }catch(_err){
       return false;
     }
+    const hiddenOwner = publicationPlan.owner || {};
+    if(Shared.componentLifecycle?.isGraphHidden?.(
+      hiddenOwner.component || ownerContext.component,
+      { tabId: hiddenOwner.tabId || ownerContext.tabId }
+    ) === true){
+      // A hidden Graph keeps the live container's layout metadata unchanged.
+      return true;
+    }
+    // Admission has succeeded. Publication is not another refusal boundary.
+    // A violated prepared contract is an error, not a reported cancellation.
+    if(presentation && presentation.publish(receipt) !== true){
+      throw new Error('Prepared Cartesian presentation failed to publish');
+    }
+    if(typeof resizerApi?.commitCartesianLayout === 'function'
+      && resizerApi.commitCartesianLayout(publicationPlan, { ...ownerContext, __cartesianPreflightPlan: publicationPlan }) === false){
+      throw new Error('Admitted Cartesian resizer plan failed to publish');
+    }
+    target.__cartesianLayoutPlan = publicationPlan;
+    writeDataset(target, publicationPlan, ownerContext);
+    Array.from(new Set(projectionTargets)).forEach(node => {
+      node.__cartesianLayoutPlan = publicationPlan;
+      writeDataset(node, publicationPlan, ownerContext);
+    });
+    ownerContext.onPublished?.({
+      version: publicationPlan.version,
+      owner: publicationPlan.owner,
+      userFrame: publicationPlan.userFrame,
+      plotRect: publicationPlan.plotRect,
+      contentEnvelope: publicationPlan.contentEnvelope,
+      generation: publicationPlan.publication.generation
+    });
+    return true;
   };
 
   namespace.readPublishedPlan = function readPublishedPlan(target, ownerContext = {}){
@@ -1346,6 +1629,7 @@
         - (datasetNumber(dataset, 'cartesianLockInsetTop') ?? plotRect.y)
     };
     const reserves = namespace.composeAutomaticReserves({ baselineMargins, requiredMargins });
+    const axisInset = readAxisInset({ gapPx: dataset.cartesianAxisInsetGap, requestedPx: dataset.cartesianAxisInsetRequested });
     const plan = deepFreeze({
       version: datasetNumber(dataset, 'cartesianLayoutVersion') || PLAN_VERSION,
       owner: reboundOwner,
@@ -1361,10 +1645,20 @@
       },
       automaticReserves: reserves,
       basePlotRect: buildBasePlot(userFrame, baselineMargins),
+      // Lock insets are the unshifted allocation, not the painted rail.
+      // Reconstruct from the existing serialized fields; old plans use the
+      // same inset convention for their unshifted solved rectangle.
+      allocationRect: {
+        x: frameInsets.left,
+        y: frameInsets.top,
+        width: userFrame.width - frameInsets.horizontal,
+        height: userFrame.height - frameInsets.vertical
+      },
       plotRect,
       plotTranslation,
       axisLengths,
       axisFrameModel,
+      ...(axisInset ? { axisInset } : {}),
       contentEnvelope: {
         ...envelope,
         width: envelope.maxX - envelope.minX,

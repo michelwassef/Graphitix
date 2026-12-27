@@ -374,6 +374,183 @@ function expectDensitySnapshot(snapshot) {
   expect(snapshot.svgText + snapshot.statsText).toMatch(/Density plot|Distribution shape|Log-normal|Descriptive statistics/i);
 }
 
+test('Histogram bar spacing preserves bin counts and row positions across history and cold reopen', async ({page},testInfo)=>{
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openComponentFromWelcome(page,{type:'hist',pageId:'histPage'},{first:true});
+  const root=page.locator('#histPage:not([hidden])');
+  const csv=testInfo.outputPath('observations.csv');
+  fs.writeFileSync(csv,'Readings\n12\n14\n15\n16\n18\n');
+  await root.locator('#histFile').setInputFiles(csv);
+  await page.locator('#welcomeDataImportOpen').click();
+  const read=()=>root.evaluate(node=>{
+    const tab=Main.session.getActiveTab();
+    if(!Components.hist.isIdleForSnapshot({tabId:tab.id})) return null;
+    const owner=Components.hist.__testHooks.getSession(tab.id);
+    const path=node.querySelector('#histSvg [data-series-role="hist-fill"]')?.getAttribute('d');
+    const frequency=tab.payload.dataViews?.views.find(v=>v.computationKey==='hist:frequency-table');
+    if(!path || !frequency) return null;
+    const bars=path.split(' Z').filter(s=>s.trim()).map(s=>s.trim().split(/[ML ]+/).slice(1).map(Number));
+    return {bars,output:frequency.data,data:tab.payload.data,layout:owner.state.seriesLayout.bars || null,
+      saved:tab.payload.config.seriesLayout.bars || null,basis:node.querySelector('#histBarBasis').value,
+      ticks:Array.from(node.querySelectorAll('#histSvg text'),n=>n.textContent)};
+  });
+  const middle=root.locator('#histHot .ag-center-cols-container .ag-row[row-index="2"] .ag-cell[col-id="c0"]');
+  await expect(middle).toHaveText('15');
+  await middle.dblclick();
+  await middle.locator('input').fill('');
+  await middle.locator('input').press('Enter');
+  await expect.poll(async()=> (await read())?.data?.[3]?.[0]).toBe('');
+  await expect.poll(read).toMatchObject({basis:'intervals',layout:null});
+  const original=await read();
+  await root.locator('#histBarBasis').selectOption('centers');
+  await expect.poll(read).toMatchObject({basis:'centers',layout:{gap:50,ends:50},output:original.output});
+  const centers=await read();
+  expect(centers.ticks).toEqual(expect.arrayContaining(centers.output.slice(1).map(row=>String(row[0]))));
+  expect(centers.bars.length).toBeGreaterThan(1);
+  const gapRatio=([a,b])=>(b[0]-a[4])/(a[4]-a[0]);
+  expect(gapRatio(centers.bars)).toBeCloseTo(0.5,6);
+  await root.locator('#histBarBasis').selectOption('rows');
+  for(const [id,value] of [['histBarGap','25'],['histBarEnds','12.5']]){
+    const input=root.locator('#'+id);
+    await input.fill(value);
+    await input.press('Tab');
+  }
+  await expect.poll(read).toMatchObject({basis:'rows',layout:{gap:25,ends:12.5},output:original.output,data:original.data});
+  const rows=await read();
+  expect(rows.saved).toEqual(rows.layout);
+  expect(rows.bars).toHaveLength(4);
+  expect(gapRatio(rows.bars)).toBeCloseTo(0.25,6);
+  expect((rows.bars[2][0]-rows.bars[1][0])/(rows.bars[1][0]-rows.bars[0][0])).toBeCloseTo(2,6);
+  await page.keyboard.press('Control+z');
+  await expect.poll(read).toMatchObject({layout:{gap:25,ends:50}});
+  await page.keyboard.press('Control+y');
+  await expect.poll(read).toEqual(rows);
+  await page.screenshot({path:testInfo.outputPath('rows.png')});
+  const archive=testInfo.outputPath('bars.graph');
+  await saveWorkspaceArchive(page,archive,{scope:'workspace',snapshotKind:'document-snapshot'});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.locator('#welcomeScreen')).toBeVisible();
+  await page.locator('#workspaceSessionInput').setInputFiles(archive);
+  await waitForDocumentOpenComplete(page);
+  await expect.poll(read).toEqual(rows);
+  await page.setViewportSize({width:980,height:820});
+  await root.locator('#histBarBasis').selectOption('centers');
+  await expect.poll(read).toMatchObject({layout:{basis:'centers',gap:25,ends:12.5}});
+  await page.screenshot({path:testInfo.outputPath('centers.png')});
+});
+
+test('Histogram single series legend follows explicit choice, history and cold reopen', async ({page},testInfo)=>{
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  const first=await openHistExampleTab(page,{first:true});
+  const root=page.locator('#histPage:not([hidden])');
+  const toggle=root.locator('#histShowLegend');
+  const menu=root.locator('.resizer-options-summary');
+  const csv=testInfo.outputPath('single.csv');
+  fs.writeFileSync(csv,'Response\n12\n14\n16\n18\n');
+  await root.locator('#histFile').setInputFiles(csv);
+  await page.locator('#welcomeDataImportOpen').click();
+  const read=()=>root.evaluate(node=>{
+    const tab=Main.session.getActiveTab();
+    if(!Components.hist.isIdleForSnapshot({tabId:tab.id})) return null;
+    const owner=Components.hist.__testHooks.getSession(tab.id);
+    const intent=src=>[src.showLegend,src.legendUserOverride===true];
+    return {data:tab.payload.data,owner:intent(owner.state),saved:intent(tab.payload.config),
+      checked:node.querySelector('#histShowLegend').checked,
+      labels:Array.from(node.querySelectorAll('#histSvg [data-legend-viewport-content="true"] text'),t=>t.textContent),
+      marks:Array.from(node.querySelectorAll('#histSvg [data-series-role="hist-fill"]'),p=>p.getAttribute('d'))};
+  });
+  await expect.poll(async()=>{
+    const frame=await read();
+    return frame && {...frame,data:frame.data.slice(0,5)};
+  }).toMatchObject({data:[['Response'],['12'],['14'],['16'],['18']],
+    labels:[],checked:false,owner:[true,false],saved:[true,false],marks:expect.arrayContaining([expect.any(String)])});
+  const before=await read();
+  await menu.click();
+  await toggle.check();
+  await menu.click();
+  const shown={...before,checked:true,labels:['Response'],owner:[true,true],saved:[true,true]};
+  await expect.poll(read).toEqual(shown);
+  await page.keyboard.press('Control+z');
+  await expect.poll(read).toEqual(before);
+  await page.keyboard.press('Control+y');
+  await expect.poll(read).toEqual(shown);
+  await page.screenshot({path:testInfo.outputPath('legend-desktop.png')});
+  await openHistExampleTab(page);
+  await expect.poll(read).toMatchObject({owner:[true,false],checked:true});
+  await menu.click();
+  await toggle.uncheck();
+  await menu.click();
+  await expect.poll(read).toMatchObject({owner:[false,true],checked:false,labels:[]});
+  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${first}"]`).click();
+  await expect.poll(read).toEqual(shown);
+  const archive=testInfo.outputPath('legend.graph');
+  await saveWorkspaceArchive(page,archive,{scope:'workspace',snapshotKind:'document-snapshot'});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.locator('#welcomeScreen')).toBeVisible();
+  await page.locator('#workspaceSessionInput').setInputFiles(archive);
+  await waitForDocumentOpenComplete(page);
+  await expect.poll(read).toEqual(shown);
+  await page.setViewportSize({width:980,height:820});
+  await menu.click();
+  await expect(toggle).toBeChecked();
+  await page.screenshot({path:testInfo.outputPath('legend-narrow.png')});
+  await toggle.uncheck();
+  await menu.click();
+  await expect.poll(read).toEqual({...before,owner:[false,true],saved:[false,true]});
+});
+
+test('Histogram frequency counts follow a visible source clear, undo, redo and cold reopen', async ({page},testInfo)=>{
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  await openHistExampleTab(page,{first:true});
+  const read=()=>page.evaluate(()=>{
+    const tab=Main.session.getActiveTab(), payload=tab.payload;
+    const table=Shared.hot.getOwnedTable(tab);
+    const manager=Shared.hot.getAttachedDataViewsManager(table);
+    const views=payload.dataViews?.views || [];
+    const raw=views.find(view=>view.id==='raw');
+    const result=views.find(view=>view.computationKey==='hist:frequency-table');
+    if(!result || result.sourceDataStale || result.sourceDatasetRevision!==raw.revision
+      || !Components.hist.isIdleForSnapshot({tabId:tab.id})) return null;
+    const live=manager.getView(result.id);
+    if(!live || live.sourceDataStale || live.sourceDatasetRevision!==result.sourceDatasetRevision
+      || JSON.stringify(live.data)!==JSON.stringify(result.data)) return null;
+    return {title:tab.title,data:payload.data,frequency:payload.config.frequency,output:result.data,
+      first:String(payload.data[1][0]??''),raw:String(raw.data[1][0]??''),
+      counts:result.data.slice(1).map(row=>Number(row[1])),
+      paths:Array.from(document.querySelectorAll('#histSvg [data-series-role="hist-fill"]'),node=>node.getAttribute('d'))};
+  });
+  await expect.poll(read).toMatchObject({first:'85',raw:'85',paths:expect.arrayContaining([expect.any(String)])});
+  const before=await read();
+  const cell=page.locator('#histHot .ag-center-cols-container .ag-row[row-index="0"] .ag-cell[col-id="c0"]');
+  await expect(cell).toHaveText('85');
+  await cell.dblclick();
+  await cell.locator('input').fill('');
+  await cell.locator('input').press('Enter');
+  await expect.poll(read).toMatchObject({first:'',raw:''});
+  const edited=await read();
+  const total=state=>state.counts.reduce((sum,n)=>sum+n,0);
+  expect(total(edited)).toBe(total(before)-1);
+  expect(edited.paths).not.toEqual(before.paths);
+  await page.keyboard.press('Control+z');
+  await expect.poll(read).toEqual(before);
+  await page.keyboard.press('Control+y');
+  await expect.poll(read).toEqual(edited);
+  await page.screenshot({path:testInfo.outputPath('frequency-desktop.png')});
+  const archive=testInfo.outputPath('frequency-history.graph');
+  await saveWorkspaceArchive(page,archive,{scope:'workspace',snapshotKind:'document-snapshot'});
+  await page.reload({waitUntil:'domcontentloaded'});
+  await expect(page.locator('#welcomeScreen')).toBeVisible();
+  await page.locator('#workspaceSessionInput').setInputFiles(archive);
+  await waitForDocumentOpenComplete(page);
+  await expect.poll(read).toEqual(edited);
+  await page.setViewportSize({width:980,height:760});
+  await expect(page.locator('#histSvg [data-series-role="hist-fill"]').first()).toBeVisible();
+  await page.screenshot({path:testInfo.outputPath('frequency-narrow.png')});
+});
+
 test('Histogram starts with distribution fits disabled', async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -584,43 +761,29 @@ test('Histogram async table import commits to the originating tab while inactive
   const csvPath = testInfo.outputPath('hist-origin-import.csv');
   fs.writeFileSync(csvPath, 'Imported values\n101\n202\n303\n');
 
+  await page.locator('#histPage:not([hidden]) #histFile').setInputFiles(csvPath);
+  await expect(page.locator('#welcomeDataImportPrompt')).toBeVisible();
+  // Defer only the production parser read; import ownership, rename and
+  // publication must still run through the ordinary transaction.
   await page.evaluate(() => {
-    const originalOpenFile = window.Shared.tableImport.openFile;
-    window.__histImportFinish = null;
-    window.__histImportDone = null;
-    window.Shared.tableImport.openFile = (inputEl, options = {}) => {
-      const fileName = inputEl?.files?.[0]?.name || '';
-      const done = new Promise(resolve => {
-        window.__histImportFinish = () => {
-          options.hot.loadData([
-            ['Imported values'],
-            [101],
-            [202],
-            [303]
-          ], {
-            source: 'e2e-delayed-hist-import',
-            recordUndo: true,
-            undoLabel: 'table:hist:e2e-delayed-import'
-          });
-          options.scheduleDraw?.();
-          resolve({ rows: 4, cols: 1, fileName });
-        };
-      }).finally(() => {
-        window.Shared.tableImport.openFile = originalOpenFile;
-      });
-      window.__histImportDone = done;
-      return done;
+    const original = FileReader.prototype.readAsText;
+    FileReader.prototype.readAsText = function(...args) {
+      const overlay = document.querySelector('#histPage:not([hidden]) #histTablePanel .venn-loading-overlay');
+      if(args[0]?.name === 'hist-origin-import.csv' && overlay && !overlay.hidden
+        && overlay.textContent.includes('Importing table data')) {
+        FileReader.prototype.readAsText = original;
+        window.__histImportFinish = () => original.apply(this, args);
+        return;
+      }
+      return original.apply(this, args);
     };
   });
-
-  await page.locator('#histPage:not([hidden]) #histFile').setInputFiles(csvPath);
+  await page.locator('#welcomeDataImportOpen').click();
   await page.waitForFunction(() => typeof window.__histImportFinish === 'function', null, { timeout: 20_000 });
-
   await activateTab(page, untouchedId);
+  const untouchedBefore = await snapshotHist(page);
   await page.evaluate(() => window.__histImportFinish());
-  await page.evaluate(() => window.__histImportDone);
-
-  expect(await getHistTabTitle(page, importTargetId)).toMatch(/hist-origin-import/i);
+  await expect.poll(() => getHistTabTitle(page, importTargetId)).toMatch(/hist-origin-import/i);
   expect(await getHistTabTitle(page, untouchedId)).not.toMatch(/hist-origin-import/i);
 
   const inactiveView = await snapshotInactiveHistDataView(page, importTargetId);
@@ -628,18 +791,19 @@ test('Histogram async table import commits to the originating tab while inactive
   expect(inactiveView.hasManager).toBe(true);
   expect(inactiveView.data).toEqual([
     ['Imported values'],
-    [101],
-    [202],
-    [303]
+    ['101'],
+    ['202'],
+    ['303']
   ]);
 
   const untouchedSnapshot = await snapshotHist(page);
-  expect(untouchedSnapshot.payloadDataRows).toBeGreaterThan(1);
+  expect(untouchedSnapshot.payloadDataRows).toBe(untouchedBefore.payloadDataRows);
+  expect(untouchedSnapshot.payloadDataHead).toEqual(untouchedBefore.payloadDataHead);
   expect(untouchedSnapshot.payloadDataHead).not.toEqual([
     ['Imported values'],
-    [101],
-    [202],
-    [303]
+    ['101'],
+    ['202'],
+    ['303']
   ]);
   expect(untouchedSnapshot.svgText + untouchedSnapshot.statsText).not.toContain('Imported values');
 
@@ -648,7 +812,7 @@ test('Histogram async table import commits to the originating tab while inactive
     const payload = window.Components?.hist?.getPayload?.();
     return Array.isArray(payload?.data)
       && payload.data[0]?.[0] === 'Imported values'
-      && Number(payload.data[1]?.[0]) === 101;
+      && ['101', '202', '303'].every((value, index) => String(payload.data[index + 1]?.[0]) === value);
   }, null, { timeout: 35_000 });
 
   expect(issues.critical.filter(entry => entry.kind !== 'requestfailed')).toEqual([]);

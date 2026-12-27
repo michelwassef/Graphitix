@@ -6,6 +6,35 @@ const pako=require('pako');
 global.pako=global.pako||pako;
 require('../../js/shared/prismCapabilities.js');
 const codec=require('../../js/shared/prismCodec.js');
+const { privateWitnessTest }=require('../../test-support/privateWitness');
+
+privateWitnessTest(test, 'GRAPHITIX_PRISM_GROUPED_REDUCTION_FIXTURE', 'file',
+  '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private grouped Heatmap witness unavailable.')(
+  'native perceptual palette selector is authoritative only with coherent object ownership', async()=>{
+    const zip=await JSZip.loadAsync(await fs.readFile(process.env.GRAPHITIX_PRISM_GROUPED_REDUCTION_FIXTURE));
+    const members=Object.keys(zip.files).filter(name=>/^graphs\/[^/]+\/data\.bin$/.test(name));
+    const graphs=await Promise.all(members.map(async name=>binary.parseOuter(await zip.file(name).async('uint8array'))));
+    const heatmaps=graphs.filter(outer=>outer.records.some(record=>record.type===0x80f4));
+    expect(heatmaps).toHaveLength(2);
+    const read=outer=>binary.extractGraphFamilyEvidence(outer).evidence.heatmapPreset;
+    expect(heatmaps.map(read).map(preset=>preset?.preset).sort()).toEqual(['magma','viridis']);
+    for(const graph of heatmaps){
+      const owner=graph.records.find(record=>record.type===0x80f4);
+      const descriptor=graph.records.find(record=>record.type===0xf5);
+      for(const wrongOwner of [1,2,4,5]){
+        const outer=binary.parseOuter(new Uint8Array(graph.bytes));
+        const data=new DataView(outer.bytes.buffer,outer.bytes.byteOffset,outer.bytes.byteLength);
+        // Desktop probes retain the palette selector but render the fallback
+        // rainbow when these references no longer resolve to the graph objects.
+        data.setUint32(owner.start+4,wrongOwner,true);
+        data.setUint32(descriptor.start+8,wrongOwner,true);
+        expect(read(outer)).toBeNull();
+      }
+      const outer=binary.parseOuter(new Uint8Array(graph.bytes));
+      new DataView(outer.bytes.buffer,outer.bytes.byteOffset,outer.bytes.byteLength).setUint32(descriptor.start+8,1,true);
+      expect(read(outer)).toBeNull();
+    }
+  });
 
 async function originalGraph(){
   const zip=await JSZip.loadAsync(await fs.readFile(path.join(__dirname,

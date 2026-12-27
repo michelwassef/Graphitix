@@ -178,7 +178,36 @@ async function nativeFontTable(archive, edits) {
   return entry ? shared.prismBinary.parseFontTable(await entry.async('uint8array')) : null;
 }
 
-function readRequestedFields(binary, edits, options, coverage) {
+function describeGraphWriteFields(edits) {
+  if (new Set(edits.map(edit => edit.path)).size !== edits.length) {
+    throw new Error('Duplicate requested graph write path.');
+  }
+  return edits.map(edit => {
+    const field = shared.prismDocument.classifyPrismWritePath(edit.path);
+    if (!field || field.scope !== 'graph') throw new Error(`No graph write capability declared for ${edit.path}`);
+    return { path: edit.path, capabilityId: field.id, baselineReader: field.baselineReader, writer: field.writer };
+  });
+}
+
+function resolveGraphWriteFields(edits, supplied) {
+  const expected = describeGraphWriteFields(edits);
+  if (supplied === undefined) return expected;
+  if (!Array.isArray(supplied) || supplied.length !== expected.length
+    || supplied.some(item => !item || typeof item !== 'object')) {
+    throw new Error('Native graph write coverage must match the requested fields exactly.');
+  }
+  const byPath = new Map(supplied.map(item => [item.path, item]));
+  if (byPath.size !== expected.length || expected.some(field => {
+    const receipt = byPath.get(field.path);
+    return !receipt || Object.keys(receipt).length !== Object.keys(field).length
+      || Object.entries(field).some(([key, value]) => receipt[key] !== value);
+  })) {
+    throw new Error('Native graph write coverage must match the requested fields exactly.');
+  }
+  return expected;
+}
+
+function readRequestedFields(binary, edits, options) {
   function sameStructuredValue(actual, expected, path = '') {
     if (Object.is(actual, expected)) return true;
     if (typeof actual === 'number' && typeof expected === 'number') {
@@ -201,8 +230,7 @@ function readRequestedFields(binary, edits, options, coverage) {
   return edits.map(edit => {
     const field = shared.prismDocument.classifyPrismWritePath(edit.path);
     const reader = field && shared.prismCodec[field.baselineReader];
-    const receipt = coverage?.find(item => item.path === edit.path);
-    if (!reader || (coverage && (receipt?.capabilityId !== field.id || receipt.writer !== field.writer))) {
+    if (!reader) {
       return { path: edit.path, passed: false, reason: 'No matching baseline reader and writer contract' };
     }
     try {
@@ -428,11 +456,7 @@ async function generate(component, relativeFixture, outputDirectory, spec = null
   const reference = presentationMode ? presentationReferences[presentationMode] : visualReferences[component];
   const presentationReferenceFile = spec?.referenceFile
     || (reference ? path.join(root, '__tests__/fixtures/prism-binary/v10', reference) : undefined);
-  const writeFieldCoverage = edits.map(edit => {
-    const field = shared.prismDocument.classifyPrismWritePath(edit.path);
-    if (!field || field.scope !== 'graph') throw new Error(`No graph write capability declared for ${edit.path}`);
-    return { path: edit.path, capabilityId: field.id, baselineReader: field.baselineReader, writer: field.writer };
-  });
+  const writeFieldCoverage = describeGraphWriteFields(edits);
   return { component, file, sha256: hash, source: relativeFixture, sourceFile, sourceTitle: info.labels.title,
     sourceSha256: await shared.prismDocument.sha256(source),
     resolveGraphUid: Boolean(spec && document.sheets.graphs.length > 1),
@@ -444,7 +468,11 @@ async function generate(component, relativeFixture, outputDirectory, spec = null
 }
 
 async function verifyNative(results, outputDirectory) {
-  for (const result of results) {
+  for (const [index, previous] of results.entries()) {
+    // Every verification starts from the request, never from a prior receipt.
+    // A failed revalidation must not retain an earlier success certificate.
+    const { nativeVerification, nativeUnchangedMembers, ...result } = previous;
+    results[index] = result;
     try {
       await verifyNativeCase(result, outputDirectory);
     } catch (error) {
@@ -455,6 +483,9 @@ async function verifyNative(results, outputDirectory) {
 }
 
 async function verifyNativeCase(result, outputDirectory) {
+  // Live browser manifests describe requested edits rather than the
+  // generator's declared graph-field coverage. Both use the same registry.
+  const coverage = resolveGraphWriteFields(result.requestedEdits, result.writeFieldCoverage);
   const file = path.join(outputDirectory, `${result.component}-native-resaved.prism`);
   const bytes = new Uint8Array(await fs.readFile(file));
   const archive = await JSZip.loadAsync(bytes, { checkCRC32: true });
@@ -476,9 +507,18 @@ async function verifyNativeCase(result, outputDirectory) {
   }
   const binary = await archive.file(`graphs/${result.graphId}/data.bin`).async('uint8array');
   const fontTable = await nativeFontTable(archive, result.requestedEdits);
+  const candidateBytes = new Uint8Array(await fs.readFile(result.file));
+  const candidateArchive = await JSZip.loadAsync(candidateBytes, { checkCRC32: true });
+  const candidateBinary = await candidateArchive.file(`graphs/${result.graphId}/data.bin`).async('uint8array');
+  const candidateFontTable = await nativeFontTable(candidateArchive, result.requestedEdits);
+  const candidateFields = readRequestedFields(candidateBinary, result.requestedEdits,
+    { ...result.styleOptions, fontTable: candidateFontTable });
   const fields = readRequestedFields(binary, result.requestedEdits,
-    { ...result.styleOptions, fontTable }, result.writeFieldCoverage || []);
-  result.nativeVerification = { fields };
+    { ...result.styleOptions, fontTable });
+  result.nativeVerification = { candidateFields, fields };
+  if (candidateFields.some(field => !field.passed)) {
+    throw new Error(`Exported Prism copy failed readback for ${candidateFields.filter(field => !field.passed).map(field => field.path).join(', ')}`);
+  }
   if (fields.some(field => !field.passed)) {
     throw new Error(`Native Prism failed readback for ${fields.filter(field => !field.passed).map(field => field.path).join(', ')}`);
   }
@@ -498,8 +538,8 @@ async function verifyNativeCase(result, outputDirectory) {
       throw new Error(`Native Prism did not retain the ${result.component} dataset presentations.`);
     }
   }
-  result.nativeVerification = { passed: true, fields, status: 'Prism Save As retained requested fields', file,
-    sha256: await shared.prismDocument.sha256(bytes), verifiedWriteFields: result.writeFieldCoverage };
+  result.nativeVerification = { passed: true, candidateFields, fields, status: 'Prism Save As retained requested fields', file,
+    sha256: await shared.prismDocument.sha256(bytes), verifiedWriteFields: coverage };
   console.log(`${result.component}: ${result.requestedEdits.length} native round-trip fields verified`);
 }
 

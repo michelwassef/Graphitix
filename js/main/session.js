@@ -97,6 +97,10 @@
   namespace.linkedDatasetStore = linkedDatasetStore;
   const linkedHistoryScopes = new Map();
   const linkedHistoryAnchors = new Map();
+  // Canonical owner projection and retained table admission have distinct
+  // lifetimes. A source transaction invalidates only the exact old table.
+  const pendingLinkedSummaryTables = new WeakMap();
+  const pendingLinkedOwnerAssignments = new WeakMap();
 
   if (typeof workspaceState.sessionUserDirty !== 'boolean') {
     workspaceState.sessionUserDirty = !!workspaceState.sessionDirty;
@@ -346,6 +350,7 @@
     }
     const reason = meta.reason || 'dispose-tab';
     const type = String(meta.type || tab.type || '').trim();
+    retireDerivedPublicationOwner(tab);
     Shared.componentLifecycle?.statsCalculation?.pause(tab);
     window.Main?.workspacePreparation?.disposeTab(tab);
     let disposed = false;
@@ -398,13 +403,105 @@
     return count;
   }
 
+  // Document/save/render revisions and scientific publication epochs are
+  // different authorities. Scientific epochs belong to a live owner lifetime
+  // and advance at admitted payload endpoints, never at history notification.
+  // A legacy runtime-first edit must settle its existing canonical capture
+  // before a scoped calculation may publish. Unclassified edits without an
+  // available capture conservatively retire both scientific scopes.
+  const calculationAuthorities = new WeakMap();
+  // Only a visibility edit can advance save coverage without retiring component work.
+  const visibilityOnlyRevisions = new WeakMap();
+  const acceptedDerivedPublication = Symbol('accepted-derived-publication');
+  const completedOwnerCapture = Symbol('completed-owner-capture');
+
+  function calculationAuthority(tab) {
+    let authority = calculationAuthorities.get(tab);
+    if (!authority) {
+      authority = { lifetime: 0, retired: false, fit: 0, report: 0, pending: false };
+      calculationAuthorities.set(tab, authority);
+    }
+    return authority;
+  }
+
+  function advanceCalculationAuthority(tab, impact) {
+    const authority = calculationAuthority(tab);
+    if (impact === 'scientific') authority.fit += 1;
+    if (impact === 'scientific' || impact === 'report') authority.report += 1;
+  }
+
+  // Parking an owner in history preserves its admitted data and caches, not
+  // its authority to deliver work. Keep admission closed throughout retirement
+  // (including synchronous cancellation callbacks), and open a new lifetime
+  // only when the exact owner is explicitly admitted again.
+  function retireDerivedPublicationOwner(tab) {
+    if (!tab || typeof tab !== 'object' || tab.isWelcome) return false;
+    const authority = calculationAuthority(tab);
+    if (authority.retired) return false;
+    authority.lifetime += 1;
+    authority.retired = true;
+    return true;
+  }
+
+  function restoreDerivedPublicationOwner(tab) {
+    if (!workspaceState.tabs.includes(tab)) return false;
+    const authority = calculationAuthorities.get(tab);
+    if (!authority?.retired) return false;
+    authority.retired = false;
+    return true;
+  }
+
+  function admitPayloadMutation(assignment) {
+    const {tab, payload, meta, changed} = assignment;
+    if (!['line','scatter'].includes(tab.type) || meta[acceptedDerivedPublication]) return;
+    const authority = calculationAuthority(tab);
+    if (changed) {
+      const impact = Shared.regressionTools?.classifyXYOwnerMutation?.(tab.type, tab.payload, payload)
+        || 'scientific';
+      advanceCalculationAuthority(tab, impact);
+    }
+    if (meta[completedOwnerCapture]) authority.pending = false;
+  }
+
+  function publicationRevision(tab, scope) {
+    const authority = calculationAuthority(tab);
+    if (authority.retired) return null;
+    if (scope === 'all') return getComponentWorkRevision(tab);
+    if (!['scatter', 'line'].includes(tab.type)) return null;
+    if (authority.pending) return null;
+    if (scope === 'xy-fit') return authority.fit;
+    if (scope === 'xy-prediction') return authority.report;
+    return null;
+  }
+
+  function getComponentWorkRevision(tab) {
+    const revision = Number(tab?.userRevision) || 0;
+    const visibility = visibilityOnlyRevisions.get(tab);
+    return visibility?.saveRevision === revision ? visibility.workRevision : revision;
+  }
+
+  function advanceDocumentRevision(tab) {
+    visibilityOnlyRevisions.delete(tab);
+    tab.userRevision = (Number(tab.userRevision) || 0) + 1;
+  }
+
   function markTabUserModified(tabLike, reason, meta = {}) {
     const tab = resolveTab(tabLike);
     if (!tab || tab.isWelcome) {
       return false;
     }
     const affectsPayload = meta.affectsPayload !== false;
-    tab.userRevision = (Number(tab.userRevision) || 0) + 1;
+    advanceDocumentRevision(tab);
+    if (affectsPayload && ['line','scatter'].includes(tab.type)) {
+      const authority = calculationAuthority(tab);
+      if (workspaceState.activeTabId === tab.id && meta.captureCanonical !== false
+        && typeof Main.components?.registry?.[tab.type]?.getPayload === 'function') {
+        authority.pending = true;
+      } else {
+        advanceCalculationAuthority(tab, 'scientific');
+        authority.pending = false;
+      }
+    }
     tab.userModified = true;
     tab.lastUserModifiedReason = normalizeReason(reason) || 'user-modified';
     tab.lastUserModifiedAt = Date.now();
@@ -513,7 +610,7 @@
       const tab = tabId ? resolveTab(tabId) : null;
       if (tab && !tab.isWelcome) {
         if (details?.userRevisionAdvanced !== true) {
-          tab.userRevision = (Number(tab.userRevision) || 0) + 1;
+          advanceDocumentRevision(tab);
         }
         tab.userModified = true;
         tab.lastUserModifiedReason = normalizeReason(reason) || 'user-modified';
@@ -879,15 +976,23 @@
   }
 
   function serializePayloadSignature(value) {
-    return serializePayloadSignatureWithPolicy(value, false);
+    return serializePayloadSignatureWithPolicy(value, 'current');
   }
 
-  function serializePayloadSignatureWithPolicy(value, legacyMatrixStamps) {
+  function serializePayloadSignatureWithPolicy(value, policy) {
     if (value === undefined || value === null) {
       return null;
     }
-    const matrixSignatureCache = new WeakMap();
-    const compactMatrixSignatures = (input, seen = new WeakMap()) => {
+    const collectionSignatureCache = new WeakMap();
+    const compactPayloadSignatures = (input, seen = new WeakMap()) => {
+      // Statistics context signatures and physical axis ID vectors can be
+      // much larger than the compacted table itself. Keep the actual payload
+      // intact and use the same length-framed, full-content checksum for
+      // these scalar/vector leaves in the cache identity only.
+      if (policy === 'current' && typeof input === 'string' && input.length > 4096) {
+        const signature = Shared.hot?.computeExactMatrixContentSignature?.([[input]]);
+        if (signature) return { __graphitixPayloadLeafSignature: 'string', signature };
+      }
       if (input === null || typeof input !== 'object') {
         return input;
       }
@@ -900,18 +1005,28 @@
       // whether a grid has assigned a runtime revision stamp. The legacy
       // policy is used exclusively to verify existing archive provenance.
       if (Array.isArray(input) && Array.isArray(input[0])
-        && (input.length > 500 || (legacyMatrixStamps && typeof input.__graphitixMatrixSignature === 'string'))) {
-        if (matrixSignatureCache.has(input)) {
-          return matrixSignatureCache.get(input);
+        && (input.length > 500 || (policy === 'legacy-matrix-stamps' && typeof input.__graphitixMatrixSignature === 'string'))) {
+        if (collectionSignatureCache.has(input)) {
+          return collectionSignatureCache.get(input);
         }
         const signature = Shared.hot?.computeExactMatrixContentSignature?.(input);
         if (typeof signature === 'string' && signature) {
           const compact = { __graphitixMatrixSignature: signature, rows: input.length };
-          matrixSignatureCache.set(input, compact);
+          collectionSignatureCache.set(input, compact);
           return compact;
         }
         // If the shared identity service is absent, the original matrix must
         // remain in the JSON signature. Inexact signatures are not acceptable.
+      }
+      if (policy === 'current' && Array.isArray(input) && input.length > 500
+        && input.every(item => item == null || ['string', 'number', 'boolean'].includes(typeof item))) {
+        if (collectionSignatureCache.has(input)) return collectionSignatureCache.get(input);
+        const signature = Shared.hot?.computeExactMatrixContentSignature?.([input]);
+        if (signature) {
+          const compact = { __graphitixPayloadLeafSignature: 'vector', signature };
+          collectionSignatureCache.set(input, compact);
+          return compact;
+        }
       }
       if (seen.has(input)) {
         return seen.get(input);
@@ -920,7 +1035,7 @@
         const cloned = new Array(input.length);
         seen.set(input, cloned);
         for (let i = 0; i < input.length; i += 1) {
-          cloned[i] = compactMatrixSignatures(input[i], seen);
+          cloned[i] = compactPayloadSignatures(input[i], seen);
         }
         return cloned;
       }
@@ -929,16 +1044,20 @@
         return input;
       }
       const cloned = {};
-      seen.set(input, cloned);
+      // A literal payload object must not impersonate a generated leaf
+      // placeholder. Escape the reserved marker even in nested objects.
+      const compact = policy === 'current' && Object.hasOwn(input, '__graphitixPayloadLeafSignature')
+        ? { __graphitixPayloadLeafSignature: 'literal-object', value: cloned } : cloned;
+      seen.set(input, compact);
       Object.keys(input).forEach(key => {
-        cloned[key] = compactMatrixSignatures(input[key], seen);
+        cloned[key] = compactPayloadSignatures(input[key], seen);
       });
-      return cloned;
+      return compact;
     };
     const isBinary = value instanceof ArrayBuffer || ArrayBuffer.isView(value);
     if (!isBinary) {
       try {
-        const compacted = compactMatrixSignatures(value);
+        const compacted = compactPayloadSignatures(value);
         const serialized = JSON.stringify(compacted);
         console.debug('Debug: serializePayloadSignature computed', {
           method: compacted === value ? 'json' : 'json-matrix-signature',
@@ -1228,11 +1347,14 @@
       return null;
     }
     const childNodes = Array.from(fragment.childNodes || []);
+    const capabilities = Shared.renderCacheSchema.collectSceneCapabilities(fragment);
+    if(capabilities === null) return null;
     return {
       __graphitixKind: 'fragment-payload',
       version: RENDER_CACHE_ARCHIVE_VERSION,
       count: Number(value?.count) || childNodes.length,
-      nodes: childNodes.map(serializeDomNode).filter(Boolean)
+      nodes: childNodes.map(serializeDomNode).filter(Boolean),
+      ...(capabilities.length ? {sceneCapabilities:serializeRenderCacheValue(capabilities)} : {})
     };
   }
 
@@ -1372,6 +1494,8 @@
         fragment.appendChild(node);
       }
     });
+    if(!Shared.renderCacheSchema.hydrateSceneCapabilities(fragment,
+      deserializeRenderCacheValue(value.sceneCapabilities ?? []))) return null;
     return {
       fragment,
       count: Number(value.count) || fragment.childNodes.length
@@ -1576,7 +1700,8 @@
       }
       rawValidation = Shared.renderCacheSchema?.validate?.(rawCaptured, {
         tabId: tab.id,
-        component: tab.type
+        component: tab.type,
+        payload: tab.payload
       }, {
         requireVersion: true,
         requireComplete: true
@@ -1798,7 +1923,7 @@
         err
       });
     }
-    if (!renderCacheCurrent) {
+    if (!renderCacheCurrent || Shared.componentLifecycle?.canReuseOwnerDrawPublication?.(tab) === false) {
       // Snapshot readiness and render-cache freshness are separate contracts. A component
       // may be perfectly safe to save while intentionally waiting for a manual redraw.
       // In that case persist the canonical payload/layout, but never certify the older DOM
@@ -1978,6 +2103,8 @@
       const cacheVersion = Number(deserializedCache?.__graphitixRenderCache?.version);
       const currentCacheVersion = Number(Shared.renderCacheSchema?.SCHEMA_VERSION);
       const versionMismatch = !Number.isFinite(cacheVersion) || cacheVersion !== currentCacheVersion;
+      const minorGeometryMismatch = !Shared.renderCacheSchema.isMinorDensityGeometryCurrent(
+        Shared.renderCacheSchema.getMetadata(deserializedCache), tab.type, tab.payload);
       console.debug('Debug: archive render cache rejected by owner/component/schema provenance', {
         tabId: tab.id || null,
         type: tab.type || null,
@@ -1994,6 +2121,7 @@
         outcome: 'rejected',
         reason: versionMismatch
           ? 'schema-version-mismatch'
+          : minorGeometryMismatch ? 'minor-density-geometry-version-mismatch'
           : (embeddedOwnerTabId !== expectedOwnerTabId
             ? (embeddedOwnerTabId ? 'owner-mismatch' : 'owner-missing')
             : (embeddedComponentType ? 'component-mismatch' : 'component-missing')),
@@ -2266,10 +2394,10 @@
     return cleared;
   }
 
-  function assignTabPayload(tab, payload, meta = {}) {
+  function prepareTabPayloadAssignment(tab, payload, meta = {}) {
     if (!tab) {
       console.debug('Debug: assignTabPayload skipped', { reason: 'no-tab', meta });
-      return false;
+      return null;
     }
     // Defensive guard: never overwrite an existing populated payload with null. This
     // happens when the recovery-interval autosave fires while a tab's component is
@@ -2293,11 +2421,48 @@
           reason,
           hadPriorPayload: true
         });
-        return false;
+        return null;
       }
     }
+    const axisApi = Shared.linkedDatasets?.sourceAxes;
+    if (axisApi && payload) {
+      const forkSource=meta.sourceMutation?.kind==='fork' && resolveTab(meta.sourceMutation.sourceOwnerId);
+      const forkReduction=tab.type==='heatmap' && forkSource?.dataBindings?.[0]?.computed?.kind==='grouped-cell-reduction';
+      if (tab.datasetId) payload = axisApi.withoutIndependent(payload);
+      else if (axisApi.supportsIndependent(tab.type, payload) || forkReduction) {
+        const mutation = meta.sourceMutation || (tab.type === 'roc' && Array.isArray(payload.data)
+          && !payload.sourceAxes && !tab.payload?.sourceAxes ? {kind:'edit'} : null);
+        if (mutation?.kind === 'fork' && mutation.sourceOwnerId) {
+          const source = resolveTab(mutation.sourceOwnerId);
+          if (!source || source === tab || source.type !== tab.type || !workspaceState.tabs.includes(source)) {
+            throw new Error('Source duplication requires a distinct current owner.');
+          }
+          if (source.datasetId) {
+            const record = linkedDatasetStore.get(source.datasetId);
+            payload = axisApi.fromLinked(payload,source.dataBindings[0],record,{fork:true});
+            payload = axisApi.withIndependent(tab.payload,payload,{kind:'ownership'});
+          } else {
+            payload = axisApi.withIndependent(tab.payload,payload,mutation);
+          }
+        } else {
+          payload = axisApi.withIndependent(tab.payload,payload,mutation || null);
+        }
+      }
+    }
+    if (meta.prepareSourcePolicy) payload = meta.prepareSourcePolicy(payload);
     const previousSignature = tab.payloadSignature || null;
     const nextSignature = serializePayloadSignature(payload);
+    const changed = previousSignature !== nextSignature;
+    // A prepared joint presentation must not publish layout if its payload
+    // normalizes to a no-op. Both signatures were prepared before mutation.
+    const layoutSnapshot = meta.layoutSnapshot;
+    if (layoutSnapshot && (!changed || layoutSnapshot.tab !== tab)) return null;
+    return { tab, payload, meta, previousSignature, nextSignature, changed, layoutSnapshot };
+  }
+
+  function installTabPayloadAssignment(assignment) {
+    const { tab, payload, meta, previousSignature, nextSignature, changed, layoutSnapshot } = assignment;
+    admitPayloadMutation(assignment);
     const hadPublishedGraph = !!(
       tab.previewMarkup
       || tab.previewSignature
@@ -2307,16 +2472,16 @@
     );
     tab.payload = payload || null;
     tab.payloadSignature = nextSignature;
+    // Install both durable endpoints before cache/preview observers or the
+    // document dirty notification can observe the accepted presentation.
+    if (layoutSnapshot) commitUserModifiedTabLayoutSnapshot(layoutSnapshot);
     if (!payload) {
       tab.previewMarkup = null;
       tab.previewSignature = null;
       tab.previewMeta = null;
       clearTabRenderCache(tab, { reason: meta.reason || 'payload-null' });
       clearTabArchiveRenderCache(tab, { reason: meta.reason || 'payload-null' });
-      notifyPreviewIndicator(tab);
-      console.debug('Debug: preview cleared via assignTabPayload', { tabId: tab.id, reason: meta.reason || 'payload-null' });
     }
-    const changed = previousSignature !== nextSignature;
     if (changed) {
       tab.payloadVersion = Number(tab.payloadVersion || 0) + 1;
       if (meta.renderEquivalent === true) {
@@ -2345,6 +2510,19 @@
         clearTabArchiveRenderCache(tab, { reason: meta.reason || 'payload-changed' });
       }
     }
+    return { ...assignment, hadPublishedGraph };
+  }
+
+  function finishTabPayloadAssignment(assignment) {
+    const { tab, payload, meta, nextSignature, changed, hadPublishedGraph } = assignment;
+    if (!payload) {
+      notifyPreviewIndicator(tab);
+      console.debug('Debug: preview cleared via assignTabPayload', { tabId: tab.id, reason: meta.reason || 'payload-null' });
+    }
+    // A prepared synchronous setting edit has an admitted, owner-local
+    // projection. Publish it only after the payload is accepted and caches
+    // invalidated, before preview and document observers can sample it.
+    if (changed || meta.acceptUnchanged === true) meta.projectAcceptedOwner?.();
     if (payload && tab.type) {
       const hasRenderablePayload = Main.components?.registry?.[tab.type]?.hasRenderablePayload;
       if (typeof hasRenderablePayload === 'function') {
@@ -2388,6 +2566,85 @@
     return changed;
   }
 
+  function publishTabPayloadAssignment(assignment) {
+    const installed = installTabPayloadAssignment(assignment);
+    if (installed.changed || installed.meta.acceptUnchanged === true) installed.meta.installAcceptedOwner?.();
+    return finishTabPayloadAssignment(installed);
+  }
+
+  function assignTabPayload(tab, payload, meta = {}) {
+    // Lifecycle checkpoints may capture presentation but cannot silently
+    // replace a previously admitted scientific source-owner endpoint.
+    const dependents = groupedReductionDependents(tab);
+    if (dependents.length) {
+      try {
+        const record = linkedDatasetStore.get(tab.datasetId);
+        for (const member of dependents) {
+          const computed = member.dataBindings[0].computed;
+          const proof = Shared.linkedDatasets.describeGroupedReduction(record,payload,
+            tab.dataBindings[0].groupedReductionOwnerKey, tab.dataBindings[0].projection, computed);
+          if (JSON.stringify(computed)!==JSON.stringify(proof)) return false;
+        }
+      } catch { return false; }
+    }
+    const assignment = prepareTabPayloadAssignment(tab, payload, meta);
+    return assignment ? publishTabPayloadAssignment(assignment) : false;
+  }
+
+  // A command owns only the fields changed by its accepted source policy.
+  // Validate the endpoint before touching the editor or shared dataset.
+  function canReplaySourcePolicy(tab, delta, direction) {
+    if (!delta) return true;
+    const component = window.Components?.[tab?.type];
+    const expected = direction === 'undo' ? delta.after : delta.before;
+    const other = direction === 'undo' ? delta.before : delta.after;
+    const pending = tab.datasetId && pendingLinkedOwner(tab, linkedDatasetStore.get(tab.datasetId));
+    return component?.matchesTableSourceDefaults?.(pendingLinkedPayload(tab, pending).config, expected, other) === true;
+  }
+
+  function withSourcePolicy(payload, delta, direction) {
+    const { before, after } = delta;
+    const config = Shared.undoManager.presentation.replayFields(payload.config,
+      direction === 'undo' ? after : before, direction === 'undo' ? before : after);
+    return { ...payload, config };
+  }
+
+  // A preference command may only change its own endpoint. The independent
+  // scientific authority is classified from the actual admitted mutation.
+  function admitXYPredictionPreferenceEndpoint(tab, previous, next, impact) {
+    if (!previous || !next || !workspaceState.tabs.includes(tab)) return false;
+    if (impact === 'scientific') return true;
+    const equal = Shared.undoManager.presentation.sameFields;
+    const section = tab.type === 'line' ? 'regression' : 'stats';
+    const strip = payload => {
+      const config = {...payload.config};
+      const fields = {...config[section]};
+      for (const key of Object.keys(Shared.regressionTools.normalizeXYPredictionPreferences())) delete fields[key];
+      config[section] = fields;
+      return {...payload,config};
+    };
+    const before = strip(previous), after = strip(next);
+    if (impact === 'presentation') return equal(before,after);
+    if (impact !== 'report') return false;
+    const oldGraph = before.dataViews, newGraph = after.dataViews;
+    if (equal(oldGraph,newGraph)) return equal(before,after);
+    if (!oldGraph || !newGraph) return false;
+    const isOutput = view => view.kind === 'derived' && view.transformSpec?.runtimeOnly === true
+      && view.replayable !== true && view.computationKey === tab.type + ':predictions';
+    const oldOutputs = oldGraph.views.filter(isOutput);
+    const newOutputs = newGraph.views.filter(isOutput);
+    const enabled = Shared.regressionTools.normalizeXYPredictionPreferences(next.config[section]).predictionSettings.enabled;
+    if (enabled ? !equal(newOutputs,oldOutputs.map(view=>({...view,sourceDataStale:true,replayProof:null}))) : newOutputs.length) return false;
+    const selected = oldOutputs.find(view=>view.id===oldGraph.activeViewId);
+    if (newGraph.activeViewId!==oldGraph.activeViewId && (!selected || newGraph.activeViewId!==selected.sourceViewId)) return false;
+    if (after.activeDataViewId!==newGraph.activeViewId) return false;
+    for (const [payload,graph] of [[before,oldGraph],[after,newGraph]]) {
+      payload.dataViews={...graph,views:graph.views.filter(view=>!isOutput(view)),activeViewId:null};
+      delete payload.activeDataViewId;
+    }
+    return equal(before,after);
+  }
+
   function commitTabPayload(tabLike, nextPayload, meta = {}) {
     const tab = resolveTab(tabLike);
     if (!tab || tab.isWelcome || !tab.type) {
@@ -2397,19 +2654,123 @@
       });
       return false;
     }
+    const projectAcceptedOwner = meta.projectAcceptedOwner;
+    const installAcceptedOwner = meta.installAcceptedOwner;
+    if (projectAcceptedOwner !== undefined
+      && (typeof projectAcceptedOwner !== 'function' || !workspaceState.tabs.includes(tab)
+        || nextPayload?.type !== tab.type)) return false;
+    if (installAcceptedOwner !== undefined
+      && (typeof installAcceptedOwner !== 'function' || !workspaceState.tabs.includes(tab)
+        || nextPayload?.type !== tab.type)) return false;
+    const jointLayout = Object.hasOwn(meta, 'presentationLayout');
+    const layoutSnapshot = jointLayout ? prepareTabLayoutAssignment(tab, meta.presentationLayout) : null;
+    if (jointLayout && (!layoutSnapshot || !workspaceState.tabs.includes(tab)
+      || nextPayload?.type !== tab.type || meta.renderEquivalent === true)) return false;
     const previousPayload = tab.payload;
     const previousSignature = tab.payloadSignature || serializePayloadSignature(previousPayload || null);
-    const changed = assignTabPayload(tab, nextPayload, {
+    // Source-dependent ordinary settings belong to the same canonical commit
+    // as the accepted table mutation, not to an afterChange or draw callback.
+    // Keep the existing component data adapters and row-local copy path intact.
+    const tableSource = meta.tableSource;
+    const sourceComponent = window.Components?.[tab.type];
+    const policy = tableSource?.policy;
+    let sourceDefaults;
+    const prepareSourcePolicy = !tab.datasetId && tableSource?.table && workspaceState.tabs.includes(tab)
+      && Shared.hot?.getOwnedTable?.(tab) === tableSource.table && nextPayload?.type === tab.type
+      && sourceComponent?.resolveTableSourceDefaults ? payload => {
+      if (policy?.direction) sourceDefaults = policy.delta;
+      else if (meta.statsSourceChanged === true) {
+        sourceDefaults = sourceComponent.resolveTableSourceDefaults(payload,
+          { ...tableSource, tab, previousData: previousPayload?.data, sourceMutation:meta.sourceMutation });
+      }
+      return sourceDefaults ? withSourcePolicy(payload, sourceDefaults, policy?.direction) : payload;
+    } : undefined;
+    const projectSource = tableSource?.table && workspaceState.tabs.includes(tab)
+      && Shared.hot?.getOwnedTable?.(tab) === tableSource.table && nextPayload?.type === tab.type
+      && typeof sourceComponent?.projectTableSourcePayload === 'function';
+    const assignment = prepareTabPayloadAssignment(tab, nextPayload, {
       reason: meta.reason || 'update-tab-payload',
       allowClear: meta.allowClear === true,
       renderEquivalent: meta.renderEquivalent === true,
+      sourceMutation: meta.sourceMutation,
+      prepareSourcePolicy,
+      installAcceptedOwner: () => {
+        if(sourceDefaults) sourceComponent.installTableSourceDefaults?.(tab);
+        installAcceptedOwner?.();
+      },
+      projectAcceptedOwner: () => {
+        if (projectSource) sourceComponent.projectTableSourcePayload(tab, tableSource.table);
+        projectAcceptedOwner?.();
+        if (sourceDefaults) {
+          if (policy && !policy.direction) policy.delta = sourceDefaults;
+          sourceComponent.projectTableSourceDefaults?.(tab);
+        }
+      },
+      layoutSnapshot
     });
-    if (!changed) {
+    if (!assignment) return false;
+    const reductionOwners = groupedReductionDependents(tab);
+    const reductionEntries = [];
+    if (reductionOwners.length && assignment.changed) {
+      try {
+        const record = linkedDatasetStore.get(tab.datasetId);
+        for (const member of reductionOwners) {
+          const computed = member.dataBindings[0].computed;
+          const proof = Shared.linkedDatasets.describeGroupedReduction(record,assignment.payload,
+            tab.dataBindings[0].groupedReductionOwnerKey, tab.dataBindings[0].projection, computed);
+          if (JSON.stringify(computed)===JSON.stringify(proof)) continue;
+          const entry = prepareGroupedDependentAssignment(member, record, proof);
+          if (!entry) return false;
+          reductionEntries.push(entry);
+        }
+      } catch (error) {
+        console.debug('Debug: grouped reduction metadata admission refused', error);
+        return false;
+      }
+    }
+    // Narrow commands still validate their endpoint. Publication authority
+    // itself is classified once, at canonical assignment, for every caller.
+    const scientificSettings = meta.scientificSettings === true;
+    let impact = scientificSettings ? 'scientific' : null;
+    if(meta.xyPredictionPreferences === true){
+      if(scientificSettings || !['line','scatter'].includes(tab.type)) return false;
+      const section=tab.type==='line'?'regression':'stats';
+      impact=Shared.regressionTools.classifyXYPredictionPreferenceChange(previousPayload?.config?.[section],assignment.payload?.config?.[section]);
+      if(impact==='none'||!admitXYPredictionPreferenceEndpoint(tab,previousPayload,assignment.payload,impact)) return false;
+    }
+    if(meta.xyOverlayPreferences === true){
+      if(impact || !['line','scatter'].includes(tab.type) || !previousPayload?.config) return false;
+      const presentation=Shared.undoManager.presentation;
+      const select=config=>Shared.regressionTools.xyOverlay.select(tab.type,config);
+      const before=select(previousPayload.config), after=select(assignment.payload.config);
+      if(presentation.sameFields(before,after)) return false;
+      const expected={...previousPayload,config:presentation.replayFields(previousPayload.config,before,after)};
+      if(!presentation.sameFields(expected,assignment.payload)) return false;
+      impact='presentation';
+    }
+    if (impact && !assignment.changed) return false;
+    if (!assignment.changed) {
+      publishTabPayloadAssignment(assignment);
       return false;
     }
-    if (meta.statsSourceChanged === true) {
-      Shared.componentLifecycle?.statsCalculation?.sourceChanged(tab, previousPayload);
-    }
+    // Install the whole admitted owner closure before invalidating science
+    // or exposing a projection to observers. Independent and linked owners
+    // share this publication order; only linked work cancels shared jobs.
+    for (const entry of reductionEntries) entry.member.dataBindings[0] = entry.binding;
+    const sourceAssignment = installTabPayloadAssignment(assignment);
+    const installed = reductionEntries.map(entry => installTabPayloadAssignment(entry.assignment));
+    sourceAssignment.meta.installAcceptedOwner?.();
+    const sourceEntries = meta.statsSourceChanged === true ? [{member:tab,previousPayload}] : [];
+    const notify = reductionEntries.length
+      ? invalidateLinkedSourceWork([...sourceEntries,...reductionEntries])
+      : invalidateSourceCalculations(sourceEntries);
+    finishTabPayloadAssignment(sourceAssignment);
+    installed.forEach(finishTabPayloadAssignment);
+    notify();
+    return finishTabPayloadCommit(tab, previousSignature, meta);
+  }
+
+  function finishTabPayloadCommit(tab, previousSignature, meta) {
     markTabPayloadFlushed(tab, meta.reason || 'update-tab-payload');
     // markSessionDirty owns user-modification bookkeeping for canonical commits.
     // Lifecycle projections must not invalidate an in-flight analysis receipt.
@@ -2429,34 +2790,253 @@
     return true;
   }
 
+  // Structural presentation preparation shares the canonical assignment and
+  // source normalization above. It cannot change a table/source or announce
+  // a user edit before its mounted owner has admitted the candidate scene.
+  const preparedPresentations = new WeakMap();
+  const publishedDrawPresentations = new WeakMap();
+  function readPresentationAuthority(tab) {
+    const datasetId = tab.datasetId || null;
+    return { documentGeneration: workspaceState.documentGeneration,
+      payload: tab.payload, payloadSignature: tab.payloadSignature, payloadVersion: tab.payloadVersion,
+      layout: tab.layoutState, layoutSignature: tab.layoutSignature, layoutVersion: tab.layoutVersion,
+      userRevision: tab.userRevision, type: tab.type, datasetId,
+      datasetRevision: datasetId ? linkedDatasetStore?.get(datasetId)?.revision : null };
+  }
+
+  function prepareTabPresentation(tab, nextPayload, meta = {}) {
+    if (!tab || !workspaceState.tabs.includes(tab) || tab.isWelcome || !tab.type
+      || workspaceState.activeTabId !== tab.id || nextPayload?.type !== tab.type
+      || meta.tableSource || meta.sourceMutation || meta.statsSourceChanged || meta.renderEquivalent
+      || meta.projectAcceptedOwner !== undefined || !isPlainSerializableObject(nextPayload)
+      || !isPlainSerializableObject(nextPayload.config)) return null;
+    try {
+      const authority = readPresentationAuthority(tab);
+      const drawPublication = meta.drawPublication || null;
+      if(drawPublication && (!Shared.componentLifecycle?.isCurrentOwnerDrawPublication?.(drawPublication, tab)
+        || (meta.origin && meta.origin !== 'user'))) return null;
+      if (authority.datasetId && !Number.isSafeInteger(authority.datasetRevision)) return null;
+      const { config: _oldConfig, ...oldSource } = tab.payload || {};
+      const { config: _nextConfig, ...nextSource } = nextPayload;
+      if (serializePayloadSignature(oldSource) !== serializePayloadSignature(nextSource)) return null;
+      // Preserve source identity; detach the proposed settings from the caller.
+      const config = clonePayload(nextPayload.config);
+      const configSignature = serializePayloadSignature(nextPayload.config);
+      if (!config || !configSignature?.startsWith('{') || serializePayloadSignature(config) !== configSignature) return null;
+      let layoutSnapshot = null;
+      if (Object.hasOwn(meta, 'presentationLayout')) {
+        const layout = meta.presentationLayout;
+        if (layout !== null && (!isPlainSerializableObject(layout) || !serializePayloadSignature(layout)?.startsWith('{'))) return null;
+        layoutSnapshot = prepareTabLayoutAssignment(tab, layout);
+        if (!layoutSnapshot && serializePayloadSignature(layout) !== authority.layoutSignature) return null;
+      }
+      const commitMeta = { reason: meta.reason || 'presentation-change', origin: meta.origin || 'user' };
+      const assignment = prepareTabPayloadAssignment(tab, { ...tab.payload, config }, { ...commitMeta, layoutSnapshot });
+      if (!assignment?.changed) return null;
+      const receipt = Object.freeze({ tabId: tab.id, payloadSignature: assignment.nextSignature,
+        layoutSignature: layoutSnapshot?.nextSignature ?? authority.layoutSignature });
+      preparedPresentations.set(receipt, { authority, tab, assignment, commitMeta, drawPublication });
+      return receipt;
+    } catch (error) {
+      console.debug('Debug: presentation preparation refused', error);
+      return null;
+    }
+  }
+
+  function canPublishTabPresentation(receipt) {
+    const entry = preparedPresentations.get(receipt);
+    if (!entry || !workspaceState.tabs.includes(entry.tab) || workspaceState.activeTabId !== entry.tab.id) return false;
+    const current = readPresentationAuthority(entry.tab);
+    return Object.keys(entry.authority).every(key => Object.is(current[key], entry.authority[key]))
+      && (!entry.drawPublication || Shared.componentLifecycle?.isCurrentOwnerDrawPublication?.(entry.drawPublication, entry.tab) === true);
+  }
+
+  function publishTabPresentation(receipt, projectAcceptedOwner) {
+    if (!canPublishTabPresentation(receipt) || (projectAcceptedOwner !== undefined && typeof projectAcceptedOwner !== 'function')) return false;
+    const { tab, assignment, commitMeta, drawPublication, authority } = preparedPresentations.get(receipt);
+    preparedPresentations.delete(receipt);
+    publishTabPayloadAssignment({ ...assignment, meta: { ...assignment.meta, projectAcceptedOwner } });
+    const after = drawPublication ? readPresentationAuthority(tab) : null;
+    const changed = finishTabPayloadCommit(tab, assignment.previousSignature, commitMeta);
+    if(changed && after && after.userRevision === authority.userRevision
+      && after.payload === assignment.payload && after.payloadSignature === receipt.payloadSignature
+      && after.layoutSignature === receipt.layoutSignature){
+      const expected = { ...after, userRevision: authority.userRevision + 1 };
+      const current = readPresentationAuthority(tab);
+      if(Object.keys(expected).every(key => Object.is(current[key], expected[key]))) {
+        publishedDrawPresentations.set(receipt, { drawPublication, tab, expected });
+      }
+    }
+    return changed;
+  }
+
+  // Only the prepared transaction bound to this exact draw may authorize its
+  // revision transition. A later unrelated write cannot refresh the proof.
+  function consumeDrawPresentation(receipt, drawPublication){
+    const proof = publishedDrawPresentations.get(receipt);
+    if(!proof || proof.drawPublication !== drawPublication || proof.tab !== drawPublication.tab
+      || workspaceState.activeTabId !== proof.tab.id || !workspaceState.tabs.includes(proof.tab)) return false;
+    publishedDrawPresentations.delete(receipt);
+    const current = readPresentationAuthority(proof.tab);
+    return Object.keys(proof.expected).every(key => Object.is(current[key], proof.expected[key]));
+  }
+
   // A result publication is not a user edit. Capture the durable source
   // revision before the computation; the component still owns its numerical
   // context/generation guard. Never resolve a stale receipt by tab ID alone.
+  function reconcileHeatmapDerivedOutput(tab, fields, source){
+    if(!source || tab.linkedDatasetProjectionPending) return null;
+    const table = Shared.hot?.getOwnedTable?.(tab);
+    const manager = table && Shared.hot.getAttachedDataViewsManager(table);
+    if(!manager || manager !== source.manager) return null;
+    const stats = fields.stats;
+    const view = tab.payload.config?.view;
+    if(stats && stats.type !== 'empty' && stats.type !== (view === 'values' ? 'values' : 'correlation')) return null;
+    const graph = manager.serialize({includeData:true});
+    const result = Shared.dataViewPersistence.reconcileComputedOutputGraph(tab.payload,graph,{
+      computationKey: 'heatmap:correlation-matrix',
+      transformType: 'heatmapCorrelationMatrix',
+      expectOutput: stats?.type === 'correlation'
+    },source);
+    if(!result) return null;
+    if(stats?.type === 'correlation'){
+      const output = graph.views.find(entry => entry.computationKey === 'heatmap:correlation-matrix');
+      const spec = output?.transformSpec;
+      if(spec?.axis !== (view === 'corr-rows' ? 'rows' : 'columns')
+        || spec.method !== tab.payload.config.method || spec.useAbsolute !== !!tab.payload.config.useAbsolute
+        || spec.numericalVersion !== Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION) return null;
+    }
+    return result;
+  }
+
   const derivedResultPaths = Object.freeze({
+    hist: Object.freeze([]),
+    heatmap: Object.freeze(['stats','config.statsPanelModel','renderModelCache']),
+    venn: Object.freeze(['analysis.goResult','analysis.goFormatted','analysis.goOrganism',
+      'analysis.goPerformed','analysis.stringSvg','analysis.stringEnrichment','analysis.stringPerformed']),
     roc: Object.freeze(['stats.compareResult','stats.analysisSignature','stats.statsPanelSignature',
-      'stats.resultsModel','stats.reportModel','stats.singleCurveInference']),
+      'stats.resultsModel','stats.reportModel','stats.singleCurveInference','stats.curveEstimates']),
     box: Object.freeze(['config.stats.deferredModel','config.stats.deferredContextSignature',
-      'config.stats.deferredContextVersion','config.stats.deferredAutoShowSignificance']),
+      'config.stats.deferredContextVersion','config.stats.deferredAutoShowSignificance','config.stats.tableModel',
+      'config.stats.resultsModel','config.stats.reportModel','config.stats.report','config.stats.assumptions',
+      'config.stats.annotationModel','config.stats.rowRandomMethodStale','config.stats.lastRunVersion',
+      'config.stats.contextSignature','config.showSignificanceBars']),
+    line: Object.freeze(['config.stats.panelModel','config.stats.resultsModel','config.stats.reportModel',
+      'config.stats.lastRunVersion','config.stats.hasResults','config.stats.recomputeRequested',
+      'config.stats.signature','config.stats.version','config.stats.ordinaryFitArchive','config.regression.seriesSummaries']),
     scatter: Object.freeze(['config.stats.resultsModel','config.stats.reportModel','config.stats.lastRunVersion',
       'config.stats.recomputeRequested','config.stats.contextSignature','config.stats.contextVersion',
-      'config.stats.precomputedStats','config.stats.precomputedSignature','config.regression.summary'])
+      'config.stats.precomputedStats','config.stats.precomputedSignature','config.stats.ordinaryFitArchive',
+      'config.regression.summary'])
   });
-  function captureDerivedPublicationOwner(tabLike) {
+  function captureDerivedPublicationOwner(tabLike, { scope = 'all' } = {}) {
     const tab = resolveTab(tabLike);
     if (!tab || !workspaceState.tabs.includes(tab) || !Object.hasOwn(derivedResultPaths, tab.type)) return null;
+    const revision = publicationRevision(tab, scope);
+    if (revision === null) return null;
     const datasetId = tab.datasetId || null;
     const datasetRevision = datasetId ? linkedDatasetStore?.get(datasetId)?.revision : null;
     if (datasetId && !Number.isSafeInteger(datasetRevision)) return null;
-    return Object.freeze({ tab, component: tab.type, userRevision: Number(tab.userRevision) || 0,
-      datasetId, datasetRevision });
+    return Object.freeze({ tab, component: tab.type, scope, revision,
+      lifetime: calculationAuthority(tab).lifetime,
+      documentGeneration: workspaceState.documentGeneration, datasetId, datasetRevision });
+  }
+
+  function isDerivedPublicationOwnerLive(receipt) {
+    if (!receipt || !Object.hasOwn(derivedResultPaths, receipt.component) || !workspaceState.tabs.includes(receipt.tab)) return false;
+    const tab = receipt.tab;
+    const authority = calculationAuthorities.get(tab);
+    return tab.type === receipt.component && !!authority && !authority.retired && authority.lifetime === receipt.lifetime
+      && receipt.documentGeneration === workspaceState.documentGeneration
+      && (tab.datasetId || null) === receipt.datasetId
+      && (!receipt.datasetId || linkedDatasetStore?.get(receipt.datasetId)?.revision === receipt.datasetRevision);
   }
 
   function isDerivedPublicationCurrent(receipt) {
-    if (!receipt || !Object.hasOwn(derivedResultPaths, receipt.component) || !workspaceState.tabs.includes(receipt.tab)) return false;
-    const tab = receipt.tab;
-    return tab.type === receipt.component && (Number(tab.userRevision) || 0) === receipt.userRevision
-      && (tab.datasetId || null) === receipt.datasetId
-      && (!receipt.datasetId || linkedDatasetStore?.get(receipt.datasetId)?.revision === receipt.datasetRevision);
+    if (!isDerivedPublicationOwnerLive(receipt)) return false;
+    const revision = publicationRevision(receipt.tab, receipt.scope);
+    return revision !== null && revision === receipt.revision;
+  }
+
+  // Explicit output retirement (including a rejected archive admission) is
+  // part of the same owner authority as an admitted report preference edit.
+  // It cannot retire the independently valid fit or a different tab lifetime.
+  function retireXYPredictionPublication(tab) {
+    if (!workspaceState.tabs.includes(tab) || !['line','scatter'].includes(tab.type)) return false;
+    advanceCalculationAuthority(tab,'report');
+    return true;
+  }
+
+  async function settleDerivedPublicationOwner(receipt) {
+    if (isDerivedPublicationOwnerLive(receipt)
+      && calculationAuthorities.get(receipt.tab)?.pending) {
+      await flushCanonicalUserMutationState();
+    }
+    return isDerivedPublicationCurrent(receipt);
+  }
+
+  function validateComputedOperations(receipt, meta, operations){
+    if(receipt.component==='hist'){
+      const [frequency]=operations;
+      if(receipt.scope!=='all'||operations.length!==1||frequency.computationKey!=='hist:frequency-table'
+        || frequency.transformType!==Shared.histFrequencyModel.HIST_FREQUENCY_TABLE_TRANSFORM) return null;
+      return {prediction:null};
+    }
+    if(!['line','scatter'].includes(receipt.component)||!['xy-fit','xy-prediction'].includes(receipt.scope)) return null;
+    const diagnosticTypes=new Map(receipt.component==='scatter'
+      ? [['scatter:residuals','residuals'],['scatter:residual-qq','qq-residuals']]
+      : receipt.component==='line' ? [['line:residuals','residuals']] : []);
+    const predictionKey=receipt.component+':predictions';
+    const prediction=operations.find(operation=>operation.computationKey===predictionKey);
+    const resultReceipt=receipt.scope==='xy-fit'?meta.resultReceipt:receipt;
+    if(prediction && (!['all','xy-prediction'].includes(resultReceipt?.scope)
+      || resultReceipt.tab!==receipt.tab || !isDerivedPublicationCurrent(resultReceipt)
+      || prediction.transformType!=='xy-predictions' || !prediction.resultId)) return null;
+    const fitOperations=operations.filter(operation=>operation!==prediction);
+    if(receipt.scope==='xy-fit' ? fitOperations.length!==diagnosticTypes.size
+      : fitOperations.length!==0 || !prediction) return null;
+    if(fitOperations.some(operation=>diagnosticTypes.get(operation.computationKey)!==operation.transformType)) return null;
+    return {prediction,resultReceipt};
+  }
+
+  function reconcilePreparedPublication(receipt, meta){
+    const tab=receipt.tab, prepared=meta.computedPublication;
+    const table=Shared.hot?.getOwnedTable?.(tab);
+    const manager=table&&Shared.hot.getAttachedDataViewsManager(table);
+    if(!manager?.ownsPreparedComputedPublication?.(prepared)) return null;
+    const operations=prepared.operations;
+    const validated=validateComputedOperations(receipt,meta,operations);
+    if(!validated) return null;
+    const {prediction,resultReceipt}=validated;
+    const persistence=Shared.dataViewPersistence;
+    const graph=prepared.serialize({includeData:true});
+    const before=manager.serialize({includeData:true});
+    const raw=persistence.findRawView(before);
+    if(!raw||!persistence.sameRawValues(raw.data,tab.payload.data)) return null;
+    // Validate the pre-transaction graph against the canonical owner. The
+    // prepared manager can then refresh only real downstream dependencies.
+    // Unrelated transforms and independent output families are not writable.
+    const keys=new Set(operations.map(operation=>operation.computationKey));
+    const retained=records=>(records||[]).filter(view=>view.kind==='derived'&&!keys.has(view.computationKey));
+    if(JSON.stringify(retained(before.views))!==JSON.stringify(retained(tab.payload.dataViews?.views))) return null;
+    for(const operation of operations){
+      const source=manager.getView(operation.sourceViewId);
+      if(!source||source.revision!==operation.sourceRevision||persistence.isPresentationView(source)
+        || !persistence.isViewLineageCurrent(before.views,source.id)) return null;
+      const matches=graph.views.filter(view=>view.computationKey===operation.computationKey);
+      if(!operation.resultId){if(matches.length) return null;continue;}
+      const view=matches[0];
+      if(matches.length!==1||view.id!==operation.resultId||view.sourceViewId!==source.id
+        || view.sourceDatasetRevision!==source.revision||view.transformSpec?.type!==operation.transformType
+        || view.transformSpec.runtimeOnly!==true||view.replayable===true||view.replayProof!=null
+        || view.sourceDataStale===true||!persistence.isViewLineageCurrent(graph.views,view.id)
+        || (operation===prediction ? !persistence.isPresentationView(view)
+          : persistence.isPresentationView(view)
+            || (receipt.component!=='hist'&&view.transformSpec.numericalVersion!==persistence.REGRESSION_RESIDUAL_VERSION))) return null;
+    }
+    if(!isDerivedPublicationCurrent(receipt)||!prepared.isCurrent()
+      ||(prediction&&!isDerivedPublicationCurrent(resultReceipt))) return null;
+    return graph;
   }
 
   function publishDerivedTabPayload(receipt, fields, meta = {}) {
@@ -2464,8 +3044,27 @@
       || Array.isArray(fields)) return false;
     const tab = receipt.tab;
     const paths = Object.keys(fields);
-    if (!paths.length || paths.some(path => !derivedResultPaths[receipt.component].includes(path))) return false;
+    const xyScoped=receipt.scope==='xy-fit'||receipt.scope==='xy-prediction';
+    if ((!paths.length && !meta.computedPublication) || paths.some(path => !derivedResultPaths[receipt.component].includes(path))
+      || (xyScoped&&!meta.computedPublication)
+      || (receipt.scope==='xy-fit'&&paths.length!==derivedResultPaths[receipt.component].length)
+      || (receipt.scope === 'xy-prediction' && paths.length)) return false;
     if (!tab.payload || tab.payload.type !== receipt.component) return false;
+    // Heatmap publishes the report and its computed topology as one bundle.
+    // The existing terminal-result receipt contract remains unchanged.
+    const computedOutput = receipt.component === 'heatmap'
+      ? reconcileHeatmapDerivedOutput(tab, fields, meta.computedSource) : null;
+    if(receipt.component === 'heatmap' && (!computedOutput || meta.computedPublication
+      || paths.length !== derivedResultPaths.heatmap.length)) return false;
+
+    // A user-requested Box calculation may automatically reveal significance
+    // brackets on an ordinary graph. This is not general style-write authority.
+    if (paths.includes('config.showSignificanceBars')
+      && (receipt.component !== 'box' || fields['config.showSignificanceBars'] !== true
+        || tab.prismBinding?.graphId || !Number.isSafeInteger(fields['config.stats.lastRunVersion'])
+        || fields['config.stats.lastRunVersion'] <= 0
+        || !fields['config.stats.contextSignature']
+        || !(fields['config.stats.resultsModel'] || fields['config.stats.reportModel']))) return false;
     const next = clonePayload(tab.payload);
     if (!next) return false;
     for (const path of paths) {
@@ -2480,10 +3079,47 @@
       // retain a mutable reference into the canonical archive payload.
       const cloned = clonePayload({ value: fields[path] });
       if (!cloned || !Object.hasOwn(cloned, 'value')) return false;
-      parent[parts.at(-1)] = cloned.value;
+      // The absence of an eligible ordinary fit is an explicit retirement,
+      // not a null archive or permission to retain a previous fit receipt.
+      if (path === 'config.stats.ordinaryFitArchive' && cloned.value === null) delete parent[parts.at(-1)];
+      else parent[parts.at(-1)] = cloned.value;
     }
+    // Computed tables enter the same canonical owner transaction as the
+    // accepted calculation. A previously mutated live graph is not a publication.
+    if(meta.computedPublication){
+      const graph=reconcilePreparedPublication(receipt,meta);
+      if(!graph) return false;
+      if(Shared.dataViewPersistence.shouldPersistDataViews(graph)){
+        next.dataViews=graph;
+        next.activeDataViewId=graph.activeViewId;
+      }else{
+        delete next.dataViews;
+        delete next.activeDataViewId;
+      }
+    }
+    if(computedOutput) Object.assign(next,computedOutput);
+    if(!isDerivedPublicationCurrent(receipt)) return false;
     const reason = meta.reason || 'derived-result-publication';
-    if (!assignTabPayload(tab, next, { reason, renderEquivalent: meta.renderEquivalent === true })) return false;
+    let accepted=false;
+    const changed=assignTabPayload(tab,next,{reason,[acceptedDerivedPublication]:true,renderEquivalent:meta.renderEquivalent===true,
+      acceptUnchanged:meta.acceptUnchanged===true,
+      installAcceptedOwner(){
+        if(meta.computedPublication&&!meta.computedPublication.publish({deferNotifications:true})){
+          throw new Error('Prepared computed publication lost its owner graph.');
+        }
+        meta.installAcceptedOwner?.();
+        if(xyScoped){
+          Shared.componentLifecycle?.statsCalculation?.installAccepted?.(receipt.component,tab);
+        }
+        accepted=true;
+      },
+      projectAcceptedOwner(){
+        meta.computedPublication?.notify();
+        meta.projectAcceptedOwner?.();
+      }
+    });
+    if(!accepted) return false;
+    if(!changed) return meta.acceptUnchanged===true;
     // Do not flush dirty flags: this operation does not capture user controls
     // or layout. Advance the document revision for archive/recovery capture.
     markSessionDirty(reason, { tabId: tab.id, type: tab.type, origin: 'lifecycle', derivedPublication: true });
@@ -2586,14 +3222,45 @@
     return changed;
   }
 
-  function captureUserModifiedTabLayout(tabLike, options = {}) {
-    return commitUserModifiedTabLayoutSnapshot(
-      captureTabLayoutSnapshot(tabLike, options)
-    );
+
+  // Prepare an explicit layout assignment without touching owner state.
+  // The same snapshot publisher handles a layout-only or joint presentation.
+  function prepareTabLayoutAssignment(tab, layout) {
+    if (!tab || !workspaceState.tabs.includes(tab) || tab.isWelcome || !tab.type
+      || (layout !== null && !isPlainSerializableObject(layout))) return null;
+    const layoutClone = clonePayload(layout);
+    if (layout !== null && !layoutClone) return null;
+    const previousSignature = tab.layoutSignature || serializePayloadSignature(tab.layoutState || null);
+    const nextSignature = serializePayloadSignature(layoutClone);
+    if (previousSignature === nextSignature) return null;
+    return {tab, layoutClone, previousSignature, nextSignature, commit: true};
   }
 
-  function captureCanonicalUserMutationState(tabLike, options = {}) {
+  // Commit an accepted owner layout without recapturing a different DOM.
+  function commitTabLayout(tabLike, layout, meta = {}) {
     const tab = resolveTab(tabLike);
+    const snapshot = prepareTabLayoutAssignment(tab, layout);
+    if (!snapshot) return false;
+    const reason = meta.reason || 'presentation-layout';
+    markTabUserModified(tab, reason, {
+      origin: 'user', affectsPayload: false, captureCanonical: false, markSessionDirty: false
+    });
+    commitUserModifiedTabLayoutSnapshot(snapshot);
+    meta.installAcceptedOwner?.();
+    markSessionDirty(tab.lastUserModifiedReason, {
+      tabId: tab.id, type: tab.type, origin: 'user', affectsPayload: false, userRevisionAdvanced: true
+    });
+    return true;
+  }
+
+  function captureUserModifiedTabLayout(tabLike, options = {}) {
+    const snapshot = captureTabLayoutSnapshot(tabLike, options);
+    if (!snapshot?.commit) return { accepted: false, changed: false, layout: null };
+    const changed = commitUserModifiedTabLayoutSnapshot(snapshot);
+    return { accepted: true, changed, layout: snapshot.layoutClone };
+  }
+
+  function captureCanonicalOwnerState(tab, reason, origin) {
     if (!tab || tab.isWelcome || !tab.type || workspaceState.activeTabId !== tab.id) {
       return false;
     }
@@ -2601,7 +3268,6 @@
     if (!config || typeof config.getPayload !== 'function') {
       return false;
     }
-    const reason = normalizeReason(options.reason) || 'canonical-user-mutation';
     let payload = null;
     try {
       payload = config.getPayload({
@@ -2609,11 +3275,11 @@
         tabId: tab.id,
         type: tab.type,
         reason,
-        origin: 'user',
+        origin,
         canonicalCapture: true
       });
     } catch (err) {
-      console.debug('Debug: canonical user mutation payload capture skipped', {
+      console.debug('Debug: canonical owner payload capture skipped', {
         tabId: tab.id,
         type: tab.type,
         reason,
@@ -2621,22 +3287,46 @@
       });
       return false;
     }
-    if (!payload) {
+    if (!payload || payload.type !== tab.type) {
       return false;
     }
-    let payloadClone = clonePayload(payload);
-    if (Shared.workspaceTabs?.captureSharedPayloadState) {
-      Shared.workspaceTabs.captureSharedPayloadState(tab, tab.type, payloadClone, config, {
-        reason
-      });
-    }
+    const payloadClone = clonePayload(payload);
+    if (!payloadClone) return false;
+    const initializing = origin === 'lifecycle';
     const layoutSnapshot = captureTabLayoutSnapshot(tab, { reason });
-    const payloadChanged = assignTabPayload(tab, payloadClone, {
-      reason,
-      allowClear: false
-    });
+    // A blank workspace acquires its first durable checkpoint from the
+    // successfully hydrated owner, not from an unmounted default template.
+    if (initializing && (tab.payload != null || tab.datasetId || !layoutSnapshot?.commit
+      || workspaceState.activeTabId !== tab.id || !workspaceState.tabs.includes(tab))) return false;
+    if (Shared.workspaceTabs?.captureSharedPayloadState) {
+      Shared.workspaceTabs.captureSharedPayloadState(tab, tab.type, payloadClone, config, { reason });
+    }
+    if (initializing) return assignTabPayload(tab, payloadClone, { reason, allowClear: false, layoutSnapshot, [completedOwnerCapture]:true });
+    const payloadChanged = assignTabPayload(tab, payloadClone, { reason, allowClear: false, [completedOwnerCapture]:true });
     const layoutChanged = commitUserModifiedTabLayoutSnapshot(layoutSnapshot);
     return payloadChanged || layoutChanged;
+  }
+
+  function captureCanonicalUserMutationState(tabLike, options = {}) {
+    return captureCanonicalOwnerState(resolveTab(tabLike), normalizeReason(options.reason) || 'canonical-user-mutation', 'user');
+  }
+
+  function initializeCanonicalWorkspace(tab) {
+    if (!tab || !workspaceState.tabs.includes(tab) || workspaceState.activeTabId !== tab.id
+      || tab.isWelcome || !tab.type) return false;
+    if (tab.payload != null) {
+      // Some components establish the payload during hydration. Keep that
+      // accepted source and settings; materialize only the missing layout.
+      if (tab.layoutState != null && tab.layoutSignature) return true;
+      const snapshot = captureTabLayoutSnapshot(tab, { reason: 'workspace-canonical-bootstrap' });
+      if (!snapshot?.commit) return false;
+      commitUserModifiedTabLayoutSnapshot(snapshot);
+      return true;
+    }
+    if (tab.datasetId) return false;
+    // Graph creation already owns the document/user revision. Initialization
+    // only materializes its accepted baseline; it is not another user edit.
+    return captureCanonicalOwnerState(tab, 'workspace-canonical-bootstrap', 'lifecycle');
   }
 
   function checkpointCanonicalUserMutation(tabLike, reason) {
@@ -2787,31 +3477,196 @@
     return uniqueTitle;
   }
 
-  // Source edits only change the workspace dataset. Inactive tab projections
-  // are refreshed on activation / archive snapshot, avoiding O(tabs * rows)
-  // cloning and signature computation for every keystroke.
-  function syncLinkedDatasetMembers(datasetId, originTabId, revision) {
-    if (!linkedDatasetStore) return;
-    for (const member of linkedDatasetStore.members(datasetId)) {
-      Shared.componentLifecycle?.statsCalculation?.sourceChanged(member);
+  // Cancel work for the admitted owner closure, including inactive peers.
+  // Never reuse an analysis receipt from before the accepted source revision.
+  function invalidateSourceCalculations(entries) {
+    const notifications = [];
+    // Install invalidation for the entire owner closure before cancelling
+    // jobs or projecting controls, both of which may invoke observers.
+    for (const {member,previousPayload} of entries) {
+      Shared.componentLifecycle?.statsCalculation?.sourceChanged(member, previousPayload, {
+        deferNotification: callback => notifications.push(callback)
+      });
+    }
+    return () => notifications.forEach(notify => notify());
+  }
+
+  function invalidateLinkedSourceWork(entries) {
+    const notify = invalidateSourceCalculations(entries);
+    for (const {member} of entries) {
       const component = window.Components?.[member.type];
       const workspace = Main.components?.registry?.[member.type];
       const scopes = new Set([component?.__asyncScope, component?.__drawAsyncScope,
         component?.__statsAsyncScope, workspace?.__asyncScope].filter(Boolean));
       scopes.forEach(scope => scope.cancelAllForTab(member.id, 'linked-source-changed'));
       Shared.jobs?.cancelForTab?.(member.id, 'linked-source-changed');
-      if (member.id === originTabId) {
-        member.linkedDatasetRevision = revision;
-        continue;
-      }
-      member.linkedDatasetProjectionPending = true;
-      // The old graph and statistical caches depend on a previous data revision.
-      clearTabRenderCache(member, { reason: 'linked-source-changed' });
-      clearTabArchiveRenderCache(member, { reason: 'linked-source-changed' });
-      Main.previews?.clearTabPreview?.(member, { reason: 'linked-source-changed' });
-      member.previewMarkup = null;
-      member.previewSignature = null;
     }
+    return notify;
+  }
+
+  function pendingLinkedOwner(tab, record) {
+    const pending = pendingLinkedOwnerAssignments.get(tab);
+    return pending && pending.record === record && pending.previousPayload === tab.payload
+      && pending.previousBinding === tab.dataBindings[0] ? pending : null;
+  }
+
+  // A later observation-only revision may defer the matrix without
+  // discarding metadata admitted by an earlier source edit. All consumers
+  // of pending owner state must use the same prepared base.
+  function pendingLinkedPayload(tab, pending) {
+    return pending?.assignment?.payload || pending?.basePayload || tab.payload;
+  }
+
+  function projectLinkedOwnerPayload(member, payload, binding, record, stale, needsDataProjection = true) {
+    const api = Shared.linkedDatasets;
+    const projected = api.projectBinding(payload, binding, record);
+    let next = api.projectPayload(projected.payload, record.cells, { binding: projected.binding, stale });
+    const component = window.Components?.[member.type];
+    if (needsDataProjection && !next.config?.inputData && component?.applyTablePayloadData) {
+      next = component.applyTablePayloadData({ ...next, config: { ...next.config } }, next.data,
+        { tab: member, reason: 'linked-source-prepare' }) || next;
+    }
+    return { payload: next, binding: projected.binding };
+  }
+
+  function prepareGroupedDependentAssignment(member, record, computation, { history, tableUi } = {}) {
+    const api = Shared.linkedDatasets;
+    const previousBinding = member.dataBindings[0];
+    const computed = previousBinding.computed;
+    const previousPayload = member.payload;
+    let reductionTransform;
+    if (JSON.stringify(computation.resultAxes) !== JSON.stringify(computed.resultAxes)) {
+      if (!history) return null;
+      reductionTransform = api.planGroupedResultRoleChange(previousPayload,computed.resultAxes,computation.resultAxes,
+        tableUi,history.get(member.id));
+      if (!reductionTransform) return null;
+    }
+    const binding = { ...previousBinding, computed: computation };
+    const projected = projectLinkedOwnerPayload(member, reductionTransform?.payload || previousPayload, binding, record, true);
+    const assignment = prepareTabPayloadAssignment(member, projected.payload,
+      { reason: 'linked-source-publication', origin: 'workspace-dataset' });
+    if (!assignment) return null;
+    return { member, record, previousPayload, previousBinding, binding: projected.binding,
+      assignment, reductionTransform, component: window.Components?.[member.type], immediate: true };
+  }
+
+  function groupedReductionDependents(tab) {
+    const key = tab?.dataBindings?.[0]?.groupedReductionOwnerKey;
+    return key ? linkedDatasetStore.members(tab.datasetId).filter(member =>
+      member.dataBindings?.[0]?.computed?.version === 5
+      && member.dataBindings[0].computed.sourceOwnerKey === key) : [];
+  }
+
+  function generatedReductionTitle(tab, source, computation, previousSourceTitle=source.title){
+    const mode=tab.uiState?.groupedReductionTitleMode;
+    if(mode==='authored') return null;
+    if(mode!=='generated'){
+      // Prior ordinary archives had no provenance flag. Only the exact
+      // historical generated name (including allocator suffix) is eligible.
+      if(tab.prismBinding) return null;
+      const base=previousSourceTitle+' - '+tab.dataBindings[0].computed.title;
+      if(!new RegExp('^'+escapeRegExp(base)+'(?: #\\d+)?$').test(tab.title)) return null;
+    }
+    return generateUniqueTabTitle(source.title+' - '+computation.title,{excludeTabId:tab.id});
+  }
+
+  function refreshGroupedReductionTitles(source, previousSourceTitle){
+    for(const owner of groupedReductionDependents(source)){
+      const title=generatedReductionTitle(owner,source,owner.dataBindings[0].computed,previousSourceTitle);
+      if(title!==null){
+        owner.title=title;
+        owner.uiState={...owner.uiState,groupedReductionTitleMode:'generated'};
+      }
+    }
+  }
+
+  function resolveGroupedReductionSource(tab) {
+    const computed=tab?.dataBindings?.[0]?.computed;
+    if(tab?.type!=='heatmap'||computed?.version!==5||computed.kind!=='grouped-cell-reduction'
+      ||tab.linkedDatasetProjectionPending===true||!workspaceState.tabs.includes(tab)) return null;
+    const record=linkedDatasetStore.get(tab.datasetId);
+    if(!record||record.revision!==computed.sourceRevision) return null;
+    const owners=linkedDatasetStore.members(tab.datasetId).filter(member=>
+      member.dataBindings?.[0]?.groupedReductionOwnerKey===computed.sourceOwnerKey);
+    if(owners.length!==1||owners[0].linkedDatasetProjectionPending===true) return null;
+    return {record,source:owners[0],computed};
+  }
+
+  function canEditGroupedReduction(tab) {
+    return getActiveTab()===tab && !!resolveGroupedReductionSource(tab);
+  }
+
+  // Result-owner commands alter the scientific recipe, not the shared
+  // observations. Reuse dependent preparation and linked publication so
+  // the binding, matrix, view graph, caches and editor share one endpoint.
+  function changeGroupedReduction(tab, changes) {
+    const api=Shared.linkedDatasets, undo=Shared.undoManager;
+    if(!canEditGroupedReduction(tab)||!undo) return false;
+    const before=api.groupedReductionEndpoint(tab.dataBindings[0].computed);
+    let after;
+    try { after=api.editGroupedReductionEndpoint(before,changes); }
+    catch { return false; }
+    if(JSON.stringify(before)===JSON.stringify(after)) return false;
+    const apply=(expected,endpoint,phase)=>{
+      const context=resolveGroupedReductionSource(tab);
+      if(!context||JSON.stringify(api.groupedReductionEndpoint(context.computed))!==JSON.stringify(expected)) return undo.BLOCKED;
+      const {record,source}=context;
+      const active=getActiveTab()===tab;
+      const table=active?Shared.hot.getOwnedTable(tab):null;
+      if(active&&!table?.prepareLinkedSourcePublication) return undo.BLOCKED;
+      let entry;
+      try{
+        const sourceBinding=source.dataBindings[0];
+        const proof=api.describeGroupedReduction(record,source.payload,sourceBinding.groupedReductionOwnerKey,
+          sourceBinding.projection,endpoint);
+        entry=prepareGroupedDependentAssignment(tab,record,proof);
+        if(!entry) return undo.BLOCKED;
+        entry.title=generatedReductionTitle(tab,source,proof);
+        if(table){
+          entry.editor=table.prepareLinkedSourcePublication(entry.assignment.payload,{
+            reason:'grouped-reduction-recipe',source:'linked-dataset-history',computationChanged:true
+          });
+          if(!entry.editor) return undo.BLOCKED;
+          entry.assignment=prepareTabPayloadAssignment(tab,entry.editor.payload,
+            {reason:'grouped-reduction-recipe',origin:'workspace-dataset'});
+        }
+      }catch(error){
+        console.debug('Debug: grouped reduction recipe admission refused',error);
+        return undo.BLOCKED;
+      }
+      if(!entry.assignment||!entry.assignment.changed||linkedDatasetStore.get(record.id)!==record
+        ||tab.payload!==entry.previousPayload||tab.dataBindings[0]!==entry.previousBinding
+        ||(entry.editor&&!entry.editor.isCurrent())) return undo.BLOCKED;
+      let notifyHistory;
+      advanceDocumentRevision(tab);
+      publishLinkedSourcePublication([entry],{changed:false,after:record,revision:record.revision},
+        {policies:new Map(),beforeProjection:()=>{
+          if(phase==='commit') undo.record({tabId:tab.id,scope:tab.type,label:'grouped-reduction-recipe',
+            undo:()=>apply(after,before,'undo'),redo:()=>apply(before,after,'redo')},
+          {deferNotification:notify=>{notifyHistory=notify;}});
+        }},tab,table);
+      markSessionDirty('grouped-reduction-recipe',{tabId:tab.id,origin:'user',userRevisionAdvanced:true});
+      entry.editor?.notify();
+      if(active) Shared.workspaceToolbar?.refreshGroupedReduction?.(tab);
+      if(entry.title!==null) Main.tabs?.renderTabs?.();
+      notifyHistory?.();
+      return true;
+    };
+    return apply(before,after,'commit')===true;
+  }
+
+  // Archive readers must use the same admitted endpoint as tab activation.
+  // Reading it must not activate an owner, publish it, or run its adapter
+  // again. Direct lazy peers have no prepared metadata to recover.
+  function readLinkedOwnerProjection(tab, record) {
+    const pending = pendingLinkedOwner(tab, record);
+    if (pending?.assignment) return { payload: pending.assignment.payload, binding: pending.binding };
+    const stale = tab.linkedDatasetProjectionPending === true || tab.linkedDatasetRevision !== record.revision;
+    if (stale && !pending) return projectLinkedOwnerPayload(tab, tab.payload, tab.dataBindings[0], record, true);
+    const api = Shared.linkedDatasets;
+    const projected = api.projectBinding(pendingLinkedPayload(tab, pending), pending?.binding || tab.dataBindings[0], record);
+    return { payload: api.projectPayload(projected.payload, record.cells, { stale, binding: projected.binding }),
+      binding: projected.binding };
   }
 
   function projectLinkedDatasetTab(tab) {
@@ -2820,12 +3675,23 @@
     const snapshot = linkedDatasetStore.get(tab.datasetId);
     const old = tab.payload;
     if (!old || !Array.isArray(old.data)) throw new Error('Missing linked tab payload during projection.');
-    const projected = Shared.linkedDatasets.projectBinding(old, tab.dataBindings[0], snapshot);
+    const pending = pendingLinkedOwner(tab, snapshot);
+    pendingLinkedOwnerAssignments.delete(tab);
+    if (pending?.assignment) {
+      tab.dataBindings[0] = pending.binding;
+      tab.linkedDatasetRevision = snapshot.revision;
+      tab.linkedDatasetProjectionPending = false;
+      publishTabPayloadAssignment(pending.assignment);
+      return true;
+    }
+    const projected = pending
+      ? { payload: Shared.linkedDatasets.projectPayload(pendingLinkedPayload(tab, pending), snapshot.cells, { stale: true, binding: pending.binding }),
+        binding: pending.binding }
+      : projectLinkedOwnerPayload(tab, old, tab.dataBindings[0], snapshot, true);
     tab.dataBindings[0] = projected.binding;
-    const next = Shared.linkedDatasets.projectPayload(projected.payload, snapshot.cells, { stale: true, binding: projected.binding });
-    assignTabPayload(tab, next, { reason: 'linked-dataset-projection', origin: 'workspace-dataset' });
     tab.linkedDatasetRevision = snapshot.revision;
     tab.linkedDatasetProjectionPending = false;
+    assignTabPayload(tab, projected.payload, { reason: 'linked-dataset-projection', origin: 'workspace-dataset' });
     return true;
   }
 
@@ -2833,15 +3699,18 @@
     if (!tab.datasetId) return { payload: tab.payload || null };
     const dataset = linkedDatasetStore.get(tab.datasetId);
     if (!dataset) throw new Error('Recovery references a missing linked dataset.');
+    const pending = pendingLinkedOwner(tab, dataset);
+    const admitted = pending?.assignment;
+    const binding = pending?.binding || tab.dataBindings[0];
     return { datasetId: dataset.id, linkGroupId: tab.linkGroupId,
-      dataBindings: tab.dataBindings,
-      // The journal stores the source separately. Keep the revision of the
-      // owner projection, not the newer source revision. Recovery must rebind
-      // and recompute against the restored matrix, never against omitted Raw.
-      linkedDatasetRevision: tab.linkedDatasetRevision,
-      linkedDatasetProjectionPending: tab.linkedDatasetProjectionPending === true,
-      payload: Shared.linkedDatasets.projectPayload(tab.payload, dataset.cells, {
-        includeData: false, binding: tab.dataBindings[0]
+      dataBindings: pending ? [binding, ...tab.dataBindings.slice(1)] : tab.dataBindings,
+      // Prepared metadata and descendants are already current. Direct lazy
+      // projections still omit Raw and keep their original revision until
+      // recovery can rebind the separately stored canonical matrix.
+      linkedDatasetRevision: admitted ? dataset.revision : tab.linkedDatasetRevision,
+      linkedDatasetProjectionPending: !admitted && tab.linkedDatasetProjectionPending === true,
+      payload: Shared.linkedDatasets.projectPayload(pendingLinkedPayload(tab, pending), dataset.cells, {
+        includeData: false, binding
       }) };
   }
 
@@ -2891,20 +3760,69 @@
     const tab = tabId && workspaceState.tabs.find(item => item.id === tabId);
     if (!tab?.datasetId || !tab.linkGroupId || tab.dataBindings?.[0]?.computed) return null;
     const manager = Shared.hot.getAttachedDataViewsManager(instance);
-    const activeViewId = manager?.getActiveViewId?.() || tab.payload?.activeDataViewId || 'raw';
-    if (activeViewId !== 'raw') return null;
+    const analysisViewId = manager ? manager.getAnalysisViewId() : (tab.payload?.activeDataViewId || 'raw');
+    if (analysisViewId !== 'raw') return null;
     const record = linkedDatasetStore.get(tab.datasetId);
     if (!record) throw new Error('A tab refers to a missing shared dataset.');
     return { tab, record };
   }
 
-  function projectActiveLinkedDataset(datasetId, { restoreTableMetadata = false } = {}) {
-    const active = getActiveTab();
-    if (active?.datasetId !== datasetId) return;
-    projectLinkedDatasetTab(active);
-    const table = Shared.hot.getOwnedTable(active);
-    if (!table) return;
-    projectLinkedDatasetTable(active, table, active.payload, { restoreTableMetadata, sourceProjection: true });
+  // Import publishes one canonical Raw matrix and its source binding before
+  // any graph-specific calculation. Spreadsheet capacity is not source data.
+  function bindImportedSourceView(tab, spec) {
+    const api = Shared.linkedDatasets;
+    const rawProjection = spec.projection
+      && !spec.computed && !api.isSummaryProjection(spec.projection);
+    if (!rawProjection) return linkedDatasetStore.importView(tab, spec);
+    const persistence = Shared.dataViewPersistence;
+    const binding = linkedDatasetStore.prepareImportView(tab, spec);
+    const primary = binding.primary;
+    const table = Shared.hot.getOwnedTable(tab);
+    const manager = table && Shared.hot.getAttachedDataViewsManager(table);
+    const raw = manager?.getView('raw');
+    if (!persistence.sameRawValues(primary, tab.payload?.data)
+      || (manager && (!raw || !persistence.sameRawValues(primary, raw.data)))
+      || (table && (!manager || manager.getActiveViewId() === 'raw')
+        && !persistence.sameRawValues(primary, table.getSourceData()))) {
+      throw new Error('Imported observations disagree with their canonical projection.');
+    }
+    // Prepare all dependent views before installing any source identity.
+    // Publication uses the existing owner-payload acceptance callback.
+    const prepared = manager?.prepareRawDataUpdate(primary);
+    if (manager && (!prepared || !prepared.isCurrent())) {
+      throw new Error('Imported Raw source is not available for publication.');
+    }
+    let next = { ...tab.payload, data: primary };
+    if (manager) {
+      const graph = prepared.serialize({ includeData: true });
+      if (persistence.shouldPersistDataViews(graph)) {
+        next.dataViews = graph;
+        next.activeDataViewId = graph.activeViewId;
+      } else {
+        delete next.dataViews;
+        delete next.activeDataViewId;
+      }
+    } else {
+      next = persistence.bindCanonicalRawMatrix(next);
+    }
+    next = api.sourceAxes.withoutIndependent(next);
+    const publish = () => {
+      binding.publish();
+      if (prepared && !prepared.publish()) {
+        throw new Error('Imported Raw source changed before publication.');
+      }
+    };
+    // Binding-only admission is legitimate when the payload is already
+    // canonical. Do not manufacture a data revision to admit that identity.
+    if (serializePayloadSignature(next) === serializePayloadSignature(tab.payload)) {
+      publish();
+    } else if (!commitTabPayload(tab, next, {
+      reason: 'native-raw-source-admission', origin: 'import',
+      sourceMutation: { kind: 'ownership' }, projectAcceptedOwner: publish
+    })) {
+      throw new Error('Imported Raw source publication was refused.');
+    }
+    return binding.record;
   }
 
   // An admitted linked owner can acquire a computed primary without a
@@ -2933,45 +3851,152 @@
     return true;
   }
 
+  function pendingLinkedSummaryTable(tab) {
+    if (!tab?.datasetId) return null;
+    const table = Shared.hot.getOwnedTable(tab);
+    const pending = table && pendingLinkedSummaryTables.get(table);
+    return pending?.owner === tab && pending.datasetId === tab.datasetId ? table : null;
+  }
+
+  // Before any component binding or DataViews capture, admit the committed
+  // source to its retained editor. New editors are constructed from payload.
+  function admitLinkedSummaryTable(tab) {
+    const table = pendingLinkedSummaryTable(tab);
+    if (!table) return true;
+    const pending = pendingLinkedSummaryTables.get(table);
+    const record = linkedDatasetStore.get(tab.datasetId);
+    if (getActiveTab() !== tab || !record || tab.linkedDatasetProjectionPending
+      || tab.linkedDatasetRevision !== record.revision || pending.revision !== record.revision) {
+      throw new Error('Linked summary table requires the current canonical owner projection.');
+    }
+    projectLinkedDatasetTable(tab, table, tab.payload, { restoreTableMetadata: true, sourceProjection: true });
+    return true;
+  }
+
   function projectLinkedDatasetTable(tab, table, payload, { restoreTableMetadata = false, sourceProjection = false } = {}) {
+    const pending = sourceProjection && pendingLinkedSummaryTable(tab) === table
+      ? pendingLinkedSummaryTables.get(table) : null;
     const manager = Shared.hot.getAttachedDataViewsManager(table);
     if (restoreTableMetadata) Shared.hot?.setPayloadSyncSuppressed?.(table, true);
     try {
-      if (payload.config?.inputData
-        && JSON.stringify(table.getSummarySourceSchema?.()) !== JSON.stringify(payload.config.inputData)) {
-        Shared.hot.validateOwnerSourcePayload(table, payload, tab.type);
-      }
-      if (manager && payload.dataViews) {
+      const schema = payload.config?.inputData;
+      const hasViews = !!(manager && payload.dataViews);
+      const projectSource = () => {
+        if (schema && JSON.stringify(table.getSummarySourceSchema?.()) !== JSON.stringify(schema)) {
+          Shared.hot.validateOwnerSourcePayload(table, payload, tab.type);
+        } else if ((!hasViews || schema) && table.loadData(payload.data, {
+          source: 'linked-dataset-history', skipUndo: true, structureOperation: 'view-projection',
+          ...(restoreTableMetadata ? { exclusions: payload.exclusions, filters: payload.filters } : {}) }) === false) {
+          throw new Error('Linked table rejected its committed source projection.');
+        }
+      };
+      // Typed DataViews expose terminal reports, not a switchable input
+      // matrix. Their activation callbacks deliberately never load the grid.
+      // Admit the committed typed input before replacing its result graph;
+      // load hooks must not capture it into the previous Raw view.
+      if (hasViews && schema) Shared.dataViews.withTableProjection(table, projectSource);
+      else projectSource();
+      if (hasViews) {
         manager.deserialize(payload.dataViews, { fallbackData: payload.data, sourceProjection });
-      } else {
-        table.loadData(payload.data, { source: 'linked-dataset-history', skipUndo: true,
-          ...(restoreTableMetadata ? { exclusions: payload.exclusions, filters: payload.filters } : {}) });
       }
-      if (restoreTableMetadata && (!manager || manager.getActiveViewId?.() === 'raw')) {
+      if (restoreTableMetadata && (!manager || manager.getAnalysisViewId() === 'raw')) {
         table.applyExclusions?.(payload.exclusions, { silent: true, source: 'linked-dataset-history' });
         table.applyFilters?.(payload.filters, { schedule: false, reason: 'linked-dataset-history' });
         Shared.hot?.applyHotUiState?.(table, tab.uiState?.component?.table, { tabId: tab.id, reason: 'linked-dataset-history' });
+      }
+      if (pending) {
+        const admitted = table.getSummarySourcePayload();
+        if (pendingLinkedSummaryTables.get(table) !== pending
+          || JSON.stringify(admitted?.schema) !== JSON.stringify(payload.config.inputData)
+          || !Shared.dataViewPersistence.sameRawMatrix(admitted.matrix, payload.data)) {
+          throw new Error('Linked summary table did not admit its committed source.');
+        }
+        pendingLinkedSummaryTables.delete(table);
       }
     } finally {
       if (restoreTableMetadata) Shared.hot?.setPayloadSyncSuppressed?.(table, false);
     }
   }
 
+  // Permanent independent copy. Transfer source authority before publishing
+  // the copied payload, and project the mounted active owner through the
+  // existing table/DataViews boundary. Inactive owners hydrate on activation
+  // from their changed payload signature; never touch their hidden grid.
+  function linkedSourceDetachmentReason(tab){
+    if(!workspaceState.tabs.includes(tab)||!tab.datasetId||!linkedDatasetStore.get(tab.datasetId)) return 'No linked source is available.';
+    if(groupedReductionDependents(tab).length) return 'Detach or close the dependent grouped reductions first.';
+    const computed=tab.dataBindings[0]?.computed;
+    if(computed?.kind==='grouped-cell-reduction' && !Shared.linkedDatasets.canTransferGroupedMatrixRoles(tab.payload,computed)){
+      return 'The saved label typography cannot be mapped to the physical matrix roles.';
+    }
+    return null;
+  }
+
+  function detachLinkedSource(tab) {
+    if(linkedSourceDetachmentReason(tab)) return false;
+    Shared.undoManager?.flushPendingTransactions('unlink-tab', { tabId: tab.id });
+    projectLinkedDatasetTab(tab);
+    if(linkedSourceDetachmentReason(tab)) return false;
+    const record = linkedDatasetStore.get(tab.datasetId);
+    const binding = tab.dataBindings[0];
+    const previousPayload = tab.payload;
+    const payload = Shared.linkedDatasets.sourceAxes.fromLinked(previousPayload, binding, record, { fork: true });
+    const matrixTransfer=binding.computed?.kind==='grouped-cell-reduction';
+    const xyOwner = ['scatter','line'].includes(tab.type);
+    const predictionTransfer = xyOwner
+      && (previousPayload.config?.[tab.type==='scatter'?'stats':'regression']?.predictionSettings
+        || previousPayload.dataViews?.views?.some(view=>view.computationKey===tab.type+':predictions'));
+    const fontTransfer = xyOwner && Shared.datasetPresentation.legendOccurrences.hasFonts(previousPayload.config?.fontStyles);
+    const presentationTransfer = xyOwner && (previousPayload.config?.legendMembership
+      || previousPayload.config?.legendText
+      || fontTransfer
+      || previousPayload.config?.prismDatasetPresentation?.some(record=>record.sourceDatasetId));
+    const xyTransfer = predictionTransfer || presentationTransfer;
+    const component = window.Components?.[tab.type];
+    if (xyTransfer && typeof component?.applyXYSourceTransfer !== 'function') {
+      throw new Error('XY source transfer requires the ordinary owner adapter.');
+    }
+    linkedDatasetStore.unlink(tab);
+    // Native source authority does not transfer to an independent copy.
+    tab.prismBinding = null;
+    Shared.hot.setSourceIdentity(tab, Symbol('input-source'));
+    assignTabPayload(tab, payload, { reason: 'unlink-tab', sourceMutation: { kind: 'ownership' } });
+    Shared.undoManager?.discardOwnerTopology(tab.id);
+    if(matrixTransfer){
+      Shared.workspaceTabs.projectAcceptedFontStyles(tab,tab.payload.config.fontStyles||null);
+      if(tab.uiState?.groupedReductionTitleMode){
+        tab.uiState={...tab.uiState};
+        delete tab.uiState.groupedReductionTitleMode;
+      }
+    }
+    if (xyTransfer) component.applyXYSourceTransfer(tab,tab.payload,{predictionTransfer:!!predictionTransfer,fontTransfer:!!fontTransfer});
+    if ((binding.computed || xyTransfer) && getActiveTab() === tab) {
+      const table = Shared.hot.getOwnedTable(tab);
+      if (table) projectLinkedDatasetTable(tab, table, tab.payload, { restoreTableMetadata: true });
+    }
+    if (predictionTransfer) Shared.componentLifecycle?.statsCalculation?.sourceChanged(tab,previousPayload);
+    return true;
+  }
+
   // Every structural source transaction (including history) prepares all
   // direct owners before publishing any source identity. The two axes compose
   // in inverse order on undo so detached cell metadata keeps its coordinates.
-  function planLinkedSourceOwners(before, after, history, activeInstance, { reverse = false, localProjection, categorical } = {}) {
+  function planLinkedSourceOwners(before, after, history, activeInstance, { reverse = false, localProjection, categorical, groupedRoles } = {}) {
     const api = Shared.linkedDatasets;
+    const groupedConditions = categorical?.kind === 'grouped-conditions';
     const rowsChanged = !categorical && api.sourceAxisChanged(before, after, 'row');
-    const columnsChanged = !!categorical || api.sourceAxisChanged(before, after, 'column');
+    const columnsChanged = !!(categorical || groupedRoles) || api.sourceAxisChanged(before, after, 'column');
     if (rowsChanged && !canGrowLinkedRows(before.id)) return null;
     const active = getActiveTab();
     const plans = [];
     for (const member of linkedDatasetStore.members(before.id)) {
-      const binding = member.dataBindings[0];
+      const pending = pendingLinkedOwner(member, before);
+      const binding = pending?.binding || member.dataBindings[0];
       const component = window.Components?.[member.type];
-      if (columnsChanged && ((binding.projection && !categorical) || binding.computed
-        || (member.prismBinding && !(categorical && api.isSummaryProjection(binding.projection)))
+      // Shape-changing results are prepared from the admitted source owner
+      // after direct owners, using their independent result-role transform.
+      if (binding.computed?.version === 5) continue;
+      if (columnsChanged && (binding.computed
         || typeof component?.planLinkedColumnTransform !== 'function'
         || typeof component?.applyLinkedColumnTransform !== 'function')) return null;
       // Computed primary views are projected, never edited. Mapped source
@@ -2979,30 +4004,90 @@
       if (binding.computed && !api.isSummaryProjection(binding.projection)) continue;
       const live = member.id === active?.id && activeInstance && !member.linkedDatasetProjectionPending
         && getLinkedTableContext(activeInstance)?.tab.id === member.id;
-      let payload = live
+      let payload = live && !groupedRoles
         ? Main.components?.registry?.[member.type]?.getPayload?.({ tab: member, tabId: member.id,
           reason: 'linked-source-transform' }) || member.payload
-        : member.payload;
+        : pendingLinkedPayload(member, pending);
       if (!payload) return null;
+      const summaryBinding = localProjection?.tabId === member.id
+        ? { ...binding, projection: localProjection.projection } : binding;
+      if (columnsChanged && binding.projection && !binding.computed) {
+        payload = { ...payload, data: api.projectData(before.cells, summaryBinding.projection) };
+      }
+      const nativeCategoricalTransform = categorical
+        && (api.isSummaryProjection(binding.projection) || groupedConditions);
+      const nativeRawXYReorder = columnsChanged && !rowsChanged && !binding.projection && !binding.computed
+        && api.isColumnPermutation(before.columnIds, after.columnIds)
+        && ['line', 'scatter'].includes(member.type) && !payload.config?.inputData
+        && payload.config?.viewMode !== '3d';
+      const rawXYProjection = columnsChanged && !categorical && !rowsChanged && !!summaryBinding.projection
+        && !api.isSummaryProjection(summaryBinding.projection) && !binding.computed
+        && api.isColumnPermutation(before.columnIds, after.columnIds)
+        && ['line', 'scatter'].includes(member.type) && !payload.config?.inputData
+        && api.projectRawXYColumnReorder(payload, summaryBinding, before, after, history.columns.get(member.id));
+      const summaryXYReorder = columnsChanged && !categorical && !rowsChanged && !!summaryBinding.projection
+        && api.isSummaryProjection(summaryBinding.projection)
+        && api.isColumnPermutation(before.columnIds, after.columnIds)
+        && component?.supportsLinkedSummaryAxisTransform?.(payload, { preserveObservationRows: true })
+        && api.projectXYSeriesColumnReorder(payload, summaryBinding, before, after,
+          history.columns.get(member.id));
+      if (columnsChanged && member.prismBinding && !nativeCategoricalTransform
+        && !nativeRawXYReorder && !rawXYProjection && !summaryXYReorder) return null;
       if (categorical) {
         if (payload.dataViews?.views?.some(view => view.id !== 'raw' && view.kind !== 'raw')) return null;
-        const projected = api.projectSummaryAxes(payload, binding, before, after,
-          history.columns.get(member.id), categorical.selections?.get(member.id));
+        if (live) payload = api.withOwnerSourceMetadata(payload, activeInstance.exportExclusions?.() || payload.exclusions);
+        const project = (source,detached) => {
+          const projected = groupedConditions ? api.projectGroupedConditions(source,binding,before,after,detached)
+            : api.projectSummaryAxes(source,binding,before,after,detached,categorical.selections?.get(member.id));
+          if (!projected) return null;
+          const transform = projected.transform;
+          const exclusions = transform.exclusions(source.exclusions);
+          const planned = component.planLinkedColumnTransform(source,transform,projected.payload.data,exclusions,projected);
+          return planned && {payload:api.withOwnerSourceMetadata(planned,exclusions,transform.filters(source.filters)),
+            binding:projected.binding,transform,detached:transform.detached};
+        };
+        const projected = project(payload,history.columns.get(member.id));
         if (!projected) return null;
-        const transform = projected.transform;
-        const exclusions = transform.exclusions(live ? activeInstance.exportExclusions?.() || payload.exclusions : payload.exclusions);
-        const planned = component.planLinkedColumnTransform(payload, transform, projected.payload.data, exclusions, projected);
-        if (!planned) return null;
+        const {transform} = projected;
+        const installPresentationHistory = Shared.undoManager.presentation.prepareSourceRebase(member,history,payload,project);
+        if (!installPresentationHistory) return null;
         const tableUi = live ? Shared.hot?.captureHotUiState?.(activeInstance) : member.uiState?.component?.table;
         plans.push({ member, component, binding: projected.binding,
-          payload: api.projectPayload(api.withOwnerSourceMetadata(planned, exclusions, transform.filters(payload.filters)),
+          payload: api.projectPayload(projected.payload,
             after.cells, { stale: true, binding: projected.binding }),
-          tableUi: transform.table(tableUi), columnDetached: transform.detached });
+          tableUi: transform.table(tableUi), columnDetached: transform.detached,installPresentationHistory });
         continue;
       }
       if (binding.projection) {
-        const candidateBinding = localProjection?.tabId === member.id
-          ? { ...binding, projection: localProjection.projection } : binding;
+        const candidateBinding = summaryBinding;
+        if (columnsChanged) {
+          if (rowsChanged || payload.dataViews?.views?.some(view => view.id !== 'raw' && view.kind !== 'raw')
+            || !api.isColumnPermutation(before.columnIds, after.columnIds)
+            || (api.isSummaryProjection(candidateBinding.projection) ? !summaryXYReorder : !rawXYProjection)) return null;
+          if (live) payload = api.withOwnerSourceMetadata(payload, activeInstance.exportExclusions?.() || payload.exclusions);
+          const project = (source, detached) => {
+            const projected = api.isSummaryProjection(candidateBinding.projection)
+              ? api.projectXYSeriesColumnReorder(source, candidateBinding, before, after, detached)
+              : api.projectRawXYColumnReorder(source, candidateBinding, before, after, detached);
+            if (!projected) return null;
+            const transform = projected.transform;
+            const exclusions = transform.exclusions(source.exclusions);
+            const planned = component.planLinkedColumnTransform(source, projected.ownerTransform || transform,
+              projected.payload.data, exclusions, projected);
+            return planned && { payload: api.withOwnerSourceMetadata(planned, exclusions,
+              transform.filters(source.filters)), binding: projected.binding, transform, detached: transform.detached };
+          };
+          const projected = project(payload, history.columns.get(member.id));
+          if (!projected) return null;
+          const installPresentationHistory = Shared.undoManager.presentation.prepareSourceRebase(member, history, payload, project);
+          if (!installPresentationHistory) return null;
+          const { transform } = projected;
+          const tableUi = live ? Shared.hot?.captureHotUiState?.(activeInstance) : member.uiState?.component?.table;
+          plans.push({ member, component, binding: projected.binding,
+            payload: api.projectPayload(projected.payload, after.cells, { stale: true, binding: projected.binding }),
+            tableUi: transform.table(tableUi), columnDetached: transform.detached, installPresentationHistory });
+          continue;
+        }
         if (live) payload = api.withOwnerSourceMetadata(payload, activeInstance.exportExclusions?.() || payload.exclusions);
         const projected = api.projectBinding(payload, candidateBinding, after);
         // Validate the new coordinate mapping before publishing the source.
@@ -3020,7 +4105,7 @@
       }
       if (columnsChanged && payload.dataViews?.views?.some(view => view.id !== 'raw' && view.kind !== 'raw')) return null;
       let tableUi = live ? Shared.hot?.captureHotUiState?.(activeInstance) : member.uiState?.component?.table;
-      let rowPlan = null, rowDetached = null, columnDetached = null;
+      let rowPlan = null, rowDetached = null, columnDetached = null, installPresentationHistory;
       if (live && (rowsChanged || columnsChanged)) payload = api.withOwnerSourceMetadata(payload,
         activeInstance.exportExclusions?.() || payload.exclusions);
       const planRows = () => {
@@ -3035,88 +4120,308 @@
       };
       const planColumns = () => {
         if (!columnsChanged) return true;
-        const transform = api.columnIdentityTransform(before.columnIds, after.columnIds, history.columns.get(member.id));
-        const exclusions = transform.exclusions(payload.exclusions);
-        const filters = transform.filters(payload.filters);
         // The live editor may already display the candidate matrix. Old
         // headers and populated slots must come from the pre-edit source.
-        const planned = component.planLinkedColumnTransform({ ...payload, data: before.cells }, transform, after.cells, exclusions);
-        if (!planned) return false;
-        payload = api.withOwnerSourceMetadata(planned, exclusions, filters);
+        const roleChange = groupedRoles && { before, after,
+          from:groupedRoles[reverse?'after':'before'],to:groupedRoles[reverse?'before':'after'] };
+        if(roleChange && member.type !== 'box') return false;
+        const project = (source,detached) => {
+          const transform = api.columnIdentityTransform(before.columnIds,after.columnIds,detached);
+          const exclusions = transform.exclusions(source.exclusions);
+          const filters = transform.filters(source.filters);
+          const planned = component.planLinkedColumnTransform({...source,data:before.cells},transform,after.cells,exclusions,null,roleChange);
+          return planned && {payload:api.withOwnerSourceMetadata(planned,exclusions,filters),transform,detached:transform.detached};
+        };
+        const projected = project(payload,history.columns.get(member.id));
+        if (!projected) return false;
+        installPresentationHistory = Shared.undoManager.presentation.prepareSourceRebase(member,history,payload,project);
+        if (!installPresentationHistory) return false;
+        const {transform} = projected;
+        payload = projected.payload;
         tableUi = transform.table(tableUi);
         columnDetached = transform.detached;
         return true;
       };
       if (!(reverse ? planColumns() && planRows() : planRows() && planColumns())) return null;
       if (columnsChanged) payload = api.projectPayload(payload, after.cells, { stale: true, binding });
-      plans.push({ member, component, payload, tableUi, rowPlan, rowDetached, columnDetached });
+      plans.push({ member, component, payload, tableUi, rowPlan, rowDetached, columnDetached,installPresentationHistory });
     }
-    return { plans, rowsChanged, columnsChanged };
+    return { plans, rowsChanged, columnsChanged, groupedRoles:!!groupedRoles || groupedConditions };
   }
 
-  function publishLinkedSourceOwners(plan, transaction, history) {
-    const { plans, rowsChanged, columnsChanged } = plan;
-    const datasetId = transaction.after.id;
-    for (const { member, binding } of plans) if (binding) member.dataBindings[0] = binding;
-    syncLinkedDatasetMembers(datasetId, null, transaction.revision);
-    for (const owner of plans) {
-      const { member, payload, tableUi, rowDetached, columnDetached } = owner;
-      if (rowsChanged) history.rows.set(member.id, rowDetached);
-      if (columnsChanged) history.columns.set(member.id, columnDetached);
-      assignTabPayload(member, payload, { reason: 'linked-source-transform', origin: 'workspace-dataset' });
-      // Column plans already contain the new source matrix. Row-only plans
-      // retain the existing lazy projection for inactive owners.
-      if (columnsChanged) {
+  function planLinkedSourcePolicies(before, after, plan, origin, source, localProjection) {
+    const policies = new Map();
+    for (const member of linkedDatasetStore.members(before.id)) {
+      const component = window.Components?.[member.type];
+      if (!component?.resolveTableSourceDefaults) continue;
+      const owner = plan?.plans.find(item => item.member === member);
+      const pending = pendingLinkedOwner(member, before);
+      const previousBinding = pending?.binding || member.dataBindings[0];
+      const previousPayload = pendingLinkedPayload(member, pending);
+      let binding = owner?.binding || previousBinding;
+      if (localProjection?.tabId === member.id && !owner?.binding) {
+        binding = { ...binding, projection: localProjection.projection };
+      }
+      // Reduction policies must inspect the reduced candidate, which is
+      // available only after the actual source owner has been prepared.
+      if (binding.computed?.version === 5) continue;
+      const payload = owner?.payload || previousPayload;
+      // Row/column plans address a specific source revision. Project each
+      // endpoint using its own binding: an appended observation does not
+      // exist in the previous matrix and a deleted row can change ordinals.
+      const matrix = (endpoint, endpointBinding, record) => endpointBinding.projection || endpointBinding.computed
+        ? Shared.linkedDatasets.projectPayload(endpoint, record.cells, { binding: endpointBinding }).data : record.cells;
+      const candidate = { ...payload, data: matrix(payload, binding, after) };
+      const delta = component.resolveTableSourceDefaults(candidate,
+        { tab: member, source: member === origin ? source : 'linked-edit', previousData: matrix(previousPayload, previousBinding, before),
+          sourceEvidence:member.type==='roc' ? Shared.linkedDatasets.sourceAxes.resolveOwner(candidate,binding,after) : undefined,
+          previousEvidence:member.type==='roc' ? Shared.linkedDatasets.sourceAxes.resolveOwner(previousPayload,
+            previousBinding,before) : undefined });
+      if (delta) policies.set(member, delta);
+    }
+    return policies;
+  }
+
+  function prepareLinkedSourceStructure(before, after, instance, localProjection, categorical, groupedRoles) {
+    const api = Shared.linkedDatasets;
+    if (!groupedRoles && !api.sourceAxisChanged(before, after, 'row') && !api.sourceAxisChanged(before, after, 'column')) return {};
+    const history = { rows: new Map(), columns: new Map(), reductions: new Map() };
+    const plan = planLinkedSourceOwners(before, after, history, instance, { localProjection, categorical, groupedRoles });
+    return plan ? { plan, history } : null;
+  }
+
+  // Extend the source store's existing preparation gate to the complete
+  // owner closure. Inactive owners retain their prepared payload receipt,
+  // not a mounted editor or an independently accepted source mutation.
+  function prepareLinkedSourcePublication(before, after, prepared, origin, localProjection, prepareOrigin, direction = null) {
+    const api = Shared.linkedDatasets;
+    const labelsChanged = !api.sourceAxisChanged(before, after, 'column')
+      && before.cells[0] !== after.cells[0]
+      && JSON.stringify(before.cells[0]) !== JSON.stringify(after.cells[0]);
+    const activeAtStart = getActiveTab();
+    const members = linkedDatasetStore.members(before.id);
+    const affected = before === after ? members.filter(member => member.id === localProjection?.tabId) : members;
+    const entries = [];
+    for (const member of affected) {
+      const structural = prepared.plan?.plans.find(item => item.member === member);
+      const previousPayload = member.payload;
+      const previousBinding = member.dataBindings[0];
+      const pending = pendingLinkedOwner(member, before);
+      let payload = structural?.payload || pendingLinkedPayload(member, pending);
+      let binding = structural?.binding || pending?.binding || previousBinding;
+      if (binding.computed?.version === 5) continue;
+      if (localProjection?.tabId === member.id && !structural?.binding) binding = { ...binding, projection: localProjection.projection };
+      const component = window.Components?.[member.type];
+      const policy = prepared.policies.get(member);
+      // Direct identity projections have no dependent admission work. Retain
+      // the canonical immutable revision instead of copying and hashing a
+      // dense matrix for every inactive peer on each keystroke.
+      const needsDataProjection = !!component?.applyTablePayloadData
+        && (structural || binding.projection || binding.computed || after.schema
+          || component.requiresTablePayloadDataProjection?.(payload,{tab:member,before,after}) !== false);
+      if(member !== origin && !structural && !policy && !(labelsChanged && component?.describeLinkedSourceLabels)
+        && before !== after && !binding.projection && !binding.computed && !binding.groupedReductionOwnerKey
+        && !after.schema && !needsDataProjection && !payload.dataViews?.views?.some(view=>view.id !== 'raw' && view.kind !== 'raw')) {
+        entries.push({ member, record: after, previousPayload, previousBinding, binding, immediate:false,
+          basePayload:payload === previousPayload ? undefined : payload });
+        continue;
+      }
+      const projected = projectLinkedOwnerPayload(member, payload, binding, after,
+        member !== origin && !(structural && prepared.plan.columnsChanged), needsDataProjection);
+      const sourceLabels = labelsChanged && component?.applyLinkedSourceLabels
+        ? api.planXYOwnerSourceLabels(
+          api.projectPayload(pendingLinkedPayload(member, pending), before.cells,
+            { binding: pending?.binding || previousBinding }),
+          projected.payload, pending?.binding || previousBinding, projected.binding, before, after,
+          component.describeLinkedSourceLabels)
+        : null;
+      binding = projected.binding;
+      payload = sourceLabels || projected.payload;
+      if (policy) payload = withSourcePolicy(payload, policy, direction);
+      const editor = member === origin && prepareOrigin
+        ? prepareOrigin(payload,{restoreMetadata:!!structural,tableUi:structural?.tableUi}) : null;
+      if (member === origin && prepareOrigin && !editor) return null;
+      if (editor) payload = editor.payload;
+      const assignment = prepareTabPayloadAssignment(member, payload, {
+        reason: 'linked-source-publication', origin: 'workspace-dataset'
+      });
+      if (!assignment) return null;
+      entries.push({ member, record: after, previousPayload, previousBinding, binding, assignment, editor, structural, component,
+        sourceLabels: !!sourceLabels,
+        immediate:!!editor || !!structural || !!policy || !!sourceLabels || !!binding.groupedReductionOwnerKey
+          || localProjection?.tabId === member.id || before === after });
+    }
+    // Prepare the result against the admitted source-owner endpoint, not
+    // against another graph of the same matrix or the previous mask.
+    for (const member of members) {
+      const previousBinding = member.dataBindings[0];
+      const computed = previousBinding.computed;
+      if (computed?.version !== 5) continue;
+      const owners = entries.filter(entry => entry.binding.groupedReductionOwnerKey === computed.sourceOwnerKey);
+      if (before === after && !owners.length) continue;
+      if (owners.length !== 1 || !owners[0].assignment || owners[0].binding.computed) return null;
+      const source = owners[0];
+      const proof = api.describeGroupedReduction(after, source.assignment.payload,
+        computed.sourceOwnerKey, source.binding.projection, computed);
+      const tableUi = member === origin && prepareOrigin
+        ? Shared.hot.captureHotUiState(Shared.hot.getOwnedTable(member)) : member.uiState?.component?.table;
+      const entry = prepareGroupedDependentAssignment(member, after, proof,
+        {history:prepared.history?.reductions,tableUi});
+      if (!entry) return null;
+      if (member === origin && prepareOrigin) {
+        entry.editor = prepareOrigin(entry.assignment.payload, { sourceProjection: true, restoreMetadata: true,
+          tableUi:entry.reductionTransform?.tableUi });
+        if (!entry.editor) return null;
+        entry.assignment = prepareTabPayloadAssignment(member, entry.editor.payload,
+          { reason: 'linked-source-publication', origin: 'workspace-dataset' });
+        if (!entry.assignment) return null;
+      }
+      entries.push(entry);
+    }
+    const currentMembers = linkedDatasetStore.members(before.id);
+    if (getActiveTab() !== activeAtStart || currentMembers.length !== members.length
+      || members.some((member,index)=>currentMembers[index] !== member)
+      || entries.some(entry =>
+        entry.member.payload !== entry.previousPayload || entry.member.dataBindings[0] !== entry.previousBinding
+        || (entry.editor && !entry.editor.isCurrent()))) return null;
+    return entries;
+  }
+
+  function publishLinkedSourcePublication(entries, transaction, prepared, origin, instance) {
+    const { plan, history, policies } = prepared;
+    const installed = [];
+    for (const entry of entries) {
+      const { member, structural, binding } = entry;
+      if (entry.reductionTransform) {
+        history.reductions.set(member.id,entry.reductionTransform.detached);
+        if (entry.reductionTransform.tableUi) member.uiState = {...member.uiState,
+          component:{...member.uiState?.component,table:entry.reductionTransform.tableUi}};
+      }
+      if (structural && history) {
+        if (plan.rowsChanged) history.rows.set(member.id, structural.rowDetached);
+        if (plan.columnsChanged) history.columns.set(member.id, structural.columnDetached);
+        structural.installPresentationHistory?.();
+        if (structural.tableUi) member.uiState = { ...member.uiState,
+          component: { ...member.uiState?.component, table: structural.tableUi } };
+      }
+      if (entry.immediate) {
+        if(entry.title!=null){
+          member.title=entry.title;
+          member.uiState={...member.uiState,groupedReductionTitleMode:'generated'};
+        }
+        member.dataBindings[0] = binding;
         member.linkedDatasetRevision = transaction.revision;
         member.linkedDatasetProjectionPending = false;
+        pendingLinkedOwnerAssignments.delete(member);
+      } else {
+        member.linkedDatasetProjectionPending = true;
+        pendingLinkedOwnerAssignments.set(member, entry);
       }
-      if (tableUi) member.uiState = { ...member.uiState, component: { ...member.uiState?.component, table: tableUi } };
+      if (transaction.changed) {
+        if (member !== origin && Shared.linkedDatasets.isSummaryProjection(binding.projection)) {
+          const table = Shared.hot.getOwnedTable(member);
+          if (table) pendingLinkedSummaryTables.set(table, { owner: member, datasetId: transaction.after.id, revision: transaction.revision });
+        }
+        clearTabRenderCache(member, { reason: 'linked-source-changed' });
+        clearTabArchiveRenderCache(member, { reason: 'linked-source-changed' });
+      }
     }
-    if (columnsChanged) for (const { member, component, payload } of plans) component.applyLinkedColumnTransform(member, payload);
-    projectActiveLinkedDataset(datasetId, { restoreTableMetadata: true });
-    if (rowsChanged) for (const { member, component, rowPlan } of plans) {
-      if (rowPlan) component.applyLinkedRowTransform(member, rowPlan);
+    // Install every immediate endpoint before any owner/editor callbacks.
+    // Lazy peers have a prepared receipt for this exact source revision.
+    for (const entry of entries) if(entry.immediate) installed.push(installTabPayloadAssignment(entry.assignment));
+    for (const entry of entries) if(entry.immediate && policies.has(entry.member)){
+      entry.component?.installTableSourceDefaults?.(entry.member);
     }
-  }
-
-  function prepareLinkedSourceStructure(before, after, instance, localProjection, categorical) {
-    const api = Shared.linkedDatasets;
-    if (!api.sourceAxisChanged(before, after, 'row') && !api.sourceAxisChanged(before, after, 'column')) return {};
-    const history = { rows: new Map(), columns: new Map() };
-    const plan = planLinkedSourceOwners(before, after, history, instance, { localProjection, categorical });
-    return plan ? { plan, history } : null;
+    const activeEntry = entries.find(entry=>entry.editor);
+    activeEntry?.editor.installViews?.();
+    prepared.beforeProjection?.();
+    for (const entry of entries) if(entry.reductionTransform && entry.immediate
+      && JSON.stringify(entry.previousPayload.config.fontStyles)!==JSON.stringify(entry.assignment.payload.config.fontStyles)){
+      Shared.workspaceTabs.projectAcceptedFontStyles(entry.member,entry.assignment.payload.config.fontStyles||null);
+    }
+    const notifyScientificInvalidation = invalidateLinkedSourceWork(entries);
+    if (activeEntry) {
+      activeEntry.editor.publish();
+      activeEntry.component?.projectTableSourcePayload?.(activeEntry.member, instance);
+    }
+    for (const entry of entries) {
+      const { member, assignment, component, structural } = entry;
+      if (!entry.immediate) continue;
+      if (policies.has(member)) component?.projectTableSourceDefaults?.(member);
+      if (entry.sourceLabels) component.applyLinkedSourceLabels(member, assignment.payload);
+      if (plan?.columnsChanged && structural) component.applyLinkedColumnTransform(member, assignment.payload,{groupedRoles:plan.groupedRoles});
+      if (structural?.rowPlan) component.applyLinkedRowTransform(member, structural.rowPlan);
+    }
+    notifyScientificInvalidation();
+    installed.forEach(finishTabPayloadAssignment);
+    if (transaction.changed) {
+      for (const {member} of entries) {
+        if (member === origin) continue;
+        Main.previews?.clearTabPreview?.(member, { reason: 'linked-source-changed' });
+        member.previewMarkup = null;
+        member.previewSignature = null;
+      }
+    }
   }
 
   // The store builds and validates the immutable candidate first. Owner
   // planning is the commit gate for every workspace source mutation.
   function transactLinkedSource(tab, record, operation, mutation, instance, reason, source,
-    { localChanges = [], localProjection, projectOrigin = false, categorical } = {}) {
+    { localChanges = [], localProjection, categorical, prepareOrigin, clipboardCut, groupedRoles } = {}) {
+    if (!prepareOrigin && instance?.prepareLinkedSourcePublication) prepareOrigin = (payload, context) =>
+      instance.prepareLinkedSourcePublication(payload,{...context,reason,source});
+    if (!prepareOrigin || getActiveTab() !== tab) return null;
     let prepared;
     const transaction = linkedDatasetStore[operation]({ datasetId: record.id, expectedRevision: record.revision,
       originTabId: tab.id, ...mutation, prepare(before, after) {
-        prepared = prepareLinkedSourceStructure(before, after, instance, localProjection,
-          categorical ? { selections: categorical.selections?.after } : null);
-        if (prepared?.plan && getActiveTab()?.id !== tab.id) return false;
-        return !!prepared;
+        try {
+          prepared = prepareLinkedSourceStructure(before, after, instance, localProjection,
+            categorical ? { kind:categorical.kind,selections: categorical.selections?.after } : null,groupedRoles);
+          if (prepared?.plan && getActiveTab()?.id !== tab.id) return false;
+          if (prepared) {
+            prepared.policies = planLinkedSourcePolicies(before, after, prepared.plan, tab, source, localProjection);
+            prepared.publication = prepareLinkedSourcePublication(before, after, prepared, tab, localProjection, prepareOrigin);
+            if (!prepared.publication) return false;
+          }
+          return !!prepared;
+        } catch (error) {
+          console.debug('Debug: linked source publication refused', error);
+          return false;
+        }
       } });
     if (transaction.blocked) return null;
-    if (localProjection && !prepared?.plan) tab.dataBindings[0].projection = localProjection.projection;
-    let reprojected = false;
-    if (transaction.changed) {
-      if (prepared.plan) publishLinkedSourceOwners(prepared.plan, transaction, prepared.history);
-      else if (projectOrigin) tab.linkedDatasetProjectionPending = true;
-      reprojected = recordLinkedDatasetTransaction(tab, transaction, reason, source, localChanges, prepared.history, categorical);
-    } else if (projectOrigin && localChanges.length) {
-      tab.linkedDatasetProjectionPending = true;
-      projectLinkedDatasetTab(tab);
-      projectActiveLinkedDataset(record.id);
+    if (!transaction.changed && localChanges.length) {
+      prepared = { policies: new Map() };
+      try { prepared.publication = prepareLinkedSourcePublication(record, record, prepared, tab, localProjection, prepareOrigin); }
+      catch (error) { console.debug('Debug: local source publication refused', error); return null; }
+      if (!prepared.publication) return null;
     }
-    return { changed: transaction.changed, reprojected: !!prepared?.plan || reprojected
-      || (projectOrigin && (transaction.changed || localChanges.length > 0)) };
+    if (prepared?.publication) {
+      publishLinkedSourcePublication(prepared.publication, { ...transaction, after: transaction.after || record }, prepared, tab, instance);
+      let cutReceipt;
+      if (transaction.changed) cutReceipt = recordLinkedDatasetTransaction(tab, transaction, reason, source,
+        prepared.policies, localChanges, prepared.history, categorical, clipboardCut, prepared.publication,groupedRoles);
+      else if(localChanges.length) recordLocalSourceTransaction(tab, record.id, localChanges);
+      prepared.publication.find(entry => entry.editor)?.editor.notify?.();
+      return { changed: transaction.changed, reprojected: true, ...(cutReceipt ? {clipboardCut:cutReceipt} : {}) };
+    }
+    return { changed: false, reprojected: false };
   }
 
-  function replaceLinkedSource(tab, record, replacement, instance, reason, source, projectOrigin = false) {
-    return transactLinkedSource(tab, record, 'replace', replacement, instance, reason, source, { projectOrigin });
+  function replaceLinkedSource(tab, record, replacement, instance, reason, source, prepareOrigin, clipboardCut) {
+    return transactLinkedSource(tab, record, 'replace', replacement, instance, reason, source, { prepareOrigin, clipboardCut });
+  }
+
+  function changeLinkedGroupedDimensions(tab, table, span) {
+    if(getActiveTab()!==tab || !tab?.datasetId || tab.linkedDatasetProjectionPending
+      || Shared.hot.getOwnedTable(tab)!==table || tab.dataBindings?.[0]?.computed
+      || tab.dataBindings?.[0]?.projection) return false;
+    const record = linkedDatasetStore.get(tab.datasetId);
+    const prepared = window.Components?.[tab.type]?.prepareLinkedGroupedDimensions?.(tab.payload,record,span);
+    if(!prepared) return false;
+    const {groupedRoles,...replacement}=prepared;
+    return transactLinkedSource(tab,record,'replace',replacement,table,'linked-grouped-dimensions',
+      'grouped-replicates',{groupedRoles})?.changed===true;
   }
 
   function linkedSummaryAxisContext(instance, column, axis, action) {
@@ -3124,6 +4429,23 @@
     if (!context || getActiveTab()?.id !== context.tab.id || context.tab.linkedDatasetProjectionPending) return null;
     const { tab, record } = context;
     const members = linkedDatasetStore.members(record.id);
+    if (axis === 'condition' && tab.type === 'box' && !tab.payload.config?.inputData) {
+      const api = Shared.linkedDatasets;
+      const layouts = new Map();
+      for (const member of members) {
+        const binding = member.dataBindings?.[0];
+        if (binding?.computed?.version === 5) continue;
+        const pending = pendingLinkedOwner(member,record);
+        const payload = pendingLinkedPayload(member,pending);
+        const layout = api.describeProjectedGroupedConditions(payload,pending?.binding || binding,record);
+        if (!layout || !window.Components?.[member.type]?.supportsLinkedProjectedGroupedConditions?.(payload,layout)) return null;
+        layouts.set(member.id,layout);
+      }
+      const layout = layouts.get(tab.id);
+      if (!layout || !Number.isSafeInteger(column) || column < 0 || column >= layout.span*layout.count
+        || (action === 'delete' && layout.span === 1)) return null;
+      return {...context,layout,groupedConditions:true,condition:column%layout.span};
+    }
     const layouts = Shared.linkedDatasets.describeSummaryAxisOwners(members, record, axis);
     const layout = layouts?.get(tab.id);
     const block = Shared.linkedDatasets.summaryBlockAt(layout, column);
@@ -3143,7 +4465,9 @@
     const context = linkedSummaryAxisContext(instance, column, axis, action);
     if (!context) return false;
     const { tab, record, layouts, layout, group } = context;
-    const next = Shared.linkedDatasets.planSummarySplice(layout, record, { column, axis, action });
+    const next = context.groupedConditions
+      ? Shared.linkedDatasets.planConditionSplice(record,layout.sourceRows,context.condition,action)
+      : Shared.linkedDatasets.planSummarySplice(layout, record, { column, axis, action });
     if (!next) return false;
     const after = { ...record, cells: next.data, rowIds: next.rowIds || record.rowIds,
       columnIds: next.columnIds || record.columnIds };
@@ -3164,7 +4488,8 @@
     try {
       const result = transactLinkedSource(tab, record, 'replace',
         { ...next, datasetSelections: selections?.after }, instance,
-        'linked-dataset-' + axis, action, { categorical: { axis, selections } });
+        'linked-dataset-' + axis, action, { categorical: { axis, selections,
+          ...(context.groupedConditions ? {kind:'grouped-conditions'} : {}) } });
       return result?.changed === true;
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
@@ -3226,72 +4551,126 @@
     return result?.changed === true;
   }
 
-  function recordLinkedDatasetTransaction(tab, transaction, reason, source, localChanges = [], history = null, categorical = null) {
+  function recordLinkedDatasetTransaction(tab, transaction, reason, source, policies, localChanges = [], history = null, categorical = null, clipboardCut = null, publication = [], groupedRoles = null) {
     if (!transaction.changed) return;
     const datasetId = tab.datasetId;
     const originTabId = tab.id;
     const undo = Shared.undoManager;
+    let cutReceipt;
     if (undo) {
       ensureLinkedHistoryScope(datasetId);
-      const apply = (expectedCells, restored, direction) => {
+      const apply = (expectedCells, restored, direction, replayLocalChanges) => {
         // Remap each owner's current settings, not historical full payloads:
         // a sibling can have made independent presentation changes since the move.
         const active = getActiveTab();
         const table = active?.datasetId === datasetId
           ? Shared.hot.getOwnedTable(active) : null;
-        let plan;
-        const owner = localChanges.length && workspaceState.tabs.find(item => item.id === originTabId && item.datasetId === datasetId);
+        const activeOwner = active?.datasetId === datasetId ? active : null;
+        const prepareEditor = table?.prepareLinkedSourcePublication
+          ? (payload, context) => table.prepareLinkedSourcePublication(payload,
+            { ...context, reason: `linked-dataset-${direction}`, source: 'linked-dataset-history' }) : null;
+        if (activeOwner && !prepareEditor) return undo.BLOCKED;
+        let prepared;
+        const owner = replayLocalChanges.length && workspaceState.tabs.find(item => item.id === originTabId && item.datasetId === datasetId);
         const localProjection = owner ? { tabId: owner.id, projection: Shared.linkedDatasets.applyLocalChanges(
-          owner.dataBindings[0].projection, localChanges, direction === 'undo' ? 'before' : 'after') } : null;
+          (pendingLinkedOwner(owner, linkedDatasetStore.get(datasetId))?.binding || owner.dataBindings[0]).projection,
+          replayLocalChanges, direction === 'undo' ? 'before' : 'after') } : null;
         const selections = categorical?.selections?.[direction === 'undo' ? 'before' : 'after'];
+        for (const [member, delta] of policies) {
+          if (member.datasetId !== datasetId || !workspaceState.tabs.includes(member)
+            || !canReplaySourcePolicy(member, delta, direction)) return undo.BLOCKED;
+        }
         const result = linkedDatasetStore.restore({ datasetId, expectedCells, cells: restored.cells,
           rowIds: restored.rowIds, columnIds: restored.columnIds, datasetSelections: selections,
           prepare(before, after) {
-            if (!history) return true;
-            plan = planLinkedSourceOwners(before, after, history, table, {
-              reverse: direction === 'undo', localProjection,
-              categorical: categorical ? { selections } : null
-            });
-            return !!plan;
+            try {
+              const plan = history && planLinkedSourceOwners(before, after, history, table, {
+                reverse: direction === 'undo', localProjection,
+                categorical: categorical ? { kind:categorical.kind,selections } : null,groupedRoles
+              });
+              if (history && !plan) return false;
+              prepared = { plan, history, policies };
+              prepared.publication = prepareLinkedSourcePublication(before, after, prepared,
+                activeOwner, localProjection, prepareEditor, direction);
+            } catch (error) {
+              console.debug('Debug: linked history publication refused', error);
+              return false;
+            }
+            return !!prepared.publication;
           } });
         if (result.blocked) {
           window.alert?.('This shared history entry requires compatible linked table layouts. Detach incompatible projections before retrying.');
           return undo.BLOCKED;
         }
-        if (plan) publishLinkedSourceOwners(plan, result, history);
-        else {
-          if (localProjection) owner.dataBindings[0].projection = localProjection.projection;
-          syncLinkedDatasetMembers(datasetId, null, result.revision);
-          projectActiveLinkedDataset(datasetId);
-        }
+        publishLinkedSourcePublication(prepared.publication, result, prepared, activeOwner, table);
         markSessionDirty(`linked-dataset-${direction}`, { tabId: active?.datasetId === datasetId
           ? active.id : linkedDatasetStore.members(datasetId)[0]?.id,
           datasetId, origin: 'user',
-          affectedTabIds: plan ? plan.plans.map(({ member }) => member.id)
-            : localProjection ? [localProjection.tabId] : [] });
+          affectedTabIds: prepared.publication.map(({ member }) => member.id) });
+        prepared.publication?.find(entry => entry.editor)?.editor.notify?.();
         return true;
       };
-      undo.record({ tabId: originTabId, sharedScope: datasetId, label: source ? `${reason}:${source}` : reason,
-        undo: () => apply(transaction.after.cells, transaction.before, 'undo'),
-        redo: () => apply(transaction.before.cells, transaction.after, 'redo') });
-    }
-    let reprojected = false;
-    if (!history) {
-      syncLinkedDatasetMembers(datasetId, originTabId, transaction.revision);
-      if (tab.dataBindings[0]?.projection?.hasRepeatedCells) tab.linkedDatasetProjectionPending = true;
-      if (workspaceState.activeTabId !== originTabId || tab.linkedDatasetProjectionPending) {
-        reprojected = tab.linkedDatasetProjectionPending === true;
-        projectActiveLinkedDataset(datasetId);
+      const entry = (before, label, replayLocalChanges = localChanges) => ({ tabId: originTabId, sharedScope: datasetId, label,sourceStructureHistory:history,
+        undo: () => apply(transaction.after.cells, before, 'undo', replayLocalChanges),
+        redo: () => apply(before.cells, transaction.after, 'redo', replayLocalChanges) });
+      // Compose accepted source and local-cell endpoints, never two history
+      // callbacks. Local coordinates must retain the same projection layout.
+      // Structural/policy/label-changing cuts require a wider composition proof.
+      const sourceLabels = publication.some(entry => entry.sourceLabels);
+      const originEntry = publication.find(entry => entry.member === tab);
+      const token = source === 'cut' && !history && !policies.size && !categorical && !sourceLabels ? {} : null;
+      const combinedLocal = source === 'paste' && clipboardCut?.tab === tab
+        && clipboardCut.after === transaction.before && (!clipboardCut.localChanges?.length
+          || (!history && clipboardCut.projection === originEntry?.previousBinding.projection))
+        ? Shared.linkedDatasets.composeLocalChanges(clipboardCut.localChanges || [], localChanges) : null;
+      const composed = !sourceLabels && combinedLocal && undo.replaceCurrentSharedSource(clipboardCut.token,
+          entry(clipboardCut.before,'linked-dataset-move',combinedLocal));
+      if (!composed && undo.record({ ...entry(transaction.before, source ? `${reason}:${source}` : reason),
+        sourceComposition: token }) && token) {
+        cutReceipt = { token, tab, before:transaction.before, after:transaction.after, localChanges,
+          projection:originEntry?.binding.projection };
       }
     }
     markSessionDirty(reason, { tabId: originTabId, datasetId, source, origin: 'user',
-      ...(history ? { affectedTabIds: linkedDatasetStore.members(datasetId).map(member => member.id) } : {}) });
-    return reprojected;
+      affectedTabIds: publication.map(({ member }) => member.id) });
+    return cutReceipt;
   }
 
   function canGrowLinkedRows(datasetId) {
     return linkedDatasetStore.members(datasetId).every(member => !member.dataBindings[0]?.projection
       || !!member.dataBindings[0].projection.rowPlan);
+  }
+
+  function recordLocalSourceTransaction(tab, datasetId, changes) {
+    const undo = Shared.undoManager;
+    const apply = direction => {
+      const owner = workspaceState.tabs.find(item => item.id === tab.id && item.datasetId === datasetId);
+      const record = linkedDatasetStore.get(datasetId);
+      if (!owner || !record) return false;
+      const active = getActiveTab() === owner;
+      const table = active ? Shared.hot.getOwnedTable(owner) : null;
+      if (active && !table?.prepareLinkedSourcePublication) return undo.BLOCKED;
+      const prepared = { policies: new Map() };
+      let entries;
+      try {
+        const binding = pendingLinkedOwner(owner, record)?.binding || owner.dataBindings[0];
+        const projection = Shared.linkedDatasets.applyLocalChanges(binding.projection, changes, direction);
+        entries = prepareLinkedSourcePublication(record, record, prepared, active ? owner : null,
+          { tabId: owner.id, projection }, table && ((payload, context) => table.prepareLinkedSourcePublication(payload,
+            { ...context, reason: 'source-projection-history', source: 'linked-dataset-history' })));
+      } catch (error) {
+        console.debug('Debug: local source history refused', error);
+        return undo.BLOCKED;
+      }
+      if (!entries) return undo.BLOCKED;
+      publishLinkedSourcePublication(entries, { changed: false, after: record, revision: record.revision }, prepared, owner, table);
+      markSessionDirty('source-projection-edit', { tabId: owner.id, origin: 'user' });
+      entries.find(entry => entry.editor)?.editor.notify?.();
+      return true;
+    };
+    undo?.record({ tabId: tab.id, label: 'source-projection-edit', sourceHistory: true,
+      undo: () => apply('before'), redo: () => apply('after') });
+    markSessionDirty('source-projection-edit', { tabId: tab.id, origin: 'user' });
   }
 
   function canEditLinkedSourceCell(instance, row, col) {
@@ -3366,27 +4745,19 @@
     return result?.changed === true;
   }
 
-  function rejectLinkedSourceMutation(tab, instance, record, message, optimistic = true) {
-    // Optimistic grid edits have not changed the canonical source or any
-    // owner metadata. Restore only that editor, without publishing a revision.
-    if (optimistic) {
-      const payload = Shared.linkedDatasets.projectPayload(tab.payload, record.cells, { binding: tab.dataBindings[0] });
-      projectLinkedDatasetTable(tab, instance, payload, { restoreTableMetadata: true });
-    }
-    window.alert?.(message);
-    return { changed: false, reprojected: optimistic, blocked: true };
-  }
-
-  function commitLinkedSourceMutation(instance, { changes = [], source, replace = false, structure, matrix } = {}) {
+  function commitLinkedSourceMutation(instance, { changes = [], source, replace = false, structure, matrix, prepareOrigin, clipboardCut } = {}) {
     const context = getLinkedTableContext(instance);
     if (!context) return false;
     const { tab, record } = context;
     if (tab.linkedDatasetProjectionPending === true) throw new Error('A stale table cannot overwrite a newer shared source.');
-    const current = matrix ?? instance.getSourceData?.();
+    const current = matrix;
     if (!Array.isArray(current)) return false;
     const binding = tab.dataBindings[0];
-    const reject = message => rejectLinkedSourceMutation(tab, instance, record, message, matrix === undefined);
-    if (matrix !== undefined && getActiveTab()?.id !== tab.id) return reject('Activate the owning tab before replacing shared data.');
+    const reject = message => {
+      window.alert?.(message);
+      return { changed: false, reprojected: false, blocked: true };
+    };
+    if (getActiveTab()?.id !== tab.id) return reject('Activate the owning tab before replacing shared data.');
     if (binding?.projection) {
       const before = binding.projection;
       const writes = new Map();
@@ -3428,29 +4799,18 @@
           writes.set(index, { row: sourceRow, col: sourceCol, value });
         }
       }
-      const cells = [...writes.values()].filter(({ row, col, value }) => !Object.is(planned.cells[row][col], value));
+      const authored=[...writes.values()];
+      const expanded=tab.prismBinding
+        ? Shared.prismDocument.expandSourceTitleWrites(tab.prismBinding,planned,authored) : authored;
+      if(!expanded) return reject('Conflicting or unresolved native dataset title identities.');
+      const cells = expanded.filter(({ row, col, value }) => !Object.is(planned.cells[row][col], value));
       const projected = localChanges.length ? Shared.linkedDatasets.applyLocalChanges(before, localChanges, 'after') : before;
       const committed = transactLinkedSource(tab, record, 'commit', { changes: cells, appendRows }, instance,
         'linked-dataset-edit', source, { localChanges, localProjection: { tabId: tab.id, projection: projected },
-          projectOrigin: matrix !== undefined });
+          prepareOrigin, clipboardCut });
       if (!committed) return reject('This source has incompatible observation-row metadata.');
-      if (localChanges.length && !committed.changed) {
-        const ownerTabId = tab.id;
-        const datasetId = record.id;
-        const apply = direction => {
-          const owner = workspaceState.tabs.find(item => item.id === ownerTabId);
-          if (!owner || owner.datasetId !== datasetId) return false;
-          owner.dataBindings[0].projection = Shared.linkedDatasets.applyLocalChanges(owner.dataBindings[0].projection, localChanges, direction);
-          owner.linkedDatasetProjectionPending = true;
-          projectLinkedDatasetTab(owner);
-          projectActiveLinkedDataset(datasetId);
-          markSessionDirty('source-projection-edit', { tabId: owner.id, origin: 'user' });
-          return true;
-        };
-        Shared.undoManager?.record({ tabId: tab.id, label: 'source-projection-edit',
-          undo: () => apply('before'), redo: () => apply('after') });
-      }
-      return committed.reprojected ? committed : committed.changed || localChanges.length > 0;
+      return committed.reprojected ? { ...committed, changed: committed.changed || localChanges.length > 0 }
+        : committed.changed || localChanges.length > 0;
     }
     if (!replace && !structure) {
       const edit = Shared.linkedDatasets.planDirectCellEdits(record, current, changes);
@@ -3458,17 +4818,17 @@
         if (!edit.cells.length) return false;
         if (edit.appendRows && !canGrowLinkedRows(record.id)) return reject('This source has an incompatible observation-row projection.');
         const result = transactLinkedSource(tab, record, 'commit', { changes: edit.cells, appendRows: edit.appendRows }, instance,
-          edit.appendRows ? 'linked-dataset-rows' : 'linked-dataset-edit', source);
+          edit.appendRows ? 'linked-dataset-rows' : 'linked-dataset-edit', source, { prepareOrigin, clipboardCut });
         if (!result) return reject('This source has incompatible observation-row metadata.');
         return result.reprojected ? result : result.changed;
       }
       // A meaningful cell entered beyond the source width is a structural
       // append, not permission to promote the entire padded grid to source data.
       const data = Shared.linkedDatasets.planExpandedCellEdits(record, current, changes);
-      const result = replaceLinkedSource(tab, record, { data }, instance, 'linked-dataset-structure', source);
+      const result = replaceLinkedSource(tab, record, { data }, instance, 'linked-dataset-structure', source, prepareOrigin, clipboardCut);
       return result || reject('This linked table layout requires explicit compatible column editing.');
     }
-    const result = replaceLinkedSource(tab, record, { data: current, structure }, instance, 'linked-dataset-structure', source, matrix !== undefined);
+    const result = replaceLinkedSource(tab, record, { data: current, structure }, instance, 'linked-dataset-structure', source, prepareOrigin);
     return result || reject('This replacement is incompatible with one or more linked table layouts.');
   }
 
@@ -3488,6 +4848,13 @@
         throw new Error('Unsupported summary table.');
       }
       options = Shared.summaryData.migrateBoxOwner({ ...options, payload: source });
+    }
+    if (options.payload?.sourceAxes != null) {
+      if (options.datasetId || !Shared.linkedDatasets.sourceAxes.supportsIndependent(options.type, options.payload)) {
+        throw new Error('Independent source axes require a supported ordinary owner.');
+      }
+      const axes = Shared.linkedDatasets.sourceAxes.readIndependent(options.payload);
+      options = { ...options, payload: { ...options.payload, sourceAxes: axes } };
     }
     const index = workspaceState.tabs.length + 1;
     const id = `workspace-${workspaceState.nextId++}`;
@@ -3509,6 +4876,7 @@
       dataBindings: Array.isArray(options.dataBindings) ? clonePayload(options.dataBindings) : [],
       linkedSourceData: options.linkedSourceData || null,
       linkedSourceRows: options.linkedSourceRows || null,
+      linkedSourceRevision: options.linkedSourceRevision ?? null,
       linkedSourceColumns: options.linkedSourceColumns || null,
       linkedSourceSchema: options.linkedSourceSchema || null,
       linkedDatasetRevision: options.datasetId ? 0 : null,
@@ -3558,15 +4926,21 @@
       sharedState: options.sharedState && typeof options.sharedState === 'object'
         ? options.sharedState
         : { runtime: {}, resources: {}, styles: {}, metadata: {} },
-      // uiState carries non-component UI state that the user expects to round-trip across
-      // save/reopen — currently the workspace toolbar's active sub-page selection. Each
-      // field is captured during persistActiveTabState (active tab only) and re-applied
-      // after the tab is re-activated. Missing or null is treated as "use defaults" so
-      // older .graph files load cleanly.
+      // UI preferences and captured controls round-trip with the owning tab.
       uiState: options.uiState && typeof options.uiState === 'object'
         ? clonePayload(options.uiState)
         : null
     };
+    if (tab.uiState && Object.hasOwn(tab.uiState, 'panelVisibility')) {
+      copyPanelVisibility(tab, tab);
+    }
+    // A hidden Graph owner never keeps a stored preview, including legacy or
+    // inconsistent archives that saved both. Render caches stay reusable.
+    if (!readPanelVisibility(tab).graph) {
+      tab.previewMarkup = null;
+      tab.previewSignature = null;
+      tab.previewMeta = null;
+    }
     if (tab.isWelcome) {
       tab.allowClose = false;
     }
@@ -4166,12 +5540,20 @@
     // authoritative — running config.getPayload() risks projecting half-bound
     // component state over a perfectly good loaded-from-disk payload.
     const isLifecycleOrigin = options.origin === 'lifecycle';
-    const shouldCaptureLivePayloadForSave = snapshotIntent.captureLivePayload === true
+    const saveCaptureRequested = snapshotIntent.captureLivePayload === true
       || isSaveLikeLiveCaptureReason(reason, options);
-    if(shouldCaptureLivePayloadForSave){
+    if(saveCaptureRequested){
       Shared.checkpointInlineTitleEditForTab?.(tab.id, reason);
     }
-    const allowSkipLivePayloadCapture = snapshotIntent.allowSkipLivePayloadCapture !== false;
+    // Archive/checkpoint readers reuse a complete accepted endpoint. A clean
+    // mounted view is a projection of that endpoint, not a second authority.
+    // Pending edits and not-yet-initialized owners still take the live capture
+    // path. Explicit non-snapshot mutation captures retain their own contract.
+    const canonicalSnapshot = snapshotIntent.snapshotCapture === true
+      && !!tab.payload && !!tab.payloadSignature && !!tab.layoutState && !!tab.layoutSignature
+      && !tab.payloadDirty && !tab.layoutDirty && !tab.linkedDatasetProjectionPending;
+    const shouldCaptureLivePayloadForSave = saveCaptureRequested && !canonicalSnapshot;
+    const allowSkipLivePayloadCapture = canonicalSnapshot || snapshotIntent.allowSkipLivePayloadCapture !== false;
     const lifecycleSkipEligible = snapshotIntent.lifecycleSnapshot === true
       || (snapshotIntent.lifecycleSnapshot !== false && isLifecycleOrigin);
     const reasonSkipEligible = snapshotIntent.reasonSkippable === true
@@ -4188,8 +5570,8 @@
       && !tab.payloadDirty
       && !shouldCaptureLivePayloadForSave
       && allowSkipLivePayloadCapture
-      && (cleanTabSkipEligible || lifecycleCleanPayloadSkipEligible)
-      && (explicitSkipLivePayloadCapture || reasonSkipEligible || lifecycleSkipEligible));
+      && (canonicalSnapshot || cleanTabSkipEligible || lifecycleCleanPayloadSkipEligible)
+      && (canonicalSnapshot || explicitSkipLivePayloadCapture || reasonSkipEligible || lifecycleSkipEligible));
     const shouldCaptureRenderCache = () => options.captureRenderCache === true
       && !(options.captureRenderCacheIfNeeded === true && tabHasCurrentRenderCacheCheckpoint(tab));
     const captureRenderCacheOnly = () => {
@@ -4218,7 +5600,7 @@
         tab.layoutState
         && tab.layoutSignature
         && !layoutOnlyDirtyAtEntry
-        && tabHasCurrentRenderCacheCheckpoint(tab)
+        && (canonicalSnapshot || tabHasCurrentRenderCacheCheckpoint(tab))
         && options.forceLiveLayoutCapture !== true
       );
       let skippedLayoutChanged = false;
@@ -4289,7 +5671,7 @@
       // For explicit save/user/regression snapshots we now promote detected drift into
       // the authoritative tab payload to prevent stale reopen payloads.
       let driftHealed = false;
-      if (!layoutOnlyDirtyAtEntry && shouldRunSkippedPayloadDriftProbe(reason, options) && typeof config.getPayload === 'function') {
+      if (!canonicalSnapshot && !layoutOnlyDirtyAtEntry && shouldRunSkippedPayloadDriftProbe(reason, options) && typeof config.getPayload === 'function') {
         try {
           const probe = config.getPayload({
             tabId: tab.id,
@@ -4345,6 +5727,20 @@
           forceCapture: true
         });
       }
+      // Snapshot callers need a receipt for the accepted endpoint, even
+      // when no live capture was necessary. Keep this distinct from a fresh
+      // live layout read (required by presentation-edit preparation).
+      if (canonicalSnapshot && preserveCanonicalLayout && options.captureReceipt
+        && typeof options.captureReceipt === 'object') {
+        const accepted = workspaceState.tabs.includes(tab)
+          && workspaceState.activeTabId === tab.id
+          && !tab.payloadDirty && !tab.layoutDirty && !tab.linkedDatasetProjectionPending
+          && tab.payloadSignature === serializePayloadSignature(tab.payload)
+          && tab.layoutSignature === serializePayloadSignature(tab.layoutState);
+        options.captureReceipt.captured = accepted;
+        options.captureReceipt.exactLayout = false;
+        options.captureReceipt.source = accepted ? 'canonical-checkpoint' : null;
+      }
       console.debug('Debug: persistActiveTabState skipped live payload capture', {
         tabId: tab.id,
         type: tab.type,
@@ -4387,7 +5783,7 @@
         const authoritative = linkedDatasetStore.snapshot(tab.datasetId);
         payloadClone = Shared.linkedDatasets.projectPayload(payloadClone, authoritative.data, {
           binding: tab.dataBindings[0],
-          preserveShape: true
+          preserveShape: !tab.dataBindings[0]?.projection
         });
       }
       if (typeof config.roundTripPayload === 'function') {
@@ -4453,7 +5849,7 @@
           }
         }
       }
-      const changed = assignTabPayload(tab, payloadClone, { reason });
+      const changed = assignTabPayload(tab, payloadClone, { reason, [completedOwnerCapture]:true });
       markTabPayloadFlushed(tab, reason);
       tab.layoutState = layoutClone;
       tab.layoutSignature = serializePayloadSignature(layoutClone);
@@ -4559,6 +5955,8 @@
       });
       if (options.captureReceipt && typeof options.captureReceipt === 'object') {
         options.captureReceipt.captured = !!(payloadClone && typeof payloadClone === 'object' && layoutCapture.captured);
+        options.captureReceipt.exactLayout = !!(layoutCapture.raw && !layoutCapture.fallback);
+        options.captureReceipt.source = options.captureReceipt.captured ? 'live-capture' : null;
       }
       return changed;
     } catch (err) {
@@ -4567,10 +5965,113 @@
     }
   }
 
-  // Top-level workspace UI-state capture for the active tab. Combines the workspace
-  // toolbar's active sub-page (DOM dataset) with per-component UI state (table scroll,
-  // selection) into a single uiState blob suitable for round-tripping through the
-  // archive. Inactive tabs are not visited — they keep whatever uiState they had.
+  function readPanelVisibility(tab) {
+    const visibility = tab?.uiState?.panelVisibility;
+    return { graph: visibility?.graph !== false, statistics: visibility?.statistics !== false };
+  }
+
+  function writePanelVisibility(tab, visibility) {
+    const uiState = { ...tab.uiState };
+    if (visibility.graph && visibility.statistics) delete uiState.panelVisibility;
+    else uiState.panelVisibility = visibility;
+    tab.uiState = Object.keys(uiState).length ? uiState : null;
+  }
+
+  function copyPanelVisibility(source, target) {
+    writePanelVisibility(target, readPanelVisibility(source));
+  }
+
+  // Clearing is the accepted hide transition for the owner's tab preview.
+  // Main.previews owns the remaining projection and pending-work cleanup.
+  function clearHiddenTabPreview(tab, reason) {
+    if (readPanelVisibility(tab).graph) return;
+    const previews = Main.previews;
+    if (typeof previews?.clearTabPreview === 'function') {
+      previews.clearTabPreview(tab, { reason });
+      return;
+    }
+    tab.previewMarkup = null;
+    tab.previewSignature = null;
+    tab.previewMeta = null;
+  }
+
+  function setPanelVisibility(tabLike, panel, visible) {
+    const tab = resolveTab(tabLike);
+    const undo = Shared.undoManager;
+    if (!tab || (panel !== 'graph' && panel !== 'statistics') || typeof visible !== 'boolean'
+      || typeof undo?.record !== 'function') return false;
+    const documentGeneration = workspaceState.documentGeneration;
+    const canEdit = () => {
+      if (workspaceState.documentGeneration !== documentGeneration || getActiveTab() !== tab
+        || tab.isWelcome || workspaceState.documentOperation?.active || workspaceState.prismImportOperation?.active) return false;
+      const root = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type);
+      return root?.isConnected && !root.hidden && root.dataset.workspaceTabId === tab.id;
+    };
+    if (!canEdit() || readPanelVisibility(tab)[panel] === visible) return false;
+    undo.flushPendingTransactions('panel-visibility', { tabId: tab.id });
+    if (!canEdit()) return false;
+    const before = readPanelVisibility(tab)[panel];
+    if (before === visible) return false;
+
+    const layout = Shared.componentLayout;
+    const workspace = tab.layoutState?.workspace;
+    const revealFromMaximizedTable = visible && workspace?.tableFraction === 1
+      && (panel === 'graph' || layout?.getPanelVisibility?.(tab)?.statisticsAvailable === true);
+    const beforeSplit = revealFromMaximizedTable ? clonePayload(workspace) : undefined;
+    const remembered = beforeSplit?.lastExpandedTableFraction
+      ?? (beforeSplit && layout?.getDefaultStateFor?.(tab.type, { tabId: tab.id, exact: true })
+        ?.workspace?.tableFraction);
+    const afterSplit = beforeSplit === undefined ? undefined
+      : (Number.isFinite(remembered) && remembered > 0 && remembered < 1
+        ? { version: 1, tableFraction: remembered } : null);
+    const project = (value, split) => {
+      layout?.syncPanelVisibility?.(tab, split);
+      Shared.workspaceToolbar?.refreshPanelVisibility?.(tab);
+      if (panel === 'graph' && value === false) {
+        clearHiddenTabPreview(tab, 'panel-visibility-hidden');
+      }
+    };
+    const apply = (value, split) => {
+      const visibility = { ...readPanelVisibility(tab), [panel]: value };
+      if (split !== undefined) {
+        return commitTabLayout(tab, { ...tab.layoutState, workspace: split }, {
+          reason: 'panel-visibility',
+          installAcceptedOwner() {
+            writePanelVisibility(tab, visibility);
+            project(value, split);
+          }
+        });
+      }
+      const workRevision = getComponentWorkRevision(tab);
+      writePanelVisibility(tab, visibility);
+      advanceDocumentRevision(tab);
+      visibilityOnlyRevisions.set(tab, { saveRevision: tab.userRevision, workRevision });
+      project(value);
+      markSessionDirty('panel-visibility', {
+        tabId: tab.id, origin: 'user', affectsPayload: false, userRevisionAdvanced: true
+      });
+      return true;
+    };
+    const replay = (expected, value, expectedSplit, split) => {
+      if (!canEdit() || readPanelVisibility(tab)[panel] !== expected) return undo.BLOCKED;
+      if (expectedSplit !== undefined
+        && serializePayloadSignature(tab.layoutState?.workspace ?? null) !== serializePayloadSignature(expectedSplit)) {
+        return undo.BLOCKED;
+      }
+      return apply(value, split) || undo.BLOCKED;
+    };
+
+    let notifyHistory;
+    if (!undo.record({
+      tabId: tab.id, label: `panel-visibility:${panel}`,
+      undo: () => replay(visible, before, afterSplit, beforeSplit),
+      redo: () => replay(before, visible, beforeSplit, afterSplit)
+    }, { deferNotification: notify => { notifyHistory = notify; } })) return false;
+    const changed = apply(visible, afterSplit);
+    notifyHistory?.();
+    return changed;
+  }
+
   function setExportOptions(tabLike, options = {}) {
     const tab = resolveTab(tabLike);
     if (!tab || tab.isWelcome) return false;
@@ -4584,6 +6085,7 @@
     return true;
   }
 
+  // Capture the active projections while retaining other owner UI preferences.
   function captureWorkspaceUiState(tab) {
     if (!tab || tab.isWelcome || !tab.type) {
       return null;
@@ -4788,7 +6290,8 @@
     }
     return Shared.renderCacheSchema?.matches?.(cache, {
       tabId: tab.id,
-      component: tab.type
+      component: tab.type,
+      payload: tab.payload
     }, {
       requireVersion: options.requireVersion === true,
       requireComplete: options.requireComplete !== false
@@ -4816,7 +6319,8 @@
   function matchesArchivedSignature(value, storedSignature) {
     return !!storedSignature && (
       storedSignature === serializePayloadSignature(value)
-      || storedSignature === serializePayloadSignatureWithPolicy(value, true)
+      || storedSignature === serializePayloadSignatureWithPolicy(value, 'matrix-only')
+      || storedSignature === serializePayloadSignatureWithPolicy(value, 'legacy-matrix-stamps')
     );
   }
 
@@ -4839,8 +6343,11 @@
       && embeddedComponentType === expectedComponentType;
     const schemaProvenanceValid = renderCacheProvenanceMatchesTab(archiveCache, {
       id: sourceRuntimeTabId,
-      type: expectedComponentType
+      type: expectedComponentType,
+      payload: clonedPayload
     }, { requireVersion: true });
+    const minorGeometryCurrent = Shared.renderCacheSchema.isMinorDensityGeometryCurrent(
+      Shared.renderCacheSchema.getMetadata(archiveCache), expectedComponentType, clonedPayload);
     const payloadProvenanceValid = matchesArchivedSignature(tabData.payload || null, storedPayloadSignature);
     const layoutProvenanceValid = matchesArchivedSignature(tabData.layout || null, storedLayoutSignature);
     const cartesianProvenance = archiveCache?.__graphitixRenderCache?.cartesianLayout || null;
@@ -4880,7 +6387,7 @@
             ? (embeddedComponentType ? 'component-mismatch' : 'component-missing')
             : (!schemaProvenanceValid
               ? (Number.isFinite(cacheVersion) && cacheVersion === currentCacheVersion
-                ? 'render-cache-schema-invalid'
+                ? (minorGeometryCurrent ? 'render-cache-schema-invalid' : 'minor-density-geometry-version-mismatch')
                 : 'schema-version-mismatch')
               : (!payloadProvenanceValid
                 ? 'payload-signature-mismatch'
@@ -4968,6 +6475,20 @@
     });
   }
 
+  // Schema migration precedes owner publication, including never-mounted tabs.
+  // Box legacy center ratios and their canonical body gaps are render-equivalent.
+  // Keep the original archive payload available for cache provenance validation.
+  function migrateRestoredPayload(type, payload) {
+    const spacing = payload?.config?.groupSpacing;
+    if (type !== 'box' || !spacing || typeof spacing !== 'object'
+      || Object.hasOwn(spacing, 'version')) return payload;
+    const config = { ...payload.config };
+    const canonical = Shared.cartesianLayout.categoricalGroupSpacing.normalize(spacing);
+    if (canonical) config.groupSpacing = canonical;
+    else delete config.groupSpacing;
+    return { ...payload, config };
+  }
+
   function stageSessionTabs(tabs, startId) {
     const priorTabs = workspaceState.tabs;
     const priorNextId = workspaceState.nextId;
@@ -4985,21 +6506,26 @@
           return;
         }
         const predictedRuntimeTabId = `workspace-${workspaceState.nextId}`;
-        const clonedPayload = clonePayload(tabData.payload) || null;
+        const sourcePayload = clonePayload(tabData.payload) || null;
         const clonedMatrixSignatures = rehomeTabScopedState(tabData.matrixSignatures || [], predictedRuntimeTabId);
-        restorePayloadMatrixSignatures(clonedPayload, clonedMatrixSignatures);
+        restorePayloadMatrixSignatures(sourcePayload, clonedMatrixSignatures);
+        const clonedPayload = migrateRestoredPayload(tabData.type, sourcePayload);
         const clonedLayout = rehomeTabScopedState(tabData.layout || null, predictedRuntimeTabId);
-        const clonedPreviewMeta = tabData.previewMeta && typeof tabData.previewMeta === 'object'
-          ? rehomeTabScopedState(tabData.previewMeta, predictedRuntimeTabId)
-          : null;
-        const clonedPreviewMarkup = typeof tabData.previewMarkup === 'string'
-          ? remapRuntimeWorkspaceString(tabData.previewMarkup, predictedRuntimeTabId)
-          : null;
         const clonedArchiveRenderCache = tabData.archiveRenderCache && typeof tabData.archiveRenderCache === 'object'
           ? rehomeTabScopedState(tabData.archiveRenderCache, predictedRuntimeTabId)
           : null;
         const clonedUiState = tabData.uiState && typeof tabData.uiState === 'object'
           ? rehomeTabScopedState(tabData.uiState, predictedRuntimeTabId)
+          : null;
+        // Check the committed owner preference before rehoming a saved preview.
+        const previewGeometryCurrent = readPanelVisibility({ uiState: clonedUiState }).graph
+          && Shared.renderCacheSchema.isMinorDensityGeometryCurrent(
+            tabData.previewMeta, tabData.type, clonedPayload);
+        const clonedPreviewMeta = previewGeometryCurrent && tabData.previewMeta && typeof tabData.previewMeta === 'object'
+          ? rehomeTabScopedState(tabData.previewMeta, predictedRuntimeTabId)
+          : null;
+        const clonedPreviewMarkup = previewGeometryCurrent && typeof tabData.previewMarkup === 'string'
+          ? remapRuntimeWorkspaceString(tabData.previewMarkup, predictedRuntimeTabId)
           : null;
         const oldRuntimeIds = Array.from(collectRuntimeWorkspaceIds({
           layout: tabData.layout || null,
@@ -5045,13 +6571,22 @@
             staleRuntimeIds: Array.from(new Set(staleRuntimeIds))
           });
         }
+        // Preserve only a preview proved current against the original archive.
+        // Unverified historical previews retain their historical signature.
+        let previewSignature = previewGeometryCurrent ? (tabData.previewSignature || null) : null;
+        if (clonedPayload !== sourcePayload && clonedPreviewMarkup
+          && matchesArchivedSignature(tabData.payload, previewSignature)
+          && matchesArchivedSignature(tabData.layout, tabData.previewMeta?.layoutSignature)) {
+          previewSignature = serializePayloadSignature(clonedPayload);
+          clonedPreviewMeta.layoutSignature = serializePayloadSignature(clonedLayout);
+        }
         const newTab = createTab({
           title: tabData.title || `Workspace ${index + 1}`,
           type: tabData.type,
           payload: clonedPayload,
           layoutState: clonedLayout,
           previewMarkup: clonedPreviewMarkup,
-          previewSignature: tabData.previewSignature || null,
+          previewSignature,
           previewMeta: clonedPreviewMeta,
           archiveRenderCache: rehomedArchiveCacheSignatures.valid ? clonedArchiveRenderCache : null,
           archiveRenderCacheSignature: rehomedArchiveCacheSignatures.payloadSignature,
@@ -5065,6 +6600,7 @@
           dataBindings: tabData.dataBindings || [],
           linkedSourceData: tabData.linkedSourceData || null,
           linkedSourceRows: tabData.linkedSourceRows || null,
+          linkedSourceRevision: tabData.linkedSourceRevision ?? null,
           linkedSourceColumns: tabData.linkedSourceColumns || null,
           linkedSourceSchema: tabData.linkedSourceSchema || null,
           prismImportName: tabData.prismImportName,
@@ -5099,7 +6635,12 @@
     }
     const previous = captureWorkspaceReplacementState();
     const previousLinkedData = linkedDatasetStore?.captureState?.() || null;
-    const staged = stageSessionTabs(tabs, previous.nextId);
+    // Older appends could persist the same independent scientific source ID
+    // in unrelated owners. Normalize that namespace before staging; never
+    // merge matrices or alter linked-group ownership to repair a collision.
+    const namespacedTabs = tabs.some(tab => tab?.datasetId || tab?.payload?.sourceAxes)
+      ? Shared.linkedDatasets.namespaceArchiveSources([], tabs) : tabs;
+    const staged = stageSessionTabs(namespacedTabs, previous.nextId);
     // Validate the entire replacement before mutating any live workspace state.
     linkedDatasetStore?.validateTabs?.(staged.tabs);
     const requestedIndex = typeof session?.activeIndex === 'number' ? session.activeIndex : -1;
@@ -5112,6 +6653,12 @@
     try {
     workspaceState.tabs = staged.tabs;
     linkedDatasetStore?.rebuildFromTabs();
+    // Publish archived typography for every admitted owner, including tabs
+    // that will not be mounted until the user first visits them.
+    for (const tab of staged.graphTabs) {
+      const styles = Shared.workspaceTabs?.readPayloadFontStyles?.(tab, tab.payload);
+      if (styles) Shared.workspaceTabs.projectAcceptedFontStyles(tab, styles, { broadcast: false });
+    }
     workspaceState.activeTabId = staged.welcomeTab.id;
     workspaceState.pendingDuplicateSource = null;
     workspaceState.lastActiveGraphId = null;
@@ -5216,6 +6763,7 @@
   namespace.captureLinkedDatasetReadView = captureLinkedDatasetReadView;
   namespace.isTabUserModified = isTabUserModified;
   namespace.captureRecoveryTabState = captureRecoveryTabState;
+  namespace.readLinkedOwnerProjection = readLinkedOwnerProjection;
   namespace.pruneLinkedDatasets = pruneLinkedDatasets;
   namespace.retainLinkedHistoryScope = retainLinkedHistoryScope;
   namespace.fastClonePayload = fastClonePayload;
@@ -5230,13 +6778,23 @@
   namespace.disposeWorkspaceTabs = disposeWorkspaceTabs;
   namespace.assignTabPayload = assignTabPayload;
   namespace.commitTabPayload = commitTabPayload;
+  namespace.prepareTabPresentation = prepareTabPresentation;
+  namespace.canPublishTabPresentation = canPublishTabPresentation;
+  namespace.publishTabPresentation = publishTabPresentation;
+  namespace.consumeDrawPresentation = consumeDrawPresentation;
   namespace.updateTabPayload = updateTabPayload;
   namespace.captureDerivedPublicationOwner = captureDerivedPublicationOwner;
   namespace.isDerivedPublicationCurrent = isDerivedPublicationCurrent;
+  namespace.retireDerivedPublicationOwner = retireDerivedPublicationOwner;
+  namespace.restoreDerivedPublicationOwner = restoreDerivedPublicationOwner;
+  namespace.retireXYPredictionPublication = retireXYPredictionPublication;
+  namespace.settleDerivedPublicationOwner = settleDerivedPublicationOwner;
   namespace.publishDerivedTabPayload = publishDerivedTabPayload;
   namespace.persistUserModifiedTabState = persistUserModifiedTabState;
   namespace.captureUserModifiedTabLayout = captureUserModifiedTabLayout;
+  namespace.commitTabLayout = commitTabLayout;
   namespace.captureCanonicalUserMutationState = captureCanonicalUserMutationState;
+  namespace.initializeCanonicalWorkspace = initializeCanonicalWorkspace;
   namespace.flushCanonicalUserMutationState = flushCanonicalUserMutationState;
   namespace.clearTabRenderCache = clearTabRenderCache;
   namespace.clearTabArchiveRenderCache = clearTabArchiveRenderCache;
@@ -5256,9 +6814,19 @@
   namespace.isRenderCachePruneSuspended = isRenderCachePruneSuspended;
   namespace.getActiveTab = getActiveTab;
   namespace.setExportOptions = setExportOptions;
+  namespace.readPanelVisibility = readPanelVisibility;
+  namespace.copyPanelVisibility = copyPanelVisibility;
+  namespace.setPanelVisibility = setPanelVisibility;
+  namespace.getComponentWorkRevision = getComponentWorkRevision;
   namespace.generateUniqueTabTitle = generateUniqueTabTitle;
   namespace.createTab = createTab;
+  namespace.canReplaySourcePolicy = canReplaySourcePolicy;
   namespace.commitLinkedSourceMutation = commitLinkedSourceMutation;
+  namespace.hasGroupedReductionDependents = tab => groupedReductionDependents(tab).length > 0;
+  namespace.canEditGroupedReduction = canEditGroupedReduction;
+  namespace.changeGroupedReduction = changeGroupedReduction;
+  namespace.refreshGroupedReductionTitles = refreshGroupedReductionTitles;
+  namespace.changeLinkedGroupedDimensions = changeLinkedGroupedDimensions;
   // Examples replace the component layout as well as its source data. Until
   // that command has a shared layout transaction, require an independent owner.
   namespace.canLoadExampleForTab = tabId => {
@@ -5286,8 +6854,12 @@
       const tab = workspaceState.tabs.find(item => item.id === tabId);
       if (tab?.datasetId) { linkedDatasetStore.unlink(tab); pruneLinkedDatasets(); }
     };
-  namespace.syncLinkedDatasetMembers = syncLinkedDatasetMembers;
   namespace.projectLinkedDatasetTab = projectLinkedDatasetTab;
+  namespace.hasPendingLinkedSummaryTable = tab => !!pendingLinkedSummaryTable(tab);
+  namespace.admitLinkedSummaryTable = admitLinkedSummaryTable;
+  namespace.detachLinkedSource = detachLinkedSource;
+  namespace.linkedSourceDetachmentReason = linkedSourceDetachmentReason;
+  namespace.bindImportedSourceView = bindImportedSourceView;
   namespace.publishLinkedComputedPrimary = publishLinkedComputedPrimary;
   namespace.hasMeaningfulCellValue = hasMeaningfulCellValue;
   namespace.tabHasTableData = tabHasTableData;
@@ -5524,6 +7096,9 @@
       const target = event.target;
       if (!canTrackTarget(target)) return;
       if (reason === 'control-input' && inputWaitsForChange(target)) return;
+      // Staged transforms return before their data is ready. Keep the queued
+      // owner checkpoint instead of serializing the old matrix inside the event.
+      if (target.closest?.('[data-session-defer-checkpoint="1"]')) return;
       captureCompletedWorkspaceMutation(target, reason);
     };
     window.addEventListener('change', checkpointAfterControlHandler('control-change'));
@@ -5580,10 +7155,14 @@
   }
   namespace.installGlobalUserInputListener = installGlobalUserInputListener;
 
+  // Legacy unqualified producers retain their existing invalidation policy
+  // until they migrate to owner draw receipts. Tracked draw freshness is
+  // checked independently by reuse and render-cache admission.
   if (typeof Shared.componentLifecycle?.onLifecycleEvent === 'function'
     && !namespace.__cancelledDrawInvalidationUnsubscribe) {
     namespace.__cancelledDrawInvalidationUnsubscribe = Shared.componentLifecycle.onLifecycleEvent(event => {
-      if (event?.action !== 'draw-settled' || event?.phase !== 'cancelled') {
+      if (event?.action !== 'draw-settled' || event?.phase !== 'cancelled'
+        || Shared.componentLifecycle.isTrackedDrawSettlement?.(event)) {
         return;
       }
       const tabId = String(event.tabId || '').trim();

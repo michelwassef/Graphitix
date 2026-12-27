@@ -2,7 +2,23 @@
 test('minor tick spacing is an owner projection with one reversible history entry',()=>{
   jest.resetModules();delete window.Shared;document.body.innerHTML='';
   let active='A';
-  window.Main={session:{getActiveTab:()=>({id:active})}};
+  const owners={A:{spacing:null,enabled:true},B:{spacing:'auto',enabled:true},C:{spacing:null,enabled:false}};
+  const tabs=Object.entries(owners).map(([id,state])=>({
+    id,type:'scatter',userRevision:0,
+    payload:{type:'scatter',data:[[1,2]],config:{axis:{
+      minorTickSpacingX:state.spacing,minorTickSpacingY:state.spacing
+    }}}
+  }));
+  const commit=jest.fn((tab,payload,meta)=>{
+    tab.payload=payload;
+    tab.userRevision++;
+    meta.projectAcceptedOwner();
+    return true;
+  });
+  window.Main={
+    session:{workspaceState:{tabs,documentGeneration:1},getActiveTab:()=>tabs.find(tab=>tab.id===active),commitTabPayload:commit},
+    components:{registry:{scatter:{}}}
+  };
   require('../../js/vendor.js');
   require('../../js/shared/chartStyle.js');
   require('../../js/shared/undo.js');
@@ -11,9 +27,12 @@ test('minor tick spacing is an owner projection with one reversible history entr
   require('../../js/shared/styleUndo.js');
   require('../../js/shared/axisControls.js');
   const {Shared}=window;
-  const owners={A:{spacing:null,enabled:true},B:{spacing:'auto',enabled:true},C:{spacing:null,enabled:false}};
-  const history=jest.spyOn(Shared.undoManager,'recordStateChange');
-  const writes=jest.fn((id,value)=>{owners[id].spacing=value;});
+  Shared.workspaceTabs={captureRuntimeState:jest.fn()};
+  const writes=jest.fn((id,axis,value)=>Shared.styleUndo.commitAxisTickSetting({
+    tab:tabs.find(tab=>tab.id===id),axis,value,setting:'minorTickSpacing',
+    isLive:()=>true,read:()=>({minorTickSpacing:owners[id].spacing}),
+    project:snapshot=>{owners[id].spacing=snapshot.minorTickSpacing;}
+  }));
   const host=document.createElement('div');
   host.className='font-toolbar-host';host.dataset.fontToolbarScope='test';
   document.body.appendChild(host);
@@ -29,7 +48,7 @@ test('minor tick spacing is an owner projection with one reversible history entr
       getMinorTicksEnabled:()=>owners[id].enabled,onMinorTicksChange:enabled=>{owners[id].enabled=enabled;},
       getMinorTickSubdivisions:()=>8,onMinorTickSubdivisionsChange:()=>{},
       ...(supported?{getMinorTickSpacing:()=>owners[id].spacing,
-        onMinorTickSpacingChange:value=>writes(id,value)}:{})
+        onMinorTickSpacingChange:value=>writes(id,axis,value)}:{})
     });
     line.dispatchEvent(new MouseEvent('click',{bubbles:true}));
   };
@@ -43,13 +62,20 @@ test('minor tick spacing is an owner projection with one reversible history entr
   Shared.axisControls.refreshActivePanel();
   expect(writes).not.toHaveBeenCalled();
   const old=control();
+  commit.mockReturnValueOnce(false);
+  change(old,'equal');
+  expect(owners.A.spacing).toBeNull();
+  expect(control().value).toBe('');
+  expect(Shared.undoManager.getTabHistoryInfo({tabId:'A'}).stackLength).toBe(0);
   change(old,'logarithmic');
   expect(owners.A.spacing).toBe('logarithmic');
   expect(control().value).toBe('logarithmic');
   expect([...control().options].map(option=>option.value)).toEqual(['auto','equal','logarithmic']);
-  expect(history.mock.calls.map(([e])=>[e.label,e.tabId,e.from,e.to])).toEqual([
-    ['axis:test:x:minor-tick-spacing','A',{value:null},{value:'logarithmic'}]
-  ]);
+  expect(Shared.undoManager.getTabHistoryInfo({tabId:'A'})).toEqual(expect.objectContaining({
+    stackLength: 1,
+    canUndo: true,
+    labels: ['scatter:axis:x:minorTickSpacing']
+  }));
   active='B';open('B','y');
   expect(control().value).toBe('auto');
   expect(old.isConnected).toBe(false);
@@ -62,6 +88,7 @@ test('minor tick spacing is an owner projection with one reversible history entr
   expect(owners.A.spacing).toBeNull();
   expect(control().value).toBe('equal');
   expect(Shared.undoManager.redo({tabId:'A'})).toBe(true);
+  expect(Shared.undoManager.getTabHistoryInfo({tabId:'A'}).stackLength).toBe(1);
   expect(owners.A.spacing).toBe('logarithmic');
   expect(owners.B.spacing).toBe('equal');
   active='C';open('C');

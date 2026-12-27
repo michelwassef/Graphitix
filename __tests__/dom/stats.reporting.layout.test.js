@@ -515,4 +515,29 @@ describe('Shared stats reporting disclosure persistence', () => {
     expect(target.querySelector('.stats-table-card, .stats-report-panel')).toBeNull();
     expect(reporting.capturePanelModel(target)).toEqual({ resultsModel: null, reportModel: null });
   });
+
+  test('explicit result publication retains current status text and does not resurrect old results', () => {
+    const target = document.createElement('div');
+    const peer = document.createElement('div');
+    const reporting = global.Shared.statsReporting;
+    target.innerHTML = '<section class="stats-table-card">Old results</section>';
+    peer.innerHTML = '<section class="stats-table-card">Peer results</section>';
+    const peerBefore = reporting.capturePanelModel(peer);
+    reporting.markPanelStale(target);
+    target.innerHTML = '<p class="stats-table-lead">Analysis disabled.</p>';
+    expect(reporting.capturePanelModel(target)).toEqual({ resultsModel: null, reportModel: null });
+    const status = reporting.publishPanelModel(target);
+    expect(status.resultsModel).toBeTruthy();
+    expect(target.hasAttribute('data-stats-stale')).toBe(false);
+    const reopened = document.createElement('div');
+    reporting.restorePanelModel(reopened, status);
+    expect(reopened.textContent).toBe('Analysis disabled.');
+    expect(reopened.querySelector('.stats-table-card')).toBeNull();
+    reporting.markPanelStale(target);
+    const empty = reporting.publishPanelModel(target);
+    expect(empty).toEqual({ resultsModel: null, reportModel: null });
+    reporting.restorePanelModel(reopened, empty);
+    expect(reopened.textContent).toBe('');
+    expect(reporting.capturePanelModel(peer)).toEqual(peerBefore);
+  });
 });

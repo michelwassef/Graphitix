@@ -119,6 +119,26 @@ describe('Line render-cache capture contract', () => {
     ))).toEqual(twoD.renderedNodesBefore);
     expect(twoD.mutations).toHaveLength(0);
 
+    const geometry = window.Shared.chartStyle;
+    const current = twoD.cache;
+    expect(current.__graphitixRenderCache.xyRegressionGeometryVersion).toBe(geometry.XY_REGRESSION_GEOMETRY_VERSION);
+    expect(line.canRestoreRenderCache(current,{tabId})).toBe(true);
+    const stale = {...current,__graphitixRenderCache:{...current.__graphitixRenderCache}};
+    delete stale.__graphitixRenderCache.xyRegressionGeometryVersion;
+    expect(line.canRestoreRenderCache(stale,{tabId})).toBe(true);
+    for(const [attribute,value] of [['data-line-overlay','trend::A'],['data-line-overlay-role','interval'],['data-line-forecast','true']]){
+      const fragment = current.plot.fragment.cloneNode(true);
+      const mark = document.createElementNS('http://www.w3.org/2000/svg','path');
+      mark.setAttribute(attribute,value);
+      fragment.querySelector('svg').appendChild(mark);
+      const withMark = {...stale,plot:{...current.plot,fragment}};
+      expect(line.canRestoreRenderCache(withMark,{tabId})).toBe(false);
+      expect(line.canRestoreRenderCache({...withMark,__graphitixRenderCache:current.__graphitixRenderCache},{tabId})).toBe(true);
+      const serialized = {__graphitixKind:'fragment-payload',nodes:[{markup:fragment.querySelector('svg').outerHTML}]};
+      expect(geometry.isXYRegressionGeometryCacheCurrent(stale.__graphitixRenderCache,serialized)).toBe(false);
+      expect(geometry.isXYRegressionGeometryCacheCurrent(current.__graphitixRenderCache,serialized)).toBe(true);
+    }
+
     const tableFormat = document.getElementById('lineTableFormat');
     const viewMode = document.getElementById('lineViewMode');
     expect(tableFormat).toBeTruthy();

@@ -93,6 +93,44 @@ describe('workspace tab document-operation lock', () => {
     expect(activateTab).toHaveBeenCalledWith('workspace-2');
   });
 
+  test('a hidden Graph tab stays selectable by name and drops its preview marker', () => {
+    require('../../js/main/previews.js');
+    const hidden = {
+      id: 'hidden-1', title: 'Hidden Graph', type: 'line', isWelcome: false, allowClose: true, isRenaming: false,
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"></svg>', uiState: { panelVisibility: { graph: false } }
+    };
+    const visible = {
+      id: 'visible-1', title: 'Visible Graph', type: 'line', isWelcome: false, allowClose: true, isRenaming: false,
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    };
+    const workspaceState = { tabs: [hidden, visible], activeTabId: visible.id, documentOperation: null };
+    const activateTab = jest.fn();
+    const dom = { tabsList: document.getElementById('tabs') };
+    const helpers = window.Main.tabs.createRenderHelpers({
+      dom,
+      previews: window.Main.previews,
+      workspaceState,
+      session: {
+        generateUniqueTabTitle: title => title,
+        markSessionDirty: jest.fn()
+      },
+      getTabById: id => workspaceState.tabs.find(tab => tab.id === id) || null,
+      isInteractionLocked: () => false,
+      activateTab,
+      applyTabDragClasses: jest.fn(),
+      dragHandlers: {}
+    });
+
+    helpers.renderTabs();
+    const hiddenButton = dom.tabsList.querySelector('[data-tab-id="hidden-1"]');
+    const visibleButton = dom.tabsList.querySelector('[data-tab-id="visible-1"]');
+    expect(hiddenButton.textContent).toContain('Hidden Graph');
+    expect(hiddenButton.dataset.hasPreview).toBeUndefined();
+    expect(visibleButton.dataset.hasPreview).toBe('true');
+    hiddenButton.click();
+    expect(activateTab).toHaveBeenCalledWith('hidden-1');
+  });
+
   test('tab reordering is rejected at the mutation boundary', () => {
     const workspaceState = {
       tabs: [{ id: 'a' }, { id: 'b' }],

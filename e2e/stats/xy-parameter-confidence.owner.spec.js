@@ -134,3 +134,85 @@ for(const type of ['scatter','line']){
   });
 }
 
+
+for(const type of ['scatter','line']){
+  test(type+' independent OLS curve confidence preserves coefficient inference and owner archives',async({page,browser,baseURL})=>{
+    test.setTimeout(150000);
+    await installLocalCdnOverrides(page);await page.setViewportSize({width:1920,height:1080});
+    await page.goto('/index.html');
+    await openComponentFromWelcome(page,getComponentByType(type),{first:true,loadExample:true});
+    const owner=p=>p.evaluate(()=>Main.session.getActiveTab().id);
+    const ready=(p,id)=>waitForOwnerReady(p,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
+    const activate=async(p,id)=>{
+      if(await owner(p)!==id)await p.locator('.workspace-tab[data-tab-id="'+id+'"]').click();
+      await ready(p,id);
+    };
+    const stats=async p=>{
+      const root=p.locator('#'+type+'Page:not([hidden])');
+      const tab=root.getByRole('tab',{name:'Statistics',exact:true});if(await tab.count())await tab.click();
+      return root;
+    };
+    const level=root=>root.locator('#'+type+'CurveConfidenceLevel');
+    const read=p=>p.evaluate(type=>{
+      const t=Main.session.getActiveTab(),c=Components[type].getPayload({tabId:t.id}).config;
+      const model=type==='scatter'?(c.stats?.precomputedStats?.groupedSeriesStats?.[0]?.stats?.regression
+        ||c.stats?.precomputedStats?.regression||c.regression?.summary):c.regression?.seriesSummaries?.[0]?.summary;
+      return {preference:c.regression.curveConfidenceLevel??null,
+        signature:type==='scatter'?c.stats.contextSignature:c.stats.signature,
+        coefficients:model?.coefficients,coefficientStats:model?.coefficientStats,
+        intervals:model?.intervals?.summary,curveAlpha:model?.intervals?.alpha};
+    },type);
+    const compute=async(p,root)=>{
+      await expect(root.locator('#'+type+'ComputeStats')).toBeEnabled({timeout:20000});
+      await root.locator('#'+type+'ComputeStats').click();
+      await expect(root.locator('#'+type+'StatsStatus')).toContainText('Statistics up to date.',{timeout:35000});
+      return read(p);
+    };
+    const set=async(root,value)=>{
+      await expect(level(root)).toBeVisible();await level(root).fill(value);await level(root).press('Tab');
+    };
+    const raw=await owner(page);await ready(page,raw);
+    let root=await stats(page);await root.locator('#'+type+'RegressionMode').selectOption('linear');
+    await expect(level(root)).toHaveValue('');
+    const baseline=await compute(page,root);
+    expect(baseline.coefficientStats?.length).toBeGreaterThan(0);
+    expect(baseline.curveAlpha).toBeCloseTo(.05,10);
+    await set(root,'90');const edited=await compute(page,root);
+    expect(edited.preference).toBe(90);expect(edited.curveAlpha).toBeCloseTo(.1,10);
+    expect(edited.coefficients).toEqual(baseline.coefficients);
+    expect(edited.coefficientStats).toEqual(baseline.coefficientStats);
+    expect(edited.intervals).not.toEqual(baseline.intervals);expect(edited.signature).not.toBe(baseline.signature);
+    expect(await page.evaluate(async({schema,matrix})=>Main.tabs.createIndependentInputTab(Main.session.getActiveTab().id,schema,{rows:52,matrix}),{schema,matrix})).toBe(true);
+    const entered=await owner(page);await ready(page,entered);root=await stats(page);
+    await root.locator('#'+type+'RegressionMode').selectOption('linear');
+    await expect(level(root)).toHaveValue('');
+    const typedBefore=await compute(page,root);
+    await set(root,'99');const typed=await compute(page,root);
+    expect(typed.preference).toBe(99);expect(typed.curveAlpha).toBeCloseTo(.01,10);
+    expect(typed.coefficients).toEqual(typedBefore.coefficients);
+    expect(typed.coefficientStats).toEqual(typedBefore.coefficientStats);
+    expect(typed.intervals).not.toEqual(typedBefore.intervals);
+    await root.locator('#'+type+'RegressionMode').selectOption('onePhaseDecay');
+    await expect(level(root)).toBeHidden();
+    await root.locator('#'+type+'RegressionMode').selectOption('linear');
+    await expect(level(root)).toHaveValue('99');
+    expect((await compute(page,root)).signature).toBe(typed.signature);
+    await activate(page,raw);root=await stats(page);
+    await expect(level(root)).toHaveValue('90');await expect.poll(()=>read(page)).toEqual(edited);
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    const parsed=await parseWorkspaceArchive(page,archive.base64);
+    const saved=[raw,entered].map(id=>parsed.session.tabs.find(t=>t.archiveRuntimeTabId===id));
+    const fresh=await browser.newContext({baseURL});
+    try{
+      const reopened=await fresh.newPage();await installLocalCdnOverrides(reopened);await reopened.goto('/index.html');
+      await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:type});
+      await waitForDocumentOpenComplete(reopened);
+      const tabs=await reopened.evaluate(titles=>Main.session.workspaceState.tabs.filter(t=>titles.includes(t.title)).map(t=>({id:t.id,title:t.title})),saved.map(t=>t.title));
+      for(const [index,expected] of [[0,edited],[1,typed]]){
+        const id=tabs.find(t=>t.title===saved[index].title).id;await activate(reopened,id);
+        const reopenedRoot=await stats(reopened);await expect(level(reopenedRoot)).toHaveValue(String(expected.preference));
+        await expect.poll(()=>read(reopened),{timeout:20000}).toEqual(expected);
+      }
+    }finally{await fresh.close();}
+  });
+}

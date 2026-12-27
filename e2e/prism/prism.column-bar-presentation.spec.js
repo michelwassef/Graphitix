@@ -2,12 +2,14 @@
 const { privateWitnessUnavailable } = require('../helpers/privateWitness');
 
 const { test, expect } = require('@playwright/test');
+const JSZip = require('jszip');
+const {waitForDocumentOpenComplete} = require('../helpers/workspaceDriver');
 const { makeColumnBarFixture, makeCenterOnlyBarFixture } = require('../../test-support/prismColumnBarFixture');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
-test('Column bar overlays preserve direction and orientation through owner switching and reopen', async ({ page }) => {
+test('Column bar overlays preserve direction and orientation through owner switching and reopen', async ({ page }, testInfo) => {
   test.setTimeout(180_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -15,18 +17,23 @@ test('Column bar overlays preserve direction and orientation through owner switc
   for (const flipped of [false, true]) {
     for (const overlay of [false, true]) {
       if (cases.length) await page.locator('#addWorkspaceTab').click();
-      const previousId = await page.evaluate(() => window.Main.session.workspaceState.activeTabId);
+      const previousIds = await page.evaluate(() => Main.session.workspaceState.tabs.map(t => t.id));
+      const buffer = await makeColumnBarFixture({ overlay, flipped });
+      const document = JSON.parse(await (await JSZip.loadAsync(buffer)).file('document.json').async('string'));
+      expect(document.sheets.graphs).toHaveLength(1);
+      const graphRef = document.sheets.graphs[0];
+      const graphId = typeof graphRef === 'string' ? graphRef : graphRef.uid;
       await page.locator('#welcomeGraphFileInput').setInputFiles({ name: 'column-bar.prism',
-        mimeType: 'application/octet-stream', buffer: await makeColumnBarFixture({ overlay, flipped }) });
-      await expect.poll(() => page.evaluate(oldId => {
-        const tab = window.Main.session.getActiveTab();
-        return tab?.type === 'box' && tab.id !== oldId;
-      }, previousId), { timeout: 60_000 }).toBe(true);
-      await waitForComponentOwnerReady(page, 'box', { requireIdle: true, requireMountedRoot: true, requirePublished: true });
-      const owner = await page.evaluate(() => {
-        const tab = window.Main.session.getActiveTab();
-        return { id: tab.id, sourceId: tab.datasetId };
-      });
+        mimeType: 'application/octet-stream', buffer });
+      await page.waitForFunction(ids => Main.session.workspaceState.tabs.some(t => t.prismBinding && !ids.includes(t.id)), previousIds);
+      await page.waitForFunction(() => !Main.session.workspaceState.prismImportOperation?.active);
+      await waitForDocumentOpenComplete(page);
+      const topology = await page.evaluate(() => Main.session.workspaceState.tabs.map(t => ({id:t.id,type:t.type,sourceId:t.datasetId,binding:t.prismBinding})));
+      await testInfo.attach(`column-bar-${flipped}-${overlay}-owners`, {body:JSON.stringify(topology,null,2),contentType:'application/json'});
+      const owners = topology.filter(t => t.type === 'box' && !previousIds.includes(t.id) && t.binding?.graphId === graphId);
+      expect(owners).toHaveLength(1);
+      const owner = {...owners[0], graphId};
+      await activate(page, owner.id);
       const item = { ...owner, flipped, overlay };
       cases.push(item);
       await verify(page, item);
@@ -39,9 +46,10 @@ test('Column bar overlays preserve direction and orientation through owner switc
   const archive = await buildWorkspaceArchive(page, { scope: 'workspace', reason: 'column-bar-presentation' });
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
   for (const item of cases) {
-    const id = await page.evaluate(sourceId => window.Main.session.workspaceState.tabs
-      .find(tab => tab.type === 'box' && tab.datasetId === sourceId)?.id, item.sourceId);
-    expect(id).toBeTruthy();
+    const owners = await page.evaluate(({sourceId,graphId}) => Main.session.workspaceState.tabs
+      .filter(tab => tab.type === 'box' && tab.datasetId === sourceId && tab.prismBinding?.graphId === graphId).map(t => t.id), item);
+    expect(owners).toHaveLength(1);
+    const id = owners[0];
     await activate(page, id);
     await verify(page, item);
   }

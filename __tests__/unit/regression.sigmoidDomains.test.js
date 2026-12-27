@@ -36,6 +36,42 @@ for(const oracle of cases){
       fit.coefficients.forEach((v,i)=>close(v,oracle.coefficients[i],weak?3e-4:5e-5,'coefficient '+i));
       if(oracle.name==='5PL small asymmetry') assert.ok(fit.coefficients[4]<.1);
       if(oracle.name==='5PL large asymmetry') assert.ok(fit.coefficients[4]>10);
+      if(oracle.mode==='doseResponse5pl'){
+        const basis=JSON.parse(JSON.stringify(regression.createSummary(fit))).predictionBasis;
+        assert.deepEqual(basis,{kind:'dose-response-5pl',xScale:'log10',coefficients:fit.coefficients});
+        assert.deepEqual(regression.createSummary(fit,{runtime:true}).predictionBasis,basis);
+        assert.equal(basis.coefficients[2],fit.summary.parameters.LogLocation);
+        oracle.groups.forEach(([x],i)=>{
+          close(regression.predictFromBasis(basis,x),oracle.predictions[i],1e-4,'serialized prediction');
+        });
+        // Off-grid independent equation, not interpolation of curve samples.
+        const x=(oracle.groups[2][0]+oracle.groups[3][0])/2;
+        const [bottom,top,location,hill,asymmetry]=fit.coefficients;
+        const expected=bottom+(top-bottom)/(1+10**((location-x)*hill))**asymmetry;
+        close(regression.predictFromBasis(basis,x),expected,1e-10,'arbitrary X');
+        assert.equal(regression.predictFromBasis(basis,x),fit.predict(x));
+        const archived=JSON.parse(JSON.stringify(regression.createSummary(fit)));
+        assert.deepEqual(archived.predictionGeometry,fit.predictionGeometry);
+        assert.deepEqual(archived.predictionGeometry.support,{
+          minX:Math.min(...oracle.groups.map(row=>row[0])),maxX:Math.max(...oracle.groups.map(row=>row[0]))
+        });
+        // The fit coordinates are independently validated above. Use the
+        // analytic half-response equation as an independent inverse oracle.
+        const half=bottom+(top-bottom)/2;
+        const expectedX=location-Math.log10(Math.expm1(Math.LN2/asymmetry))/hill;
+        for(const candidate of [fit,archived]){
+          const solved=regression.evaluateXYPrediction(candidate,{
+            direction:'inverse',target:half,allowExtrapolation:true
+          });
+          assert.equal(solved.status,'ok');
+          close(solved.estimate,expectedX,1e-10,'5PL inverse half-response');
+          const forward=regression.evaluateXYPrediction(candidate,{
+            direction:'forward',target:expectedX,allowExtrapolation:true
+          });
+          assert.equal(forward.status,'ok');
+          close(forward.estimate,half,1e-9,'5PL forward half-response');
+        }
+      }
     }
   });
   if(oracle.slopeProfile){
@@ -70,6 +106,18 @@ test('explicit 3PL bounds solve the feasible nuisance directions without ordinar
   assert.equal(fixed.coefficients[2],16);
   assert.equal(fixed.freeParameterNames.includes('HillSlope'),false);
   assert.equal(fixed.coefficientStats.find(row=>row.term==='HillSlope').fixed,true);
+});
+
+test('serialized 5PL basis distinguishes the location from half-response and rejects invalid records',()=>{
+  const basis={kind:'dose-response-5pl',xScale:'log10',coefficients:[2,10,.25,-1.1,2]};
+  assert.equal(regression.predictFromBasis(basis,.25),4);
+  const mid=regression.predictFromBasis(basis,.25-Math.log10(Math.sqrt(2)-1)/(-1.1));
+  close(mid,6,1e-12,'half response');
+  assert.equal(regression.predictFromBasis(basis,-1e6),10);
+  assert.equal(regression.predictFromBasis(basis,1e6),2);
+  assert.ok(Number.isNaN(regression.predictFromBasis({...basis,xScale:'raw-concentration'},1)));
+  assert.ok(Number.isNaN(regression.predictFromBasis({...basis,coefficients:[2,10,.25,-1.1,0]},.25)));
+  assert.ok(Number.isNaN(regression.predictFromBasis({...basis,coefficients:[2,10,.25,-1.1,null]},.25)));
 });
 
 test('5PL constraints use the strictly positive asymmetry domain, not the old search caps',()=>{

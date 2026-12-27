@@ -154,6 +154,58 @@ describe('HOT editor matrix ownership and revisions (GTX-049)', () => {
     expect(revision(hot)).toBeGreaterThan(beforeRevision);
   });
 
+  test.each(['single', 'batch', 'populate', 'ag-grid'])('ordinary %s write materializes only the addressed source cells', mode => {
+    const hot = create('ownership-row-local-write');
+    const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
+    hot.loadData(source, { structureOperation: 'hydrate' });
+    hot.alter('insert_col_end', hot.countCols() - 1, 7, 'autoGrow');
+    const before = hot.getSourceData();
+    const beforeRevision = revision(hot);
+    const capacity = [hot.countRows(), hot.countCols()];
+    expect(before).toEqual(source);
+    if (mode === 'single') hot.setDataAtCell(2, 4, 42, 'edit');
+    else if (mode === 'batch') hot.setDataAtCell([[2, 4, 42], [3, 5, 43]], 'edit');
+    else if (mode === 'populate') hot.populateFromArray(2, 4, [[42], [43]], undefined, undefined, undefined, 'edit');
+    else {
+      const column = fixture.capturedGridOptions.columnDefs.find(def => def.colId === 'c4');
+      expect(column.valueSetter({ data: { __rowIndex: 2 }, newValue: 42 })).toBe(true);
+    }
+    const expected = source.map(row => row.slice());
+    expected[2] = ['', '', '', '', 42];
+    if (mode === 'batch') expected[3] = ['', null, '', '', '', 43];
+    if (mode === 'populate') expected[3] = ['', null, '', '', 43];
+    expect(hot.getSourceData()).toEqual(expected);
+    expect(before).toEqual(source);
+    expect([hot.countRows(), hot.countCols()]).toEqual(capacity);
+    expect(revision(hot)).toBe(beforeRevision + 1);
+  });
+
+  test.each(['single', 'batch', 'populate'])('ordinary %s history preserves exact ragged source geometry independently of capacity', mode => {
+    const hot = create('ownership-ragged-history');
+    const source = [['Label', 'Value'], ['A', 1], [], ['', null]];
+    hot.loadData(source, { structureOperation: 'hydrate' });
+    hot.alter('insert_col_end', hot.countCols() - 1, 7, 'autoGrow');
+    const capacity = [hot.countRows(), hot.countCols()];
+    const before = hot.getSourceData();
+    expect(before).toEqual(source);
+    expect(hot.isUndoAvailable()).toBe(false);
+    if (mode === 'single') hot.setDataAtCell(2, 4, 42, 'edit');
+    else if (mode === 'batch') hot.setDataAtCell([[2, 4, 42], [3, 5, 43]], 'edit');
+    else hot.populateFromArray(2, 4, [[42], [43]], undefined, undefined, undefined, 'edit');
+    const expected = source.map(row => row.slice());
+    expected[2] = ['', '', '', '', 42];
+    if (mode === 'batch') expected[3] = ['', null, '', '', '', 43];
+    if (mode === 'populate') expected[3] = ['', null, '', '', 43];
+    const edited = hot.getSourceData();
+    expect(hot.undo()).toBe(true);
+    const undone = hot.getSourceData();
+    expect(hot.redo()).toBe(true);
+    const redone = hot.getSourceData();
+    expect({ edited, undone, redone, capacity: [hot.countRows(), hot.countCols()] }).toEqual({
+      edited: expected, undone: source, redone: expected, capacity
+    });
+  });
+
   test('reapplying unchanged cells never rectangularizes a hydrated ragged matrix', () => {
     const hot = create('ownership-idempotent-header');
     const source = [['Ascorbic acid', '', 'Orange juice', ''], ['Low', 'High', 'Low', 'High'], [4, 16, 15, 20], [], ['', null]];

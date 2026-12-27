@@ -718,7 +718,8 @@
 
     const canonicalRawData = Shared.dataViewPersistence?.resolveRawDataForPersistence?.(
       { ...payload.dataViews, views: nextViews },
-      payload.data
+      payload.data,
+      payload.sourceAxes
     );
     const shouldCanonicalizeTopLevelData = Array.isArray(canonicalRawData) && canonicalRawData !== payload.data;
     if (shouldCanonicalizeTopLevelData) {
@@ -761,6 +762,10 @@
 
   async function buildArchiveBlobInMainThread(options = {}) {
     const tabs = Array.isArray(options.tabs) ? options.tabs : [];
+    Shared.linkedDatasets?.validateGroupedReductionOwners?.(tabs,tab=>({
+      cells:tab.linkedSourceData, rowIds:tab.linkedSourceRows?.ids, columnIds:tab.linkedSourceColumns?.ids,
+      revision:tab.linkedSourceRevision,schema:tab.linkedSourceSchema
+    }));
     const containsLinkedData = tabs.some(tab => !!tab?.datasetId);
     const containsSummaryData = tabs.some(hasSummaryInput);
     const datasetsInArchive = new Map();
@@ -823,7 +828,7 @@
       const layout = tab?.layout || null;
       const rawDataResolver = Shared.dataViewPersistence?.resolveRawDataForPersistence;
       const archiveRawData = typeof rawDataResolver === 'function'
-        ? rawDataResolver(rawPayload?.dataViews || null, rawPayload ? rawPayload.data : null)
+        ? rawDataResolver(rawPayload?.dataViews || null, rawPayload ? rawPayload.data : null,rawPayload?.sourceAxes)
         : (rawPayload ? rawPayload.data : null);
       let payloadWithCanonicalRawData = rawPayload && Array.isArray(archiveRawData)
         ? { ...payload, data: archiveRawData }
@@ -879,6 +884,7 @@
           || previous.cellTypesText !== rawCellTypesText)) {
           throw new Error('Linked tabs contain contradictory source data; refusing to save.');
         }
+        const revision = Shared.linkedDatasets.reconcileSourceRevision(previous?.revision, tab.linkedSourceRevision);
         const rowMetadata = Shared.linkedDatasets.reconcileSourceRowMetadata(
           previous?.rowMetadata || null, tab?.linkedSourceRows || null);
         const sourceRows = rowMetadata || summaryProjection
@@ -889,6 +895,8 @@
         const sourceColumns = columnMetadata || summaryProjection
           ? Shared.linkedDatasets.normalizeSourceColumns(tab?.linkedSourceData || archiveRawData, columnMetadata) : null;
         if (previous) {
+          previous.revision = revision;
+          if (revision != null) previous.manifestEntry.revision = revision;
           previous.columnMetadata = columnMetadata;
           if (sourceColumns) previous.manifestEntry.columns = sourceColumns;
           previous.rowMetadata = rowMetadata;
@@ -899,12 +907,13 @@
           const cellTypesFile = `datasets/${datasetId}/cell-types.json`;
           const manifestEntry = { id: datasetId, dataFile: path, rawDataMode: rawData.mode,
             cellTypesFile,
+            ...(revision != null ? { revision } : {}),
             ...(sourceRows ? { rows: sourceRows } : {}),
             ...(sourceColumns ? { columns: sourceColumns } : {}),
             ...(schema ? { schema } : {}) };
           datasetsInArchive.set(datasetId, {
             csvText: rawCsvText, cellTypesText: rawCellTypesText,
-            mode: rawData.mode, path, rowMetadata, rows: sourceRows, columnMetadata, schema, projectionRoles, manifestEntry
+            mode: rawData.mode, path, rowMetadata, rows: sourceRows, columnMetadata, revision, schema, projectionRoles, manifestEntry
           });
           manifest.datasets.push(manifestEntry);
           const useCompression = compressionPolicy?.enabled && rawCsvByteLength >= compressionPolicy.thresholdBytes;
@@ -933,7 +942,7 @@
         uiState: hasUiState
       });
       if (datasetId) tabFiles.rawCsv = null;
-      const { manifest: tabManifest, record: tabRecord } = ensureArchiveSchema().buildTabRecords(tab, payload, {
+      const { manifest: tabManifest, record: tabRecord } = ensureArchiveSchema().buildTabRecords(tab, payloadWithCanonicalRawData, {
         index,
         datasetId,
         linkGroupId: datasetId ? (tab?.linkGroupId || null) : null,
@@ -943,7 +952,8 @@
         runtimeTabId,
         rawDataMode: rawData.mode,
         payloadMode,
-        files: tabFiles
+        files: tabFiles,
+        encodedPayload: payloadForArchive
       });
       zip.file(tabManifest.files.tab, JSON.stringify(tabRecord));
       zip.file(tabManifest.files.payload, JSON.stringify(payloadForArchive));
@@ -1153,6 +1163,7 @@
 
     const archiveDatasets = new Map();
     const archiveSourceRows = new Map();
+    const archiveSourceRevisions = new Map();
     const archiveSourceColumns = new Map();
     const archiveSourceSchemas = new Map();
     const archiveProjectionRoles = new Map();
@@ -1168,6 +1179,8 @@
         const csvText = await readTextFileFromZip(zip, item.dataFile);
         archiveDatasets.set(datasetId, await restoreArchiveMatrix(csvText || '',
           item.cellTypesFile, `datasets/${datasetId}/cell-types.json`));
+        archiveSourceRevisions.set(datasetId, Object.hasOwn(item, 'revision')
+          ? Shared.linkedDatasets.validateSourceRevision(item.revision) : 0);
         archiveSourceRows.set(datasetId, Shared.linkedDatasets.normalizeSourceRows(archiveDatasets.get(datasetId), item.rows));
         archiveSourceColumns.set(datasetId, Shared.linkedDatasets.normalizeSourceColumns(archiveDatasets.get(datasetId), item.columns));
         archiveSourceSchemas.set(datasetId, Shared.linkedDatasets.normalizeSourceSchema(item.schema, archiveDatasets.get(datasetId)));
@@ -1263,6 +1276,13 @@
         }
       }
       if(payload.config?.inputData !== undefined){
+        // Validate the typed matrix before generic DataViews hydration can
+        // ever select a derived observation matrix. Lite raw bytes are shared.
+        if(payload.dataViews!=null){
+          Shared.dataViewPersistence.validateTerminalSourceGraph(payload.dataViews,payload.data,
+            payload.activeDataViewId,{allowOmittedRaw:true});
+          payload=hydratePayloadDataViews(payload);
+        }
         const schema = Shared.linkedDatasets.normalizeSourceSchema(payload.config.inputData, payload.data);
         if(!schema || !Shared.summaryData.supportsSummaryLayout(entry.type || payload.type, schema)){
           throw new Error('Invalid summary archive owner layout.');
@@ -1272,12 +1292,19 @@
         payload = hydratePayloadDataViews(payload);
       }
       const tabInfo = await readJsonFileFromZip(zip, files.tab);
+      payload = ensureArchiveSchema().restorePayloadPropertyOrder(payload, tabInfo?.payloadPropertyOrder);
       if (entry.prismBinding != null || tabInfo?.prismBinding != null) {
         const sourceApi = ensurePrismDocument();
         if (sourceApi.bindingSignature(entry.prismBinding, payload)
           !== sourceApi.bindingSignature(tabInfo?.prismBinding, payload)) {
           throw new Error('Invalid .graph archive: Prism tab binding metadata disagrees.');
         }
+      }
+      if (payload?.sourceAxes != null) {
+        if (datasetId || !Shared.linkedDatasets.sourceAxes.supportsIndependent(payload.type, payload)) {
+          throw new Error('Invalid .graph archive: independent axes do not belong to this source.');
+        }
+        Shared.linkedDatasets.sourceAxes.readIndependent(payload);
       }
       restorePayloadMatrixSignatures(payload, tabInfo?.matrixSignatures);
       if ((tabInfo?.datasetId || null) !== (datasetId || null)
@@ -1298,6 +1325,7 @@
         dataBindings: datasetId ? cloneValue(entry.dataBindings || [{ role: 'primary', datasetId }]) : [],
         linkedSourceData: datasetId ? archiveDatasets.get(datasetId) : null,
         linkedSourceRows: datasetId ? archiveSourceRows.get(datasetId) : null,
+        linkedSourceRevision: datasetId ? archiveSourceRevisions.get(datasetId) : null,
         linkedSourceColumns: datasetId ? archiveSourceColumns.get(datasetId) : null,
         linkedSourceSchema: datasetId ? archiveSourceSchemas.get(datasetId) : null,
         archiveRuntimeTabId: entry.runtimeTabId || tabInfo?.runtimeTabId || embeddedRuntimeIds[embeddedRuntimeIds.length - 1] || null,
@@ -1319,6 +1347,10 @@
       };
       sessionTabs.push(Shared.summaryData?.migrateBoxOwner(decodedTab) || decodedTab);
     }
+    Shared.linkedDatasets.validateGroupedReductionOwners(sessionTabs,tab=>({
+      cells:tab.linkedSourceData,rowIds:tab.linkedSourceRows?.ids,columnIds:tab.linkedSourceColumns?.ids,
+      revision:tab.linkedSourceRevision,schema:tab.linkedSourceSchema
+    }));
 
     const sourceDocuments = [];
     const sourceAssets = [];

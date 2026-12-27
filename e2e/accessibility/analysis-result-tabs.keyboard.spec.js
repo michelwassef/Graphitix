@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForOwnerReady } = require('../../test-support/readiness');
@@ -101,7 +102,7 @@ test('Box statistical summary tabs support manual keyboard activation', async ({
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.waitForFunction(() => !document.querySelector('#boxComputeStats')?.disabled, null, { timeout: 20_000 });
   await page.locator('#boxComputeStats').click();
   await expect(page.locator('#boxStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
@@ -149,7 +150,7 @@ test('Box summary-tab selection stays with its owner across same-type tabs', asy
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.waitForFunction(() => !document.querySelector('#boxComputeStats')?.disabled, null, { timeout: 20_000 });
   await page.locator('#boxComputeStats').click();
   await expect(page.locator('#statsResults .stats-summary-tabs__tablist')).toBeVisible({ timeout: 35_000 });

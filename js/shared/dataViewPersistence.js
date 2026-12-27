@@ -33,7 +33,7 @@
   ]);
 
   function isTransformSpecReplayable(transformSpec){
-    if(!isObject(transformSpec) || transformSpec.runtimeOnly === true){
+    if(!isObject(transformSpec) || transformSpec.runtimeOnly === true || transformSpec.presentationOnly === true){
       return false;
     }
     const type = String(transformSpec.type || '').trim().toLowerCase();
@@ -152,6 +152,42 @@
       && fingerprint(view.data) === proof.output;
   }
 
+  // Bind the numerical artifact to the current ordinary result/context.
+  // This is an integrity receipt, not authentication.
+  function createOrdinaryXYFitArchiveReceipt({archiveFits,fitContextSignature,summaries}){
+    if(archiveFits?.version!==1||typeof fitContextSignature!=='string'||!fitContextSignature
+      ||!Array.isArray(summaries)||!summaries.length) return null;
+    const digest=fingerprint([[JSON.stringify(archiveFits),fitContextSignature,JSON.stringify(summaries)]]);
+    return digest?{version:1,fitContextSignature,archiveFits,digest}:null;
+  }
+
+  function verifyOrdinaryXYFitArchiveReceipt({receipt,fitContextSignature,summaries}){
+    if(receipt?.version!==1||receipt.fitContextSignature!==fitContextSignature) return false;
+    const expected=createOrdinaryXYFitArchiveReceipt({archiveFits:receipt.archiveFits,fitContextSignature,summaries});
+    return !!expected&&expected.digest===receipt.digest;
+  }
+
+  // An XY result is materialized, not a generic replayable transform.
+  // This integrity receipt binds the complete fitted-cache artifact, request
+  // outcomes, ordinary context and table bytes. It is not authentication;
+  // the component must still admit the fit against its current owner inputs.
+  function createXYPredictionArchiveReceipt({report,archiveFits,fitContextSignature,data}){
+    if(report?.version!==1||archiveFits?.version!==1||typeof fitContextSignature!=='string'
+      ||!fitContextSignature||!Array.isArray(data)) return null;
+    const digest=fingerprint([[JSON.stringify(report),JSON.stringify(archiveFits),
+      fitContextSignature,JSON.stringify(data)]]);
+    return digest?{version:1,fitContextSignature,archiveFits,digest}:null;
+  }
+
+  function verifyXYPredictionArchiveReceipt(view){
+    const receipt=view?.summary?.archiveReceipt;
+    if(view?.transformSpec?.type!=='xy-predictions'||view.transformSpec.numericalVersion!==1
+      ||receipt?.version!==1) return false;
+    const expected=createXYPredictionArchiveReceipt({report:view.summary.report,
+      archiveFits:receipt.archiveFits,fitContextSignature:receipt.fitContextSignature,data:view.data});
+    return !!expected&&expected.digest===receipt.digest;
+  }
+
   // One deterministic recomputation contract for active DataViews, inactive
   // linked workspace payloads, and .graph archive hydration. No UI or tab
   // owner lives here: callers supply the changed source and keep ownership.
@@ -179,9 +215,18 @@
   const REGRESSION_RESIDUAL_VERSION=1;
   persistence.REGRESSION_RESIDUAL_VERSION=REGRESSION_RESIDUAL_VERSION;
 
+  // Explicit terminal result role. Legacy derived views remain analysis inputs.
+  function isPresentationView(view){
+    return view?.kind === 'derived' && view.transformSpec?.presentationOnly === true;
+  }
+
   function hasCurrentNumericalContract(view){
     const spec = view?.transformSpec;
     if(!spec) return true;
+    if(spec.presentationOnly === true && (!isPresentationView(view)
+      || spec.runtimeOnly !== true || view.replayable === true
+      || typeof view.computationKey !== 'string' || !view.computationKey.trim()
+      || !Number.isSafeInteger(view.sourceDatasetRevision))) return false;
     if(spec.runtimeOnly===true&&['residuals','qq-residuals'].includes(spec.type)){
       return spec.numericalVersion===REGRESSION_RESIDUAL_VERSION;
     }
@@ -215,7 +260,7 @@
     // the literal id. Resolve the canonical 'raw' reference without changing
     // the archived record or confusing it with a derived dependency.
     if(rawView && !byId.has('raw')) byId.set('raw', rawView);
-    const sourceId = String(changedViewId || 'raw');
+    const sourceIds = new Set((Array.isArray(changedViewId) ? changedViewId : [changedViewId || 'raw']).map(String));
     const refreshed = [];
     const unavailable = [];
     const resolved = new Set();
@@ -240,8 +285,8 @@
       const upstream = inspect(parent);
       visiting.delete(view.id);
       const status = {
-        valid: upstream.valid,
-        affected: parentId === sourceId || upstream.affected || !upstream.valid || !hasCurrentNumericalContract(view)
+        valid: upstream.valid && !isPresentationView(parent),
+        affected: sourceIds.has(parentId) || upstream.affected || !upstream.valid || isPresentationView(parent) || !hasCurrentNumericalContract(view)
       };
       lineage.set(view.id, status);
       if(status.affected) affected.add(view.id);
@@ -282,6 +327,7 @@
         || (Number.isSafeInteger(source?.revision) && view.sourceDatasetRevision === source.revision);
       const preservedMaterialized = sourceIsCurrent && materializedRevisionMatches
         && options.preserveMaterialized === true && !replayable && hasCurrentNumericalContract(view)
+        && (view.transformSpec?.type!=='xy-predictions'||verifyXYPredictionArchiveReceipt(view))
         && view.sourceDataStale !== true && Array.isArray(view.data);
       if(cacheCurrent || preservedMaterialized){
         resolving.delete(id);
@@ -292,12 +338,24 @@
         try{ result = replayTransform(sourceData, view, source); }catch(_err){ result = null; }
       }
       if(result?.ok === true && Array.isArray(result.data)){
+        // A compact archive deliberately omits certified matrices. Rebuild
+        // their bytes, but retain the admitted revision only when the actual
+        // replay proves the same source, recipe and output. A changed input,
+        // stale result or incompatible recipe remains a new computation.
+        const restoredOmission = options.reuseCurrent === true
+          && !Array.isArray(view.data) && view.sourceDataStale !== true
+          && Number.isSafeInteger(view.revision)
+          && Number.isSafeInteger(source.revision)
+          && view.sourceDatasetRevision === source.revision
+          && verifyReplayProof(sourceData, { ...view, data: result.data });
         view.data = result.data;
         view.replayProof = createReplayProof(sourceData, result.data, view.transformSpec, view.transformOptions);
         view.summary = result.summary || view.summary || null;
         view.sourceDataStale = false;
         view.sourceDatasetRevision = Number.isSafeInteger(source?.revision) ? source.revision : null;
-        view.revision = (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1;
+        if(!restoredOmission){
+          view.revision = (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1;
+        }
         refreshed.push(id);
       }else{
         // An unsupported analysis is *not* a transform. It cannot be
@@ -341,7 +399,7 @@
       if(current === rawView) return true;
       seen.add(current);
       const parent = byId.get(String(current.sourceViewId || 'raw'));
-      if(!parent) return false;
+      if(!parent || isPresentationView(parent)) return false;
       if(Number.isSafeInteger(current.sourceDatasetRevision)
         && (!Number.isSafeInteger(parent.revision)
           || current.sourceDatasetRevision !== parent.revision)){
@@ -350,6 +408,39 @@
       current = parent;
     }
     return false;
+  }
+
+  // Resolve the scientific projection without substituting a result matrix.
+  // Never guess a parent for a malformed or stale terminal result.
+  function resolveAnalysisViewId(views, selectedId){
+    if(!Array.isArray(views)) return null;
+    const selected=views.find(view=>view?.id===selectedId);
+    if(!selected || !isViewLineageCurrent(views,selected.id)) return null;
+    if(!isPresentationView(selected)) return selected.id;
+    const parent=views.find(view=>view?.id===selected.sourceViewId);
+    return parent&&!isPresentationView(parent)?parent.id:null;
+  }
+
+  // A workspace payload stores canonical Raw separately from the selected
+  // scientific input. Resolve the same lineage as the live view manager;
+  // never turn a missing or stale selection into an apparently current Raw.
+  function resolveSavedAnalysisSource(payload){
+    const graph = payload?.dataViews;
+    const selectedViewId = payload?.activeDataViewId ?? graph?.activeViewId ?? 'raw';
+    if(!graph){
+      return selectedViewId === 'raw' && Array.isArray(payload?.data)
+        ? { selectedViewId, viewId: 'raw', data: payload.data,
+          exclusions: payload.exclusions ?? null, filters: payload.filters ?? null }
+        : null;
+    }
+    if(graph.activeViewId != null && graph.activeViewId !== selectedViewId) return null;
+    const viewId = resolveAnalysisViewId(graph.views, selectedViewId);
+    if(!viewId) return null;
+    const view = graph.views.find(entry => entry.id === viewId);
+    const selectedIsSource = selectedViewId === viewId;
+    return { selectedViewId, viewId, data: view.data,
+      exclusions: (selectedIsSource ? payload.exclusions : null) ?? view.exclusions ?? null,
+      filters: (selectedIsSource ? payload.filters : null) ?? view.filters ?? null };
   }
 
   function verifyComputedViewOutput(views, view, expected){
@@ -541,14 +632,175 @@
     return Array.isArray(views) && (views.length > 1 || views[0]?.readOnly === true);
   }
 
-  function resolveRawDataForPersistence(serializedDataViews, fallbackData){
+
+  const sameRawMatrix = (left,right) => Array.isArray(left) && Array.isArray(right)
+    && left.length===right.length && left.every((row,r)=>Array.isArray(row)
+      && Array.isArray(right[r]) && row.length===right[r].length
+      && row.every((cell,c)=>Object.is(cell,right[r][c])));
+  const blankSourceCell = value => value==null || value==='';
+  function sameRawValues(left,right){
+    if(!Array.isArray(left)||!Array.isArray(right)) return false;
+    for(let r=0;r<Math.max(left.length,right.length);r++){
+      const a=left[r]||[],b=right[r]||[];
+      for(let c=0;c<Math.max(a.length,b.length);c++){
+        if(!Object.is(a[c],b[c])&&!(blankSourceCell(a[c])&&blankSourceCell(b[c]))) return false;
+      }
+    }
+    return true;
+  }
+
+  // Admit one declared computed-output family without granting authority over
+  // the source graph. The caller supplies its pre-computation source receipt;
+  // the graph itself must come from the current owner's DataViews manager.
+  function reconcileComputedOutputGraph(payload, graph, contract, source){
+    if(!Array.isArray(graph?.views) || !contract || !source) return null;
+    const matches = view => view?.kind === 'derived'
+      && view.transformSpec?.type === contract.transformType
+      && (view.computationKey === contract.computationKey || !view.computationKey);
+    const previous = payload.dataViews;
+    const before = previous?.views || [];
+    const after = graph.views;
+    const oldOutputs = before.filter(matches);
+    const newOutputs = after.filter(matches);
+    if(oldOutputs.length > 1 || newOutputs.length > 1) return null;
+    const ids = new Set(after.map(view => view.id));
+    if(ids.size !== after.length || !ids.has(graph.activeViewId)) return null;
+    const raw = findRawView(graph);
+    if(!raw || !sameRawValues(raw.data, payload.data)) return null;
+    const retained = views => views.filter(view => !matches(view));
+    const sameRecord = (a,b) => {
+      if(!a || !b) return false;
+      const {data:ad,...am} = a;
+      const {data:bd,...bm} = b;
+      return sameRawMatrix(ad,bd) && JSON.stringify(am) === JSON.stringify(bm);
+    };
+    const emptyExclusions = { rows: [], cols: [], cells: [] };
+    const emptyFilters = { version: 1, columns: {} };
+    const sameExclusions = (a,b) => JSON.stringify(a || emptyExclusions) === JSON.stringify(b || emptyExclusions);
+    const sameFilters = (a,b) => JSON.stringify(a || emptyFilters) === JSON.stringify(b || emptyFilters);
+    if(previous){
+      const oldRetained = retained(before), newRetained = retained(after);
+      if(oldRetained.length !== newRetained.length
+        || !oldRetained.every((view,i) => sameRecord(view,newRetained[i]))
+        || !sameExclusions(previous.sharedExclusions,graph.sharedExclusions)) return null;
+    }else if(retained(after).length !== 1 || raw.id !== 'raw' || raw.readOnly
+      || !sameExclusions(payload.exclusions,raw.exclusions)
+      || !sameExclusions(payload.exclusions,graph.sharedExclusions)
+      || !sameFilters(payload.filters,raw.filters)) return null;
+    const parent = after.find(view => view.id === source.viewId);
+    if(!parent || matches(parent) || isPresentationView(parent)
+      || parent.revision !== source.revision
+      || !isViewLineageCurrent(after,parent.id)) return null;
+    const output = newOutputs[0];
+    if(output && (output.computationKey !== contract.computationKey
+      || output.readOnly !== false || output.replayable !== false || output.replayProof != null
+      || output.transformSpec.runtimeOnly === true || isPresentationView(output)
+      || output.shareExclusions !== false || output.sourceViewId !== parent.id
+      || output.sourceDatasetRevision !== parent.revision
+      || !isViewLineageCurrent(after,output.id))) return null;
+    if(Boolean(output) !== contract.expectOutput) return null;
+    const oldActive = payload.activeDataViewId ?? previous?.activeViewId ?? 'raw';
+    if(previous?.activeViewId != null && previous.activeViewId !== oldActive) return null;
+    const oldOutput = oldOutputs[0];
+    const oldSource = oldActive === oldOutput?.id ? oldOutput.sourceViewId : oldActive;
+    if(oldSource !== parent.id) return null;
+    const selected = after.find(view => view.id === graph.activeViewId);
+    if(selected !== parent && selected !== output) return null;
+    if(oldActive !== graph.activeViewId && oldActive !== oldOutput?.id && selected !== output) return null;
+    // A computed result can be selected in the editor; its top-level masks
+    // describe that selection, not the scientific source. Restore the source
+    // masks only on a validated selection transition.
+    const oldSelected = before.find(view => view.id === oldActive) || (!previous ? raw : null);
+    if(!oldSelected || !sameExclusions(payload.exclusions,oldSelected.exclusions)
+      || !sameFilters(payload.filters,oldSelected.filters)) return null;
+    if(oldActive === graph.activeViewId
+      && (!sameExclusions(oldSelected.exclusions,selected.exclusions)
+        || !sameFilters(oldSelected.filters,selected.filters))) return null;
+    return {
+      dataViews: shouldPersistDataViews(graph) ? graph : undefined,
+      activeDataViewId: shouldPersistDataViews(graph) ? graph.activeViewId : undefined,
+      exclusions: oldActive === graph.activeViewId ? payload.exclusions : selected.exclusions || emptyExclusions,
+      filters: oldActive === graph.activeViewId ? payload.filters : selected.filters || emptyFilters
+    };
+  }
+
+  // The axis transaction admits the physical source geometry. Bind the
+  // serialized Raw view to that same matrix before publishing the owner.
+  // Never reinterpret changed observations as harmless editor padding.
+  function bindCanonicalRawMatrix(payload){
+    const graph=payload?.dataViews;
+    if(!graph||!Array.isArray(graph.views)) return payload;
+    const raw=findRawView(graph);
+    if(!raw||!Array.isArray(payload.data)||!sameRawValues(raw.data,payload.data)){
+      throw new Error('DataViews Raw observations disagree with the canonical source.');
+    }
+    if(sameRawMatrix(raw.data,payload.data)) return payload;
+    const views=graph.views.map(view=>view===raw?{...view,data:payload.data,
+      revision:(Number.isSafeInteger(view.revision)?view.revision:0)+1}:view);
+    const result=recomputeDependents(views,raw.id||'raw');
+    const active=graph.activeViewId||payload.activeDataViewId||'raw';
+    const selected=result.views.find(view=>view.id===active);
+    const activeViewId=selected&&!selected.sourceDataStale?active:
+      isPresentationView(selected)&&isViewLineageCurrent(result.views,selected.sourceViewId)
+        ?selected.sourceViewId:raw.id||'raw';
+    return {...payload,activeDataViewId:activeViewId,dataViews:{...graph,views:result.views,activeViewId}};
+  }
+
+  // Typed sources admit only their exact primary matrix and terminal result
+  // projections. No derived observation matrix may reinterpret statistic roles.
+  function validateTerminalSourceGraph(graph, data, activeId, {allowOmittedRaw=false}={}){
+    const fail=()=>{throw new Error('Summary sources do not support derived data views other than terminal results.');};
+    if(!graph||!Array.isArray(graph.views)||!graph.views.length) return fail();
+    const raw=findRawView(graph);
+    if(!raw||raw.id!=='raw'||raw.kind!=='raw'||raw.sourceViewId||raw.transformSpec
+      ||(!allowOmittedRaw||Array.isArray(raw.data))&&!sameRawMatrix(raw.data,data)) return fail();
+    const ids=new Set(['raw']),keys=new Set();
+    for(const view of graph.views){
+      if(view===raw) continue;
+      if(!isPresentationView(view)||view.sourceViewId!=='raw'||!hasCurrentNumericalContract(view)
+        ||view.replayable===true||view.replayProof!=null||view.shareExclusions===true||view.exclusions||view.filters
+        ||typeof view.id!=='string'||!view.id.trim()||ids.has(view.id)||keys.has(view.computationKey)
+        ||!Array.isArray(view.data)||!view.data.every(Array.isArray)) return fail();
+      ids.add(view.id);keys.add(view.computationKey);
+    }
+    const selected=graph.activeViewId||'raw';
+    if(!ids.has(selected)||(activeId!=null&&activeId!==selected)) return fail();
+    return true;
+  }
+
+  function replaceTerminalSourceMatrix(payload,data){
+    const graph=payload?.dataViews;
+    if(!graph) return {...payload,data};
+    validateTerminalSourceGraph(graph,payload.data,payload.activeDataViewId);
+    const raw=findRawView(graph);
+    if(sameRawMatrix(raw.data,data)) return {...payload,data};
+    const views=graph.views.map(view=>view===raw?{...view,data,
+      revision:(Number.isSafeInteger(view.revision)?view.revision:0)+1}:view);
+    return {...payload,data,activeDataViewId:'raw',dataViews:{...graph,activeViewId:'raw',
+      views:recomputeDependents(views,'raw').views}};
+  }
+
+  function resolveRawDataForPersistence(serializedDataViews, fallbackData, sourceAxes){
     const rawView = findRawView(serializedDataViews);
+    if(sourceAxes!=null){
+      if(Array.isArray(rawView?.data)&&!sameRawMatrix(rawView.data,fallbackData)){
+        throw new Error('DataViews Raw geometry disagrees with the canonical source axes.');
+      }
+      return fallbackData;
+    }
     return Array.isArray(rawView?.data) ? rawView.data : fallbackData;
   }
 
+  persistence.createOrdinaryXYFitArchiveReceipt = createOrdinaryXYFitArchiveReceipt;
+  persistence.verifyOrdinaryXYFitArchiveReceipt = verifyOrdinaryXYFitArchiveReceipt;
+  persistence.createXYPredictionArchiveReceipt = createXYPredictionArchiveReceipt;
+  persistence.verifyXYPredictionArchiveReceipt = verifyXYPredictionArchiveReceipt;
   persistence.createReplayProof = createReplayProof;
   persistence.verifyReplayProof = verifyReplayProof;
   persistence.isViewLineageCurrent = isViewLineageCurrent;
+  persistence.isPresentationView = isPresentationView;
+  persistence.resolveAnalysisViewId = resolveAnalysisViewId;
+  persistence.resolveSavedAnalysisSource = resolveSavedAnalysisSource;
   persistence.verifyComputedViewOutput = verifyComputedViewOutput;
   persistence.replayTransform = replayTransform;
   persistence.recomputeDependents = recomputeDependents;
@@ -561,6 +813,12 @@
   persistence.stripAllDataViewMatrices = stripAllDataViewMatrices;
   persistence.shouldPersistDataViews = shouldPersistDataViews;
   persistence.resolveRawDataForPersistence = resolveRawDataForPersistence;
+  persistence.reconcileComputedOutputGraph = reconcileComputedOutputGraph;
+  persistence.bindCanonicalRawMatrix = bindCanonicalRawMatrix;
+  persistence.sameRawMatrix = sameRawMatrix;
+  persistence.sameRawValues = sameRawValues;
+  persistence.validateTerminalSourceGraph = validateTerminalSourceGraph;
+  persistence.replaceTerminalSourceMatrix = replaceTerminalSourceMatrix;
 
   if(typeof module !== 'undefined' && module.exports){
     module.exports = persistence;

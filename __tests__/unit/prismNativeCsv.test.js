@@ -230,6 +230,17 @@ test('native CSV writes quoted edited fields without changing adjacent lexical t
   expect(parseNativeCsvRows(after)).toEqual([['a', 'x,"y"\r\nz', '3']]);
 });
 
+test.each(['', '"3"'])('native CSV keeps a cleared LF record separate from the preceding CR before %j', suffix => {
+  const original = '\uFEFF"1"\r2\n' + suffix;
+  const after = write(original, rows => {
+    expect(createNativeCsvCellWriter(rows, 1)(1, 0, 0, 1, '')).toBe(true);
+  });
+  expect(after).toBe('\uFEFF"1"\r""\n' + suffix);
+  const rows = parseNativeCsvRecords(after);
+  expect(rows.map(row => row.cells)).toEqual(suffix ? [['1'], [''], ['3']] : [['1'], ['']]);
+  expect(nativeReplicateBounds(rows, 0)).toEqual({ firstRow: 0, lastRow: suffix ? 2 : 0 });
+});
+
 test('native CSV retains an empty terminated record when clearing a cell', () => {
   const after = write('1\n2\n', rows => {
     expect(createNativeCsvCellWriter(rows, 1)(1, 0, 0, 1, '')).toBe(true);

@@ -347,6 +347,21 @@ test('Surface control edits write through to their own tab session and payload',
   await expect.poll(() => page.evaluate(tabId =>
     window.Components.surface.__testHooks.getSession(tabId)?.state?.settings?.showGrid
   , firstId)).toBe(true);
+  // First edit on an empty owner must establish its own canonical payload,
+  // without a save, tab switch or explicit test-driven capture.
+  const readSetting = id => page.evaluate(id => {
+    const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+    return { canonical: tab.payload?.config?.settings?.showGrid,
+      owner: Components.surface.__testHooks.getSession(id)?.state?.settings?.showGrid };
+  }, id);
+  expect(await readSetting(firstId)).toEqual({ canonical: true, owner: true });
+  for (const [phase, value] of [['undo', false], ['redo', true]]) {
+    expect(await page.evaluate(({ id, phase }) => Shared.undoManager[phase]({ tabId: id }),
+      { id: firstId, phase })).toBe(true);
+    expect(await readSetting(firstId)).toEqual({ canonical: value, owner: value });
+    if (value) await expect(showGrid).toBeChecked();
+    else await expect(showGrid).not.toBeChecked();
+  }
   await persistActiveSurfaceOwner(page, firstId, 'surface-control-owner-a');
 
   const secondId = await openSurfaceTab(page);

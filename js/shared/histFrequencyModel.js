@@ -695,10 +695,17 @@
 
   // An unchanged automatic domain is necessary even for custom/exact
   // recipes: native parameters retain the inactive automatic width.
-  function preservesFrequencySourceDomain(before,after,plan){
-    const origin=describeAutoFrequencyDomain(before);
-    if(!origin||!sameScalarRecord(origin,describeAutoFrequencyDomain(after))
-      ||origin.width!==plan?.nativeAutoWidth) return false;
+  function preservesFrequencySourceDomain(before,after,plan,{observationCountDelta=0}={}){
+    const origin=describeAutoFrequencyDomain(before),target=describeAutoFrequencyDomain(after);
+    if(!origin||!target||origin.width!==plan?.nativeAutoWidth) return false;
+    // Qualified count-changing effects retain the complete automatic
+    // lattice and ordinary count recipe, regardless of physical encoding.
+    if(![-1,0,1].includes(observationCountDelta)) return false;
+    if(observationCountDelta!==0){
+      if(!sameScalarRecord(plan.frequencySettings,createDefaultHistFrequencySettings())
+        ||target.count!==origin.count+observationCountDelta
+        ||!sameScalarRecord({...origin,count:target.count},target)) return false;
+    }else if(!sameScalarRecord(origin,target)) return false;
     const lattice=describeFrequencyLattice(origin,plan.frequencySettings.manualBinWidth??origin.width);
     return matchesAutoFrequencyDomain(lattice,plan.nativeLattice);
   }

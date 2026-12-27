@@ -7,7 +7,8 @@ const path = require('node:path');
 const JSZip = require('../libs/jszip.min.js');
 const binary = require('../js/shared/prismBinary.js');
 
-async function makeCategoricalRowsFixture({ graphType = 'strip', knownSignature = true, matchedBars = false, conflictingBarColor = false, whiskerRule = 'range', mixedWhiskers = false, mismatchedWhiskerMirror = false } = {}) {
+async function makeCategoricalRowsFixture({ graphType = 'strip', knownSignature = true, matchedBars = false, conflictingBarColor = false,
+  whiskerRule = 'range', mixedWhiskers = false, mismatchedWhiskerMirror = false, boxSelector } = {}) {
   const original = await fs.readFile(path.join(__dirname,
     `../__tests__/fixtures/prism-binary/v10/controlled/${graphType === 'box'
       ? 'grouped-individual-2-boxplot.prism' : 'grouped-individual-2.prism'}`));
@@ -45,6 +46,7 @@ async function makeCategoricalRowsFixture({ graphType = 'strip', knownSignature 
       const code = mixedWhiskers && index === 0 ? 1 : whiskerRule === 'percentile10-90' ? 2 : whiskerRule === 'iqr15' ? 1 : 0;
       bytes[record.start + 24] = code;
       bytes[record.start + 105] = mismatchedWhiskerMirror && index === 0 ? 2 : code;
+      bytes[record.start + 125] = boxSelector ?? code;
     });
   }
   archive.file(graphPath, bytes);

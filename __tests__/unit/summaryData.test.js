@@ -13,6 +13,27 @@ const close = (actual, expected, tolerance = 1e-12) => {
     `Expected ${actual} to equal ${expected} within relative tolerance ${tolerance}`);
 };
 
+test('ordinary grouped XY header plans are shared, idempotent and preserve authored anchors',()=>{
+  const api=summary.rawXYGroupedHeaders;
+  const line=api.fromLabels('line','Hours',['Series 1','Dose title','Ezh2 -/-'],2);
+  assert.deepEqual(line,['Hours','Group 1 title','','Dose title','','Ezh2 -/-','']);
+  const legacy=['Hours','Series 1 Rep 1','Series 1 Rep 2','Dose title Rep 1','Dose title Rep 2','Ezh2 -/- Rep 1','Ezh2 -/- Rep 2'];
+  assert.deepEqual(api.plan(legacy,{component:'line',replicates:2,seriesCount:3}).header,line);
+  assert.deepEqual(api.plan(line,{component:'line',replicates:2,seriesCount:3}).changes,[]);
+  const authored=api.fromLabels('line','Hours',['Dose Rep 1'],2);
+  assert.deepEqual(authored,['Hours','Dose Rep 1','']);
+  assert.deepEqual(api.plan(authored,{component:'line',replicates:2,seriesCount:1}).changes,[]);
+  const scatter=api.fromLabels('scatter','X',['Group 1','Dose title'],2);
+  assert.deepEqual(scatter,['Labels','X title','Group 1 title','','Dose title','']);
+  const planned=api.plan(scatter,{component:'scatter',replicates:2,seriesCount:2});
+  assert.deepEqual(planned.changes,[]);
+  assert.deepEqual(planned.labels,['Group 1','Dose']);
+  const xReplicates=api.plan(['','X','X Rep 2','Group 1','Rep 2'],
+    {component:'scatter',replicates:2,xReplicateCount:2,seriesCount:1});
+  assert.deepEqual(xReplicates.header,['Labels','X title','','Group 1 title','']);
+  assert.equal(new Set(xReplicates.changes.map(change=>change[1])).size,xReplicates.changes.length);
+});
+
 test('entered XY uncertainty preserves the metric across hiding, showing, and switching geometry',()=>{
   const format=descriptor();
   const prior={uncertaintyDisplay:'bars',summaryDisplay:{metric:'sem',confidenceLevel:0.95}};

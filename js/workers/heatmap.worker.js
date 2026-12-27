@@ -16,104 +16,18 @@
   }
   const {hierarchicalCluster}=Shared.heatmapClustering;
 
-  function parseNumber(value){
-    if(typeof value === 'number'){
-      return Number.isFinite(value) ? value : NaN;
-    }
-    if(value == null){ return NaN; }
-    const text = String(value).trim();
-    if(!text){ return NaN; }
-    const numeric = Number(text.replace(/,/g, ''));
-    return Number.isFinite(numeric) ? numeric : NaN;
+  if(!Shared.dataTransforms){
+    if(typeof require==='function') require('../shared/dataTransforms.js');
+    else ctx.importScripts('../shared/dataTransforms.js');
+  }
+  if(!Shared.heatmapInputModel){
+    if(typeof require==='function') Shared.heatmapInputModel=require('../shared/heatmapInputModel.js');
+    else ctx.importScripts('../shared/heatmapInputModel.js');
   }
 
   function normalizeMode(value){
     const mode = String(value || '').trim().toLowerCase();
     return mode === 'mean' || mode === 'median' ? mode : null;
-  }
-
-  function parseTransformInput(data){
-    if(!Array.isArray(data) || data.length < 2){ return null; }
-    const header = Array.isArray(data[0]) ? data[0] : [];
-    if(!header.length){ return null; }
-    let hasLabelColumn = false;
-    for(let rowIndex = 1; rowIndex < data.length; rowIndex += 1){
-      const row = Array.isArray(data[rowIndex]) ? data[rowIndex] : [];
-      const cell = row[0];
-      if(cell != null && String(cell).trim() && !Number.isFinite(parseNumber(cell))){
-        hasLabelColumn = true;
-        break;
-      }
-    }
-    const startColumn = hasLabelColumn ? 1 : 0;
-    if(header.length <= startColumn){ return null; }
-    const columnLabels = [];
-    for(let column = startColumn; column < header.length; column += 1){
-      const raw = header[column];
-      columnLabels.push(raw != null && String(raw).trim() ? String(raw).trim() : `Column ${column - startColumn + 1}`);
-    }
-    const matrix = [];
-    const rowLabels = [];
-    let skippedRows = 0;
-    for(let rowIndex = 1; rowIndex < data.length; rowIndex += 1){
-      const source = Array.isArray(data[rowIndex]) ? data[rowIndex] : [];
-      const row = new Array(columnLabels.length);
-      let hasNumeric = false;
-      for(let column = 0; column < columnLabels.length; column += 1){
-        const value = parseNumber(source[column + startColumn]);
-        row[column] = value;
-        hasNumeric = hasNumeric || Number.isFinite(value);
-      }
-      if(!hasNumeric){
-        skippedRows += 1;
-        continue;
-      }
-      const rawLabel = hasLabelColumn ? source[0] : null;
-      rowLabels.push(rawLabel != null && String(rawLabel).trim() ? String(rawLabel).trim() : `Row ${rowLabels.length + 1}`);
-      matrix.push(row);
-    }
-    if(!matrix.length){ return null; }
-    return {
-      matrix,
-      rowLabels,
-      columnLabels,
-      rowHeaderLabel: hasLabelColumn && header[0] != null && String(header[0]).trim()
-        ? String(header[0]).trim()
-        : 'Row',
-      skippedRows
-    };
-  }
-
-  function pruneColumns(matrix, columnLabels){
-    const columnCount = columnLabels.length;
-    const keep = new Uint8Array(columnCount);
-    let keptCount = 0;
-    for(let rowIndex = 0; rowIndex < matrix.length; rowIndex += 1){
-      const row = matrix[rowIndex];
-      for(let column = 0; column < columnCount; column += 1){
-        if(!keep[column] && Number.isFinite(row[column])){
-          keep[column] = 1;
-          keptCount += 1;
-        }
-      }
-      if(keptCount === columnCount){ break; }
-    }
-    if(keptCount === columnCount){
-      return { matrix, columnLabels, removed: 0 };
-    }
-    const labels = [];
-    for(let column = 0; column < columnCount; column += 1){
-      if(keep[column]){ labels.push(columnLabels[column]); }
-    }
-    const nextMatrix = matrix.map(row => {
-      const next = new Array(keptCount);
-      let target = 0;
-      for(let column = 0; column < columnCount; column += 1){
-        if(keep[column]){ next[target++] = row[column]; }
-      }
-      return next;
-    });
-    return { matrix: nextMatrix, columnLabels: labels, removed: columnCount - keptCount };
   }
 
   function transformRows(parsed, settings){
@@ -189,21 +103,18 @@
   }
 
   function materializeDataTransform(payload){
-    const parsed = parseTransformInput(payload?.data);
-    if(!parsed){ return { ok: false, reason: 'no-data' }; }
-    const initialColumns = parsed.columnLabels.length;
-    const initialPruned = pruneColumns(parsed.matrix, parsed.columnLabels);
-    parsed.matrix = initialPruned.matrix;
-    parsed.columnLabels = initialPruned.columnLabels;
-    if(!parsed.columnLabels.length){ return { ok: false, reason: 'no-data' }; }
+    const parsed=Shared.heatmapInputModel.parse(payload?.data,payload?.inputRoles);
+    if(!parsed) return {ok:false,reason:'no-data'};
+    const initialColumns=parsed.columnLabels.length+parsed.removedEmptyColumns;
+    const prune=(matrix,labels,meta)=>Shared.heatmapInputModel.pruneColumns(matrix,labels,meta,parsed.preserveEmptyAxes);
     const transformed = transformRows(parsed, payload?.settings || {});
     if(!transformed.matrix.length){ return { ok: false, reason: 'filtered-out' }; }
-    let pruned = pruneColumns(transformed.matrix, parsed.columnLabels);
+    let pruned = prune(transformed.matrix,parsed.columnLabels,parsed.columnMeta);
     if(!pruned.matrix.length || !pruned.columnLabels.length){
       return { ok: false, reason: 'adjustment-empty' };
     }
     adjustMatrix(pruned.matrix, payload?.settings?.adjust || {});
-    pruned = pruneColumns(pruned.matrix, pruned.columnLabels);
+    pruned = prune(pruned.matrix,pruned.columnLabels,pruned.columnMeta);
     if(!pruned.columnLabels.length){ return { ok: false, reason: 'adjustment-empty' }; }
     let finiteCount = 0;
     for(let rowIndex = 0; rowIndex < pruned.matrix.length; rowIndex += 1){

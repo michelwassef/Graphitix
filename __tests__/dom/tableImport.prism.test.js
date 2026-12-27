@@ -1,3 +1,6 @@
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
 const fs = require('fs');
 const path = require('path');
 const prismThicknessToCssPixels = points => points === 0
@@ -54,6 +57,74 @@ describe('tableImport Prism import mappings', () => {
     }
     return result;
   }
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE','file',PRIVATE_WITNESS_REASON)('admits independently authored grouped Heatmap only through its raw source',async()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/numericMoments.js');
+    require('../../js/shared/boxStatsModel.js');
+    require('../../js/shared/quantitativeRamp.js');
+    require('../../js/shared/heatmapScaleModel.js');
+    require('../../js/shared/hot.js');
+    const bytes=fs.readFileSync(process.env.GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE);
+    const result=await importPrismBuffer(bytes,'grouped-heatmap.prism',{}, {inspectPrismOnly:true,suppressPrismBatch:true,renameTab:false});
+    const graph=result.prismWorkspaceImport.views.find(view=>view.graphId==='14AAB5A3-47B4-4AF9-AE05-C5544A2A176A');
+    if(!graph?.groupedReductionPlan) throw new Error(JSON.stringify({graph,native:result.prismNativeTableViews.map(v=>({sheetId:v.sheetId,tableUid:v.tableUid,dataShape:v.dataShape,sourceDatasetIds:v.sourceDatasetIds}))}));
+    expect(graph).toMatchObject({prismMeta:{component:'heatmap',supported:true},groupedReductionPlan:{palette:'magma-256',
+      recipe:{method:'cv'},rows:5,columns:4,legendTickCount:3,matrixAppearance:{missingMarker:'cross',matrixBorder:true,rowLabels:'left',columnLabels:'bottom',columnRotation:'horizontal',cellGrid:false,colorBarWidthPx:24.5}}});
+    expect(graph.groupedReductionPlan.matrixAppearance.colorBarTickCount).toBeUndefined();
+    expect(result.prismWorkspaceImport.views.find(view=>view.id===graph.groupedReductionPlan.sourceViewId)?.prismMeta).toMatchObject({supported:true,component:'box',tableFormat:'grouped'});
+  });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_INSERTED_CONDITIONS_DIR','directory',DIRECTORY_WITNESS_REASON)('retains the physical condition extent of native grouped blank and labelled insertions',async()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/numericMoments.js');
+    require('../../js/shared/boxStatsModel.js');
+    require('../../js/shared/hot.js');
+    for(const [variant,label] of [['blank',''],['labelled','Condition 2']]){
+      const file=path.join(process.env.GRAPHITIX_PRISM_INSERTED_CONDITIONS_DIR,`ui-insert-${variant}.prism`);
+      const bytes=fs.readFileSync(file);
+      const result=await importPrismBuffer(bytes,path.basename(file),{}, {inspectPrismOnly:true,suppressPrismBatch:true,renameTab:false});
+      const views=result.prismWorkspaceImport.views;
+      const computed=views.filter(view=>view.groupedReductionPlan);
+      expect(computed.map(view=>view.graphId).sort()).toEqual(['14AAB5A3-47B4-4AF9-AE05-C5544A2A176A','49C4D8FE-2914-46E3-B95D-0D36F1DC3DA5']);
+      const source=views.find(view=>view.id===computed[0].groupedReductionPlan.sourceViewId);
+      expect(source).toMatchObject({graphId:'04C62E6E-C76B-479F-8CAA-29CBE9C94D1D',prismMeta:{supported:true,component:'box',tableFormat:'grouped'}});
+      for(const view of computed) expect(view.groupedReductionPlan).toMatchObject({rows:5,columns:4,sourceViewId:source.id});
+      const imported=await importPrismBuffer(bytes,path.basename(file),{}, {prismTableId:source.tableId,prismGraphId:source.graphId,suppressPrismBatch:true,renameTab:false});
+      const labels=['Baseline',label,'Week 1','Week 2','Week 3'];
+      expect(imported.prismMeta.conditionLabels).toEqual(labels);
+      expect(imported.importedRows[1]).toEqual(Array.from({length:4},()=>labels).flat());
+      expect(imported.prismSourceTable.data.slice(1).map(row=>row[0])).toEqual(labels);
+      expect(imported.importedRows.slice(2).map(row=>[row[1],row[6],row[11],row[16]])).toEqual(Array.from({length:8},()=>['','','','']));
+    }
+  });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_DELETED_CONDITION','file',PRIVATE_WITNESS_REASON)('separates retained native table capacity from occupied grouped conditions after deletion',async()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/numericMoments.js');
+    require('../../js/shared/boxStatsModel.js');
+    require('../../js/shared/hot.js');
+    const bytes=fs.readFileSync(process.env.GRAPHITIX_PRISM_DELETED_CONDITION);
+    const result=await importPrismBuffer(bytes,'deleted-condition.prism',{}, {inspectPrismOnly:true,suppressPrismBatch:true,renameTab:false});
+    const views=result.prismWorkspaceImport.views;
+    const computed=views.filter(view=>view.groupedReductionPlan);
+    expect(computed.map(view=>view.graphId).sort()).toEqual(['14AAB5A3-47B4-4AF9-AE05-C5544A2A176A','49C4D8FE-2914-46E3-B95D-0D36F1DC3DA5']);
+    const source=views.find(view=>view.id===computed[0].groupedReductionPlan.sourceViewId);
+    expect(source).toMatchObject({graphId:'04C62E6E-C76B-479F-8CAA-29CBE9C94D1D',prismMeta:{supported:true,component:'box',tableFormat:'grouped'}});
+    for(const view of computed) expect(view.groupedReductionPlan).toMatchObject({rows:3,columns:4,sourceViewId:source.id});
+    const imported=await importPrismBuffer(bytes,'deleted-condition.prism',{}, {prismTableId:source.tableId,prismGraphId:source.graphId,suppressPrismBatch:true,renameTab:false});
+    const labels=['Baseline','Week 2','Week 3'];
+    expect(imported.prismMeta.conditionLabels).toEqual(labels);
+    expect(imported.importedRows[1]).toEqual(Array.from({length:4},()=>labels).flat());
+    const {data,projection}=imported.prismSourceTable;
+    const rowIds=data.map((_,i)=>i),columnIds=data[0].map((_,i)=>i);
+    const record={cells:data,rowIds,columnIds,nextRowId:data.length,revision:0};
+    const payload={type:'box',data:imported.importedRows,config:{tableFormat:'grouped',grouped:{groups:imported.prismMeta.groupLabels,conditions:labels,replicatesPerGroup:3}}};
+    const api=window.Shared.linkedDatasets;
+    const binding={projection:{...projection,sourceRowIds:rowIds,sourceColumnIds:columnIds}};
+    const roles=api.describeProjectedGroupedConditions(payload,binding,record);
+    expect(roles?.sourceRows).toEqual([1,2,3]);
+  });
 
   test('selected native OLS graph requests ordinary recomputation without a saved result flag', async () => {
     const file=path.join(__dirname,'..','fixtures','prism-binary','v10','controlled','linear-replicates-individual-1715.prism');
@@ -114,7 +185,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   const ancillaryOlsWitness=process.env.GRAPHITIX_PRISM_OLS_ANCILLARY_FIXTURE;
-  (ancillaryOlsWitness ? test : test.skip)('imports exact OLS graph with ancillary interpolation without importing result cells',async()=>{
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_OLS_ANCILLARY_FIXTURE', 'file', PRIVATE_WITNESS_REASON)('imports exact OLS graph with ancillary interpolation without importing result cells',async()=>{
     const bytes=fs.readFileSync(ancillaryOlsWitness);
     const graphId='F1B583E5-1846-47FF-945B-1921D48280AE';
     const tableId='C4B219D5-9D40-4B91-8A2D-400DFE28D09A';
@@ -729,17 +800,32 @@ describe('tableImport Prism import mappings', () => {
     const { makeCategoricalRowsFixture } = require('../../test-support/prismCategoricalRowsFixture');
     const imported = await importPrismBuffer(await makeCategoricalRowsFixture({ graphType: 'box', whiskerRule: 'iqr15' }), 'synthetic-tukey.prism');
     expect(imported.prismStyle.whiskerRule).toBe('iqr15');
+    expect(imported.prismMeta.pointMode).toBe('outliers');
   });
 
   test('admits a verified uniform percentile whisker rule without substituting Tukey', async () => {
     const { makeCategoricalRowsFixture } = require('../../test-support/prismCategoricalRowsFixture');
     const imported = await importPrismBuffer(await makeCategoricalRowsFixture({ graphType: 'box', whiskerRule: 'percentile10-90' }), 'synthetic-percentile.prism');
-    expect(imported.prismMeta).toMatchObject({ component: 'box', graphType: 'box' });
+    expect(imported.prismMeta).toMatchObject({ component: 'box', graphType: 'box', pointMode: 'outliers' });
     expect(imported.prismStyle.whiskerRule).toBe('percentile10-90');
   });
 
+  test.each([
+    ['range', 2, 'percentile10-90', 'outliers'],
+    ['percentile10-90', 0, 'range', 'none'],
+    ['percentile10-90', 1, 'iqr15', 'outliers'],
+    ['percentile10-90', 6, 'range', 'overlay']
+  ])('uses the active Box selector over retained %s fields (selector %i)', async (whiskerRule, boxSelector, rule, pointMode) => {
+    const { makeCategoricalRowsFixture } = require('../../test-support/prismCategoricalRowsFixture');
+    const imported = await importPrismBuffer(await makeCategoricalRowsFixture({ graphType: 'box', whiskerRule, boxSelector }),
+      'synthetic-retained-whiskers.prism');
+    expect(imported.prismStyle.whiskerRule).toBe(rule);
+    expect(imported.prismMeta.pointMode).toBe(pointMode);
+  });
+
   test.each([{ whiskerRule: 'percentile10-90', mixedWhiskers: true },
-    { whiskerRule: 'range', mismatchedWhiskerMirror: true }])('rejects mixed or unverified percentile selectors: %j', async options => {
+    { whiskerRule: 'range', mismatchedWhiskerMirror: true }, { boxSelector: 3 }, { boxSelector: 4 },
+    { boxSelector: 5 }, { boxSelector: 255 }])('rejects mixed or unverified Box selectors: %j', async options => {
     const { makeCategoricalRowsFixture } = require('../../test-support/prismCategoricalRowsFixture');
     const imported = await importPrismBuffer(await makeCategoricalRowsFixture({ graphType: 'box', ...options }),
       'synthetic-incompatible-whiskers.prism', {}, { inspectPrismOnly: true });
@@ -2130,7 +2216,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   const variableWitness = process.env.GRAPHITIX_PRISM_VARIABLE_WITNESS;
-  (variableWitness ? test : test.skip)('retains the actual categorical variable values and complete native graph role references', async () => {
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_VARIABLE_WITNESS', 'file', PRIVATE_WITNESS_REASON)('retains the actual categorical variable values and complete native graph role references', async () => {
     const result=await importPrismBuffer(fs.readFileSync(variableWitness),'Multiple-variables.prism',{}, {inspectPrismOnly:true});
     const view=result.prismNativeTableViews[0];
     expect(view).toMatchObject({tableType:'multiple_variables',readOnly:true,supported:false});
@@ -2589,6 +2675,24 @@ describe('tableImport Prism import mappings', () => {
   });
 
   test.each([
+    ['controlled/line-graph.prism', 'line'],
+    ['controlled/scatter-graph.prism', 'scatter']
+  ])('keeps source-linked native legend labels bound to the ordinary dataset title in %s', async (fixture, component) => {
+    const file = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', fixture);
+    const result = await importPrismBuffer(fs.readFileSync(file), path.basename(fixture));
+    const sourceLabels = result.prismStyle.seriesLegendLabels.filter(item => item.labelIntent === 'source');
+    expect(result.prismMeta.component).toBe(component);
+    expect(sourceLabels).toHaveLength(3);
+    for (const label of sourceLabels) {
+      const style = result.prismStyle.seriesStyles.find(item => item.graphDataSetIndex === label.dataSetIndex);
+      expect(style).toBeTruthy();
+      expect(style.dataSetTitle).toBe(label.label);
+      expect(style).not.toHaveProperty('legendLabel');
+    }
+    expect(result.prismMeta.prismDatasetPresentation.every(item => !Object.hasOwn(item, 'legendLabel'))).toBe(true);
+  });
+
+  test.each([
     ['matched-pzfx/individual-baseline.prism','box'],
     ['controlled/scatter-graph.prism','scatter']
   ])('does not reject repeated native dataset dependencies or shift their visible styles (%s)', async (fixture,component) => {
@@ -2926,7 +3030,10 @@ describe('tableImport Prism import mappings', () => {
     for(const field of ['labels', 'axisGeometry', 'axisRanges', 'axisTextStyles', 'axisThickness', 'axisTickLengths', 'seriesStyles', 'seriesConnections', 'seriesLegendLabels']){
       const normalizeIds = value => ['seriesStyles', 'seriesConnections', 'seriesPlotTypes'].includes(field)
         ? value.map(({ plotObjectId, ...style }) => style) : value;
-      expect(normalizeIds(decoded[field])).toEqual(normalizeIds(baseline[field]));
+      const expected=field==='seriesLegendLabels'
+        ? baseline[field].map(item=>({...item,plotObjectId:String(50000+23*Number(item.plotObjectId))}))
+        : normalizeIds(baseline[field]);
+      expect(normalizeIds(decoded[field])).toEqual(expected);
     }
   });
 
@@ -3077,7 +3184,8 @@ describe('tableImport Prism import mappings', () => {
     expect(graph.coverage.fields.markerShapes).toBe('decoded');
   });
 
-  test.each([[22,'star'],[13,'asterisk']])('maps native marker code %s to %s', async (code,shape) => {
+  test.each([[22,'star'],[13,'asterisk'],[11,'cross'],[12,'plus'],[30,'circle-dot'],
+    [36,'square-dot'],[31,'circle-cross']])('maps native marker code %s to %s', async (code,shape) => {
     const fixture = fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10',
       'matched-pzfx', 'individual-baseline-boxplot.pzfx'));
     const pzfx = await rewritePzfxTemplate(fixture, (binary, outer, reader) => {
@@ -3089,7 +3197,7 @@ describe('tableImport Prism import mappings', () => {
     const graphBytes = global.pako.inflate(Buffer.from(doc.querySelector('Template').textContent, 'base64'));
     const reader = require('../../js/shared/prismBinary.js');
     const graph = (await reader.inspectAll(graphBytes, bytes => global.pako.inflate(bytes)))[0];
-    expect(graph.seriesStyles[0]).toMatchObject({ shape, shapeCode: code });
+    expect(graph.seriesStyles[0]).toMatchObject({ shape, shapeCode: code, symbolOutlined: code >= 30 });
   });
 
   test.each([
@@ -4124,8 +4232,8 @@ describe('tableImport Prism import mappings', () => {
       replicatesCount: 3
     });
     expect(result.importedRows[0]).toEqual([
-      'Hours', 'Control Rep 1', 'Control Rep 2', 'Control Rep 3',
-      'Treated Rep 1', 'Treated Rep 2', 'Treated Rep 3'
+      'Hours', 'Control', '', '',
+      'Treated', '', ''
     ]);
     expect(result.importedRows[1]).toEqual(['0', '45', '34', '', '34', '31', '29']);
     expect(result.prismStyle.graphType).toBeUndefined();
@@ -4299,6 +4407,39 @@ describe('tableImport Prism import mappings', () => {
     expect(window.Shared.prismBinary.extractAxisNumberFormats(window.Shared.prismBinary.parseOuter(restored)).primaryY.notation).toBe('logarithm');
   });
 
+  test('decodes legacy PZFX axis scale codes and projects logarithmic bounds', () => {
+    const reader = require('../../js/shared/prismBinary.js');
+    const fixture = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'column_pzfx_pcf.bin');
+    const bytes = Uint8Array.from(fs.readFileSync(fixture));
+    const baseline = reader.parseOuter(bytes);
+    const summaries = baseline.records.filter(record => record.type === 0x0017 && record.size === 60);
+    expect(summaries).toHaveLength(3);
+    expect(reader.extractAxisScales(baseline)).toEqual({
+      x: { type: 'linear', code: 0 },
+      primaryY: { type: 'linear', code: 0 },
+      secondaryY: { type: 'linear', code: 0 }
+    });
+
+    const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    [1, 2, 0].forEach((code, index) => data.setUint16(summaries[index].start + 46, code, true));
+    const scales = reader.extractAxisScales(reader.parseOuter(bytes));
+    expect(scales).toEqual({
+      x: { type: 'log', base: 10, code: 1 },
+      primaryY: { type: 'log', base: 2, code: 2 },
+      secondaryY: { type: 'linear', code: 0 }
+    });
+
+    const projected = window.Shared.tableImport.resolvePrismAxisStyle({
+      axisScales: scales,
+      axisRanges: {
+        x: { manual: false, min: -5, max: 20, majorTickInterval: 5, tickStart: -5 },
+        primaryY: { manual: false, min: -4, max: 5, majorTickInterval: 1, tickStart: -4 }
+      }
+    });
+    expect(projected.autoRanges.x).toMatchObject({ min: 1e-5, max: 1e20, tickStart: 1e-5 });
+    expect(projected.autoRanges.y).toMatchObject({ min: 1 / 16, max: 32, tickStart: 1 / 16 });
+  });
+
   test('decodes Prism bar error-bar styles and logarithmic Y-axis bases', async () => {
     const controlled = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled');
     const read = async file => importPrismBuffer(fs.readFileSync(path.join(controlled, file)), file);
@@ -4470,6 +4611,7 @@ describe('tableImport Prism import mappings', () => {
       });
       const { presentationControls } = window.Shared.tableImport.resolvePrismAxisStyle(imported.prismStyle);
       expect(presentationControls.axisPresentation2d).toEqual({ frameStyle, axisVisibility: 'both',
+        ...(extension === 'prism' ? { scaleBars: { enabled: false, endCaps: false } } : {}),
         ...(frameStyle === 'offset' ? { offset: { mode: 'manual', gapPx: 19.2 } } : {})
       });
     }
@@ -4574,6 +4716,150 @@ describe('tableImport Prism import mappings', () => {
       x: { min: 0, max: 10, tickInterval: 2, tickStart: 0 }
     });
     expect(window.Shared.tableImport.resolvePrismAxisStyle(both.prismStyle).autoRanges).toEqual({});
+  });
+
+  test.each([
+    ['automatic', 10, 10],
+    ['stale', 2, 10],
+    ['negative', 10, 10],
+    ['over-threshold', 5, 10],
+    ['fractional', 0.2999999999999936, 0.01],
+    ['column', 230, 5],
+    ['line', 310, 10]
+  ])('decodes the independent automatic major spacing authority from native %s', async (name, stored, effective) => {
+    const file = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled',
+      'axis-major-spacing-' + name + '.prism');
+    const zip = await global.JSZip.loadAsync(fs.readFileSync(file));
+    const documentModel = JSON.parse(await zip.file('document.json').async('string'));
+    const reader = require('../../js/shared/prismBinary.js');
+    const outer = reader.parseOuter(await zip.file(
+      'graphs/' + documentModel.sheets.graphs[0] + '/data.bin').async('uint8array'));
+    expect(reader.extractAxisRanges(outer).primaryY).toMatchObject({
+      manual: true, majorTickInterval: stored
+    });
+    const semantics = reader.extractAxisSemantics(outer);
+    expect(semantics.primaryY).toMatchObject({
+      mode: 'manual', tickInterval: stored,
+      majorTickSpacing: { mode: 'automatic', observation: { tickInterval: effective, tickStart: 0 } }
+    });
+    expect(semantics.x.majorTickSpacing).toBeUndefined();
+    expect(semantics.secondaryY.majorTickSpacing).toBeUndefined();
+  });
+
+  for (const [name, count] of [['zero', 0], ['four', 4], ['nine', 9], ['unqualified-origin', null]]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `projects native automatic minor policy to ordinary controls (${name})`, async () => {
+        const file = 'axis-minor-auto-' + name + '.prism';
+        const result = await importPrismBuffer(fs.readFileSync(path.join(process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR, file)), file);
+        const { tableImport, prismSemanticProjection } = window.Shared;
+        const numeric = result.prismStyle.axisMinorTicks.primaryY;
+        const legacy = tableImport.resolvePrismAxisStyle(result.prismStyle);
+        const projected = tableImport.resolvePrismAxisStyle(result.prismStyle, undefined, { minorDensityAxes: ['y'] });
+        expect(legacy.minorTicks.y).toEqual(numeric);
+        if (count === null) {
+          expect(projected.minorTicks.y).toEqual(numeric);
+          expect(result.prismStyle.axisMinorTickDensity).toBeUndefined();
+          return;
+        }
+        expect(result.prismGraphBinary.axisSemantics.primaryY.minorTickDensity.storedSubdivisions).toBe(count);
+        expect(result.prismStyle.axisMinorTickDensity).toEqual({ primaryY: { mode: 'automatic', spacing: 'equal', extent: 'full' } });
+        expect(projected.minorTicks.y).toEqual({ enabled: true, subdivisions: 'auto', spacing: 'equal', extent: 'full' });
+        const destination = {};
+        prismSemanticProjection.projectMinorTickSettings(destination, projected.minorTicks.y);
+        expect(destination).toEqual({ minorTicks: true, minorTickSubdivisions: 'auto', minorTickSpacing: 'equal', minorTickExtent: 'full' });
+        require('../../js/shared/chartStyle.js');
+        const state = { x: {}, y: destination };
+        for (const component of ['line', 'scatter']) {
+          expect(prismSemanticProjection.serializeXYAxisSettings(component, state)).toMatchObject({
+            minorTicksY: true, minorTickSubdivisionsY: 'auto', minorTickSpacingY: 'equal', minorTickExtentY: 'full'
+          });
+        }
+        const receipt = prismSemanticProjection.readMinorTickDensityOwner({ sourceAxis: 'primaryY', state: destination,
+          minor: projected.minorTicks.y, pathFor: field => `config.axis.${field}Y` });
+        expect(receipt.applied.map(row => row.sourcePath)).toEqual([
+          'graph.axes.minorTickDensity.primaryY.mode', 'graph.axes.minorTickDensity.primaryY.spacing', 'graph.axes.minorTickDensity.primaryY.extent'
+        ]);
+        expect(receipt.ambiguous).toEqual([]);
+        const stale = prismSemanticProjection.readMinorTickDensityOwner({ sourceAxis: 'primaryY',
+          state: { ...destination, minorTickSubdivisions: 4 }, minor: projected.minorTicks.y, pathFor: field => field });
+        expect(stale.ambiguous).toHaveLength(1);
+        expect(stale.ambiguous[0].sourcePath).toBe('graph.axes.minorTickDensity.primaryY.mode');
+      });
+  }
+
+  for (const name of ['scatter', 'line', 'box-width']) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `projects native explicit minor policy including partial edge intervals (${name})`, async () => {
+        const file = `axis-minor-policy-${name}-explicit-resaved.prism`;
+        const result = await importPrismBuffer(fs.readFileSync(path.join(process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR, file)), file);
+        const { tableImport, prismSemanticProjection } = window.Shared;
+        expect(result.prismStyle.axisMinorTickDensity).toEqual({ primaryY: { mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: 3 } });
+        const style = tableImport.resolvePrismAxisStyle(result.prismStyle, undefined, { minorDensityAxes: ['y'] });
+        expect(style.minorTicks.y).toEqual({ enabled: true, subdivisions: 3, spacing: 'equal', extent: 'full' });
+        const state = {};
+        prismSemanticProjection.projectMinorTickSettings(state, style.minorTicks.y);
+        expect(state).toEqual({ minorTicks: true, minorTickSubdivisions: 3, minorTickSpacing: 'equal', minorTickExtent: 'full' });
+        const receipt = prismSemanticProjection.readMinorTickDensityOwner({ sourceAxis: 'primaryY', state,
+          minor: style.minorTicks.y, pathFor: field => `config.axis.${field}Y` });
+        expect(receipt.applied.map(row => row.sourcePath)).toEqual([
+          'graph.axes.minorTickDensity.primaryY.mode', 'graph.axes.minorTickDensity.primaryY.spacing',
+          'graph.axes.minorTickDensity.primaryY.extent', 'graph.axes.minorTickDensity.primaryY.subdivisions'
+        ]);
+        expect(receipt.ambiguous).toEqual([]);
+        const stale = prismSemanticProjection.readMinorTickDensityOwner({ sourceAxis: 'primaryY', state: { ...state, minorTickSubdivisions: 4 },
+          minor: style.minorTicks.y, pathFor: field => field });
+        expect(stale.ambiguous.map(row => row.sourcePath)).toEqual(['graph.axes.minorTickDensity.primaryY.subdivisions']);
+      });
+  }
+
+  for (const [name, stored] of [['policy-scatter-count-12', 12], ['effective-line-y-10', 10], ['effective-box-y-12', 12]]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `projects rendered minor density without replacing stored native count (${name})`, async () => {
+        const file = `axis-minor-${name}-resaved.prism`;
+        const result = await importPrismBuffer(fs.readFileSync(path.join(process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR, file)), file);
+        const { tableImport, prismSemanticProjection } = window.Shared;
+        expect(result.prismGraphBinary.axisMinorTicks.primaryY.subdivisions).toBe(stored);
+        expect(result.prismGraphBinary.axisSemantics.primaryY.minorTickDensity.storedSubdivisions).toBe(stored);
+        expect(result.prismStyle.axisMinorTickDensity).toEqual({ primaryY: { mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: 9 } });
+        const style = tableImport.resolvePrismAxisStyle(result.prismStyle, undefined, { minorDensityAxes: ['y'] });
+        expect(style.minorTicks.y).toEqual({ enabled: true, subdivisions: 9, spacing: 'equal', extent: 'full' });
+        const state = {};
+        prismSemanticProjection.projectMinorTickSettings(state, style.minorTicks.y);
+        expect(state).toEqual({ minorTicks: true, minorTickSubdivisions: 9, minorTickSpacing: 'equal', minorTickExtent: 'full' });
+      });
+  }
+
+  test('does not infer automatic major spacing from explicit or unqualified native settings', async () => {
+    const controlled = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled');
+    const reader = require('../../js/shared/prismBinary.js');
+    const read = async name => {
+      const zip = await global.JSZip.loadAsync(fs.readFileSync(path.join(controlled, name)));
+      const doc = JSON.parse(await zip.file('document.json').async('string'));
+      return reader.parseOuter(await zip.file('graphs/' + doc.sheets.graphs[0] + '/data.bin').async('uint8array'));
+    };
+    const fixed = await read('axis-major-spacing-fixed.prism');
+    expect(reader.extractAxisSemantics(fixed).primaryY.majorTickSpacing).toEqual({ mode: 'explicit' });
+    const automatic = await read('axis-major-spacing-stale.prism');
+    const setting = automatic.records.filter(record => record.type === 0x00a5)[1];
+    const segment = reader.axisSegmentsByRole(automatic).get(3);
+    const summary = automatic.records.filter(record => record.type === 0x0017 && record.size === 60)[1];
+    for (const change of [
+      [[setting.start + 4, 0]], // automatic frame
+      [[setting.start + 4, 4]], // unverified partial bound mode
+      [[setting.start + 6, 32]], // unqualified flags
+      [[setting.start + 64, 1], [setting.start + 66, 1]], // log scale
+      [[setting.start + 66, 1]], // conflicting scale mirror
+      [[segment.start + 26, 0x1000]] // unqualified segmented axis
+    ]) {
+      const bytes = Buffer.from(automatic.bytes);
+      for (const [offset, value] of change) bytes.writeUInt16LE(value, offset);
+      expect(reader.extractAxisSemantics(reader.parseOuter(bytes))?.primaryY?.majorTickSpacing).toBeUndefined();
+    }
+    const mismatched = Buffer.from(automatic.bytes);
+    mismatched.writeDoubleLE(31, summary.start + 24);
+    expect(reader.extractAxisSemantics(reader.parseOuter(mismatched))?.primaryY?.majorTickSpacing).toBeUndefined();
+    const legacy = await read('line-graph-yaxis-range-probe.prism');
+    expect(reader.extractAxisSemantics(legacy).primaryY.majorTickSpacing).toBeUndefined();
   });
 
   test('does not treat missing Prism range values as zero', () => {
@@ -4838,7 +5124,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   const rowIndexWitness = process.env.GRAPHITIX_PRISM_ROW_INDEX_DIR;
-  (rowIndexWitness ? test : test.skip)('recognizes the native numeric row-index graph without admitting histogram result datasets', async () => {
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_ROW_INDEX_DIR', 'directory', DIRECTORY_WITNESS_REASON)('recognizes the native numeric row-index graph without admitting histogram result datasets', async () => {
     for(const name of ['03-original.pzfx', '03-modern.prism', '03-resaved.pzfx']){
       const buffer = fs.readFileSync(path.join(rowIndexWitness, name));
       const index = await importPrismBuffer(buffer, name, {}, { inspectPrismOnly: true });
@@ -4868,7 +5154,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   const decayWitness = process.env.GRAPHITIX_PRISM_DECAY_BANDS_FIXTURE;
-  (decayWitness ? test : test.skip)('projects native observations independently of a recomputed confidence-band plot', async () => {
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_DECAY_BANDS_FIXTURE', 'file', PRIVATE_WITNESS_REASON)('projects native observations independently of a recomputed confidence-band plot', async () => {
     const buffer = fs.readFileSync(decayWitness);
     const imported = await importPrismBuffer(buffer, 'confidence-bands.prism', {}, { inspectPrismOnly: true });
     const graph = imported.prismImportViews.find(view => view.graphId && view.prismMeta?.supported);
@@ -5875,7 +6161,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   test.each([
-    ['controlled/linear-replicates-individual-1715', 'A5F84B89-A707-4DEA-98DC-822C496E60EF', 'Table0', 2, ['Labels', 'Time', 'Group 1', '']],
+    ['controlled/linear-replicates-individual-1715', 'A5F84B89-A707-4DEA-98DC-822C496E60EF', 'Table0', 2, ['Labels', 'Time', 'Group 1 title', '']],
     ['paired/figure-PNAS', '02D60789-2128-4D31-A9A1-37D4FFD4C564', 'Table4', 1, ['Labels', 'MKI67', 'Y']]
   ])('matches authentic blank XY dataset titles across native transports (%s)', async (stem, modernId, legacyId, replicateCount, expectedHeader) => {
     const root = path.join(__dirname, '../fixtures/prism-binary/v10');
@@ -5892,6 +6178,10 @@ describe('tableImport Prism import mappings', () => {
       expect(new Set(yColumns.map(({ column }) => column.datasetUid)).size).toBe(1);
       expect(yColumns.every(({ index }) => source.data[0][index] === '')).toBe(true);
       expect(result.importedRows[0]).toEqual(expectedHeader);
+      if(replicateCount > 1){
+        expect(source.projection.cells[0].slice(2)).toEqual([null,null]);
+        expect(source.projection.local[0].slice(2)).toEqual(['Group 1 title','']);
+      }
     }
     expect(legacy.importedRows).toEqual(modern.importedRows);
   });
@@ -5924,7 +6214,7 @@ describe('tableImport Prism import mappings', () => {
       prismTableId:'Table0',prismTableOnly:true
     });
     expect(source.prismSourceBinding).toMatchObject({sourceTableOnly:true,graphId:'',datasetIds:['Table0:Y1']});
-    expect(source.importedRows[0]).toEqual(['Labels','Time','Group 1','']);
+    expect(source.importedRows[0]).toEqual(['Labels','Time','Group 1 title','']);
   });
 
   test('preserves PZFX excluded values as Graphitix cell exclusions instead of erasing them', async () => {
@@ -6220,7 +6510,7 @@ describe('tableImport Prism import mappings', () => {
   });
 
   const degradationWitness = process.env.GRAPHITIX_PRISM_DEGRADATION_FIXTURE;
-  (degradationWitness ? test : test.skip)('admits the authentic degradation timeSpan summary graphs', async () => {
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_DEGRADATION_FIXTURE', 'file', PRIVATE_WITNESS_REASON)('admits the authentic degradation timeSpan summary graphs', async () => {
     require('../../js/shared/summaryData.js');
     const bytes=fs.readFileSync(degradationWitness);
     const result=await importPrismBuffer(bytes,'Degradation_Analysis.prism',{}, {inspectPrismOnly:true,suppressPrismBatch:true,renameTab:false});

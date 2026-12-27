@@ -4,6 +4,9 @@
   if(typeof Shared.componentLifecycle?.bindOwnerControlHandler !== 'function' && typeof require === 'function'){
     require('../shared/componentLifecycle.js');
   }
+  if(!Shared.quantitativeRamp && typeof require === 'function'){
+    require('../shared/quantitativeRamp.js');
+  }
   const Components = global.Components = global.Components || {};
   const surface = Components.surface = Components.surface || {};
 
@@ -126,9 +129,6 @@
 
   surface.__installed = true;
   surface.ready = false;
-  // Unique instance identifier for DOM ids and per-instance caching
-  const SURFACE_INSTANCE_ID = `${Date.now().toString(36)}-${Math.floor(Math.random() * 0xFFFFF).toString(36)}`;
-  surface.__instanceId = SURFACE_INSTANCE_ID;
 
   const NS = 'http://www.w3.org/2000/svg';
   const DEFAULT_ROWS = 80;
@@ -195,15 +195,6 @@
     x: DEFAULT_AXIS_LABELS.x,
     y: DEFAULT_AXIS_LABELS.y,
     z: DEFAULT_AXIS_LABELS.z
-  });
-
-  const COLOR_RAMPS = Object.freeze({
-    grayscale: { label: 'Grayscale', stops: ['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0', '#ffffff'] },
-    viridis: { label: 'Viridis', stops: ['#440154', '#3b528b', '#21908d', '#5dc863', '#fde725'] },
-    plasma: { label: 'Plasma', stops: ['#0d0887', '#6a00a8', '#b12a90', '#e16462', '#fca636', '#f0f921'] },
-    magma: { label: 'Magma', stops: ['#0c081b', '#2a115b', '#5c1f78', '#933d6c', '#c75b54', '#f48834', '#fbf671'] },
-    turbo: { label: 'Turbo', stops: ['#30123b', '#4145ab', '#2f9df4', '#43ecb0', '#fde54c', '#f45f2a', '#821529'] },
-    bluered: { label: 'Blue-Red', stops: ['#1f77b4', '#6baed6', '#c7e9ff', '#fee0d2', '#fcbba1', '#ef3b2c'] }
   });
 
   const INTERPOLATION_OPTIONS = Object.freeze({
@@ -647,6 +638,10 @@
     if(!source){
       return null;
     }
+    if(source.mode === 'distance' && ['center', 'outer-edge'].includes(source.reference)
+      && Number.isFinite(Number(source.distancePx))){
+      return { mode: 'distance', reference: source.reference, distancePx: Number(source.distancePx) };
+    }
     const x = Number(source.x);
     const y = Number(source.y);
     if(!Number.isFinite(x) || !Number.isFinite(y)){
@@ -700,6 +695,26 @@
       }
     }
     return { labels: nextLabels, labelPositions: nextPositions };
+  }
+
+  function commitSurfaceLabelPosition(owner, key, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner?.tabId);
+    if(!tab || !owner?.state) return false;
+    const reason = 'surface-' + key + '-position';
+    return Shared.styleUndo.commitLabelPosition({
+      tab, key, value,
+      read: () => normalizeSurfaceLabelPositions(owner.state.labelPositions)[key] ?? null,
+      isLive: () => surfaceSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => getPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        patchSurfaceLabelPosition(owner, key, next, { reason });
+        if(isSurfaceSessionActive(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('surface', { tabId: owner.tabId, reason });
+        if(isSurfaceSessionActive(owner)) scheduleSurfaceDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
   }
 
   function patchSurfaceLabelPosition(session = null, key, value, meta = {}){
@@ -1627,6 +1642,8 @@
       version: 2,
       points,
       faces,
+      meshKey: options.meshKey,
+      meshStats: options.meshStats,
       corners: options.corners || [],
       ranges: options.ranges || null,
       width: Number(options.width) || 0,
@@ -1655,7 +1672,7 @@
     };
   }
 
-  function bindSurfaceRotationRenderer(session = null, svg = null, modelOverride = null){
+  function bindSurfaceRotationRenderer(session = null, svg = null, modelOverride = null, colorForValue = null){
     const ownerSession = ensureSurfaceSessionOwnershipShape(session || getActiveSurfaceSessionForState());
     const targetSvg = svg || ownerSession?.refs?.svg || null;
     const cachedModel = ownerSession?.cache?.rotationModel || null;
@@ -1670,6 +1687,7 @@
     }
     ownerSession.cache.rotationModel = model;
     ownerSession.refs.svg = targetSvg;
+    const colorFor = colorForValue || colorScaleFactory(model.zMin, model.zMax, model.colorRamp);
     ownerSession.refs.rotationRenderer = rotation => {
       if(ownerSession.refs?.svg !== targetSvg
         || (typeof plot3d.isRotationOwnerActive === 'function'
@@ -1734,7 +1752,6 @@
         onAxisTickLabel: markSurface3dAxisTickLabel,
         onAxisLabel: (node, axisKey) => bindSurface3dAxisLabelEditor(node, axisKey, ownerSession)
       });
-      const colorFor = colorScaleFactory(model.zMin, model.zMax, model.colorRamp);
       const faceGroup = geometryLayer.querySelector('g.surface-faces');
       const facePool = ownerSession.refs.facePool;
       if(model.shouldRenderFaces && (!faceGroup || !Array.isArray(facePool) || facePool.length < model.faces.length)){
@@ -2797,62 +2814,45 @@
     }
   }
 
-  function hexToRgb(hex){
-    if(typeof hex !== 'string'){ return { r: 0, g: 0, b: 0 }; }
-    const normalized = hex.replace('#', '');
-    if(normalized.length === 3){
-      const r = parseInt(normalized[0] + normalized[0], 16);
-      const g = parseInt(normalized[1] + normalized[1], 16);
-      const b = parseInt(normalized[2] + normalized[2], 16);
-      return { r, g, b };
-    }
-    const parsed = parseInt(normalized, 16);
-    if(Number.isNaN(parsed)){
-      return { r: 0, g: 0, b: 0 };
-    }
+  surface.getQuantitativeStyle = function getQuantitativeStyle(tabId){
+    const owner = surfaceSessionsByTabId.get(tabId);
+    if(!owner) return null;
+    const ramp = owner.state.settings.colorRamp;
+    const stats = owner.results?.lastStats;
     return {
-      r: (parsed >> 16) & 255,
-      g: (parsed >> 8) & 255,
-      b: parsed & 255
+      palette: ramp?.palette ?? ramp,
+      scale: ramp?.scale ?? Shared.quantitativeRamp.normalizeScale(),
+      stats: { min: stats?.zMin, max: stats?.zMax }
     };
-  }
+  };
 
-  function mixColor(a, b, t){
-    const ratio = Math.min(1, Math.max(0, t));
-    return {
-      r: Math.round(a.r + (b.r - a.r) * ratio),
-      g: Math.round(a.g + (b.g - a.g) * ratio),
-      b: Math.round(a.b + (b.b - a.b) * ratio)
-    };
+  surface.changeQuantitativeStyle = function changeQuantitativeStyle(tabId, patch){
+    const owner = surfaceSessionsByTabId.get(tabId);
+    if(!isSurfaceSessionActive(owner)) return false;
+    const current = surface.getQuantitativeStyle(tabId);
+    const after = Shared.quantitativeRamp.editStyle(current, patch);
+    return commitSurfaceControlSetting(owner, 'colorRamp', after, {
+      reason: 'surface-palette-change', renderImpact: 'layout'
+    });
+  };
+
+  function resolveSurfaceRamp(rampKey){
+    return Shared.quantitativeRamp.getPresetRamp(rampKey)
+      || Shared.quantitativeRamp.getPresetRamp('viridis');
   }
 
   function colorScaleFactory(min, max, rampKey){
-    // Memoize factories per range + ramp to avoid recomputing stops for many points
-    const cacheKey = `${min}|${max}|${String(rampKey)}`;
-    if(!colorScaleFactory._cache){ colorScaleFactory._cache = new Map(); }
-    if(colorScaleFactory._cache.has(cacheKey)){
-      return colorScaleFactory._cache.get(cacheKey);
+    if(rampKey?.version === 1){
+      return Shared.quantitativeRamp.compileStyle({ min, max }, rampKey).colorForValue;
     }
-    const ramp = COLOR_RAMPS[rampKey] || COLOR_RAMPS.viridis;
-    const stops = Array.isArray(ramp.stops) && ramp.stops.length ? ramp.stops : COLOR_RAMPS.viridis.stops;
-    const rgbStops = stops.map(hex => hexToRgb(hex));
+    const ramp = resolveSurfaceRamp(rampKey);
     const span = max - min;
-    const fn = (value) => {
+    return value => {
       if(!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || span === 0){
-        const mid = rgbStops[Math.floor(rgbStops.length / 2)] || { r: 128, g: 128, b: 128 };
-        return `rgb(${mid.r},${mid.g},${mid.b})`;
+        return ramp.middleColor;
       }
-      const normalized = (value - min) / span;
-      const scaled = Math.min(rgbStops.length - 1, Math.max(0, normalized * (rgbStops.length - 1)));
-      const idx = Math.floor(scaled);
-      const frac = scaled - idx;
-      const a = rgbStops[idx] || rgbStops[0];
-      const b = rgbStops[Math.min(idx + 1, rgbStops.length - 1)] || rgbStops[rgbStops.length - 1];
-      const mixed = mixColor(a, b, frac);
-      return `rgb(${mixed.r},${mixed.g},${mixed.b})`;
+      return ramp.colorAtRatio((value - min) / span);
     };
-    colorScaleFactory._cache.set(cacheKey, fn);
-    return fn;
   }
 
   function niceNum(range, round){
@@ -3199,6 +3199,14 @@
       return { points: [], faces: [], ranges: null, invalidReason,
         stats: { skipped: 0, invalidReason } };
     }
+    // The included matrix already incorporates the active view, formulas and
+    // exclusions. Only an exact match may reuse this owner's indexed mesh.
+    const signature = Shared.hot.computeExactMatrixContentSignature(data);
+    const meshKey = signature && [signature, cols.x, cols.y, cols.z].join(':');
+    const cached = options.rotationModel;
+    if(meshKey && cached?.meshKey === meshKey && cached.meshStats){
+      return { meshKey, points: cached.points, faces: cached.faces, ranges: cached.ranges, stats: cached.meshStats };
+    }
     const xValues = new Set();
     const yValues = new Set();
     const pointMap = new Map();
@@ -3326,7 +3334,7 @@
       return { points: [], faces: [], ranges: null, stats, invalidReason };
     }
     debugLog('Debug: surface parsed data', stats);
-    return { points, faces, xArray, yArray, ranges, stats };
+    return { meshKey, points, faces, xArray, yArray, ranges, stats };
   }
 
   function displayMessage(text){
@@ -3674,7 +3682,8 @@
     };
   }
 
-  function resolveSurfaceLegendTicks(min, max){
+  function resolveSurfaceLegendTicks(min, max, scale){
+    if(scale) return scale.legendTicks().map(tick => ({ ...tick, label: formatNumber(tick.value) }));
     const domainMin = Number(min);
     const domainMax = Number(max);
     if(!Number.isFinite(domainMin) || !Number.isFinite(domainMax) || domainMin === domainMax){
@@ -3783,6 +3792,29 @@
     return { top, right, bottom, left };
   }
 
+  function buildSurfaceScaleGradientId(tabId, svg){
+    const ownerKey = String(tabId || svg.closest('[data-workspace-tab-id]')?.getAttribute('data-workspace-tab-id')
+      || svg.dataset.workspaceTabId || svg.id || 'active').trim()
+      .replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'active';
+    return `surface-scale-${ownerKey}`;
+  }
+
+  // Older archived SVGs used a document-instance ID. Transfer the legend's
+  // referenced definition to its owner identity, preserving the cached stops.
+  // Earlier redraws could also leave unreferenced definitions in that namespace.
+  function migrateLegacySurfaceLegendGradient(svg, gradientId){
+    const legacy = Array.from(svg.querySelectorAll('defs linearGradient[id^="surfaceGradientScale-"]'));
+    if(!legacy.length) return;
+    const legend = svg.querySelector('g.surface-legend');
+    const referenced = legacy.find(node => node.id === legend?.getAttribute('data-gradient-id'));
+    if(referenced){
+      referenced.id = gradientId;
+      legend.setAttribute('data-gradient-id', gradientId);
+      legend.querySelector('[data-surface-color-scale-bar="1"]')?.setAttribute('fill', `url(#${gradientId})`);
+    }
+    legacy.forEach(node => { if(node !== referenced) node.remove(); });
+  }
+
   function renderLegend(svg, options){
     if(!svg || !options){ return; }
     const legendTextColor = normalizeSurfaceThemeColor(
@@ -3792,13 +3824,14 @@
     const legendStrokeColor = options.themeState?.isDark === true ? '#d1d5db' : '#333';
     const doc = svg.ownerDocument || global.document;
     const targetLayer = options.layer && options.layer.ownerDocument === doc && options.layer.nodeType === 1 ? options.layer : svg;
+    const gradientId = buildSurfaceScaleGradientId(options.ownerSession?.tabId, svg);
+    migrateLegacySurfaceLegendGradient(svg, gradientId);
     let defs = svg.querySelector('defs');
     if(!defs){
       defs = doc.createElementNS(NS, 'defs');
       svg.insertBefore(defs, svg.firstChild || null);
     }
-    const gradientId = `surfaceGradientScale-${SURFACE_INSTANCE_ID}`;
-    let gradient = defs.querySelector(`#${gradientId}`);
+    let gradient = svg.querySelector(`defs linearGradient#${gradientId}`);
     if(!gradient){
       gradient = doc.createElementNS(NS, 'linearGradient');
       gradient.id = gradientId;
@@ -3809,16 +3842,14 @@
     gradient.setAttribute('x2', '0%');
     gradient.setAttribute('y2', '0%');
     
-    const ramp = COLOR_RAMPS[options.colorRamp] || COLOR_RAMPS.viridis;
-    const stops = Array.isArray(ramp.stops) && ramp.stops.length ? ramp.stops : COLOR_RAMPS.viridis.stops;
-    const stopCount = Math.max(1, stops.length - 1);
+    const { stops } = options.scale || resolveSurfaceRamp(options.colorRamp);
     while(gradient.firstChild){ 
       gradient.removeChild(gradient.firstChild); 
     }
-    stops.forEach((hex, index) => {
+    stops.forEach(({offset,color}) => {
       const stop = doc.createElementNS(NS, 'stop');
-      stop.setAttribute('offset', `${(index / stopCount) * 100}%`);
-      stop.setAttribute('stop-color', hex);
+      stop.setAttribute('offset', `${offset}%`);
+      stop.setAttribute('stop-color', color);
       stop.setAttribute('data-quantitative-ramp', '1');
       gradient.appendChild(stop);
     });
@@ -3894,7 +3925,7 @@
     legend.appendChild(rect);
     const tickStartX = barWidth;
     const tickLabelX = tickStartX + tickLength + tickLabelGap;
-    resolveSurfaceLegendTicks(options.min, options.max).forEach((tick, index) => {
+    resolveSurfaceLegendTicks(options.min, options.max, options.scale).forEach((tick, index) => {
       const y = (1 - tick.ratio) * finalLegendHeight;
       const line = doc.createElementNS(NS, 'line');
       line.setAttribute('x1', String(tickStartX));
@@ -3916,7 +3947,7 @@
       label.setAttribute('dominant-baseline', 'middle');
       label.setAttribute('text-anchor', 'start');
       label.setAttribute('data-legend-key', 'surface-scale');
-      label.textContent = tick.label;
+      chartStyle.setSvgMathText(label, tick.label);
       legend.appendChild(label);
       markSurfaceLegendTextLabel(label, index);
     });
@@ -3971,55 +4002,85 @@
     svg.setAttribute('data-parameter-axis-label-y', String(state.labels?.y || ''));
     svg.setAttribute('data-parameter-axis-label-z', String(state.labels?.z || ''));
     svg.setAttribute('data-parameter-background-color', String(state.settings?.backgroundColor || ''));
-    svg.setAttribute('data-parameter-color-ramp', String(state.settings?.colorRamp || ''));
+    svg.setAttribute('data-parameter-color-ramp', String(state.settings.colorRamp?.palette ?? state.settings.colorRamp));
+  }
+
+  // Commit one ordinary control field through the same canonical session
+  // transaction used by other graph owners. History owns the field, not a
+  // mounted input element or a copy of the source matrix.
+  function commitSurfaceControlSetting(session, field, value, options){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session.tabId);
+    const isLive = () => surfaceSessionsByTabId.get(session.tabId) === session;
+    const selectConfig = config => {
+      const settings = config.settings;
+      return settings && typeof settings === 'object'
+        ? {settings: Object.hasOwn(settings,field) ? {[field]:settings[field]} : {}}
+        : {};
+    };
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab,isLive,scope:'surfaceGraphPanel',
+      label: field === 'colorRamp' ? 'surface:palette' : 'surface:' + field,
+      reason:options.reason,
+      read:() => session.state.settings[field],next:value,selectConfig,
+      configChange:{settings:{[field]:value}},
+      captureInitialPayload:() => getPayload({tabId:session.tabId,tab}),
+      project(next){
+        if(field === 'colorRamp' && typeof next !== 'string'){
+          next = Shared.quantitativeRamp.normalizeStyle(next);
+        }
+        session.state.settings[field] = next;
+        session.updatedAt = Date.now();
+        if(isSurfaceSessionActive(session)){
+          state.settings[field] = next;
+          applySettingsToControls();
+          if(field === 'fontSize' && chartStyle.renderFontSizeLabel){
+            chartStyle.renderFontSizeLabel({element:state.controls.fontSizeVal,
+              pt:next,input:state.controls.fontSize,manual:true});
+          }
+        }
+      },
+      afterCommit(){
+        if(field === 'colorRamp' && isSurfaceSessionActive(session)){
+          Shared.colorSchemes.refreshActiveTabVisuals(options.reason);
+        }
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('surface',{
+          tabId:session.tabId,reason:options.reason
+        });
+        scheduleSurfaceDrawForSession(session,options);
+      }
+    });
   }
 
   function initControls(){
     cacheDom();
     applySettingsToControls();
-    const interpolationSelect = state.controls.interpolation;
-    if(interpolationSelect){
-      bindSurfaceControlHandler(interpolationSelect, 'change', 'interpolation', () => {
-        const value = interpolationSelect.value;
-        state.settings.interpolation = INTERPOLATION_OPTIONS[value] ? value : 'grid';
-        debugLog('Debug: surface interpolation updated', { value: state.settings.interpolation });
-        scheduleActiveSurfaceDraw(Shared.componentLifecycle.createStructuralDrawOptions('surface-interpolation-change'));
+    const bindSetting = (field, eventName, read, options) => {
+      const control = state.controls[field];
+      if(!control) return;
+      // Explicit owner commits already publish recovery state and history.
+      // Do not run generic live-payload capture on these same control events.
+      control.dataset.undoIgnore = '1';
+      control.dataset.sessionIgnoreDirty = '1';
+      bindSurfaceControlHandler(control, eventName, field, (_event, owner) => {
+        if(!commitSurfaceControlSetting(owner.session, field, read(control), options)
+          && isSurfaceSessionActive(owner.session)) applySettingsToControls();
       });
+    };
+    bindSetting('interpolation', 'change', control => INTERPOLATION_OPTIONS[control.value] ? control.value : 'grid',
+      Shared.componentLifecycle.createStructuralDrawOptions('surface-interpolation-change'));
+    bindSetting('fontSize', 'input', control => Number(control.value) || 12,
+      { renderImpact: 'layout', reason: 'surface-font-size-change' });
+    bindSetting('axisStroke', 'input', control => Number(control.value) || DEFAULT_SURFACE_SETTINGS.axisStroke,
+      { renderImpact: 'layout', reason: 'surface-axis-stroke-change' });
+    if(state.controls.axisColor && typeof Shared.attachColorPickerNear === 'function'){
+      Shared.attachColorPickerNear(state.controls.axisColor);
     }
-    if(state.controls.fontSize){
-      bindSurfaceControlHandler(state.controls.fontSize, 'input', 'font-size', () => {
-        state.settings.fontSize = Number(state.controls.fontSize.value) || 12;
-        if(chartStyle.renderFontSizeLabel){
-          chartStyle.renderFontSizeLabel({ element: state.controls.fontSizeVal, pt: state.settings.fontSize, input: state.controls.fontSize, manual: true });
-        }
-        scheduleActiveSurfaceDraw({ renderImpact: 'layout', reason: 'surface-font-size-change' });
-      });
-    }
-    if(state.controls.axisStroke){
-      bindSurfaceControlHandler(state.controls.axisStroke, 'input', 'axis-stroke', () => {
-        state.settings.axisStroke = Number(state.controls.axisStroke.value) || DEFAULT_SURFACE_SETTINGS.axisStroke;
-        if(state.controls.axisStrokeVal){ state.controls.axisStrokeVal.textContent = Number(state.settings.axisStroke).toFixed(2); }
-        scheduleActiveSurfaceDraw({ renderImpact: 'layout', reason: 'surface-axis-stroke-change' });
-      });
-    }
-    if(state.controls.axisColor){
-      if(typeof Shared.attachColorPickerNear === 'function'){
-        Shared.attachColorPickerNear(state.controls.axisColor);
-      }
-      bindSurfaceControlHandler(state.controls.axisColor, 'input', 'axis-color', () => {
-        state.settings.axisColor = state.controls.axisColor.value || '#3b3b3b';
-        scheduleActiveSurfaceDraw({ renderImpact: 'paint', reason: 'surface-axis-color-change' });
-      });
-    }
+    bindSetting('axisColor', 'input', control => control.value || '#3b3b3b',
+      { renderImpact: 'paint', reason: 'surface-axis-color-change' });
     ['showGrid', 'showFrame', 'showPoints', 'showLegend'].forEach(key => {
-      const control = state.controls[key];
-      if(!control){ return; }
-      bindSurfaceControlHandler(control, 'change', `setting-${key}`, () => {
-        state.settings[key] = !!control.checked;
-        scheduleActiveSurfaceDraw({
-          renderImpact: key === 'showLegend' ? 'layout' : 'paint',
-          reason: `surface-${key}-change`
-        });
+      bindSetting(key, 'change', control => !!control.checked, {
+        renderImpact: key === 'showLegend' ? 'layout' : 'paint',
+        reason: `surface-${key}-change`
       });
     });
     ['x', 'y', 'z'].forEach(axis => {
@@ -4068,7 +4129,7 @@
           captureSurfaceSessionStateFromActive(getSurfaceSessionForHot(state.hot, { reason: 'surface-example-load' }, { create: false }) || projectedSurfaceSession, {
             reason: 'surface-example-load'
           });
-          Shared.colorSchemes?.applyToActiveTab?.('surface', Shared.colorSchemes?.getDefaultSchemeId?.('surface') || 'surface-viridis');
+          Shared.colorSchemes?.applyToActiveTab?.('surface', Shared.colorSchemes?.getDefaultSchemeId?.('surface') || 'surface-viridis', { resetQuantitative: true });
           debugLog('Debug: surface example dataset loaded', { rows: example.length });
           updateAxisOptions();
           scheduleSurfaceDrawForHot(state.hot, {
@@ -4178,6 +4239,7 @@
       drawSession.timers.drawInFlight = Math.max(0, Number(drawSession.timers.drawInFlight) || 0) + 1;
       drawSession.updatedAt = Date.now();
     }
+    const publication = Shared.componentLifecycle.beginOwnerDrawPublication('surface', drawTabId);
     let status = 'complete';
     let summaryProjectionHandled = false;
     try{
@@ -4202,7 +4264,7 @@
         drawSession.updatedAt = Date.now();
       }
       resolveSurfaceOverlay(status, { session: drawSession, allowInactive: true });
-      Shared.componentLifecycle?.emitLifecycleEvent?.({
+      Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
         componentKey: 'surface',
         tabId: drawTabId,
         action: 'draw-settled',
@@ -4245,23 +4307,43 @@
     const checkpoint = async () => {
       try{
         await execution?.checkpoint?.();
-        return !execution?.signal?.aborted;
+        return !execution?.signal?.aborted && execution?.isCurrent?.() !== false
+          && (!drawSession || isSurfaceSessionActive(drawSession));
       }catch(err){
         if(execution?.signal?.aborted || execution?.isCurrent?.() === false){ return false; }
         throw err;
       }
     };
-    const parsed = await parseSurfaceTable({ checkpoint });
-    if(parsed.cancelled){
+    const parsed = await parseSurfaceTable({
+      checkpoint, rotationModel: isSurfacePresentationDraw(options) ? drawSession?.cache.rotationModel : null
+    });
+    if(parsed.cancelled || execution?.isCurrent?.() === false || (drawSession && !isSurfaceSessionActive(drawSession))){
       return false;
     }
+    const surfaceTabId = drawSession?.tabId || options?.tabId || getSurfaceProjectionTabId() || null;
+    const surfaceGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('surface', { tabId: surfaceTabId }) === true;
     if(!parsed.points.length){
-      while(svg.firstChild){ svg.removeChild(svg.firstChild); }
-      renderSurfaceEmptyPlotNotice(parsed.invalidReason);
+      if(!surfaceGraphHidden){
+        while(svg.firstChild){ svg.removeChild(svg.firstChild); }
+        renderSurfaceEmptyPlotNotice(parsed.invalidReason);
+        removeLegend(svg);
+      }
       updateStats(parsed.stats);
-      removeLegend(svg);
-      captureSurfaceSessionStateFromActive(projectedSurfaceSession, { reason: 'surface-draw-empty' });
-      return false;
+      captureSurfaceSessionStateFromActive(projectedSurfaceSession, { reason: surfaceGraphHidden ? 'surface-hidden-graph-empty' : 'surface-draw-empty' });
+      return { completed:true, summaryProjectionHandled:false };
+    }
+    if(surfaceGraphHidden){
+      updateStats(parsed.stats, { scheduleFigureSummary: false });
+      const summaryProjectionHandled = renderSurfaceFigureSummary(
+        surfaceTabId,
+        options?.reason || 'surface-hidden-graph-summary'
+      ) === true;
+      captureSurfaceSessionStateFromActive(projectedSurfaceSession, { reason: 'surface-hidden-graph-complete' });
+      debugLog('Debug: surface hidden graph analysis complete', {
+        mode: parsed.mode || null,
+        points: parsed.points.length
+      });
+      return { completed:true, summaryProjectionHandled };
     }
     updateAxisLabelsFromHeaders();
     displayMessage('');
@@ -4322,12 +4404,8 @@
       svg.appendChild(legendLayer);
     }
     ensureSurfaceGeometryPoolsSynced('draw-start', drawSession, svg);
-    const fontInfo = typeof chartStyle.resolveScaledFontSize === 'function'
-      ? chartStyle.resolveScaledFontSize({ rawSize: state.settings.fontSize, width, height, zoomScale: 1, svgBox: state.svgBox, input: state.controls.fontSize })
-      : { scaledPx: state.settings.fontSize, scaleInfo: null };
-    if(state.controls.fontSize && chartStyle.renderFontSizeLabel){
-      chartStyle.renderFontSizeLabel({ element: state.controls.fontSizeVal, fontInfo, input: state.controls.fontSize });
-    }
+    const fontSizeLabel = state.controls.fontSizeVal;
+    const fontInfo = chartStyle.prepareScaledFontSize({ rawSize: state.settings.fontSize, width, height, zoomScale: 1, svgBox, input: state.controls.fontSize });
     const fs = fontInfo.scaledPx || state.settings.fontSize;
     const surfaceFontStyles = exportFontStyles('surface');
     const resolveSurfaceScopedFontSize = (role, fallbackPx, collection = null) => {
@@ -4387,9 +4465,13 @@
       ? normalizeSurfaceThemeColor(surfaceSettings.axisColor, '#d1d5db')
       : 'rgba(0,0,0,0.25)';
     const surfaceGeometryStrokeOpacity = surfaceThemeDark ? 0.65 : 1;
+    const ramp = surfaceSettings.colorRamp;
+    const scale = ramp?.version === 1
+      ? Shared.quantitativeRamp.compileStyle({ min: parsed.stats.zMin, max: parsed.stats.zMax }, ramp)
+      : null;
     const canShowLegend = Number.isFinite(parsed.stats.zMin)
       && Number.isFinite(parsed.stats.zMax)
-      && parsed.stats.zMin !== parsed.stats.zMax;
+      && (scale || parsed.stats.zMin !== parsed.stats.zMax);
     const legendVisible = canShowLegend && state.settings.showLegend !== false;
     // Keep the plotted surface geometry independent of legend visibility. The
     // legend sits outside the canonical plot and only extends the SVG viewport.
@@ -4539,7 +4621,7 @@
         return 0;
       }
       const metrics = resolveSurfaceLegendMetrics(surfaceLegendOptions);
-      const labels = resolveSurfaceLegendTicks(parsed.stats.zMin, parsed.stats.zMax)
+      const labels = resolveSurfaceLegendTicks(parsed.stats.zMin, parsed.stats.zMax, scale)
         .map(tick => tick.label);
       const font = typeof chartStyle.makeFont === 'function'
         ? chartStyle.makeFont(surfaceLegendTickFontSize)
@@ -4573,7 +4655,7 @@
         })
       : null;
     const surface3dViewport = { minX: 0, minY: 0, width: surfaceViewportWidth, height: surface3dFrameHeight };
-    const colorFor = colorScaleFactory(parsed.stats.zMin, parsed.stats.zMax, state.settings.colorRamp);
+    const colorFor = scale?.colorForValue || colorScaleFactory(parsed.stats.zMin, parsed.stats.zMax, ramp);
     const effectiveMode = (state.settings.interpolation === 'grid' && parsed.faces.length)
       ? 'grid'
       : (parsed.faces.length ? state.settings.interpolation : 'scatter');
@@ -4582,6 +4664,8 @@
     const shouldRenderPoints = state.settings.showPoints || effectiveMode !== 'grid';
     const rotationSession = drawSession;
     const rotationModel = buildSurfaceRotationModel({
+      meshKey: parsed.meshKey,
+      meshStats: parsed.stats,
       points: parsed.points,
       faces: parsed.faces,
       corners,
@@ -4606,12 +4690,12 @@
       gridStrokeWidth: gridStrokeStyle.thickness,
       zMin: parsed.stats.zMin,
       zMax: parsed.stats.zMax,
-      colorRamp: state.settings.colorRamp,
+      colorRamp: ramp,
       shouldRenderFaces,
       shouldRenderPoints
     });
     const ownedRotationModel = setSurfaceRotationModel(rotationSession, rotationModel);
-    bindSurfaceRotationRenderer(rotationSession, svg, ownedRotationModel);
+    bindSurfaceRotationRenderer(rotationSession, svg, ownedRotationModel, colorFor);
     if(typeof plot3d.renderAxesAndGrid === 'function'){
       // Clear previous render output from axis and background layers to avoid
       // accumulation when renderers append new nodes each draw (e.g., on rotate).
@@ -4699,7 +4783,9 @@
         geometryLayer.appendChild(faceGroup);
       }
       const projectedFaces = parsed.faces.map(face => {
-        const rotated = face.vertices.map(rotatePoint);
+        const rotated = face.indices
+          ? face.indices.map(index => rotatedPoints[index])
+          : face.vertices.map(rotatePoint);
         const projected = rotated.map(projectRotated);
         const depth = rotated.reduce((sum, value) => sum + value.z, 0) / rotated.length;
         return { projected, depth, value: face.value };
@@ -4795,7 +4881,8 @@
     const titleBaseY = Math.max(fs, titleBaselineTop * 0.55);
     const titleBaseX = margin.left + plotWidth / 2;
     const titlePos = state.labelPositions?.title;
-    const hasTitlePos = Number.isFinite(titlePos?.x) && Number.isFinite(titlePos?.y);
+    const titleIsDistance = Shared.cartesianAxisPresentation?.isTitleDistance?.(titlePos) === true;
+    const hasTitlePos = (Number.isFinite(titlePos?.x) && Number.isFinite(titlePos?.y)) || titleIsDistance;
     if(!title){
       title = doc.createElementNS(NS, 'text');
       
@@ -4830,6 +4917,7 @@
       }
       title.setAttribute('data-graph-title', '1');
       svg.appendChild(title);
+      if(titleIsDistance) Shared.cartesianAxisPresentation?.positionTitle?.(title, 'title', titlePos, { x: margin.left, y: titleBaselineTop, width: plotWidth, height: plotHeight }, 0);
       if(typeof Shared.enableLabelDrag === 'function'){
         Shared.enableLabelDrag(title, svg, {
           positionMetrics: {
@@ -4876,6 +4964,7 @@
       try{ title.setAttribute('fill', surfaceTextColor); }catch(e){}
       if(title.textContent !== state.labels.title){ title.textContent = state.labels.title; }
       applySavedFontStyle(title);
+      if(titleIsDistance) Shared.cartesianAxisPresentation?.positionTitle?.(title, 'title', titlePos, { x: margin.left, y: titleBaselineTop, width: plotWidth, height: plotHeight }, 0);
       if(String(state.labels.title || '').includes('\n')){
         Shared.fontControls?.setTitleText?.(title, state.labels.title);
       }
@@ -4929,7 +5018,7 @@
         ...surfaceLegendOptions,
         min: parsed.stats.zMin,
         max: parsed.stats.zMax,
-        colorRamp: surfaceSettings.colorRamp,
+        colorRamp: ramp, scale,
         layer: legendLayer,
         textColor: surfaceTextColor,
         themeState: surfaceThemeState,
@@ -4952,6 +5041,7 @@
       });
     }
     surface3dViewportProjection?.commit?.();
+    chartStyle.publishPreparedFontSize(fontInfo, fontSizeLabel);
     updateStats(parsed.stats, { scheduleFigureSummary: false });
     state.layout?.syncPanels?.({ skipSchedule: true });
     const summaryProjectionHandled = renderSurfaceFigureSummary(
@@ -5639,7 +5729,10 @@
       state.axisMap = Object.assign({}, state.axisMap, config.axisMap);
     }
     if(config.settings && typeof config.settings === 'object'){
-      state.settings = Object.assign({}, state.settings, config.settings);
+      state.settings = Object.assign(createDefaultSurfaceSettings(), config.settings);
+      if(typeof state.settings.colorRamp === 'object'){
+        state.settings.colorRamp = Shared.quantitativeRamp.normalizeStyle(state.settings.colorRamp);
+      }
     }
     if(typeof config.colorScheme === 'string' && config.colorScheme.trim()){
       state.settings.colorScheme = config.colorScheme.trim().toLowerCase();
@@ -5761,7 +5854,8 @@
       || activeHot.getData();
     const payload = {
       type: 'surface',
-      data: includeDataViews ? payloadSourceData : Shared.hot.trimTrailingEmptyCols(payloadSourceData),
+      data: includeDataViews ? payloadSourceData : (Shared.hot.resolveCommittedRawPayloadMatrix(activeHot, payloadSourceData)
+        || Shared.hot.trimTrailingEmptyCols(payloadSourceData)),
       exclusions: activeHot.exportExclusions ? activeHot.exportExclusions() : (Shared.hot && typeof Shared.hot.exportExclusions === 'function' ? Shared.hot.exportExclusions(activeHot) : undefined),
       filters: activeHot.exportFilters ? activeHot.exportFilters() : (Shared.hot && typeof Shared.hot.exportFilters === 'function' ? Shared.hot.exportFilters(activeHot) : undefined),
       stats: savedStats,
@@ -5774,7 +5868,11 @@
         gridStyle: getGridStyle(state.settings?.axisStroke),
         labels: Object.assign({}, state.labels),
         labelPositions: {
-          title: state.labelPositions?.title ? { x: state.labelPositions.title.x, y: state.labelPositions.title.y } : null,
+          title: state.labelPositions?.title
+            ? (Shared.cartesianAxisPresentation?.isTitleDistance?.(state.labelPositions.title)
+              ? { mode: 'distance', reference: state.labelPositions.title.reference, distancePx: state.labelPositions.title.distancePx }
+              : { x: state.labelPositions.title.x, y: state.labelPositions.title.y })
+            : null,
           legend: state.labelPositions?.legend ? {
             x: state.labelPositions.legend.x,
             y: state.labelPositions.legend.y,
@@ -5879,7 +5977,9 @@
   surface.loadFromPayload = function loadFromPayload(payload, options = {}){
     if(!applySurfacePayload(payload, { source: 'payload', ...options })){
       console.warn('surface payload application failed', { source: 'payload' });
+      return false;
     }
+    return true;
   };
 
   function restoreChildren(node, payload){
@@ -6009,15 +6109,6 @@
       return null;
     }
     cacheDom();
-    const hasGraphNodes = !!(state.svg && state.svg.childNodes && state.svg.childNodes.length > 0);
-    if(!hasGraphNodes && typeof drawSurface === 'function'){
-      try{
-        drawSurface();
-        cacheDom();
-      }catch(err){
-        console.warn('surface render cache capture draw failed', { reason: meta?.reason || 'capture-render-cache', message: err?.message || String(err) });
-      }
-    }
     const svgCache = Shared.componentLifecycle?.snapshotCacheableChildren?.(state.svg) || null;
     const statsCache = Shared.componentLifecycle?.snapshotCacheableChildren?.(state.statsEl) || null;
     const messageCache = Shared.componentLifecycle?.snapshotCacheableChildren?.(state.messageEl) || null;
@@ -6146,6 +6237,7 @@
     });
     const restoredSvg = restoreChildren(state.svg, graphCachePayload);
     if(restoredSvg){
+      migrateLegacySurfaceLegendGradient(state.svg, buildSurfaceScaleGradientId(cacheSession?.tabId, state.svg));
       (chartStyle.rehydrateContentViewports || chartStyle.rehydrateLegendViewports)?.(state.svg);
     }
     const payloadStatsModel = normalizeSurfaceStatsPanelModel(
@@ -6220,6 +6312,7 @@
     parseSurfaceTable: options => parseSurfaceTable(options || {}),
     parseLimits: Object.freeze({ maxPoints: SURFACE_MAX_PARSE_POINTS }),
     renderLegend: (svg, options) => renderLegend(svg, options),
+    createColorScale: colorScaleFactory,
     applySavedFontStyle: node => applySavedFontStyle(node),
     normalizeRotationModel: model => normalizeSurfaceRotationModel(model),
     bindRotationRenderer: (session, svg, model) => bindSurfaceRotationRenderer(session, svg, model),
@@ -6296,7 +6389,6 @@
       state.axisSelects = { x: null, y: null, z: null };
       state.axisMap = { x: 0, y: 1, z: 2 };
       // clear cached color factories
-      try{ if(colorScaleFactory._cache && typeof colorScaleFactory._cache.clear === 'function'){ colorScaleFactory._cache.clear(); } }catch(e){}
       surface.ready = false;
       debugLog('Debug: surface destroyed');
     }catch(err){
@@ -6310,6 +6402,19 @@
 
 
 
+
+  Shared.graphPresentationToolbar?.register?.('surface', {
+    titlePositions(tabId){
+      const owner = surfaceSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const positions = normalizeSurfaceLabelPositions(owner.state.labelPositions);
+      return { positions: { title: positions.title || null }, roles: ['title'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = surfaceSessionsByTabId.get(tabId);
+      if(owner?.state) commitSurfaceLabelPosition(owner, role, value);
+    }
+  });
 
   surface.executeDesktopCommand = function executeDesktopCommand(command){
     const action = surface.__desktopCommandActions?.[command];

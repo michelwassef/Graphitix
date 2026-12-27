@@ -46,4 +46,37 @@ describe('chartStyle proportional font resize tab-scoped isolation', () => {
     setActiveTab('tab-a');
     expect(chartStyle.isProportionalFontResizeEnabled({ scopeId, svgBox })).toBe(true);
   });
+
+  test('restores saved policy and registered control without rebasing fonts or broadcasting edits', () => {
+    const { chartStyle } = window.Shared;
+    const make = tabId => {
+      const root = document.createElement('div');
+      root.dataset.workspaceTabId = tabId;
+      root.innerHTML = '<div class="svgbox"></div><input type="checkbox">';
+      document.body.appendChild(root);
+      const svgBox = root.firstChild, input = root.lastChild;
+      Object.assign(svgBox.dataset, {
+        resizerProportionalFontResizeScope: `boxGraphPanel::@tab:${tabId}`,
+        resizerProportionalFontResize: 'true', fontBasePt: '7', fontDisplayPt: '9',
+        resizerFontResizeBaseWidth: '336', resizerFontResizeBaseHeight: '300'
+      });
+      chartStyle.registerProportionalFontResizeControl(input, { svgBox, tabId });
+      return {svgBox, input, tabId};
+    };
+    const a = make('tab-a'), b = make('tab-b');
+    expect(a.input.checked).toBe(true);
+    expect(b.input.checked).toBe(true);
+    const listener = jest.fn();
+    chartStyle.onProportionalFontResizeChange(listener, {origin: 'test'});
+    a.svgBox.dataset.resizerProportionalFontResize = 'false';
+    const before = {...a.svgBox.dataset};
+    expect(chartStyle.restoreProportionalFontResize(a.svgBox, {tabId: a.tabId})).toBe(true);
+    expect(a.input.checked).toBe(false);
+    expect(chartStyle.isProportionalFontResizeEnabled(a)).toBe(false);
+    expect(b.input.checked).toBe(true);
+    expect(chartStyle.isProportionalFontResizeEnabled(b)).toBe(true);
+    expect({...a.svgBox.dataset}).toEqual(before);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
 });

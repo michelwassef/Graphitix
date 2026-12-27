@@ -381,7 +381,306 @@
     return meanMoments(record);
   }
 
-  function xyMeanInput(snapshot, type){
+  // Classify input roles before fit validation. A masked/excluded cell is
+  // never an unknown merely because its projected value is blank.
+  function classifyXYInputRoles(x, y, includeUnknowns = false){
+    if(x==='valid'&&y==='valid') return 'standard';
+    if(x==='excluded'||y==='excluded') return 'excluded';
+    if(x==='invalid'||y==='invalid') return 'invalid';
+    if(x==='missing'&&y==='missing') return 'empty';
+    if(x==='missing'&&y==='valid') return includeUnknowns?'unknown-x':'incomplete';
+    if(x==='valid'&&y==='missing') return includeUnknowns?'unknown-y':'incomplete';
+    return 'invalid';
+  }
+
+  // Raw XY and entered-summary sources share the role decision; their
+  // typed readers retain their own existing numeric/replicate conventions.
+  function readRawXYCoordinate(row, columns, isExcluded = () => false){
+    const entries=[];
+    let invalid=false,excluded=false;
+    for(const col of columns){
+      if(isExcluded(col)){ excluded=true; continue; }
+      const raw=row[col];
+      if(raw==null||(typeof raw==='string'&&!raw.trim())) continue;
+      const value=Shared.dataTransforms.toFiniteNumber(raw);
+      if(Number.isFinite(value)) entries.push({col,value});
+      else invalid=true;
+    }
+    const status=entries.length?'valid':invalid?'invalid':excluded?'excluded':'missing';
+    return {status,entries};
+  }
+
+  function rawXYUnknownTargets(x, y, {includeUnknowns=false, observationUnit, sourceRow, datasetIndex, sourceColumns}){
+    if(!includeUnknowns) return [];
+    if(observationUnit!=='individual'&&observationUnit!=='mean') throw new RangeError('Invalid XY prediction observation unit.');
+    const role=classifyXYInputRoles(x.status,y.status,true);
+    const mean=entries=>entries.reduce((sum,entry)=>sum+entry.value,0)/entries.length;
+    const metadata={sourceRow,datasetIndex};
+    if(role==='unknown-y'){
+      const target=mean(x.entries);
+      return Number.isFinite(target)?[{...metadata,direction:'forward',target,newObservationCount:1,
+        sourceColumns:sourceColumns(y.entries.length?y.entries.map(entry=>entry.col):[])}]:[];
+    }
+    if(role!=='unknown-x') return [];
+    if(observationUnit==='mean'){
+      const target=mean(y.entries);
+      return Number.isFinite(target)?[{...metadata,direction:'inverse',target,newObservationCount:1,
+        sourceColumns:sourceColumns(y.entries.map(entry=>entry.col))}]:[];
+    }
+    return y.entries.map(entry=>({...metadata,direction:'inverse',target:entry.value,newObservationCount:1,
+      sourceColumns:sourceColumns([entry.col])}));
+  }
+
+  // Physical axes identify cells, not datasets. Raw XY tables may retain
+  // spreadsheet capacity with allocated IDs, including legacy seeded headings.
+  // Read response-role occupancy from the verified unmasked source before
+  // exclusions, filters and inactive-column projection hide its contents.
+  function isRawXYPlaceholderHeader(value){
+    const header=String(value??'').trim();
+    return !header || /^(?:series|rep|column|col)\s*\d+$/i.test(header);
+  }
+
+  function stripExplicitLineReplicateSuffix(label){
+    const raw = String(label == null ? '' : label).trim();
+    const match = /^(.*?)(\s+-\s*|[_:]\s*|\s+|-)(?:\(\s*)?(?:rep(?:licate)?|r)\s*#?\d+(?:\s*\))?$/i.exec(raw);
+    if(!match){ return raw; }
+    const prefix = match[1].trim();
+    // A hyphen attached to a replicate token is a delimiter unless it is the
+    // final character of slash notation such as "Ezh2 -/-Rep 1".
+    if(match[2] === '-' && /\/$/.test(prefix)){
+      return raw;
+    }
+    return prefix;
+  }
+
+  function normalizeLineGroupedHeaderLabel(currentRaw, fallbackTitle, { canonicalAnchor = false } = {}){
+    // Normalize explicit legacy replicate headings, not display names.
+    // In particular a generated "Group N title" or authored "Dose title"
+    // is a committed header; loading it again must not strip its suffix.
+    const raw = stripExplicitLineReplicateSuffix(currentRaw);
+    const fallback = String(fallbackTitle || 'Group title');
+    const genericLegacyHeader = !raw
+      || /^series\s*\d+$/i.test(raw)
+      || /^col(?:umn)?\s*\d+$/i.test(raw)
+      || /^rep(?:licate)?\s*\d+$/i.test(raw)
+      || /^y\s*title$/i.test(raw)
+      || /^z\s*title$/i.test(raw);
+    return genericLegacyHeader ? fallback : canonicalAnchor ? String(currentRaw ?? '').trim() : raw;
+  }
+
+  function sanitizeScatterGroupLabel(value, index){
+    const trimmed = value == null ? '' : String(value).trim();
+    return trimmed || `Group ${index + 1}`;
+  }
+
+  function formatScatterGroupHeaderTitle(value, index){
+    const trimmed = value == null ? '' : String(value).trim();
+    if(!trimmed){
+      return `Group ${index + 1} title`;
+    }
+    if(/^group\s*\d+$/i.test(trimmed)){
+      return `${trimmed} title`;
+    }
+    return trimmed;
+  }
+
+  function inferScatterGroupBaseName(value, fallback){
+    const base = value == null ? '' : String(value).trim();
+    if(!base){
+      return fallback;
+    }
+    if(/^y\s*title$/i.test(base) || /^z\s*title$/i.test(base)){
+      return fallback;
+    }
+    if(/^rep(?:licate)?\s*\d+$/i.test(base)){
+      return fallback;
+    }
+    const stripped = base
+      .replace(/[:\-]\s*rep(?:licate)?\s*\d+$/i, '')
+      .replace(/\s+rep(?:licate)?\s*\d+$/i, '')
+      .replace(/\s+title$/i, '')
+      .replace(/[:\-]\s*$/, '')
+      .trim();
+    return stripped || fallback;
+  }
+
+  function normalizeScatterGroupLabels(count, sourceLabels, baseNames){
+    const target = Math.max(0, Number(count) || 0);
+    const resolved = new Array(target).fill('');
+    for(let i = 0; i < target; i += 1){
+      const candidate = Array.isArray(sourceLabels) ? sourceLabels[i] : null;
+      const base = Array.isArray(baseNames) ? baseNames[i] : null;
+      resolved[i] = sanitizeScatterGroupLabel(candidate != null && String(candidate).trim() ? candidate : base, i);
+    }
+    return resolved;
+  }
+
+
+  // The same pure header-layout plan is used by ordinary editors and native
+  // source projections. Grid capacity and component sessions are not inputs.
+  function planRawXYGroupedHeaders(headerRow, { component, replicates, seriesCount,
+    xReplicateCount = 1, groupLabels = [], labelHeader = 'Labels' }){
+    const scatter = component === 'scatter';
+    if((!scatter && component !== 'line') || !Number.isSafeInteger(replicates) || replicates < 1
+      || !Number.isSafeInteger(seriesCount) || seriesCount < 1
+      || !Number.isSafeInteger(xReplicateCount) || xReplicateCount < 1
+      || (!scatter && xReplicateCount !== 1)){
+      throw new TypeError('Invalid grouped XY header layout.');
+    }
+    const original = Array.isArray(headerRow) ? headerRow : [];
+    const header = original.slice();
+    const xCol = scatter ? 1 : 0;
+    const prefix = xCol + xReplicateCount;
+    const textAt = col => String(original[col] ?? '').trim();
+    while(header.length < prefix + seriesCount * replicates) header.push('');
+    if(scatter && !textAt(0)) header[0] = labelHeader;
+    const xRaw = textAt(xCol);
+    const xValue = !xRaw || (scatter && /^x(?:\s*(?:value|values|title))?$/i.test(xRaw))
+      ? 'X title' : xRaw;
+    if(xRaw !== xValue) header[xCol] = xValue;
+    for(let rep = 1; rep < xReplicateCount; rep++){
+      if(textAt(xCol + rep)) header[xCol + rep] = '';
+    }
+    const labels = scatter ? normalizeScatterGroupLabels(seriesCount, groupLabels,
+      Array.from({length:seriesCount}, (_, index) => textAt(prefix + index * replicates) || 'Group ' + (index + 1))) : null;
+    for(let index = 0; index < seriesCount; index++){
+      const anchor = prefix + index * replicates;
+      const raw = textAt(anchor);
+      let title;
+      if(scatter){
+        const generic = /^rep(?:licate)?\s*\d+$/i.test(raw) || /^series\s*\d+$/i.test(raw)
+          || /^y\s*title$/i.test(raw) || /^z\s*title$/i.test(raw);
+        const authored = generic ? '' : raw;
+        labels[index] = inferScatterGroupBaseName(sanitizeScatterGroupLabel(authored || labels[index], index),
+          'Group ' + (index + 1));
+        title = formatScatterGroupHeaderTitle(authored || labels[index], index);
+      }else{
+        // A nonempty follower is evidence of the legacy replicate-heading
+        // representation. Once migrated, an authored anchor is not stripped
+        // repeatedly (e.g. "Dose Rep 1" as an actual dataset title).
+        const legacyFollowers = Array.from({length:replicates - 1}, (_, rep) => textAt(anchor + rep + 1)).some(Boolean);
+        title = normalizeLineGroupedHeaderLabel(raw, 'Group ' + (index + 1) + ' title',
+          {canonicalAnchor:!legacyFollowers});
+      }
+      if(raw !== title) header[anchor] = title;
+      for(let rep = 1; rep < replicates; rep++){
+        if(textAt(anchor + rep)) header[anchor + rep] = '';
+      }
+    }
+    const changes = header.flatMap((value, col) => col >= original.length || !Object.is(value, original[col])
+      ? [[0, col, value]] : []);
+    return {header, changes, labels};
+  }
+
+  function rawXYGroupedHeaderFromLabels(component, xTitle, labels, replicates){
+    const header = component === 'scatter' ? ['Labels', xTitle] : [xTitle];
+    for(const label of labels){
+      header.push(label, ...new Array(replicates - 1).fill(''));
+    }
+    return planRawXYGroupedHeaders(header, {component, replicates, seriesCount:labels.length,
+      groupLabels:labels}).header;
+  }
+
+  const rawXYGroupedHeaders = Object.freeze({plan:planRawXYGroupedHeaders, fromLabels:rawXYGroupedHeaderFromLabels,
+    stripExplicitLineReplicateSuffix, normalizeLineGroupedHeaderLabel,
+    sanitizeScatterGroupLabel, formatScatterGroupHeaderTitle, inferScatterGroupBaseName, normalizeScatterGroupLabels});
+
+  function describeRawXYSourceColumns(matrix,evidence,physicalColumns){
+    if(!Array.isArray(matrix)||!Array.isArray(evidence?.columnIds)
+      ||!Array.isArray(evidence.rowIds)||!Array.isArray(physicalColumns)) return null;
+    const present=value=>value!=null&&String(value).trim()!=='';
+    return Object.freeze(physicalColumns.map(physical=>{
+      const columnId=Number.isSafeInteger(physical)&&physical>=0?evidence.columnIds[physical]:null;
+      if(!validXYAxisId(columnId)) return null;
+      const header=matrix[0]?.[physical]??null;
+      let occupied=!isRawXYPlaceholderHeader(header);
+      if(!occupied){
+        for(let row=1;row<evidence.rowIds.length;row++){
+          if(validXYAxisId(evidence.rowIds[row])&&present(matrix[row]?.[physical])){
+            occupied=true;
+            break;
+          }
+        }
+      }
+      return Object.freeze({columnId,header,occupied});
+    }));
+  }
+
+  // Existing grouped layouts define a contiguous extent of response blocks.
+  // Preserve named empty and fully excluded datasets within that layout,
+  // but do not extend it solely because more physical slots have IDs.
+  function rawXYSourceResponseExtent(columns,startCol){
+    if(!Array.isArray(columns)) return 0;
+    for(let col=columns.length-1;col>=startCol;col--){
+      if(columns[col]?.occupied===true) return col-startCol+1;
+    }
+    return 0;
+  }
+
+  // Bind the logical response block to committed physical source identities.
+  // Exclusions, names, view positions and editor capacity are not identities.
+  // A raw replicate block is a set of exchangeable Y roles; typed roles are
+  // ordered. A changed membership is a different dataset, not a retarget.
+  const validXYAxisId = id => Number.isSafeInteger(id) && id >= 0;
+  function bindXYSourceDatasets(evidence, {kind, xColumns, responseBlocks}){
+    if (!Array.isArray(responseBlocks)) throw new TypeError('XY response blocks required.');
+    const unavailable = () => responseBlocks.map(() => null);
+    if (!evidence || typeof evidence.sourceIdentity !== 'string' || !evidence.sourceIdentity
+      || !Number.isSafeInteger(evidence.sourceRevision) || evidence.sourceRevision < 0
+      || !Array.isArray(evidence.rowIds) || !Array.isArray(evidence.columnIds)
+      || !['raw','summary'].includes(kind)) return unavailable();
+    const idsFor = columns => {
+      if (!Array.isArray(columns) || columns.some(c => !validXYAxisId(c))) return null;
+      // Unmaterialized raw editor capacity has no source identity. Typed
+      // source roles must all exist; a null mapped role is never padding.
+      const admitted = kind === 'raw' ? columns.filter(c => c < evidence.columnIds.length) : columns;
+      const ids = admitted.map(c => evidence.columnIds[c]);
+      return ids.length && ids.every(validXYAxisId) && new Set(ids).size === ids.length ? ids : null;
+    };
+    const xIds = idsFor(xColumns);
+    if (!xIds) return unavailable();
+    const blocks = responseBlocks.map(idsFor);
+    const claims = new Map(xIds.map(id => [id, 1]));
+    for (const ids of blocks) for (const id of ids || []) claims.set(id, (claims.get(id) || 0) + 1);
+    return blocks.map(ids => {
+      if (!ids || ids.some(id => claims.get(id) !== 1)) return null;
+      const identityRoles = kind === 'raw' ? ids.slice().sort((a,b)=>a-b) : ids;
+      return Object.freeze({
+        datasetId: JSON.stringify(['xy-source-dataset-v1', evidence.sourceIdentity, kind, identityRoles]),
+        sourceIdentity: evidence.sourceIdentity, sourceRevision: evidence.sourceRevision,
+        xColumnIds: Object.freeze(xIds.slice()), columnIds: Object.freeze(ids.slice())
+      });
+    });
+  }
+
+  // The actual admitted slots of an observation/target are separate from
+  // its full logical dataset block. Never invent an ID for an unmapped row.
+  function bindXYSourceRecord(evidence, dataset, sourceRow, sourceColumns, xColumns){
+    if (!evidence || !dataset || dataset.sourceIdentity !== evidence.sourceIdentity
+      || dataset.sourceRevision !== evidence.sourceRevision || !validXYAxisId(sourceRow)) return {};
+    const rowId = evidence.rowIds[sourceRow];
+    if (!validXYAxisId(rowId)) return {};
+    const map = (columns, allowed) => {
+      if (!Array.isArray(columns) || columns.some(c => !validXYAxisId(c))) return null;
+      const ids = columns.map(c => evidence.columnIds[c]);
+      return ids.every(id => validXYAxisId(id) && allowed.includes(id))
+        && new Set(ids).size === ids.length ? ids : null;
+    };
+    const columnIds = map(sourceColumns, dataset.columnIds);
+    const xColumnIds = map(xColumns, dataset.xColumnIds);
+    if (!columnIds?.length || !xColumnIds) return {};
+    return { sourceDataset: dataset, sourceBinding: { rowId, columnIds, xColumnIds } };
+  }
+
+  function xySummaryResponseBlocks(reader){
+    return reader.blocks.map(block => Array.from({length:reader.blockWidth}, (_, i)=>block.firstColumn+i));
+  }
+
+  function bindXYSummarySourceDatasets(evidence,reader){
+    return bindXYSourceDatasets(evidence,{kind:'summary',xColumns:[reader.xColumn],responseBlocks:xySummaryResponseBlocks(reader)});
+  }
+
+  function xyMeanInput(snapshot, type, {includeUnknowns=false,observationUnit='individual'}={}){
     const reader = createSourceReader(snapshot.schema);
     if(!supportsXYMeanRegression(type, reader.schema)) throw new RangeError('Independent XY mean summaries required.');
     const { matrix, isExcluded = () => false, parseX, rowOrder, rowIds, columnIds } = snapshot;
@@ -389,27 +688,53 @@
       rowIds: rowIds || matrix.map((_row, index) => index),
       columnIds: columnIds || matrix[0].map((_cell, index) => index)
     });
+    const roleBlocks = xySummaryResponseBlocks(reader);
+    const sourceDatasets = bindXYSourceDatasets(snapshot.sourceEvidence,{kind:'summary',xColumns:[reader.xColumn],responseBlocks:roleBlocks});
     const included = rowOrder === undefined ? null : new Set(rowOrder);
     if(included && (included.size !== rowOrder.length || rowOrder.some(row => !Number.isInteger(row)
       || row < reader.headerRows || row >= matrix.length))) throw new RangeError('Invalid summary analysis row selection.');
     const series = binding.datasets.map(dataset => ({ id: dataset.id, datasetIndex: dataset.dataset,
       name: xyDatasetTitle(dataset.dataset, matrix[0][dataset.firstColumn]),
-      points: [], invalidRows: [] }));
+      points: [], invalidRows: [],
+      ...(sourceDatasets[dataset.dataset] ? {sourceDataset:sourceDatasets[dataset.dataset]} : {}),
+      ...(includeUnknowns?{predictionTargets:[]}:{}) }));
+    if(includeUnknowns&&!['individual','mean'].includes(observationUnit)) throw new RangeError('Invalid XY prediction observation unit.');
     for(const item of binding.records(isExcluded)){
       if((included && !included.has(item.row)) || isExcluded(item.row, reader.xColumn)) continue;
       const cells = item.record.cells;
-      if(cells.center.status === 'excluded' || Object.values(cells).every(cell => cell.status === 'missing' || cell.status === 'excluded')) continue;
+      if(cells.center.status === 'excluded') continue;
+      const empty=Object.values(cells).every(cell => cell.status === 'missing' || cell.status === 'excluded');
+      if(empty&&!includeUnknowns) continue;
       const x = resolveRecordX(reader, item, isExcluded, parseX);
       const mean = valueOf(item.record,'center');
       const target = series[item.dataset];
+      const source = bindXYSourceRecord(snapshot.sourceEvidence, sourceDatasets[item.dataset],
+        item.row, roleBlocks[item.dataset], [reader.xColumn]);
+      if(includeUnknowns){
+        const auxiliary=Object.entries(cells).filter(([role])=>role!=='center').map(([,cell])=>cell);
+        const xStatus=Number.isFinite(x)?'valid':item.x==null||(typeof item.x==='string'&&!item.x.trim())?'missing':'invalid';
+        const role=classifyXYInputRoles(xStatus,cells.center.status,true);
+        const metadata={sourceRowId:item.sourceRowId,sourceRow:item.row,datasetIndex:item.dataset,
+          sourceColumns:[binding.datasets[item.dataset].id], ...source};
+        if(role==='unknown-y'&&auxiliary.every(cell=>cell.status==='missing')){
+          target.predictionTargets.push({...metadata,direction:'forward',target:x,newObservationCount:1});
+          continue;
+        }
+        if(role==='unknown-x'&&auxiliary.every(cell=>cell.status==='valid'||cell.status==='missing')){
+          target.predictionTargets.push({...metadata,direction:'inverse',target:mean,
+            newObservationCount:observationUnit==='mean'?1:valueOf(item.record,'n')});
+          continue;
+        }
+      }
+      if(empty) continue;
       if(!Number.isFinite(x) || mean===null){
-        target.invalidRows.push({sourceRowId:item.sourceRowId,sourceRow:item.row});
+        target.invalidRows.push({sourceRowId:item.sourceRowId,sourceRow:item.row,...(source.sourceBinding ? {sourceBinding:source.sourceBinding} : {})});
         continue;
       }
       // A valid entered mean is independent of the availability of its
       // within-cell moments. Individual-unit admission belongs to the fitter.
       const moments=xyRegressionMoments(item.record)||{mean,n:valueOf(item.record,'n'),M2:null};
-      target.points.push({x,y:mean,moments,sourceRowId:item.sourceRowId,sourceRow:item.row,sourceColumn:item.firstColumn});
+      target.points.push({x,y:mean,moments,sourceRowId:item.sourceRowId,sourceRow:item.row,sourceColumn:item.firstColumn,...source});
     }
     return {inputKind:'entered-summary-moments-v1',series};
   }
@@ -479,13 +804,15 @@
     return result;
   }
 
-  // A typed primary source cannot share the raw-replicate DataViews contract.
-  // The role schema and rectangular matrix must be published together.
+  // A typed primary source and its role schema are inseparable. Terminal
+  // result projections are allowed; derived observation views are not.
   function hasColumnFilters(filters){
     return Object.keys(filters?.columns || filters || {}).some(key => /^c\d+$/.test(key));
   }
 
-  function withSourcePayload(payload, source, matrix){
+  // Source-role validation is independent of the owner's result graph.
+  // Projected and archived sources may not yet be the owner's primary view.
+  function validateSourceMatrixPayload(payload, source, matrix){
     const reader = createSourceReader(source);
     const data = sourceMatrix(reader.schema, matrix);
     if(payload?.config?.summaryDisplay !== undefined) normalizeDisplaySettings(payload.config.summaryDisplay, reader.schema.format);
@@ -494,10 +821,19 @@
     if(existing !== undefined && JSON.stringify(createSourceReader(existing).schema) !== JSON.stringify(reader.schema)){
       throw new Error('Summary source and owner payload schemas disagree.');
     }
-    if(payload?.dataViews != null || (payload?.activeDataViewId != null && payload.activeDataViewId !== 'raw')){
+    return {schema:reader.schema,data};
+  }
+
+  function withSourcePayload(payload, source, matrix){
+    const {schema,data}=validateSourceMatrixPayload(payload,source,matrix);
+    if(payload?.dataViews != null){
+      if(!['scatter','line'].includes(payload.type)) throw new Error('Summary sources do not support derived data views.');
+      if(!Shared.dataViewPersistence&&typeof require==='function') require('./dataViewPersistence.js');
+      Shared.dataViewPersistence.validateTerminalSourceGraph(payload.dataViews,data,payload.activeDataViewId);
+    }else if(payload?.activeDataViewId != null && payload.activeDataViewId !== 'raw'){
       throw new Error('Summary sources do not support derived data views.');
     }
-    return { ...payload, data, config: { ...payload?.config, inputData: reader.schema } };
+    return { ...payload, data, config: { ...payload?.config, inputData: schema } };
   }
 
   // Ordinary independent cell edits may promote spare capacity to complete
@@ -507,7 +843,9 @@
     const after = createSourceReader(source).schema;
     const expected = {...before,datasets:after.datasets};
     if(JSON.stringify(expected) !== JSON.stringify(after)) throw new Error('Summary source structure requires an owner transaction.');
-    return withSourcePayload({...payload, config:{...payload.config,inputData:source}},source,matrix);
+    const data=sourceMatrix(after,matrix);
+    const next=payload.dataViews?Shared.dataViewPersistence.replaceTerminalSourceMatrix(payload,data):{...payload,data};
+    return withSourcePayload({...next, config:{...payload.config,inputData:source}},source,data);
   }
 
   // One migration at independent owner admission, before grid construction.
@@ -733,12 +1071,15 @@
       Array.from({length:width}, (_,col) => col < (matrix[row]?.length || 0) ? matrix[row][col] : '')) };
   }
 
-  function projectEditorSource(declared, matrix){
+  function projectEditorSource(declared, matrix, {minimumRows=matrix.length}={}){
     const reader = createSourceReader(declared);
     const span = reader.blockWidth * (reader.schema.conditionsPerGroup || 1);
     const populated = value => value != null && (typeof value !== 'string' || value.trim() !== '');
     let last = reader.width - 1;
-    for(const row of matrix){
+    let rows = minimumRows;
+    for(let index=0; index<matrix.length; index++){
+      const row = matrix[index];
+      if(index >= rows && row.some(populated)) rows = index+1;
       for(let col = row.length - 1; col > last; col--){
         if(populated(row[col])){ last = col; break; }
       }
@@ -746,7 +1087,7 @@
     const width = reader.prefixColumns + Math.ceil((last + 1 - reader.prefixColumns) / span) * span;
     const schema = createSourceReader({ ...reader.schema,
       datasets: (width - reader.prefixColumns) / reader.blockWidth }).schema;
-    return { schema, matrix: sourceMatrix(schema,matrix) };
+    return { schema, matrix: sourceMatrix(schema,matrix,reader.categorical ? {} : {fixedRows:rows}) };
   }
 
   // Reduce only the observations belonging to a single statistical record.
@@ -1024,7 +1365,10 @@
           regression:{mode:'linear',observationUnit:'mean',autoComputeImportedStats:false,seriesSummaries:[]}});
       }
     }
-    return withSourcePayload({ ...migrated, config, exclusions: plan.exclusions }, plan.source, plan.matrix);
+    // Explicit format change replaces the scientific interpretation. Its
+    // old result graph belongs to the previous owner-history snapshot.
+    const {dataViews:_views,activeDataViewId:_selected,...sourcePayload}=migrated;
+    return withSourcePayload({ ...sourcePayload, config, exclusions: plan.exclusions }, plan.source, plan.matrix);
   }
 
   function createFormatEditPayload(payload, targetFormat, policy, defaults){
@@ -1120,7 +1464,8 @@
   // gaps. No replicate array is supplied: all intervals are entered or justified
   // conversions, and inference must use a separate certified moments path.
   function projectDisplay(source, matrix, { rowIds, columnIds, isExcluded = () => false,
-    display = 'entered', confidenceLevel = 0.95, parseX, rowOrder } = {}){
+    display = 'entered', confidenceLevel = 0.95, parseX, rowOrder,
+    displayForDataset, confidenceLevelForDataset } = {}){
     const reader = createSourceReader(source);
     const binding = bindSource(reader.schema, matrix, { rowIds, columnIds });
     const series = binding.datasets.map(dataset => ({ ...dataset,
@@ -1139,7 +1484,11 @@
     let omittedIntervals = 0;
     for(const item of binding.records(isExcluded)){
       if(order && !order.has(item.row)) continue;
-      const interval = resolveUncertainty(item.record, display, confidenceLevel);
+      const datasetDisplay = typeof displayForDataset === 'function'
+        ? displayForDataset(item.dataset, item) : display;
+      const datasetConfidence = typeof confidenceLevelForDataset === 'function'
+        ? confidenceLevelForDataset(item.dataset, item) : confidenceLevel;
+      const interval = resolveUncertainty(item.record, datasetDisplay, datasetConfidence);
       const x = resolveRecordX(reader, item, isExcluded, parseX);
       if(interval.center === null || !Number.isFinite(x)){
         appendPoint(item, null);
@@ -1214,7 +1563,7 @@
       : type === 'scatter' ? ['xy', 'xy-labelled'].includes(schema.layout) : false;
   }
 
-  Shared.summaryData = Object.freeze({ projectExample, supportsSummaryLayout, supportsIndependentMeanInference, supportsXYMeanRegression, xyMeanInput, hasRenderablePayload, hasDisplayInterval, projectDisplayInterval, displayOptions, normalizeDisplaySettings, planXYEnteredUncertaintySettings, formats: FORMATS, labels: LABELS, formatOptionLabel, changeFormat, statisticHeaderChoices, describeFormat, createReader, createSourceReader, meanMoments, groupedMeanInput, analysisSnapshot, resolveUncertainty, resolveRawUncertainty,
-    sourceMatrix, withSourcePayload, withEditorSourcePayload, migrateBoxOwner, validateIndependentDimensions, createIndependentPayload, createInputTransitionPayload, createFormatEditPayload, emptySource, editorCapacity, projectEditorSource, hasEnteredValues, canConvertInPlace, convertPhysicalMeanUncertainty, rebaseUncertaintyDisplay, createEditorModel, xyDatasetTitle, planSourceEdit, bindSource, projectDisplay });
+  Shared.summaryData = Object.freeze({ projectExample, supportsSummaryLayout, supportsIndependentMeanInference, supportsXYMeanRegression, classifyXYInputRoles, readRawXYCoordinate, rawXYUnknownTargets, isRawXYPlaceholderHeader, rawXYGroupedHeaders, describeRawXYSourceColumns, rawXYSourceResponseExtent, bindXYSourceDatasets, bindXYSourceRecord, sourceExclusionPredicate:exclusionPredicate, xyMeanInput, hasRenderablePayload, hasDisplayInterval, projectDisplayInterval, displayOptions, normalizeDisplaySettings, planXYEnteredUncertaintySettings, formats: FORMATS, labels: LABELS, formatOptionLabel, changeFormat, statisticHeaderChoices, describeFormat, createReader, createSourceReader, meanMoments, groupedMeanInput, analysisSnapshot, resolveUncertainty, resolveRawUncertainty,
+    sourceMatrix, validateSourceMatrixPayload, withSourcePayload, withEditorSourcePayload, migrateBoxOwner, validateIndependentDimensions, createIndependentPayload, createInputTransitionPayload, createFormatEditPayload, emptySource, editorCapacity, projectEditorSource, hasEnteredValues, canConvertInPlace, convertPhysicalMeanUncertainty, rebaseUncertaintyDisplay, createEditorModel, xyDatasetTitle, planSourceEdit, bindSource, projectDisplay, bindXYSummarySourceDatasets });
   if(typeof module !== 'undefined' && module.exports) module.exports = Shared.summaryData;
 })(typeof self !== 'undefined' ? self : (typeof window !== 'undefined' ? window : globalThis));

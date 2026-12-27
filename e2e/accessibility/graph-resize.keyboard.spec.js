@@ -42,6 +42,8 @@ for (const component of COMPONENT_CATALOG) {
     await expect(options).toBeVisible();
     await options.click();
     await page.evaluate(() => window.Shared?.undoManager?.clear?.({ all: false, reason: 'e2e-keyboard-resize-reset' }));
+    const ownerTabId = await page.evaluate(() => window.Main.session.workspaceState.activeTabId);
+    const history = () => page.evaluate(id => window.Shared.undoManager.getTabHistoryInfo(id), ownerTabId);
 
     for (const dimension of ['width', 'height']) {
       const field = page.getByRole('spinbutton', {
@@ -50,6 +52,7 @@ for (const component of COMPONENT_CATALOG) {
       await expect(field).toBeVisible();
 
       const before = await graph.boundingBox();
+      const beforeHistory = await history();
       const currentValue = Number(await field.inputValue());
       expect(Number.isFinite(currentValue)).toBe(true);
       await field.focus();
@@ -68,23 +71,16 @@ for (const component of COMPONENT_CATALOG) {
       await expect(field).toBeFocused();
       expect(await readGraphContentState(graph)).toEqual({ visible: true, hasMarks: true });
 
-      if (component.type === 'scatter' && dimension === 'width') {
-        const ownerTabId = await page.evaluate(() => window.Main?.session?.workspaceState?.activeTabId || null);
-        const savedWidth = await page.evaluate(() => {
-          const workspace = window.Main?.session?.workspaceState || {};
-          const tab = workspace.tabs?.find(candidate => candidate?.id === workspace.activeTabId);
-          return tab?.layoutState?.svgBox?.style?.width || '';
-        });
-        expect(savedWidth).toMatch(/px$/);
-        expect(await page.evaluate(id => window.Shared?.undoManager?.canUndo?.({ tabId: id }) === true, ownerTabId))
-          .toBe(true);
-        expect(await page.evaluate(id => window.Shared?.undoManager?.undo?.({ tabId: id }) === true, ownerTabId))
-          .toBe(true);
-        await expect.poll(async () => (await graph.boundingBox())?.width).toBeCloseTo(before.width, 0);
-        expect(await page.evaluate(id => window.Shared?.undoManager?.redo?.({ tabId: id }) === true, ownerTabId))
-          .toBe(true);
-        await expect.poll(async () => (await graph.boundingBox())?.width).toBeCloseTo(during.width, 0);
-      }
+      const afterHistory = await history();
+      const axis = dimension === 'width' ? 'x' : 'y';
+      expect(afterHistory.labels.slice(beforeHistory.stackLength)).toEqual([expect.stringMatching(new RegExp(`^resize:.*:keyboard-${axis}$`))]);
+      const committed = await graph.boundingBox();
+      expect(await page.evaluate(id => window.Shared.undoManager.undo({ tabId: id }), ownerTabId)).toBe(true);
+      await waitForComponentOwnerReady(page, component, { requireMountedRoot: true, requireIdle: true });
+      await expect.poll(async () => (await graph.boundingBox())?.[dimension]).toBeCloseTo(before[dimension], 0);
+      expect(await page.evaluate(id => window.Shared.undoManager.redo({ tabId: id }), ownerTabId)).toBe(true);
+      await waitForComponentOwnerReady(page, component, { requireMountedRoot: true, requireIdle: true });
+      await expect.poll(async () => (await graph.boundingBox())?.[dimension]).toBeCloseTo(committed[dimension], 0);
     }
   });
 }

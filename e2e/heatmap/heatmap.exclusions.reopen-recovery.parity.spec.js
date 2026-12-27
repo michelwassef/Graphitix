@@ -190,7 +190,7 @@ test('Heatmap exclusions have exact file-reopen and crash-recovery parity', asyn
   for (const kind of ['cell', 'row', 'column']) {
     expect(source.excludedStyles[kind]).toMatchObject({
       backgroundColor: 'rgba(220, 53, 69, 0.08)',
-      color: 'rgb(108, 117, 125)'
+      color: 'rgb(118, 124, 131)'
     });
     expect(source.excludedStyles[kind].backgroundImage).toContain('repeating-linear-gradient');
   }

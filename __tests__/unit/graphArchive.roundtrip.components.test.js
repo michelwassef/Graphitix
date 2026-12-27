@@ -274,6 +274,18 @@ describe('graphArchive component round-trip', () => {
     });
   });
 
+  test('lite archive restores original property slots when reconstituting omitted matrices and exclusions', async () => {
+    const graphArchive = window.Shared.graphArchive;
+    const data = [['X', 'Y'], [1, 2]];
+    const payload = { type: 'line', config: {}, data, exclusions: { rows: [], cols: [], cells: [] },
+      dataViews: { version: 4, activeViewId: 'raw', views: [{ id: 'raw', kind: 'raw', data, title: 'Raw' }] },
+      activeDataViewId: 'raw' };
+    await graphArchive.buildArchiveBlob({ tabs: [{ type: 'line', title: 'Line', payload }],
+      activeIndex: 0, scope: 'tab', payloadMode: 'lite', compression: 'STORE' });
+    const parsed = await graphArchive.parseArchiveBuffer(new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer, { fileName: 'slots.graph' });
+    expect(JSON.stringify(parsed.session.tabs[0].payload)).toBe(JSON.stringify(payload));
+  });
+
   test('full and lite archives restore non-enumerable matrix signatures', async () => {
     const signature = 'hot-matrix:archive-test:r4:rows2:cols2';
     const data = [['', 'X'], ['p1', 1]];
@@ -320,7 +332,7 @@ describe('graphArchive component round-trip', () => {
     })).rejects.toThrow('Unsupported JSON workspace format');
   });
 
-  test('uiState round-trips through .graph archives (toolbar active sub-page)', async () => {
+  test.each(['full', 'lite', 'adaptive'])('toolbar and panel preferences round-trip independently through %s archives', async payloadMode => {
     const graphArchive = window.Shared.graphArchive;
     const tabs = [
       {
@@ -328,14 +340,15 @@ describe('graphArchive component round-trip', () => {
         type: 'box',
         payload: { type: 'box', data: [['', 'A', 'B'], ['s1', 1, 2]], config: {} },
         layout: { version: 1, component: 'box' },
-        uiState: { toolbarActiveSection: 'format', toolbarManualSection: 'format' }
+        uiState: { toolbarActiveSection: 'format', toolbarManualSection: 'format',
+          panelVisibility: { graph: false, statistics: true } }
       },
       {
         title: 'Scatter on Data',
         type: 'scatter',
         payload: { type: 'scatter', data: [['', 'X', 'Y'], ['p1', 1, 2]], config: {} },
         layout: { version: 1, component: 'scatter' },
-        uiState: { toolbarActiveSection: 'data' }
+        uiState: { toolbarActiveSection: 'data', panelVisibility: { graph: true, statistics: false } }
       }
     ];
     const expectedUiStates = tabs.map(t => clone(t.uiState));
@@ -345,7 +358,7 @@ describe('graphArchive component round-trip', () => {
       activeIndex: 0,
       scope: 'workspace',
       fileName: 'workspace.graph',
-      payloadMode: 'full',
+      payloadMode,
       compression: 'STORE'
     });
 
@@ -356,6 +369,42 @@ describe('graphArchive component round-trip', () => {
     expect(parsed?.session?.tabs?.length).toBe(2);
     expect(parsed.session.tabs[0].uiState).toEqual(expectedUiStates[0]);
     expect(parsed.session.tabs[1].uiState).toEqual(expectedUiStates[1]);
+  });
+
+  test('main-thread archive writes no preview.json for a hidden Graph owner snapshot', async () => {
+    const graphArchive = window.Shared.graphArchive;
+    const tabs = [{
+      title: 'Hidden Graph',
+      type: 'line',
+      payload: { type: 'line', data: [['', 'X', 'Y'], ['p1', 1, 2]], config: {} },
+      layout: { version: 1, component: 'line' },
+      previewMarkup: null,
+      previewSignature: null,
+      previewMeta: null,
+      uiState: { panelVisibility: { graph: false, statistics: true } }
+    }];
+
+    await graphArchive.buildArchiveBlob({
+      tabs,
+      activeIndex: 0,
+      scope: 'tab',
+      fileName: 'hidden.graph',
+      payloadMode: 'full',
+      compression: 'STORE',
+      useWorker: false
+    });
+
+    const files = JSZipMock.__lastFiles || {};
+    expect(Object.keys(files).filter(path => /preview\.json$/.test(path))).toEqual([]);
+    const manifest = JSON.parse(files['manifest.json']);
+    expect(manifest.tabs[0].files.preview).toBeNull();
+    const parsed = await graphArchive.parseArchiveBuffer(new Uint8Array([0x50, 0x4b, 0x03, 0x04]).buffer, {
+      fileName: 'hidden.graph'
+    });
+    expect(parsed.session.tabs[0]).toMatchObject({
+      previewMarkup: null, previewSignature: null, previewMeta: null,
+      uiState: { panelVisibility: { graph: false, statistics: true } }
+    });
   });
 
   test('uiState.component (table scroll + selection) round-trips through .graph archives', async () => {

@@ -113,14 +113,16 @@ async function waitForStableHeatmapGeometry(page) {
 }
 
 async function setHeatmapLock(page, checked) {
-  await page.evaluate(shouldLock => {
-    const checkbox = document.querySelector('#heatmapPage:not([hidden]) .resizer-aspect-checkbox');
-    if(!checkbox || checkbox.disabled) throw new Error('Heatmap Lock ratio control unavailable');
-    if(checkbox.checked !== shouldLock){
-      checkbox.checked = shouldLock;
-      checkbox.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  }, checked);
+  const root = page.locator('#heatmapPage:not([hidden])');
+  const checkbox = root.locator('.resizer-aspect-checkbox');
+  await expect(checkbox).toBeEnabled();
+  if((await checkbox.isChecked()) !== checked){
+    const options = root.locator('.resizer-options-summary');
+    await options.click();
+    await checkbox.setChecked(checked);
+    await options.click();
+  }
+  await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
 }
 
 async function dragHeatmapHandle(page, selector, dx, dy) {
@@ -231,16 +233,19 @@ test.describe('Heatmap view switch and lock ratio behavior', () => {
     await page.selectOption('#heatmapView', 'values');
     await waitForDrawAdvance(page, previousTs);
     await setHeatmapLock(page, false);
-    await page.evaluate(() => {
-      const svgBox = document.querySelector('#heatmapPage:not([hidden]) #heatmapGraphPanel .svgbox');
-      window.Shared?.applyResizableBoxSize?.(svgBox, {
-        width: 377,
-        height: 350,
-        axis: 'both',
-        forceExact: true,
-        reason: 'heatmap-lock-ratio-e2e-setup'
-      });
-    });
+    const root = page.locator('#heatmapPage:not([hidden])');
+    await root.getByRole('button', { name: 'View graph at actual size', exact: true }).click();
+    const options = root.locator('.resizer-options-summary');
+    await options.click();
+    for(const [dimension, value] of [['width', 377], ['height', 350]]){
+      const field = root.getByRole('spinbutton', { name: `Graph ${dimension} in pixels`, exact: true });
+      await field.fill(String(value));
+      await field.press('Enter');
+      await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
+    }
+    await options.click();
+    // Exercise the non-unit zoom path, not only the simpler 100% projection.
+    await root.getByRole('button', { name: 'Fit graph to window', exact: true }).click();
 
     const beforeLock = await waitForStableHeatmapGeometry(page);
     expect(beforeLock.preserveAspectRatio).toBe('none');

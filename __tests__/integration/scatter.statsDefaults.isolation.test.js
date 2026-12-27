@@ -184,6 +184,32 @@ describe('Scatter stats defaults isolation', () => {
     }
   });
 
+  test('Scatter hydrates native plot-keyed series styles into its physical group owner state',async()=>{
+    await activateWorkspace('scatter');
+    const Main=window.Main,scatter=window.Components.scatter;
+    const tab=Main.session.getActiveTab();
+    const payload=createSeedPayload(scatter);
+    payload.data=[
+      ['Label','X title','A','A','B','B'],
+      ['p1',1,5,6,7,8],
+      ['p2',2,6,7,8,9]
+    ];
+    Object.assign(payload.config,{graphType:'scatter',tableFormat:'grouped',replicates:2,xReplicates:false,
+      groupLabels:['A','B'],prismDatasetIds:['source-a','source-b'],
+      prismDatasetPresentation:[
+        {sourceId:'source-a',plotObjectId:'plot-a',order:0,role:'dataset-series'},
+        {sourceId:'source-b',plotObjectId:'plot-b',order:1,role:'dataset-series'}
+      ],labelColors:{'plot:plot-a':'#aa0000','plot:plot-b':'#0000aa'},
+      labelStyles:{'plot:plot-a':{fill:'#aa0000'},'plot:plot-b':{fill:'#0000aa'}}});
+    expect(scatter.loadFromPayload(payload,{source:'test-native-series-style-hydration',skipDraw:true})).toBe(true);
+    const session=scatter.__testHooks.getSession(tab.id);
+    expect(session.state.styles.labelColors).toEqual({'group:0':'#aa0000','group:1':'#0000aa'});
+    expect(session.state.styles.labelStyles).toEqual({
+      'group:0':{fill:'#aa0000'},'group:1':{fill:'#0000aa'}
+    });
+    expect(JSON.stringify(payload.config.labelStyles)).toContain('plot:plot-a');
+  });
+
   test('snapshot readiness reads the requested Scatter owner instead of the active mirror', async () => {
     await activateWorkspace('scatter');
     const Main = window.Main;

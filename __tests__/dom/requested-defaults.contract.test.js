@@ -7,6 +7,7 @@ describe('requested data-aware defaults contract', () => {
     jest.resetModules();
     const { session, setActiveTab } = initializeWorkspaceHarness({ resetNamespaces: true });
     require('../../js/shared/theme/themeCatalog.js');
+    require('../../js/shared/chartStyle.js');
     require('../../js/shared/colorSchemes.js');
     require('../../js/shared/componentLifecycle.js');
     require('../../js/shared/workspaceToolbar.js');
@@ -78,7 +79,7 @@ describe('requested data-aware defaults contract', () => {
         schemeId: 'grayscale', singlePointFormat: true, pointFormatCount: 1
       }));
       expect(scatter.applyTablePayloadData(scatter.createEmptyPayload(), matrix).config).toEqual(expect.objectContaining({
-        colorScheme: 'grayscale', colorSchemeUserOverride: false, labelColors: {}
+        colorScheme: 'grayscale', colorSchemeUserOverride: false
       }));
     }
 

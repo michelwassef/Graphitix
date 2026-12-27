@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
@@ -112,12 +113,14 @@ test('two populated Box tabs keep one Label selector and independent significanc
     await page.evaluate(name => window.Components.box.__getState().hot.setDataAtCell(0, 0, name, 'e2e-box-owned-label-data'), `Owner ${owners.length + 1}`);
     await computeBoxStatsAndShowSignificance(page);
     await openControls();
-    await selector.selectOption(mode);
+    await selector.selectOption('p');
     await panel.locator('select').filter({ has: page.locator('option[value="adaptive"]') }).selectOption(mode === 'p' ? 'adaptive' : 'fixed');
     await panel.getByRole('checkbox', { name: 'Toggle scientific notation for significance p-values' }).setChecked(mode === 'p');
-    const decimals = panel.getByRole('spinbutton', { name: 'Number of decimals for significance p-values' });
-    await decimals.fill(mode === 'p' ? '4' : '1');
-    await decimals.dispatchEvent('change');
+    // Precision now belongs to shared reporting, not the individual graph.
+    const decimals = panel.locator('[aria-label="Number of decimals for significance p-values"]');
+    await expect(decimals).toBeHidden();
+    await selector.selectOption(mode);
+    await expect(decimals).toBeHidden();
     await panel.getByRole('checkbox', { name: 'Toggle significance whiskers' }).setChecked(mode === 'p');
     await expect.poll(async () => (await capture()).mode).toBe(mode);
     await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
@@ -201,9 +204,7 @@ test('narrow Box p-value labels do not overlap before or after archive reopen', 
   await expect(panel).toBeVisible();
   await panel.locator('[data-significance-label-mode]').selectOption('p');
   await panel.getByRole('checkbox', { name: 'Toggle scientific notation for significance p-values' }).check();
-  const decimals = panel.getByRole('spinbutton', { name: 'Number of decimals for significance p-values' });
-  await decimals.fill('4');
-  await decimals.dispatchEvent('change');
+  await expect(panel.locator('[aria-label="Number of decimals for significance p-values"]')).toBeHidden();
   await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
 
   const widthHandle = page.locator('#boxGraphPanel .svgbox .resizer-vertical');
@@ -270,7 +271,7 @@ test('narrow Box p-value labels do not overlap before or after archive reopen', 
 
 async function loadBoxExample(page) {
   await expect(async () => {
-    await page.locator('#boxLoadExample').click();
+    await clickExampleButton(page, 'box');
     await page.waitForFunction(
       () => document.querySelectorAll('#statsControls input[type="checkbox"]:checked').length >= 3
         && !document.querySelector('#boxComputeStats')?.disabled,
@@ -347,7 +348,7 @@ async function captureBoxStatsFidelity(page) {
     const domAssumptionGroups = Array.from(document.querySelectorAll('#statsResults .stats-assumption-table tbody tr'))
       .map(row => ({
         label: normalizeText(row.querySelector('.stats-assumption__group')?.textContent),
-        pText: normalizeText(row.querySelector('.stats-assumption__pvalue')?.textContent),
+        pText: normalizeText(window.Shared.chartStyle.readMathText(row.querySelector('.stats-assumption__pvalue'))),
         status: normalizeText(row.querySelector('.assumption-badge')?.textContent)
       }));
     const pValues = [];
@@ -421,12 +422,7 @@ test('box reference selector follows comparison scope', async ({ page }) => {
   await openBoxWorkspace(page);
   await loadBoxExample(page);
 
-  await page.evaluate(() => {
-    const scope = document.querySelector('#boxStatsScope');
-    if (!scope) throw new Error('Comparison scope select not found');
-    scope.value = 'reference';
-    scope.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await page.locator('#boxStatsScope').selectOption('reference');
   await page.waitForFunction(
     () => Array.from(document.querySelectorAll('#statsControls .box-stats-options__column--primary .box-stats-options__row'))
       .some(row => row.querySelector(':scope > label')?.textContent?.trim() === 'Reference'),
@@ -437,7 +433,12 @@ test('box reference selector follows comparison scope', async ({ page }) => {
   const rows = await page.locator('#statsControls .box-stats-options__column--primary .box-stats-options__row')
     .evaluateAll(nodes => nodes.map(node => node.textContent.replace(/\s+/g, ' ').trim()));
   const rowIndex = label => rows.findIndex(row => row.startsWith(label));
-  expect(rowIndex('Reference')).toBe(rowIndex('Comparison scope') + 1);
+  expect(rowIndex('Comparison scope')).toBeGreaterThanOrEqual(0);
+  expect(rowIndex('Also calculate overall test')).toBe(rowIndex('Comparison scope') + 1);
+  expect(rowIndex('Calculate pairwise comparisons')).toBe(rowIndex('Comparison scope') + 2);
+  expect(rowIndex('Reference')).toBe(rowIndex('Comparison scope') + 3);
+  await page.locator('#boxStatsScope').selectOption('all');
+  await expect(page.locator('#statsControls .box-stats-options__row').filter({has:page.getByText('Reference',{exact:true})})).toHaveCount(0);
 });
 
 test('box significance bars render after saved payload is restored', async ({ page }) => {

@@ -1,5 +1,6 @@
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -35,7 +36,7 @@ test('scatter 3D view survives a color scheme change', async ({ page }) => {
   const viewSel = page.locator(`${activeRoot} #scatterViewMode`);
   await expect(viewSel).toBeVisible({ timeout: 10_000 });
 
-  await page.locator(`${activeRoot} #scatterLoadExample`).click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];
@@ -43,7 +44,7 @@ test('scatter 3D view survives a color scheme change', async ({ page }) => {
   }, null, { timeout: 20_000 });
 
   await viewSel.selectOption('3d');
-  await page.locator(`${activeRoot} #scatterLoadExample`).click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];

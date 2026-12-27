@@ -140,6 +140,16 @@
     }
 
     const sourceSvg = resolveProjectionSource(svg, options);
+    // A physically sized scene already expresses its unzoomed geometry in
+    // CSS pixels. Its display frame may fit or zoom the scene, but cannot
+    // redefine the physical dimensions of the exported marks.
+    if(sourceSvg?.dataset?.graphContentPhysicalUnit === 'css-px'){
+      const physicalFrame = normalizeFrame({
+        width: sourceSvg.dataset.graphContentBaseWidth,
+        height: sourceSvg.dataset.graphContentBaseHeight
+      }, 'physical-scene');
+      if(physicalFrame) return physicalFrame;
+    }
     const ownerElement = options.ownerElement || sourceSvg || svg || null;
     const svgBox = options.svgBox
       || ownerElement?.closest?.('.svgbox')

@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
@@ -127,7 +128,7 @@ function readBoxLayoutInvariantMetrics() {
 
 async function loadStripExample(page) {
   await expect(async () => {
-    await page.locator('#boxLoadExample').click();
+    await clickExampleButton(page, 'box');
     await page.waitForFunction(
       () => document.querySelectorAll('#statsControls input[type="checkbox"]:checked').length >= 3
         && !document.querySelector('#boxComputeStats')?.disabled,
@@ -197,40 +198,15 @@ async function ensureStatsAndSignificance(page) {
 }
 
 async function resizeBoxWidthOnly(page, targetWidthPx) {
-  const payload = await page.evaluate((targetWidth) => {
-    const svgBox = document.querySelector('#boxGraphPanel .svgbox');
-    if (!svgBox) {
-      throw new Error('Missing box svgBox');
-    }
-    const lockCheckbox = document.querySelector('#boxGraphPanel .resizer-aspect-checkbox');
-    if (lockCheckbox) {
-      lockCheckbox.checked = false;
-      lockCheckbox.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    const rect = svgBox.getBoundingClientRect();
-    const width = Math.max(200, Math.round(Number(targetWidth) || rect.width));
-    const height = Math.max(160, Math.round(rect.height));
-    if (window.Shared?.applyResizableBoxSize) {
-      window.Shared.applyResizableBoxSize(svgBox, {
-        width,
-        height,
-        preserveAspectLock: false,
-        reason: 'e2e-box-horizontal-50pct'
-      });
-    } else {
-      svgBox.style.width = `${width}px`;
-      svgBox.style.height = `${height}px`;
-    }
-    const schedule = window.Components?.box?.__getState?.()?.scheduleDraw;
-    if (typeof schedule === 'function') {
-      schedule({ viewOnly: true, reason: 'e2e-box-horizontal-50pct' });
-    }
-    return {
-      previousWidth: Number(rect.width) || null,
-      targetWidth: width,
-      fixedHeight: height
-    };
-  }, targetWidthPx);
+  const root = page.locator('#boxPage:not([hidden])');
+  await root.getByRole('button', { name: 'View graph at actual size', exact: true }).click();
+  const options = root.locator('.resizer-options-summary');
+  await options.click();
+  await root.getByRole('checkbox', { name: 'Lock width and height ratio', exact: true }).uncheck();
+  const width = root.getByRole('spinbutton', { name: 'Graph width in pixels', exact: true });
+  await width.fill(String(targetWidthPx));
+  await width.press('Enter');
+  await options.click();
   await page.waitForFunction((targetWidth) => {
     const svgBox = document.querySelector('#boxGraphPanel .svgbox');
     if (!svgBox) {
@@ -238,9 +214,8 @@ async function resizeBoxWidthOnly(page, targetWidthPx) {
     }
     const current = svgBox.getBoundingClientRect().width;
     return Number.isFinite(current) && Math.abs(current - Number(targetWidth)) <= 4;
-  }, payload.targetWidth, { timeout: 20_000 });
+  }, targetWidthPx, { timeout: 20_000 });
   await waitForBoxIdle(page);
-  return payload;
 }
 
 async function dragBoxWidthHandleBy(page, deltaX) {

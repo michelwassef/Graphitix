@@ -8,7 +8,8 @@ describe('owner readiness predicate', () => {
       querySelector: () => null,
       getElementById: () => ({
         isConnected: true,
-        querySelector: () => ({})
+        querySelector: () => ({}),
+        classList: { contains: () => false }
       })
     };
     global.window = {
@@ -96,7 +97,8 @@ describe('owner readiness predicate', () => {
   test('returns owner evidence after the projection is initialized', () => {
     global.window.Shared.workspaceTabs.getMountedRoot = () => ({
       isConnected: true,
-      querySelector: () => ({})
+      querySelector: () => ({}),
+      classList: { contains: () => false }
     });
     expect(inspectOwnerReadiness({
       type: 'box',
@@ -129,7 +131,8 @@ describe('owner readiness predicate', () => {
     global.window.Shared.workspaceTabs.getMountedRoot = () => ({
       isConnected: true,
       getAttribute: () => 'tab-b',
-      querySelector: () => ({})
+      querySelector: () => ({}),
+      classList: { contains: () => false }
     });
     expect(inspectOwnerReadiness({
       type: 'box',
@@ -149,7 +152,8 @@ describe('owner readiness predicate', () => {
     global.window.Shared.workspaceTabs.getMountedRoot = () => ({
       isConnected: true,
       getAttribute: () => 'tab-a',
-      querySelector: () => ({})
+      querySelector: () => ({}),
+      classList: { contains: () => false }
     });
     expect(inspectOwnerReadiness({
       type: 'box',
@@ -166,7 +170,8 @@ describe('owner readiness predicate', () => {
     const root = {
       isConnected: true,
       getAttribute: () => 'tab-a',
-      querySelector: () => ({})
+      querySelector: () => ({}),
+      classList: { contains: () => false }
     };
     global.window.Shared.workspaceTabs.getMountedRoot = () => root;
     const validator = jest.fn(meta => meta.root === root && meta.tabId === 'tab-a');
@@ -185,7 +190,8 @@ describe('owner readiness predicate', () => {
     global.window.Shared.workspaceTabs.getMountedRoot = () => ({
       isConnected: true,
       getAttribute: () => 'tab-a',
-      querySelector: () => ({})
+      querySelector: () => ({}),
+      classList: { contains: () => false }
     });
     global.window.Components.box.hasRenderedGraph = jest.fn(() => true);
     global.window.Main.components = { get: () => ({ hasRenderedGraph: () => false }) };

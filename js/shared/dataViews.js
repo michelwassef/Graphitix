@@ -427,6 +427,15 @@
     const onActiveViewChanged = typeof settings.onActiveViewChanged === 'function'
       ? settings.onActiveViewChanged
       : null;
+    const onPresentationViewChanged = typeof settings.onPresentationViewChanged === 'function'
+      ? settings.onPresentationViewChanged : null;
+    const presentationTable=settings.presentationTable===true;
+    const terminalSource=settings.terminalSource===true;
+    const acceptsPresentation=!!onPresentationViewChanged||presentationTable;
+    if(presentationTable&&typeof Shared.agGrid?.createResultProjection!=='function'){
+      throw new Error('DataViews presentation table requires the shared result grid.');
+    }
+    const isPresentationView = Shared.dataViewPersistence.isPresentationView;
     const onComputedInvalidated = typeof settings.onComputedInvalidated === 'function'
       ? settings.onComputedInvalidated
       : null;
@@ -438,6 +447,7 @@
       : getActiveWorkspaceTitle;
 
     let mounted = null;
+    const predictionPresentation=settings.predictionPresentation||null;
     let views = [];
     let activeViewId = 'raw';
     let computedSelection = null;
@@ -522,6 +532,20 @@
       return views[index];
     }
 
+    // Selection describes the visible view; its source describes the actual
+    // scientific grid. A terminal result can never itself supply observations.
+    function getAnalysisView(){
+      return getView(Shared.dataViewPersistence.resolveAnalysisViewId(views,activeViewId) || '');
+    }
+
+    function captureSelection(){
+      const selected=getView(activeViewId);
+      const presentation=isPresentationView(selected);
+      // This is the previous selection witness, not a fresh lineage admission.
+      // The parent revision may already have advanced when invalidation runs.
+      return {id:activeViewId,analysisId:presentation?selected.sourceViewId:selected?.id||null,presentation};
+    }
+
     function viewSharesExclusions(view){
       return !!view && view.shareExclusions !== false;
     }
@@ -541,6 +565,10 @@
       if(view.kind === 'raw'){
         view.shareExclusions = true;
         return true;
+      }
+      if(isPresentationView(view)){
+        view.shareExclusions=false;
+        return false;
       }
       if(typeof view.shareExclusions === 'boolean'){
         return view.shareExclusions;
@@ -568,25 +596,31 @@
       }
     }
 
-    function emitActiveChanged(reason, previousViewId){
-      if(!onActiveViewChanged || inActiveCallback){
-        return;
-      }
-      const active = getView(activeViewId);
-      if(!active){
-        return;
-      }
-      inActiveCallback = true;
+    function emitActiveChanged(reason, previous){
+      if(inActiveCallback) return;
+      const active=getView(activeViewId),analysis=getAnalysisView();
+      if(!active || !analysis) return;
+      const presentation=isPresentationView(active);
+      const meta={reason:reason||'activate',previousViewId:previous?.id||null,
+        analysisViewId:analysis.id,previousAnalysisViewId:previous?.analysisId||null,
+        componentKey};
+      inActiveCallback=true;
       try{
-        onActiveViewChanged(publicView(active), {
-          reason: reason || 'activate',
-          previousViewId: previousViewId || null,
-          componentKey
-        });
+        // A scientific projection changes only when its input changes (or
+        // is actually refreshed). A presentation selection never loads its
+        // result matrix into the input editor.
+        if(!previous || previous.analysisId!==analysis.id
+          || (!presentation && !previous.presentation)
+          || reason==='analysis-source-recomputed'){
+          onActiveViewChanged?.(publicView(analysis),meta);
+        }
+        if(presentation || previous?.presentation || !previous){
+          onPresentationViewChanged?.(presentation?publicView(active):null,meta);
+        }
       }catch(err){
         debugLog('active view callback failed', { message: err?.message || String(err) });
       }finally{
-        inActiveCallback = false;
+        inActiveCallback=false;
       }
     }
 
@@ -710,6 +744,21 @@
       close?.setAttribute('aria-label', `Close ${view.title}`);
     }
 
+    function renderPresentation(){
+      if(!mounted?.resultProjection) return;
+      const view=getView(activeViewId);
+      const present=isPresentationView(view)&&!!getAnalysisView();
+      mounted.wrapper.classList.toggle('data-view-host--presentation',present);
+      mounted.resultHost.hidden=!present;
+      const prediction=present&&view.transformSpec?.type==='xy-predictions';
+      mounted.resultOptions.hidden=!prediction||!predictionPresentation;
+      const showPredictionIdentities=predictionPresentation?.read()===true;
+      mounted.identityToggle.checked=showPredictionIdentities;
+      const columns=prediction
+        ? Shared.regressionTools.predictionColumnPresentation(view.data[0]||[],{includeTechnical:showPredictionIdentities}) : null;
+      mounted.resultProjection.project(present?publicView(view):null,columns);
+    }
+
     function renderTabs(){
       if(!mounted?.tabs) return;
       const { tabs } = mounted;
@@ -740,6 +789,7 @@
         if(item !== atIndex) tabs.insertBefore(item, atIndex);
       });
       mounted.reconcileExportMenu();
+      renderPresentation();
 
       if(focused && (!tabs.contains(focused) || focused.disabled)){
         tabs.querySelector('.data-view-tabs__tab--active')?.focus({ preventScroll: true });
@@ -1009,6 +1059,28 @@
       }else{
         wrapper.insertBefore(tabs, tableContainer);
       }
+      let resultHost=null,resultProjection=null,resultOptions=null,identityToggle=null;
+      if(presentationTable){
+        resultHost=doc.createElement('div');
+        resultHost.className='data-view-host__table data-view-host__result';
+        resultHost.hidden=true;
+        resultProjection=Shared.agGrid.createResultProjection(resultHost);
+        wrapper.insertBefore(resultHost,tableContainer.nextSibling);
+        resultOptions=doc.createElement('label');
+        resultOptions.className='data-view-host__result-options';
+        resultOptions.hidden=true;
+        identityToggle=doc.createElement('input');
+        identityToggle.type='checkbox';
+        identityToggle.dataset.undoIgnore='1';
+        identityToggle.dataset.sessionIgnoreDirty='1';
+        identityToggle.addEventListener('change',()=>{
+          if(mounted?.identityToggle!==identityToggle) return;
+          predictionPresentation?.write(identityToggle.checked);
+          renderPresentation();
+        });
+        resultOptions.append(identityToggle,doc.createTextNode(' Show dataset and target identities'));
+        wrapper.insertBefore(resultOptions,resultHost);
+      }
       wrapper.appendChild(exportMenu);
       wrapper.classList.add('data-view-host');
       tableContainer.classList.add('data-view-host__table');
@@ -1016,6 +1088,10 @@
       mounted = {
         wrapper,
         tableContainer,
+        resultHost,
+        resultProjection,
+        resultOptions,
+        identityToggle,
         tabs,
         exportMenu,
         exportMenuKeyboard,
@@ -1026,7 +1102,7 @@
         keydownHandler
       };
       if(manager.hot){
-        const active = getView(activeViewId);
+        const active = getAnalysisView();
         manager.hot.__dataViewsReadOnly = active?.kind === 'derived' || active?.readOnly === true;
       }
       renderTabs();
@@ -1058,7 +1134,10 @@
       if(exportMenu && exportMenu.parentNode){
         exportMenu.parentNode.removeChild(exportMenu);
       }
-      wrapper?.classList?.remove('data-view-host');
+      mounted.resultProjection?.destroy();
+      mounted.resultHost?.remove();
+      mounted.resultOptions?.remove();
+      wrapper?.classList?.remove('data-view-host','data-view-host--presentation');
       tableContainer?.classList?.remove('data-view-host__table');
       if(wrapper && wrapper.__dataViewsOwner === manager){
         delete wrapper.__dataViewsOwner;
@@ -1094,14 +1173,16 @@
     function activateView(viewId, options){
       const targetId = String(viewId || '').trim();
       const next = getView(targetId);
-      if(!next || (next.kind === 'derived' && next.sourceDataStale === true)){
+      if(!next || (next.kind === 'derived' && next.sourceDataStale === true)
+        || (isPresentationView(next) && (!acceptsPresentation
+          || !Shared.dataViewPersistence.resolveAnalysisViewId(views,next.id)))){
         return null;
       }
       computedSelection = null;
-      const previous = activeViewId;
+      const previous = captureSelection();
       activeViewId = next.id;
       renderTabs();
-      if(options?.silent !== true && previous !== activeViewId){
+      if(options?.silent !== true && previous.id !== activeViewId){
         emitActiveChanged(options?.reason || 'activate', previous);
         notifyUserMutation('activate', options?.userMutation !== false);
       }
@@ -1116,7 +1197,7 @@
       const output = getView(viewId);
       const source = getView(sourceViewId);
       if(!output || output.id !== activeViewId || output.kind !== 'derived'
-        || !output.computationKey || !source
+        || !output.computationKey || !source || isPresentationView(source)
         || !Shared.dataViewPersistence.isViewLineageCurrent(views, source.id)) return false;
       for(let ancestor = source; ancestor; ancestor = ancestor.kind === 'raw' ? null : getView(ancestor.sourceViewId || 'raw')){
         if(ancestor === output) return false;
@@ -1147,34 +1228,65 @@
       }
     }
 
-    function refreshDerivedAfterChange(sourceViewId, options){
+    function prepareDerivedRefresh(sourceViews, sourceViewId){
       const recompute = Shared.dataViewPersistence?.recomputeDependents;
       if(typeof recompute !== 'function'){
         throw new Error('Shared.dataViewPersistence.recomputeDependents is required.');
       }
-      const previousActive = getView(activeViewId);
-      const result = recompute(views, sourceViewId);
+      const result = recompute(sourceViews, sourceViewId);
       const originals = new Map(views.map(view => [view.id, view]));
+      // All input view matrices are already owned and immutable, including
+      // a newly prepared source candidate. Only freeze recomputed matrices.
+      const ownedMatrices = new Set(sourceViews.map(view => view.data));
+      for(const view of result.views){
+        if(!ownedMatrices.has(view.data)){
+          view.data = freezeOwnedMatrix(view.data);
+        }
+      }
+      const previous = captureSelection();
+      const previousActive = getView(activeViewId);
+      const selection = { activeViewId, computedSelection, reason: null, invalidated: false };
+      if(result.views.find(view => view.id === activeViewId)?.sourceDataStale === true){
+        const source = previous.presentation ? result.views.find(view => view.id === previous.analysisId) : null;
+        const canReturn = source && Shared.dataViewPersistence.isViewLineageCurrent(result.views, source.id);
+        selection.computedSelection = canReturn ? { output: previousActive, source: originals.get(source.id) } : null;
+        selection.activeViewId = canReturn ? source.id : 'raw';
+        selection.reason = result.refreshed.includes(selection.activeViewId) ? 'analysis-source-recomputed' : 'source-invalidated';
+        selection.invalidated = true;
+      }else if(previousActive?.kind === 'derived' && result.refreshed.includes(activeViewId)){
+        selection.reason = 'source-recomputed';
+      }
+      return { result, originals, sourceViewId, selection, previous };
+    }
+
+    function installDerivedRefresh(prepared){
+      const { result, originals, selection } = prepared;
       views = result.views.map(view => {
         const original = originals.get(view.id);
-        if(!original){
-          view.data = freezeOwnedMatrix(view.data);
-          return view;
-        }
+        if(!original) return view;
         Object.assign(original, view);
-        original.data = freezeOwnedMatrix(original.data);
         return original;
       });
-      if(getView(activeViewId)?.sourceDataStale === true){
-        const staleId = activeViewId;
-        computedSelection = null;
-        activeViewId = 'raw';
-        renderTabs();
-        emitActiveChanged('source-invalidated', staleId);
-      }else if(previousActive?.kind === 'derived' && result.refreshed.includes(activeViewId)){
-        // Its owner still has the previous projection: refresh it in place.
-        emitActiveChanged('source-recomputed', activeViewId);
+      activeViewId = selection.activeViewId;
+      computedSelection = selection.computedSelection;
+    }
+
+    function reconcileRemovedComputedSelection(prepared, removed){
+      const {selection,previous,result}=prepared;
+      if(!result.views.some(view=>view.id===selection.activeViewId)){
+        const parent=previous.presentation&&result.views.find(view=>view.id===previous.analysisId);
+        selection.activeViewId=parent&&Shared.dataViewPersistence.isViewLineageCurrent(result.views,parent.id)?parent.id:'raw';
+        selection.computedSelection=null;
+        selection.reason='computed-result-unavailable';
       }
+      if(selection.computedSelection&&removed.some(view=>view===selection.computedSelection.output
+        ||view===selection.computedSelection.source)) selection.computedSelection=null;
+    }
+
+    function notifyDerivedRefresh(prepared, options){
+      const { result, sourceViewId, selection, previous } = prepared;
+      if(selection.invalidated) renderTabs();
+      if(selection.reason) emitActiveChanged(selection.reason, previous);
       renderTabs();
       // Source synchronization is not a user command. In particular, mounting
       // a fresh grid before archive hydration must not checkpoint its defaults.
@@ -1183,53 +1295,148 @@
       return result;
     }
 
+    function publishDerivedRefresh(prepared, options){
+      installDerivedRefresh(prepared);
+      return notifyDerivedRefresh(prepared, options);
+    }
+
+    function refreshDerivedAfterChange(sourceViewId, options){
+      return publishDerivedRefresh(prepareDerivedRefresh(views, sourceViewId), options);
+    }
+
+    function prepareViewRefresh(view, fields){
+      const candidate = { ...view, ...fields,
+        revision: (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1 };
+      return prepareDerivedRefresh(views.map(record => record === view ? candidate : record), view.id);
+    }
+
+    // The enclosing owner commit must admit this manager-local candidate
+    // before publication. No callbacks or live descriptor writes occur here.
+    function captureGraphReceipt(){
+      const expectedViews = views.map(record => ({ record, fields: { ...record } }));
+      const expectedActive = activeViewId;
+      const expectedSelection = computedSelection;
+      const expectedExclusions = sharedExclusions;
+      return () => activeViewId === expectedActive
+        && computedSelection === expectedSelection && sharedExclusions === expectedExclusions
+        && views.length === expectedViews.length && expectedViews.every(({record,fields: snapshot},index) =>
+          views[index] === record && Object.keys(record).length === Object.keys(snapshot).length
+          && Object.keys(snapshot).every(key => Object.is(snapshot[key], record[key])));
+    }
+
+    function prepareRawSourceUpdate(raw, fields, options){
+      const current = captureGraphReceipt();
+      let consumed = false;
+      let pendingNotification = false;
+      const isCurrent = () => !consumed && current();
+      const next = { ...raw };
+      if (Object.hasOwn(fields,'title')) next.title = fields.title;
+      const titleChanged = next.title !== raw.title;
+      const nextData = Array.isArray(fields.data) ? fields.data : [];
+      const dataChanged = Object.hasOwn(fields, 'data') && (!matricesEqual(raw.data, nextData)
+        || raw.sourceDataStale === true || options?.invalidateDescendants === true);
+      if(dataChanged){
+        next.data = ownMatrix(nextData);
+        if(Object.hasOwn(options || {}, 'summary')) next.summary = options.summary || null;
+      }
+      const nextExclusions = Object.hasOwn(fields, 'exclusions')
+        ? (fields.exclusions ? cloneSimple(fields.exclusions) : null) : sharedExclusions;
+      const exclusionsChanged = JSON.stringify(nextExclusions) !== JSON.stringify(sharedExclusions);
+      const nextFilters = Object.hasOwn(fields, 'filters')
+        ? (fields.filters ? cloneSimple(fields.filters) : null) : raw.filters;
+      const filtersChanged = JSON.stringify(nextFilters) !== JSON.stringify(raw.filters);
+      if(filtersChanged) next.filters = nextFilters;
+      const sourceChanged = dataChanged || exclusionsChanged || titleChanged;
+      if(sourceChanged) next.revision = (Number.isSafeInteger(raw.revision) ? raw.revision : 0) + 1;
+      const sourceViews = views.map(view => view === raw ? next : { ...view });
+      if(exclusionsChanged) syncSharedExclusionsToViews(sourceViews, nextExclusions);
+      const prepared = sourceChanged ? prepareDerivedRefresh(sourceViews, raw.id) : null;
+      const candidateViews = prepared?.result.views || sourceViews;
+      const candidateActive = prepared?.selection.activeViewId ?? activeViewId;
+      return Object.freeze({
+        changed: sourceChanged || filtersChanged,
+        isCurrent,
+        serialize: options => serializeGraph(candidateViews, candidateActive, nextExclusions, options),
+        publish({deferNotifications=false}={}){
+          if(!isCurrent()) return false;
+          consumed = true;
+          if(prepared){
+            sharedExclusions = nextExclusions;
+            installDerivedRefresh(prepared);
+            if(deferNotifications) pendingNotification = true;
+            else notifyDerivedRefresh(prepared, options);
+          }else if(filtersChanged){
+            raw.filters = nextFilters;
+          }
+          return true;
+        },
+        notify(){
+          if(!pendingNotification) return false;
+          pendingNotification = false;
+          notifyDerivedRefresh(prepared, options);
+          return true;
+        }
+      });
+    }
+
+    function prepareActiveSourceUpdate(fields){
+      const raw = getAnalysisView();
+      const metadataOnly = fields && Object.keys(fields).every(key => key === 'exclusions' || key === 'filters');
+      return raw?.kind === 'raw' && (raw.readOnly !== true || metadataOnly) && fields && typeof fields === 'object'
+        ? prepareRawSourceUpdate(raw, fields) : null;
+    }
+
+    function prepareRawDataUpdate(data){
+      const raw = getView('raw');
+      return raw && raw.readOnly !== true && Array.isArray(data)
+        ? prepareRawSourceUpdate(raw, { data }) : null;
+    }
+
+    // Linked projection is admission of the computed primary as well as
+    // editable Raw. It does not grant editing authority to a computed view.
+    function prepareLinkedPrimaryUpdate(fields, options){
+      const raw = getView('raw');
+      return raw?.kind === 'raw' && Array.isArray(fields?.data)
+        ? prepareRawSourceUpdate(raw, fields, options) : null;
+    }
+
     function updateViewData(viewId, data, options){
       const view = getView(viewId);
-      if(!view || (view.readOnly === true && options?.sourceRecomputed !== true)
+      if(!view || isPresentationView(view) || (view.readOnly === true && options?.sourceRecomputed !== true)
         || (view.kind !== 'raw' && options?.sourceRecomputed !== true)){
         return false;
       }
+      if(view.kind === 'raw') return prepareRawSourceUpdate(view, { data }, options).publish();
       const nextData = Array.isArray(data) ? data : [];
       if(matricesEqual(view.data, nextData) && view.sourceDataStale !== true
         && options?.invalidateDescendants !== true){
         return true;
       }
-      view.data = ownMatrix(nextData);
-      view.revision = (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1;
+      const fields = { data: ownMatrix(nextData) };
       if(view.kind === 'derived'){
-        view.sourceDataStale = false;
-        view.sourceDatasetRevision = Number.isSafeInteger(options?.sourceDatasetRevision)
+        fields.sourceDataStale = false;
+        fields.sourceDatasetRevision = Number.isSafeInteger(options?.sourceDatasetRevision)
           ? options.sourceDatasetRevision : null;
       }
       if(options && Object.prototype.hasOwnProperty.call(options, 'summary')){
-        view.summary = options.summary || null;
+        fields.summary = options.summary || null;
       }
-      refreshDerivedAfterChange(view.id, options);
+      publishDerivedRefresh(prepareViewRefresh(view, fields), options);
       return true;
     }
 
     function updateActiveData(data, options){
-      return updateViewData(activeViewId, data, options);
+      const source=getAnalysisView();
+      return source?updateViewData(source.id,data,options):false;
     }
 
     function updateSharedExclusions(exclusions, options){
-      if(!views.length){
-        return false;
-      }
-      const next = exclusions ? cloneSimple(exclusions) : null;
-      if(JSON.stringify(sharedExclusions) === JSON.stringify(next)) return true;
-      sharedExclusions = next;
-      syncSharedExclusionsToViews();
       const raw = getView('raw');
-      if(raw){
-        raw.revision = (Number.isSafeInteger(raw.revision) ? raw.revision : 0) + 1;
-        refreshDerivedAfterChange('raw', options);
-      }
-      return true;
+      return raw ? prepareRawSourceUpdate(raw, { exclusions }, options).publish() : false;
     }
 
     function updateActiveExclusions(exclusions, options){
-      const active = getView(activeViewId);
+      const active = getAnalysisView();
       if(!active){
         return false;
       }
@@ -1238,15 +1445,13 @@
       }
       const next = exclusions ? cloneSimple(exclusions) : null;
       if(JSON.stringify(active.exclusions) === JSON.stringify(next)) return true;
-      active.exclusions = next;
-      active.revision = (Number.isSafeInteger(active.revision) ? active.revision : 0) + 1;
-      refreshDerivedAfterChange(active.id, options);
+      publishDerivedRefresh(prepareViewRefresh(active, { exclusions: next }), options);
       return true;
     }
 
     function setViewExclusionSharing(viewId, shouldShare, options){
       const view = getView(viewId);
-      if(!view){
+      if(!view || isPresentationView(view)){
         return false;
       }
       // Raw is the authoritative owner of the shared-exclusion set. It cannot
@@ -1262,35 +1467,51 @@
         && JSON.stringify(view.exclusions) === JSON.stringify(exclusions)){
         return true;
       }
-      view.shareExclusions = share;
-      view.exclusions = exclusions;
-      // Exclusions are inputs to downstream analysis, not merely tab UI
-      // metadata. Changing their ownership must advance the source revision.
-      view.revision = (Number.isSafeInteger(view.revision) ? view.revision : 0) + 1;
-      refreshDerivedAfterChange(view.id, { userMutation: options?.userMutation !== false });
+      // Exclusion ownership and the source revision change together.
+      publishDerivedRefresh(prepareViewRefresh(view, { shareExclusions: share, exclusions }),
+        { userMutation: options?.userMutation !== false });
       return true;
     }
 
     function updateActiveFilters(filters){
-      const active = getView(activeViewId);
+      const active = getAnalysisView();
       if(!active){
         return false;
       }
+      if(active.kind === 'raw') return prepareRawSourceUpdate(active, { filters }).publish();
       active.filters = filters ? cloneSimple(filters) : null;
       return true;
     }
 
     function createDerivedView(params, replayProof = null){
       const source = params && typeof params === 'object' ? params : {};
-      const data = Array.isArray(source.data) ? source.data : [];
       const sourceViewId = source.sourceViewId == null ? activeViewId : String(source.sourceViewId);
       const sourceView = getView(sourceViewId);
-      if(!sourceView || Shared.dataViewPersistence?.isViewLineageCurrent?.(views, sourceViewId) !== true
+      const presentation=source.transformSpec?.presentationOnly===true;
+      if(!sourceView || isPresentationView(sourceView)
+        || (terminalSource && (!presentation||sourceViewId!=='raw'))
+        || Shared.dataViewPersistence?.isViewLineageCurrent?.(views, sourceViewId) !== true
         || (source.expectedSourceRevision != null
-          && source.expectedSourceRevision !== sourceView.revision)){
+          && source.expectedSourceRevision !== sourceView.revision)
+        || (presentation && (!acceptsPresentation || source.transformSpec.runtimeOnly!==true
+          || source.replayable===true || !String(source.computationKey||'').trim()
+          || source.expectedSourceRevision!==sourceView.revision))){
         return null;
       }
-      const shareExclusions = typeof source.shareExclusions === 'boolean'
+      const record = buildDerivedRecord(source,sourceView,buildViewId(),replayProof);
+      views.push(record);
+      renderTabs();
+      if(source.activate !== false){
+        activateView(record.id, { reason: source.reason || 'create-derived', userMutation: false });
+      }
+      notifyUserMutation('create-derived', source.userMutation !== false);
+      return publicView(record);
+    }
+
+    function buildDerivedRecord(source, sourceView, id, replayProof = null){
+      const data = Array.isArray(source.data) ? source.data : [];
+      const presentation = source.transformSpec?.presentationOnly === true;
+      const shareExclusions = presentation?false:typeof source.shareExclusions === 'boolean'
         ? source.shareExclusions
         : !!sourceView && viewSharesExclusions(sourceView) && matrixShapesMatch(data, sourceView.data);
       const transformSpec = source.transformSpec ? cloneSimple(source.transformSpec) : null;
@@ -1299,12 +1520,12 @@
         && !Array.isArray(source.transformOptions)
         ? cloneSimple(source.transformOptions)
         : null;
-      const record = {
-        id: buildViewId(),
+      return {
+        id,
         kind: 'derived',
         title: normalizeTitle(source.title, nextDerivedTitle(views)),
         data: ownMatrix(data),
-        sourceViewId,
+        sourceViewId: sourceView.id,
         transformSpec,
         transformOptions,
         replayProof,
@@ -1319,17 +1540,10 @@
         shareExclusions,
         exclusions: shareExclusions
           ? (sharedExclusions ? cloneSimple(sharedExclusions) : null)
-          : (source.exclusions ? cloneSimple(source.exclusions) : null),
-        filters: source.filters ? cloneSimple(source.filters) : null,
+          : (!presentation && source.exclusions ? cloneSimple(source.exclusions) : null),
+        filters: !presentation && source.filters ? cloneSimple(source.filters) : null,
         createdAt: nowMs()
       };
-      views.push(record);
-      renderTabs();
-      if(source.activate !== false){
-        activateView(record.id, { reason: source.reason || 'create-derived', userMutation: false });
-      }
-      notifyUserMutation('create-derived', source.userMutation !== false);
-      return publicView(record);
     }
 
     // One owner-local publication path for component-generated result tables.
@@ -1350,24 +1564,73 @@
 
     // Parameter edits invalidate the computation, not its source revision or
     // output identity. Keep the existing record for owner-local republication.
-    function invalidateComputedViews(computationKeys){
+    function prepareComputedInvalidation(computationKeys,{selectViewId,retireKeys=[]}={}){
       const keys = new Set(computationKeys || []);
+      const retirement = new Set(retireKeys);
+      if([...retirement].some(key=>!keys.has(key))) return null;
+      const isOwnedOutput=view=>view.kind==='derived'
+        && view.transformSpec?.runtimeOnly===true && view.replayable!==true;
       const outputs = views.filter(view => view.kind === 'derived'
         && view.transformSpec?.runtimeOnly === true && view.replayable !== true
         && keys.has(view.computationKey) && view.sourceDataStale !== true);
-      for(const output of outputs){
-        output.sourceDataStale = true;
-        output.replayProof = null;
-        refreshDerivedAfterChange(output.id);
+      const retired=views.filter(view=>isOwnedOutput(view)&&retirement.has(view.computationKey));
+      const current = captureGraphReceipt();
+      const ids = new Set(outputs.map(output => output.id));
+      const retiredIds=new Set(retired.map(view=>view.id));
+      const changedIds=new Set([...ids,...retiredIds]);
+      let prepared = changedIds.size ? prepareDerivedRefresh(views.filter(view=>!retiredIds.has(view.id)).map(view => ids.has(view.id)
+        ? {...view,sourceDataStale:true,replayProof:null} : view), [...changedIds]) : null;
+      if(prepared) reconcileRemovedComputedSelection(prepared,retired);
+      if(selectViewId!==undefined){
+        const proposedViews=prepared?.result.views||views;
+        const next=proposedViews.find(view=>view.id===selectViewId);
+        if(!next || !Shared.dataViewPersistence.isViewLineageCurrent(proposedViews,next.id)
+          || (isPresentationView(next)&&(!acceptsPresentation
+            || !Shared.dataViewPersistence.resolveAnalysisViewId(proposedViews,next.id)))) return null;
+        if((prepared?.selection.activeViewId??activeViewId)!==next.id){
+          if(!prepared) prepared={result:{views,refreshed:[],unavailable:[]},
+            originals:new Map(views.map(view=>[view.id,view])),sourceViewId:[],previous:captureSelection(),selection:{}};
+          prepared.selection={activeViewId:next.id,computedSelection:null,reason:'analysis-source-selection',invalidated:false};
+        }
       }
-      return outputs.length;
+      let consumed = false, notificationPending = false;
+      const isCurrent = () => !consumed && current();
+      return Object.freeze({
+        count:ids.size,outputIds:Object.freeze([...ids]),retiredIds:Object.freeze([...retiredIds]),isCurrent,
+        selectionChanged:!!prepared&&prepared.selection.activeViewId!==activeViewId,
+        serialize:options=>serializeGraph(prepared?.result.views || views,
+          prepared?.selection.activeViewId ?? activeViewId,sharedExclusions,options),
+        publish({deferNotifications=false}={}){
+          if(!isCurrent()) return false;
+          consumed = true;
+          if(prepared){
+            installDerivedRefresh(prepared);
+            if(deferNotifications) notificationPending = true;
+            else notifyDerivedRefresh(prepared);
+          }
+          return true;
+        },
+        notify(){
+          if(!notificationPending) return false;
+          notificationPending = false;
+          notifyDerivedRefresh(prepared);
+          return true;
+        }
+      });
     }
 
-    function publishComputedView(params){
+    function invalidateComputedViews(computationKeys, {deferNotification} = {}){
+      const prepared = prepareComputedInvalidation(computationKeys);
+      if(!prepared.publish({deferNotifications:!!deferNotification})) return 0;
+      if(deferNotification && prepared.count) deferNotification(prepared.notify);
+      return prepared.count;
+    }
+
+    function planComputedView(params){
       const source = params && typeof params === 'object' ? params : {};
       const sourceViewId = String(source.sourceViewId || 'raw');
       const parent = getView(sourceViewId);
-      if(!parent || !Array.isArray(source.data)
+      if(!parent || isPresentationView(parent) || !Array.isArray(source.data)
         || Shared.dataViewPersistence?.isViewLineageCurrent?.(views, sourceViewId) !== true){
         return null;
       }
@@ -1383,8 +1646,11 @@
         && !Array.isArray(source.transformOptions) ? cloneSimple(source.transformOptions) : {};
       const replayable = source.replayable === true
         && Shared.dataViewPersistence?.isTransformSpecReplayable?.(spec) === true;
+      const presentation=spec?.presentationOnly===true;
       if(!key || !spec || typeof spec !== 'object' || !String(spec.type || '').trim()
-        || source.replayable === true && !replayable){
+        || source.replayable === true && !replayable
+        || (terminalSource && (!presentation||sourceViewId!=='raw'))
+        || (presentation && (!acceptsPresentation || spec.runtimeOnly!==true || source.replayable===true))){
         return null;
       }
       // Walk to the actual Raw ancestor before publishing. A dangling derived
@@ -1422,7 +1688,8 @@
           target = legacy[0] || null;
         }
       }
-      if(target && target.transformSpec?.type !== spec.type){
+      if(target && (target.transformSpec?.type !== spec.type || isPresentationView(target)!==presentation
+        || (presentation && target.id===activeViewId && target.sourceViewId!==sourceViewId))){
         return null;
       }
       if(target){
@@ -1432,51 +1699,128 @@
         const nextSpec = cloneSimple(spec);
         const nextTransformOptions = cloneSimple(transformOptions);
         const nextSummary = source.summary == null ? null : cloneSimple(source.summary);
-        const changed = target.sourceDataStale === true || !matricesEqual(target.data, nextData)
+        // A runtime result with an explicitly independent, empty mask must
+        // detach from legacy shared exclusions in the same publication.
+        const detach = spec.runtimeOnly === true && source.shareExclusions === false
+          && source.exclusions === null && (target.shareExclusions !== false || target.exclusions != null);
+        const changed = detach || target.sourceDataStale === true || !matricesEqual(target.data, nextData)
           || target.sourceViewId !== sourceViewId
+          || target.sourceDatasetRevision !== parent.revision
           || JSON.stringify(target.transformSpec) !== JSON.stringify(nextSpec)
           || JSON.stringify(target.transformOptions) !== JSON.stringify(nextTransformOptions)
           || target.replayable !== replayable
           || JSON.stringify(target.summary) !== JSON.stringify(nextSummary);
-        target.sourceViewId = sourceViewId;
-        target.computationKey = key;
-        target.transformSpec = nextSpec;
-        target.transformOptions = nextTransformOptions;
-        target.replayable = replayable;
         // The result is supplied by a component, not by the replay engine;
         // a previous transform proof must never survive a new publication.
-        target.replayProof = null;
-        target.title = normalizeTitle(source.title, target.title);
-        target.summary = nextSummary;
-        target.data = nextData;
-        target.sourceDatasetRevision = parent.revision ?? null;
-        target.sourceDataStale = false;
-        if(changed){
-          target.revision = (Number.isSafeInteger(target.revision) ? target.revision : 0) + 1;
-          refreshDerivedAfterChange(target.id);
-        }
-        const restoreSelection = computedSelection?.output === target
-          && computedSelection.source === parent && activeViewId === parent.id;
-        if(restoreSelection){
-          activateView(target.id, { reason: 'computed-source-published', userMutation: false });
-        }else{
-          renderTabs();
-        }
-        notifyUserMutation('publish-computed', source.userMutation === true);
-        return publicView(target);
+        const record = {...target,sourceViewId,computationKey:key,transformSpec:nextSpec,
+          ...(detach ? { shareExclusions: false, exclusions: null } : {}),
+          transformOptions:nextTransformOptions,replayable,replayProof:null,
+          title:normalizeTitle(source.title,target.title),summary:nextSummary,data:nextData,
+          sourceDatasetRevision:parent.revision,sourceDataStale:false,
+          revision:changed ? (Number.isSafeInteger(target.revision) ? target.revision : 0)+1 : target.revision};
+        return {key,parent,target,record,changed,presentation,source};
       }
-      return createDerivedView({
-        ...source,
-        computationKey: key,
-        sourceViewId,
-        transformSpec: cloneSimple(spec),
-        transformOptions,
-        replayable,
-        summary: source.summary == null ? null : cloneSimple(source.summary),
-        activate: source.activate === true,
-        userMutation: source.userMutation === true,
-        reason: source.reason || 'publish-computed'
+      return {key,parent,target:null,changed:true,presentation,source:{
+        ...source,computationKey:key,sourceViewId,transformSpec:spec,transformOptions,replayable
+      }};
+    }
+
+    // Prepare the complete computed endpoint without writing a live view,
+    // advancing its allocator, changing selection or notifying observers.
+    // The same planner serves single-view and guarded multi-output callers.
+    const preparedComputedPublications = new WeakSet();
+    function prepareComputedPublication(operations){
+      if(!Array.isArray(operations)||!operations.length) return null;
+      const current = captureGraphReceipt();
+      const plans = [];
+      const keys = new Set(), targets = new Set();
+      let allocator = nextIdCounter;
+      for(const operation of operations){
+        let plan;
+        if(operation?.retire === true){
+          const parent = getView(operation.sourceViewId);
+          const key = String(operation.computationKey || '');
+          if(!key || !parent || isPresentationView(parent)
+            || parent.revision !== operation.expectedSourceRevision
+            || !Shared.dataViewPersistence.isViewLineageCurrent(views,parent.id)) return null;
+          const matches = views.filter(view=>view.kind==='derived'
+            && view.transformSpec?.type===operation.transformType
+            && (view.computationKey===key || (!view.computationKey&&view.sourceViewId===parent.id)));
+          if(matches.length>1) return null;
+          plan={key,parent,target:matches[0]||null,record:null,changed:!!matches.length,source:operation};
+        }else{
+          plan=planComputedView(operation);
+          if(!plan) return null;
+          if(!plan.target) plan.record=buildDerivedRecord(plan.source,plan.parent,`view-${++allocator}`);
+        }
+        if(keys.has(plan.key)||(plan.target&&targets.has(plan.target.id))) return null;
+        keys.add(plan.key);
+        if(plan.target) targets.add(plan.target.id);
+        plans.push(plan);
+      }
+      if(plans.some(plan=>targets.has(plan.parent.id))) return null;
+      const changedIds=plans.filter(plan=>plan.target&&plan.changed).map(plan=>plan.target.id);
+      const replacements=new Map(plans.filter(plan=>plan.target).map(plan=>[plan.target.id,plan.record]));
+      const candidate=views.flatMap(view=>replacements.has(view.id)
+        ? (replacements.get(view.id)?[replacements.get(view.id)]:[]) : [view]);
+      candidate.push(...plans.filter(plan=>!plan.target&&plan.record).map(plan=>plan.record));
+      const prepared=changedIds.length ? prepareDerivedRefresh(candidate,changedIds)
+        : {result:{views:candidate,refreshed:[],unavailable:[]},
+          originals:new Map(views.map(view=>[view.id,view])),sourceViewId:changedIds,
+          previous:captureSelection(),selection:{activeViewId,computedSelection,reason:null,invalidated:false}};
+      const selection=prepared.selection;
+      const choose=(id,reason)=>{
+        selection.activeViewId=id; selection.computedSelection=null; selection.reason=reason;
+      };
+      reconcileRemovedComputedSelection(prepared,plans.filter(plan=>!plan.record&&plan.target).map(plan=>plan.target));
+      for(const plan of plans){
+        if(!plan.record) continue;
+        if(computedSelection?.output===plan.target&&computedSelection?.source===plan.parent
+          && selection.activeViewId===plan.parent.id){
+          choose(plan.record.id,'computed-source-published');
+        }else if(!plan.target&&plan.source.activate===true){
+          choose(plan.record.id,plan.source.reason||'publish-computed');
+        }else if(plan.presentation&&plan.changed&&selection.activeViewId===plan.record.id){
+          selection.reason='presentation-recomputed';
+        }
+      }
+      let consumed=false, notificationPending=false;
+      const transaction=Object.freeze({
+        operations:Object.freeze(plans.map(plan=>Object.freeze({
+          computationKey:plan.key,sourceViewId:plan.parent.id,sourceRevision:plan.parent.revision,
+          transformType:plan.record?.transformSpec?.type||plan.source.transformType,
+          resultId:plan.record?.id||null
+        }))),
+        isCurrent:()=>!consumed&&current(),
+        serialize:options=>serializeGraph(prepared.result.views,selection.activeViewId,sharedExclusions,options),
+        publish({deferNotifications=false}={}){
+          if(!transaction.isCurrent()) return false;
+          consumed=true;
+          nextIdCounter=allocator;
+          installDerivedRefresh(prepared);
+          notificationPending=true;
+          if(!deferNotifications) transaction.notify();
+          return true;
+        },
+        notify(){
+          if(!notificationPending) return false;
+          notificationPending=false;
+          notifyDerivedRefresh(prepared,{userMutation:plans.some(plan=>plan.source.userMutation===true)});
+          return true;
+        },
+        getResult(key){
+          const plan=plans.find(item=>item.key===key);
+          return consumed&&plan?.record?publicView(getView(plan.record.id)):null;
+        }
       });
+      preparedComputedPublications.add(transaction);
+      return transaction;
+    }
+
+    function publishComputedView(params){
+      const prepared=prepareComputedPublication([params]);
+      if(!prepared?.publish()) return null;
+      return prepared.getResult(prepared.operations[0].computationKey);
     }
 
     function describeTransformHistory(view,creating,previousActive,nextActive){
@@ -1493,6 +1837,7 @@
     }
 
     function applyTransformHistory(command,direction){
+      if(terminalSource) return false;
       const restoring=command.creating===(direction==='redo');
       const selected=direction==='undo'?command.previousActive:command.nextActive;
       const saved=command.record;
@@ -1541,20 +1886,21 @@
         return false;
       }
       const wasActive = target.id === activeViewId;
+      const previous=captureSelection();
       const previousActive=activeViewId;
       const command=options?.reason==='tab-close'&&options?.userMutation!==false
         ? describeTransformHistory(target,false,previousActive,wasActive?'raw':previousActive):null;
       if(computedSelection?.output === target || computedSelection?.source === target) computedSelection = null;
       views.splice(index, 1);
       if(wasActive){
-        const fallback=getView(options?.fallbackViewId);
+        const fallback=getView(options?.fallbackViewId || (previous.presentation?previous.analysisId:'raw'));
         activeViewId=fallback&&fallback.sourceDataStale!==true?fallback.id:'raw';
       }
       // Dependents cannot remain current once their source is removed.
       refreshDerivedAfterChange(target.id);
       renderTabs();
       if(wasActive && options?.silent !== true){
-        emitActiveChanged(options?.reason || 'remove', target.id);
+        emitActiveChanged(options?.reason || 'remove', previous);
       }
       notifyUserMutation(options?.reason || 'remove', options?.silent !== true && options?.userMutation !== false);
       if(command){command.nextActive=activeViewId;recordTransformHistory(command);}
@@ -1562,10 +1908,11 @@
     }
 
     function applyTransform(transformSpec, options){
+      if(terminalSource) return {ok:false,error:'Typed summary source roles cannot be transformed by this command.'};
       const previousActive=activeViewId;
       const sourceView = getView(options?.sourceViewId || activeViewId);
-      if(!sourceView){
-        return { ok: false, error: 'No source view selected.' };
+      if(!sourceView || isPresentationView(sourceView)){
+        return { ok: false, error: 'Select an analysis input view, not a result table.' };
       }
       if(Shared.dataViewPersistence?.isViewLineageCurrent?.(views, sourceView.id) !== true){
         return { ok: false, error: 'The source view is stale or has an invalid dependency.' };
@@ -1612,10 +1959,11 @@
     }
 
     function applyPipeline(transformSpecs, options){
+      if(terminalSource) return {ok:false,error:'Typed summary source roles cannot be transformed by this command.'};
       const previousActive=activeViewId;
       const sourceView = getView(options?.sourceViewId || activeViewId);
-      if(!sourceView){
-        return { ok: false, error: 'No source view selected.' };
+      if(!sourceView || isPresentationView(sourceView)){
+        return { ok: false, error: 'Select an analysis input view, not a result table.' };
       }
       if(Shared.dataViewPersistence?.isViewLineageCurrent?.(views, sourceView.id) !== true){
         return { ok: false, error: 'The source view is stale or has an invalid dependency.' };
@@ -1688,13 +2036,13 @@
       };
     }
 
-    function serialize(options){
+    function serializeGraph(records, selectedId, exclusions, options){
       const includeData = options?.includeData !== false;
       return {
         version: VERSION,
-        activeViewId,
-        sharedExclusions: sharedExclusions ? cloneSimple(sharedExclusions) : null,
-        views: views.map(view => {
+        activeViewId: selectedId,
+        sharedExclusions: exclusions ? cloneSimple(exclusions) : null,
+        views: records.map(view => {
           const record = {
             id: view.id,
             kind: view.kind,
@@ -1723,6 +2071,10 @@
       };
     }
 
+    function serialize(options){
+      return serializeGraph(views, activeViewId, sharedExclusions, options);
+    }
+
     function deserialize(payload, options){
       const source = payload && typeof payload === 'object' ? payload : null;
       const incomingViews = Array.isArray(source?.views) ? source.views : [];
@@ -1736,6 +2088,11 @@
       // Build and validate the entire replacement graph before committing it.
       // A malformed archive must never strand the current owner halfway
       // through hydration with new data and old selection/exclusion state.
+      if(terminalSource){
+        Shared.dataViewPersistence.validateTerminalSourceGraph(source,
+          options?.fallbackData??Shared.dataViewPersistence.findRawView(source)?.data,
+          options?.activeViewId,{allowOmittedRaw:true});
+      }
       const normalized = normalizeRestoredViews(incomingViews, fallbackData);
       const restored = normalized.views;
       const restoredById = new Map(restored.map(view => [view.id, view]));
@@ -1769,8 +2126,15 @@
         reuseCurrent: (Number(source?.version) || 0) >= VERSION
       });
       const nextViews = recomputed ? recomputed.views : restored;
-      if(nextViews.find(view => view.id === nextActiveViewId)?.sourceDataStale === true){
-        nextActiveViewId = 'raw';
+      const selected=nextViews.find(view=>view.id===requestedActive);
+      if(isPresentationView(selected)){
+        const source=nextViews.find(view=>view.id===selected.sourceViewId);
+        const admitted=acceptsPresentation
+          && Shared.dataViewPersistence.resolveAnalysisViewId(nextViews,selected.id);
+        nextActiveViewId=admitted?selected.id:source&&!isPresentationView(source)
+          && Shared.dataViewPersistence.isViewLineageCurrent(nextViews,source.id)?source.id:'raw';
+      }else if(nextViews.find(view=>view.id===nextActiveViewId)?.sourceDataStale===true){
+        nextActiveViewId='raw';
       }
       nextViews.forEach(view => { view.data = freezeOwnedMatrix(view.data); });
       views = nextViews;
@@ -1812,11 +2176,16 @@
     manager.hasPendingComputedSelection = () => computedSelection !== null;
     manager.getActiveView = () => publicView(getView(activeViewId));
     manager.getActiveViewId = () => activeViewId;
+    manager.getAnalysisView = () => publicView(getAnalysisView());
+    manager.getAnalysisViewId = () => getAnalysisView()?.id||null;
     manager.getView = id => publicView(getView(id));
     manager.getViews = getViews;
     manager.getViewCount = () => views.length;
     manager.updateViewData = updateViewData;
     manager.updateActiveData = updateActiveData;
+    manager.prepareActiveSourceUpdate = prepareActiveSourceUpdate;
+    manager.prepareRawDataUpdate = prepareRawDataUpdate;
+    manager.prepareLinkedPrimaryUpdate = prepareLinkedPrimaryUpdate;
     manager.updateActiveExclusions = updateActiveExclusions;
     manager.updateSharedExclusions = updateSharedExclusions;
     manager.setViewExclusionSharing = setViewExclusionSharing;
@@ -1824,8 +2193,11 @@
     manager.updateActiveFilters = updateActiveFilters;
     manager.createDerivedView = params => createDerivedView(params);
     manager.publishComputedView = publishComputedView;
+    manager.prepareComputedPublication = prepareComputedPublication;
+    manager.ownsPreparedComputedPublication = prepared=>preparedComputedPublications.has(prepared)&&prepared.isCurrent();
     manager.retireComputedView = retireComputedView;
     manager.invalidateComputedViews = invalidateComputedViews;
+    manager.prepareComputedInvalidation = prepareComputedInvalidation;
     manager.removeView = removeView;
     manager.applyTransformHistory = applyTransformHistory;
     manager.applyTransform = applyTransform;

@@ -71,4 +71,26 @@ describe('snapshotPolicy recovery parity', () => {
   test('recovery reasons normalize to the dedicated recovery kind', () => {
     expect(window.Main.snapshotPolicy.normalizeSnapshotKind('', 'recovery-interval')).toBe('recovery');
   });
+
+  test('an unaccepted inline title draft defers automatic snapshots, not explicit saves', () => {
+    const policy = window.Main.snapshotPolicy;
+    const Shared = {hasPendingInlineTitleDraft: jest.fn(() => true)};
+    expect(policy.getAutomaticSnapshotBlocker('recovery', Shared)).toBe('pending-inline-title-draft');
+    expect(policy.getAutomaticSnapshotBlocker('autosave', Shared)).toBe('pending-inline-title-draft');
+    expect(policy.getAutomaticSnapshotBlocker('archive-save', Shared)).toBeNull();
+    Shared.hasPendingInlineTitleDraft.mockReturnValue(false);
+    expect(policy.getAutomaticSnapshotBlocker('recovery', Shared)).toBeNull();
+  });
+
+  test.each(['svg', 'numeric'])('uncommitted %s owner interaction blocks both automatic checkpoint kinds', kind => {
+    const policy = window.Main.snapshotPolicy;
+    const active = jest.fn(() => true);
+    const Shared = kind === 'svg' ? { hasActiveSvgPointerGestures: active }
+      : { workspaceToolbar: { hasActiveNumericGesture: active } };
+    expect(policy.getAutomaticSnapshotBlocker('recovery', Shared)).toBe('pending-owner-interaction');
+    expect(policy.getAutomaticSnapshotBlocker('autosave', Shared)).toBe('pending-owner-interaction');
+    expect(policy.getAutomaticSnapshotBlocker('archive-save', Shared)).toBeNull();
+    active.mockReturnValue(false);
+    expect(policy.getAutomaticSnapshotBlocker('recovery', Shared)).toBeNull();
+  });
 });

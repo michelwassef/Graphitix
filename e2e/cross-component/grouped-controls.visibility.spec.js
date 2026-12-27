@@ -126,7 +126,7 @@ test('entered-summary owners hide raw-only controls and restore them on Raw', as
 
   const rawControls = {
     box: ['.workspace-toolbar__panel--transform', '#boxImport', '#boxPointModeCtl'],
-    scatter: ['.workspace-toolbar__panel--transform', '#scatterImport', 'label:has(> #scatterGraphType)'],
+    scatter: ['.workspace-toolbar__panel--transform', '#scatterImport', '.config-panel__item:has(> #scatterGraphType)'],
     line: ['.workspace-toolbar__panel--transform', '#lineImport', 'label:has(> #lineViewMode)']
   };
   const unsupportedRegression = {
@@ -181,8 +181,9 @@ test('entered-summary owners hide raw-only controls and restore them on Raw', as
     const summary = await display(rawControls[type].join(','));
     expect(summary).toEqual(raw.map(() => 'none'));
     await activateToolbarSection(page, type, 'General');
-    await expect(root.locator('#' + type + 'LoadExample')).toBeVisible();
+    await expect(root.locator('#' + type + 'LoadExample')).toBeHidden();
     await activateToolbarSection(page, type, 'Data');
+    await expect(root.locator('#' + type + 'LoadExample')).toBeVisible();
     if (unsupportedRegression[type]) {
       await expect(root).toHaveAttribute('data-summary-xy-regression', '');
       const controls = await display(unsupportedRegression[type]);

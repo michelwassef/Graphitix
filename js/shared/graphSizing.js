@@ -303,7 +303,7 @@
     const display = record.display;
     const style = element.style || null;
     const data = element.dataset || null;
-    const toPx = value => Number.isFinite(value) ? `${Math.round(value)}px` : '';
+    const toPx = value => Number.isFinite(value) ? `${value}px` : '';
     const updateDefaults = options.updateDefaults === true;
     const existingDefaultWidthPx = data
       ? (parsePxLike(data.graphDefaultWidth) || parsePxLike(data.resizerDefaultWidth))
@@ -327,40 +327,40 @@
       style.maxHeight = display.allowUnlimitedHeight === true ? 'none' : toPx(display.maxHeightPx);
       style.aspectRatio = Number.isFinite(display.widthPx) && display.widthPx > 0
         && Number.isFinite(display.heightPx) && display.heightPx > 0
-        ? `${Math.round(display.widthPx)} / ${Math.round(display.heightPx)}`
+        ? `${display.widthPx} / ${display.heightPx}`
         : Number.isFinite(display.aspectRatio) && display.aspectRatio > 0
         ? String(display.aspectRatio)
         : '';
     }
 
     if(data){
-      data.graphWidthPx = String(Math.round(display.widthPx));
-      data.graphHeightPx = String(Math.round(display.heightPx));
-      data.graphMinWidthPx = String(Math.round(display.minWidthPx));
-      data.graphMinHeightPx = String(Math.round(display.minHeightPx));
-      data.graphMaxWidthPx = display.allowUnlimitedWidth === true ? 'Infinity' : String(Math.round(display.maxWidthPx));
-      data.graphMaxHeightPx = display.allowUnlimitedHeight === true ? 'Infinity' : String(Math.round(display.maxHeightPx));
+      data.graphWidthPx = String(display.widthPx);
+      data.graphHeightPx = String(display.heightPx);
+      data.graphMinWidthPx = String(display.minWidthPx);
+      data.graphMinHeightPx = String(display.minHeightPx);
+      data.graphMaxWidthPx = display.allowUnlimitedWidth === true ? 'Infinity' : String(display.maxWidthPx);
+      data.graphMaxHeightPx = display.allowUnlimitedHeight === true ? 'Infinity' : String(display.maxHeightPx);
       data.graphAspectRatio = String(display.aspectRatio);
       data.graphAspectLocked = display.aspectLocked === true ? 'true' : 'false';
       data.resizerProportionalFontResize = display.proportionalFontResize === true ? 'true' : 'false';
       data.graphSizingVersion = String(record.version || GRAPH_SIZING_SCHEMA_VERSION);
 
-      data.resizerDefaultWidth = String(Math.round(defaultWidthPx));
-      data.resizerDefaultHeight = String(Math.round(defaultHeightPx));
-      data.resizerMinWidth = String(Math.round(display.minWidthPx));
-      data.resizerMinHeight = String(Math.round(display.minHeightPx));
-      data.resizerMaxWidth = display.allowUnlimitedWidth === true ? 'Infinity' : String(Math.round(display.maxWidthPx));
-      data.resizerMaxHeight = display.allowUnlimitedHeight === true ? 'Infinity' : String(Math.round(display.maxHeightPx));
+      data.resizerDefaultWidth = String(defaultWidthPx);
+      data.resizerDefaultHeight = String(defaultHeightPx);
+      data.resizerMinWidth = String(display.minWidthPx);
+      data.resizerMinHeight = String(display.minHeightPx);
+      data.resizerMaxWidth = display.allowUnlimitedWidth === true ? 'Infinity' : String(display.maxWidthPx);
+      data.resizerMaxHeight = display.allowUnlimitedHeight === true ? 'Infinity' : String(display.maxHeightPx);
       data.resizerAspectRatio = String(display.aspectRatio);
       data.resizerAspectLocked = display.aspectLocked === true ? 'true' : 'false';
       data.resizerUnlimitedWidth = display.allowUnlimitedWidth === true ? 'true' : 'false';
       data.resizerUnlimitedHeight = display.allowUnlimitedHeight === true ? 'true' : 'false';
-      data.graphDefaultWidth = String(Math.round(defaultWidthPx));
-      data.graphDefaultHeight = String(Math.round(defaultHeightPx));
-      data.graphMinWidth = String(Math.round(display.minWidthPx));
-      data.graphMinHeight = String(Math.round(display.minHeightPx));
-      data.graphMaxWidth = display.allowUnlimitedWidth === true ? 'Infinity' : String(Math.round(display.maxWidthPx));
-      data.graphMaxHeight = display.allowUnlimitedHeight === true ? 'Infinity' : String(Math.round(display.maxHeightPx));
+      data.graphDefaultWidth = String(defaultWidthPx);
+      data.graphDefaultHeight = String(defaultHeightPx);
+      data.graphMinWidth = String(display.minWidthPx);
+      data.graphMinHeight = String(display.minHeightPx);
+      data.graphMaxWidth = display.allowUnlimitedWidth === true ? 'Infinity' : String(display.maxWidthPx);
+      data.graphMaxHeight = display.allowUnlimitedHeight === true ? 'Infinity' : String(display.maxHeightPx);
       data.graphAspectLocked = display.aspectLocked === true ? 'true' : 'false';
     }
 
@@ -387,20 +387,19 @@
     const styleHeightPx = parsePxLike(style.height);
     const rectWidthPx = toPositiveNumber(rect.width);
     const rectHeightPx = toPositiveNumber(rect.height);
-    const widthPx = parsePxLike(data.graphWidthPx)
+    const explicitWidth = parsePxLike(data.graphWidthPx)
       || parsePxLike(data.svgWidth)
       || parsePxLike(data.resizerBaseWidth)
       || (styleWidthPx ? styleWidthPx / zoomScale : null)
-      || (rectWidthPx ? rectWidthPx / zoomScale : null)
-      || parsePxLike(data.resizerDefaultWidth)
-      || fallback.width;
-    const heightPx = parsePxLike(data.graphHeightPx)
+      || (rectWidthPx ? rectWidthPx / zoomScale : null);
+    const explicitHeight = parsePxLike(data.graphHeightPx)
       || parsePxLike(data.svgHeight)
       || parsePxLike(data.resizerBaseHeight)
       || (styleHeightPx ? styleHeightPx / zoomScale : null)
-      || (rectHeightPx ? rectHeightPx / zoomScale : null)
-      || parsePxLike(data.resizerDefaultHeight)
-      || fallback.height;
+      || (rectHeightPx ? rectHeightPx / zoomScale : null);
+    if(options.strictSnapshot && (!explicitWidth || !explicitHeight)) return null;
+    const widthPx = explicitWidth || parsePxLike(data.resizerDefaultWidth) || fallback.width;
+    const heightPx = explicitHeight || parsePxLike(data.resizerDefaultHeight) || fallback.height;
     const defaultWidthPx = parsePxLike(data.graphDefaultWidth)
       || parsePxLike(data.resizerDefaultWidth)
       || widthPx;
@@ -446,7 +445,7 @@
         ? true
         : (data.resizerAspectLocked === 'true' ? true : fallback.aspectLocked === true));
     const proportionalFontResize = data.resizerProportionalFontResize === 'true'
-      || (data.resizerProportionalFontResize !== 'false' && chartStyle?.isProportionalFontResizeEnabled?.({
+      || (!options.strictSnapshot && data.resizerProportionalFontResize !== 'false' && chartStyle?.isProportionalFontResizeEnabled?.({
         scopeId: data.resizerProportionalFontResizeScope || null
       }) === true);
 
@@ -703,7 +702,7 @@
       style: layoutState?.svgBox?.style || null,
       dataset: layoutState?.svgBox?.dataset || null,
       rect: null
-    }, { context: options.context || 'capture-layout' });
+    }, { context: options.context || 'capture-layout', strictSnapshot: options.strictSnapshot === true });
     debug('Debug: graphSizing.captureLayoutSizing', {
       context: options.context || null,
       widthPx: record?.display?.widthPx || null,
@@ -718,15 +717,19 @@
   graphSizing.mergePayloadSizingIntoLayout = function mergePayloadSizingIntoLayout(layoutState, payload, options = {}){
     const context = options.context || 'merge-payload-into-layout';
     const record = graphSizing.getPayloadSizing(payload, { context });
-    if(!record){
-      return cloneValue(layoutState) || null;
-    }
+    return graphSizing.mergeSizingIntoLayout(layoutState, record, options);
+  };
+
+  // Pure sizing projection shared by payload restore and prepared layout edits.
+  graphSizing.mergeSizingIntoLayout = function mergeSizingIntoLayout(layoutState, record, options = {}){
+    const context = options.context || 'merge-sizing-into-layout';
+    if(!record) return cloneValue(layoutState) || null;
     const nextLayout = cloneValue(layoutState) || { version: 1, svgBox: {}, tablePanel: {}, graphPanel: {}, configPanel: {} };
     nextLayout.svgBox = ensureObject(nextLayout.svgBox);
     nextLayout.svgBox.style = ensureObject(nextLayout.svgBox.style);
     nextLayout.svgBox.dataset = ensureObject(nextLayout.svgBox.dataset);
 
-    const mergedRecord = cloneValue(record) || buildNormalizedSizingRecord({}, { context: context + '-fallback' });
+    const mergedRecord = buildNormalizedSizingRecord(record, {context});
     const existingRecord = graphSizing.captureLayoutSizing(nextLayout, { context: context + '-existing-layout' });
     const existingStyle = nextLayout?.svgBox?.style || null;
     const existingDataset = nextLayout?.svgBox?.dataset || null;
@@ -772,6 +775,28 @@
       context,
       updateDefaults: options.updateDefaults === true
     });
+
+    // Payload dimensions are unzoomed figure geometry. The layout snapshot
+    // also carries its owner's viewing intent and the resizer's frame aliases.
+    // Project them together, just as a live layout capture does. Fit's locally
+    // measured zoom must not become persistent figure geometry.
+    const {style, dataset} = nextLayout.svgBox;
+    const view = nextLayout.graphView;
+    const scale = view?.mode === 'fit' ? 1
+      : toPositiveNumber(view?.zoomLevel) || toPositiveNumber(dataset.resizerZoomLevel)
+        || toPositiveNumber(dataset.resizerZoom) || 1;
+    dataset.resizerZoom = dataset.resizerZoomLevel = String(scale);
+    for(const dimension of ['Width', 'Height']){
+      const key = dimension.toLowerCase();
+      const base = mergedRecord.display[`${key}Px`];
+      dataset[`svg${dimension}`] = dataset[`resizerBase${dimension}`] = String(base);
+      style[key] = dataset[`resizer${dimension}`] = `${Number((base * scale).toFixed(6))}px`;
+      for(const bound of ['min', 'max']){
+        const property = `${bound}${dimension}`;
+        const value = parsePxLike(style[property]);
+        if(value) style[property] = `${Number((value * scale).toFixed(6))}px`;
+      }
+    }
 
     debug('Debug: graphSizing.mergePayloadSizingIntoLayout', {
       context: options.context || null,

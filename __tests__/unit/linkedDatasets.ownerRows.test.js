@@ -88,9 +88,13 @@ test('spare rows are not canonical observations unless explicitly inserted', () 
   assert.deepEqual(removed.data, record.cells);
   assert.deepEqual(removed.rowIds, record.rowIds);
   const inserted = api.planDirectRowSplice(record, { index: 5, remove: 0, insert: 1, physicalRows: 10 });
-  assert.equal(inserted.data.length, 6);
-  assert.deepEqual(inserted.rowIds, [0, 1, 2, 3, 4, 5]);
-  assert.deepEqual(inserted.data.slice(3), [['', ''], ['', ''], ['', '']]);
+  assert.equal(inserted.data.length, 4);
+  assert.deepEqual(inserted.rowIds, [0, 1, 2, 3]);
+  assert.deepEqual(inserted.data.slice(3), [['', '']]);
+  assert.equal(inserted.nextRowId, record.nextRowId + 1);
+  const crossing = api.planDirectRowSplice(record, { index: 2, remove: 5, insert: 2, physicalRows: 10 });
+  assert.deepEqual(crossing.data, [record.cells[0], record.cells[1], ['', ''], ['', '']]);
+  assert.deepEqual(crossing.rowIds, [0, 1, 3, 4]);
 });
 
 test('direct value edits do not materialize unused row or column capacity', () => {

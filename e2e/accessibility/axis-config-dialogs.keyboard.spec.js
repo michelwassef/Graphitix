@@ -188,7 +188,9 @@ test(`${component.type} Break axis popup is a named dialog with entry and Escape
       '.axis-controls-panel__checkbox-label, .axis-controls-panel__checkbox, .axis-controls-panel__button--add-segment'
     )).map(control => getComputedStyle(control).borderRadius);
   });
-  expect(controlRadii).toEqual(['0px', '0px', '0px']);
+  // The two default segments now each expose a Regular ticks checkbox and label.
+  await expect(segments.locator('input[data-segment-field="showRegularTicks"]')).toHaveCount(2);
+  expect(controlRadii).toEqual(Array(7).fill('0px'));
   const subdivision = page.locator(`#${component.pageId}:not([hidden]) .axis-controls-panel__input--subdivision`);
   await expect(subdivision).toBeVisible();
   expect(await subdivision.evaluate(node => getComputedStyle(node).borderRadius)).toBe('0px');

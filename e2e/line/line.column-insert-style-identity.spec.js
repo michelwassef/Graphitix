@@ -21,7 +21,13 @@ async function alterLineColumnsAndWait(page, action, index, amount, source) {
       throw new Error('Line table/lifecycle unavailable');
     }
     const cursor = lifecycle.getLifecycleEventCursor();
-    hot.alter(action, index, amount, source);
+    if(action === 'insert_col_left' && source === 'header-menu'){
+      if(!hot.spliceSourceColumns(index,amount,true)) throw new Error('Column insertion failed');
+    }else if(source === 'undo:insert-cols'){
+      if(!hot.undo()) throw new Error('Column insertion undo failed');
+    }else{
+      hot.alter(action, index, amount, source);
+    }
     await lifecycle.waitForLifecycleEvent({
       componentKey: 'line',
       tabId,
@@ -95,7 +101,9 @@ async function captureLineSeriesIdentity(page) {
       header,
       labels,
       shapes: shapes.slice(),
-      rendered
+      rendered,
+      sourceAxes: window.Main.session.getActiveTab().payload.sourceAxes || null,
+      sourceEvidence: window.Shared.hot.getIncludedDataSnapshot(hot).sourceEvidence || null
     };
   });
 }
@@ -112,6 +120,9 @@ test('Line keeps colors and marker symbols attached to existing series across co
   await waitForLineIdle(page);
 
   const before = await captureLineSeriesIdentity(page);
+  expect(before.sourceAxes).not.toBeNull();
+  expect(before.sourceEvidence).toEqual({sourceIdentity:before.sourceAxes.sourceId,
+    sourceRevision:before.sourceAxes.revision,rowIds:before.sourceAxes.rowIds,columnIds:before.sourceAxes.columnIds});
   expect(before.labels.length).toBeGreaterThanOrEqual(4);
   const trackedLabels = before.labels.slice(0, 4);
   trackedLabels.forEach(label => {
@@ -141,6 +152,10 @@ test('Line keeps colors and marker symbols attached to existing series across co
   await waitForLineIdle(page);
 
   const inserted = await captureLineSeriesIdentity(page);
+  expect(inserted.sourceEvidence?.columnIds).toEqual(inserted.sourceAxes.columnIds);
+  expect(inserted.sourceAxes.columnIds.slice(0,3)).toEqual(before.sourceAxes.columnIds.slice(0,3));
+  expect(inserted.sourceAxes.columnIds[3]).toBeGreaterThanOrEqual(before.sourceAxes.nextColumnId);
+  expect(inserted.sourceAxes.columnIds.slice(4,6)).toEqual(before.sourceAxes.columnIds.slice(3,5));
   trackedLabels.forEach(label => {
     expect(inserted.rendered[label]?.stateColor).toBe(before.rendered[label]?.stateColor);
     expect(inserted.rendered[label]?.stateShape).toBe(before.rendered[label]?.stateShape);
@@ -164,6 +179,9 @@ test('Line keeps colors and marker symbols attached to existing series across co
   await waitForLineIdle(page);
 
   const restored = await captureLineSeriesIdentity(page);
+  expect(restored.sourceEvidence?.columnIds).toEqual(before.sourceAxes.columnIds);
+  expect(restored.sourceAxes.columnIds).toEqual(before.sourceAxes.columnIds);
+  expect(restored.sourceAxes.nextColumnId).toBe(inserted.sourceAxes.nextColumnId);
   trackedLabels.forEach(label => {
     expect(restored.rendered[label]).toEqual(before.rendered[label]);
   });
@@ -185,7 +203,9 @@ test('Line keeps duplicate and renamed series independently styled through archi
     const paths = [...document.querySelectorAll('#linePlot path[data-line-style-role="line"]')];
     return { keys: paths.map(path => path.dataset.series), labels: paths.map(path => path.dataset.seriesLabel),
       colors: paths.map(path => path.getAttribute('stroke')), styles: payload.config.seriesStyles,
-      version: payload.config.linePresentationIdentity };
+      version: payload.config.linePresentationIdentity,
+      sourceAxes: window.Main.session.getActiveTab().payload.sourceAxes || null,
+      sourceEvidence: window.Shared.hot.getIncludedDataSnapshot(Components.line.getHot()).sourceEvidence || null };
   });
   const before = await read();
   expect(before.keys.slice(0, 2)).toEqual(['group:0', 'group:1']);
@@ -199,6 +219,9 @@ test('Line keeps duplicate and renamed series independently styled through archi
   const duplicate = await read();
   expect(duplicate.colors.slice(0, 2)).toEqual(before.colors.slice(0, 2));
   expect(duplicate.keys).toEqual(before.keys);
+  expect(duplicate.sourceAxes).not.toBeNull();
+  expect(duplicate.sourceAxes.columnIds).toEqual(before.sourceAxes.columnIds);
+  expect(duplicate.sourceEvidence?.columnIds).toEqual(duplicate.sourceAxes.columnIds);
   const archive = await buildWorkspaceArchive(page, { scope: 'workspace', useWorker: false });
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'line' });
   await waitForLineIdle(page);

@@ -23,11 +23,7 @@
   }
 
   function sanitizeLineOverlayKey(key){
-    const normalized = String(key || '').trim().toLowerCase();
-    if(normalized === 'trend' || normalized === 'confidence' || normalized === 'prediction'){
-      return normalized;
-    }
-    return null;
+    return Shared.chartStyle.normalizeXYRegressionOverlayKey(key);
   }
 
   function sanitizeLineOverlayStyleEntry(entry, key){
@@ -43,31 +39,20 @@
     const color = String(rawColor || '').trim().toLowerCase() === 'auto'
       ? 'auto'
       : (String(rawColor || '').trim() || 'auto');
-    const thicknessRaw = Number(next.thickness);
-    const thickness = Number.isFinite(thicknessRaw)
-      ? Math.max(0, thicknessRaw)
-      : fallback.thickness;
-    const transparencyRaw = Number(next.transparency);
-    const transparency = Number.isFinite(transparencyRaw)
-      ? Math.min(100, Math.max(0, transparencyRaw))
-      : fallback.transparency;
-    const patternRaw = String(next.pattern || next.linePattern || fallback.pattern || 'solid').toLowerCase();
-    const pattern = (patternRaw === 'dashed' || patternRaw === 'dotted' || patternRaw === 'solid' || patternRaw === 'continuous')
-      ? (patternRaw === 'continuous' ? 'solid' : patternRaw)
-      : 'solid';
-    return { color, thickness, transparency, pattern };
+    const stroke = Shared.chartStyle.normalizeXYRegressionStroke(next, fallback);
+    return { color, ...stroke,
+      ...(safeKey!=='trend'?Shared.chartStyle.normalizeXYRegressionIntervalAppearance(next):{}),
+      ...(next.colorIntent === 'explicit' && color !== 'auto'
+        ? { colorIntent: 'explicit' } : {}) };
   }
 
-  function lineOverlayPatternToDasharray(pattern, width){
-    const normalized = String(pattern || 'solid').toLowerCase();
-    const thickness = Number.isFinite(Number(width)) ? Math.max(0.5, Number(width)) : 1;
-    if(normalized === 'dashed'){
-      return `${Math.max(2, Math.round(thickness * 4))} ${Math.max(2, Math.round(thickness * 2.4))}`;
-    }
-    if(normalized === 'dotted'){
-      return `${Math.max(1, Math.round(thickness))} ${Math.max(2, Math.round(thickness * 2.2))}`;
-    }
-    return '';
+  function resolveLineOverlayStyle(styles, key, seriesKey){
+    const safeKey=sanitizeLineOverlayKey(key);
+    if(!safeKey) return null;
+    const scoped=styles?.bySeries?.[normalizeLineOverlaySeriesKey(seriesKey)]?.[safeKey];
+    // Missing scope is inheritance, not an authored default override.
+    return sanitizeLineOverlayStyleEntry(scoped && typeof scoped==='object' && !Array.isArray(scoped)
+      ? scoped : styles?.[safeKey],safeKey);
   }
 
   function resolveLineOverlayStrokeColor(styleColor, seriesColor, fallbackColor){
@@ -114,9 +99,9 @@
       }
       const nextEntry = {};
       ['trend', 'confidence', 'prediction'].forEach(overlayKey => {
-        const style = sanitizeLineOverlayStyleEntry(sourceEntry[overlayKey], overlayKey);
-        if(style){
-          nextEntry[overlayKey] = style;
+        const authored=sourceEntry[overlayKey];
+        if(authored && typeof authored==='object' && !Array.isArray(authored)){
+          nextEntry[overlayKey]=sanitizeLineOverlayStyleEntry(authored,overlayKey);
         }
       });
       if(Object.keys(nextEntry).length){
@@ -124,6 +109,8 @@
       }
     });
     defaults.bySeries = bySeries;
+    const support=Shared.chartStyle.normalizeXYRegressionDisplaySupport(value.displaySupport);
+    if(support) defaults.displaySupport=support;
     return defaults;
   }
 
@@ -205,6 +192,7 @@
       };
     }
     return {
+      interval: true,
       colorLabel: 'Fill',
       thicknessLabel: 'Border thickness',
       patternLabel: 'Pattern',
@@ -218,7 +206,7 @@
     cloneLineOverlayStyleDefaults,
     sanitizeLineOverlayKey,
     sanitizeLineOverlayStyleEntry,
-    lineOverlayPatternToDasharray,
+    resolveLineOverlayStyle,
     resolveLineOverlayStrokeColor,
     buildLineRegressionTrendPath,
     sanitizeLineOverlayStylesMap,

@@ -1,7 +1,7 @@
 'use strict';
-const { runPythonOracle, indexOracleResults, detectPythonOracleAvailability } = require('../helpers/pythonOracle');
+const { runPythonOracle, indexOracleResults, pythonOracleTest } = require('../helpers/pythonOracle');
 const { expectClose } = require('../../test-support/oracleComparison');
-const testWithOracle = detectPythonOracleAvailability().available ? test : test.skip;
+const testWithOracle = pythonOracleTest(test, '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=python-oracle-provisioning] Independent Python oracle unavailable.');
 const offsets = [0, 1e8, 1e12];
 const base = [1,2,3,4,5,6,7,9,13,16,19,30];
 const relative = {abs: 0, rel: 1e-10};

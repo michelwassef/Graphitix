@@ -131,6 +131,37 @@
     return Number.isFinite(num) ? num : fallback;
   }
 
+  const PRESENTATION_LENGTH_PATTERN = /^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)(em|rem|ex|ch|px|pt|pc|in|cm|mm|%)?$/i;
+
+  function parsePresentationLengthSpec(rawValue) {
+    if (rawValue === null || rawValue === undefined) return null;
+    const raw = String(rawValue).trim();
+    if (!raw || raw === 'inherit') return null;
+    const match = raw.match(PRESENTATION_LENGTH_PATTERN);
+    if (!match) return null;
+    const amount = Number(match[1]);
+    if (!Number.isFinite(amount)) return null;
+    return { amount, unit: (match[2] || '').toLowerCase() };
+  }
+
+  function resolvePresentationLengthPx(amount, unit, basePx, percentAllowed = true) {
+    switch (unit) {
+      case 'em': return amount * basePx;
+      case 'rem': return amount * 16;
+      case 'ex':
+      case 'ch': return amount * basePx * 0.5;
+      case 'pt': return amount * 96 / 72;
+      case 'pc': return amount * 16;
+      case 'in': return amount * 96;
+      case 'cm': return amount * 96 / 2.54;
+      case 'mm': return amount * 96 / 25.4;
+      case '%': return percentAllowed ? amount / 100 * basePx : null;
+      case 'px':
+      case '': return amount;
+      default: return amount;
+    }
+  }
+
   function parseSvgLength(value, fontSize, fallback = null) {
     if (value === null || value === undefined) return fallback;
     const raw = String(value).trim();
@@ -344,6 +375,57 @@
       cleaned += 1;
     }
     return cleaned;
+  }
+
+  function removeExportIgnoredNodes(svgNode) {
+    if (!svgNode?.querySelectorAll) {
+      return 0;
+    }
+    const nodes = Array.from(svgNode.querySelectorAll('[data-export-ignore="1"]'));
+    for (const node of nodes) {
+      node.remove();
+    }
+    return nodes.length;
+  }
+
+  function isFullyTransparentSvgPaint(value) {
+    const normalized = String(value || '').trim().toLowerCase();
+    if (!normalized) {
+      return false;
+    }
+    if (TRANSPARENT_VALUES.has(normalized)) {
+      return true;
+    }
+    const rgba = normalized.match(/^rgba\([^,]+,\s*[^,]+,\s*[^,]+,\s*([^)]+)\)$/);
+    if (rgba) {
+      return Number.parseFloat(rgba[1]) === 0;
+    }
+    return (/^#[0-9a-f]{4}$/i.test(normalized) && normalized.endsWith('0'))
+      || (/^#[0-9a-f]{8}$/i.test(normalized) && normalized.endsWith('00'));
+  }
+
+  function normalizeTransparentPaintsForExport(svgNode) {
+    if (!svgNode?.querySelectorAll) {
+      return 0;
+    }
+    const nodes = [svgNode, ...Array.from(svgNode.querySelectorAll('*'))];
+    let normalized = 0;
+    for (const node of nodes) {
+      for (const paint of ['fill', 'stroke']) {
+        const attribute = node.getAttribute?.(paint);
+        if (isFullyTransparentSvgPaint(attribute)) {
+          node.setAttribute(paint, 'none');
+          normalized += 1;
+        }
+        const style = node.style;
+        const styleValue = style?.getPropertyValue?.(paint);
+        if (isFullyTransparentSvgPaint(styleValue)) {
+          style.setProperty(paint, 'none', style.getPropertyPriority(paint));
+          normalized += 1;
+        }
+      }
+    }
+    return normalized;
   }
 
   /**
@@ -612,6 +694,31 @@
           const isSummaryHanging = baseline === 'hanging' && !!summaryRole;
           const needsCenter = baseline === 'middle' || baseline === 'central' || baseline === 'mathematical';
           const hasDy = n.getAttribute && n.getAttribute('dy');
+          const edgeOffsetEm = baseline === 'text-before-edge' || baseline === 'hanging'
+            ? 0.8
+            : baseline === 'text-after-edge'
+              ? -0.2
+              : null;
+          if (edgeOffsetEm !== null && !isSummaryHanging) {
+            const fontSize = resolveComputedFontSizePx(n, 16);
+            const y = Number.parseFloat(n.getAttribute('y') || '');
+            const dyText = hasDy ? String(n.getAttribute('dy') || '').trim() : '';
+            const parsedDy = hasDy && dyText !== '' ? parsePresentationLength(dyText, n, 'dy') : 0;
+            const dy = Number.isFinite(parsedDy) ? parsedDy : 0;
+            const canFoldIntoY = Number.isFinite(y) && (!hasDy || Number.isFinite(parsedDy));
+            if (canFoldIntoY) {
+              n.setAttribute('y', formatExportNumber(y + dy + fontSize * edgeOffsetEm));
+              if (hasDy) n.removeAttribute('dy');
+              stats.replacedDominantBaselineWithY += 1;
+            } else if (!hasDy) {
+              n.setAttribute('dy', `${formatExportNumber(edgeOffsetEm)}em`);
+              stats.replacedDominantBaselineWithDy += 1;
+            } else {
+              // Keep the baseline when its position cannot be represented without
+              // changing an existing non-numeric offset.
+              continue;
+            }
+          }
           // remove attribute
           n.removeAttribute('dominant-baseline');
           stats.removedDominantBaseline += 1;
@@ -621,11 +728,15 @@
             // y is honored consistently by browsers and vector importers,
             // including when the text contains multiple tspans.
             try {
-              const fontSize = resolveInheritedNumericPresentationValue(n, 'font-size', 16);
+              const fontSize = resolveComputedFontSizePx(n, 16);
               const y = Number.parseFloat(n.getAttribute('y') || '');
-              const dy = Number.parseFloat(n.getAttribute('dy') || '');
+              const dyRaw = n.getAttribute('dy');
+              const parsedDy = dyRaw != null && String(dyRaw).trim() !== ''
+                ? parsePresentationLength(dyRaw, n, 'dy')
+                : 0;
+              const dy = Number.isFinite(parsedDy) ? parsedDy : 0;
               if (Number.isFinite(y)) {
-                n.setAttribute('y', formatExportNumber(y + (Number.isFinite(dy) ? dy : 0) + fontSize * 0.8));
+                n.setAttribute('y', formatExportNumber(y + dy + fontSize * 0.8));
                 n.removeAttribute('dy');
                 stats.replacedDominantBaselineWithY += 1;
               } else if (!hasDy) {
@@ -2408,6 +2519,33 @@
             vectorUnsupportedReason = 'positioned-multiline-text';
             return;
           }
+          const hasRichTextRuns = Array.from(node.querySelectorAll?.('tspan') || []).some(span => {
+            if (readInlinePresentationValue(span, 'font-size') != null
+              || readInlinePresentationValue(span, 'baseline-shift') != null
+              || readInlinePresentationValue(span, 'dominant-baseline') != null
+              || readInlinePresentationValue(span, 'font-weight') != null
+              || readInlinePresentationValue(span, 'font-style') != null
+              || readInlinePresentationValue(span, 'font-family') != null
+              || readInlinePresentationValue(span, 'fill') != null
+              || readInlinePresentationValue(span, 'opacity') != null
+              || readInlinePresentationValue(span, 'fill-opacity') != null) {
+              return true;
+            }
+            const dyRaw = readInlinePresentationValue(span, 'dy');
+            if (dyRaw == null) return false;
+            const parts = String(dyRaw).trim().split(/[\s,]+/).filter(Boolean);
+            return parts.some(part => {
+              const parsed = parsePresentationLength(part, span, 'dy');
+              return parsed === null || Math.abs(parsed) > 1e-6;
+            });
+          });
+          if (hasRichTextRuns) {
+            // Raised exponent runs, mixed styling, and line offsets cannot be
+            // represented by the single-run vector text adapter.
+            vectorUnsupported = true;
+            vectorUnsupportedReason = 'rich-text-runs';
+            return;
+          }
           const raw = node.textContent;
           if (!raw) return;
           const text = raw.replace(/\s+/g, ' ').trim();
@@ -3565,15 +3703,57 @@
     return node.getAttribute(propertyName);
   }
 
-  function resolveInheritedNumericPresentationValue(node, propertyName, fallback) {
+  function getPresentationParent(node) {
+    if (!node) return null;
+    if (node.parentElement) return node.parentElement;
+    const parent = node.parentNode;
+    return parent && typeof parent.getAttribute === 'function' ? parent : null;
+  }
+
+  function resolveComputedFontSizePx(node, fallback = 16) {
+    const chain = [];
+    const seen = new Set();
     let current = node;
-    while (current?.getAttribute) {
+    while (current && typeof current.getAttribute === 'function' && !seen.has(current)) {
+      seen.add(current);
+      chain.unshift(current);
+      current = getPresentationParent(current);
+    }
+    let size = 16;
+    chain.forEach(element => {
+      const parsed = parsePresentationLengthSpec(readInlinePresentationValue(element, 'font-size'));
+      if (!parsed || parsed.amount <= 0) return;
+      const next = resolvePresentationLengthPx(parsed.amount, parsed.unit, size, true);
+      if (Number.isFinite(next) && next > 0) size = next;
+    });
+    return Number.isFinite(size) && size > 0 ? size : fallback;
+  }
+
+  function parsePresentationLength(rawValue, node, propertyName = '') {
+    const parsed = parsePresentationLengthSpec(rawValue);
+    if (!parsed) return null;
+    const fontSize = propertyName === 'font-size' ? 16 : resolveComputedFontSizePx(node, 16);
+    const resolved = resolvePresentationLengthPx(
+      parsed.amount,
+      parsed.unit,
+      fontSize,
+      propertyName !== 'font-size'
+    );
+    return resolved !== null && Number.isFinite(resolved) ? resolved : null;
+  }
+
+  function resolveInheritedNumericPresentationValue(node, propertyName, fallback) {
+    if (propertyName === 'font-size') {
+      return resolveComputedFontSizePx(node, fallback);
+    }
+    let current = node;
+    while (current && typeof current.getAttribute === 'function') {
       const raw = readInlinePresentationValue(current, propertyName);
       if (raw !== null && raw !== undefined && String(raw).trim() && String(raw).trim() !== 'inherit') {
-        const parsed = Number.parseFloat(String(raw));
-        if (Number.isFinite(parsed)) return parsed;
+        const parsed = parsePresentationLength(raw, current, propertyName);
+        if (parsed !== null && Number.isFinite(parsed)) return parsed;
       }
-      current = current.parentElement;
+      current = getPresentationParent(current);
     }
     return fallback;
   }
@@ -3584,7 +3764,7 @@
     svgNode.querySelectorAll('text, tspan, textPath').forEach(node => {
       const rawDy = node.getAttribute('dy');
       if (!rawDy || !/em\b/i.test(rawDy)) return;
-      const fontSize = resolveInheritedNumericPresentationValue(node, 'font-size', 16);
+      const fontSize = resolveComputedFontSizePx(node, 16);
       const parts = rawDy.trim().split(/[\s,]+/g);
       const normalized = parts.map(part => {
         const match = part.match(/^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)em$/i);
@@ -3678,6 +3858,54 @@
     return removed;
   }
 
+  // Keep the live hit targets and labels independent. In static artwork each
+  // axis is a compound stroke, scoped to its own panel, transform and paint.
+  function combineAxisStrokes(svg) {
+    const layers = new Map();
+    const selector = [
+      '[data-axis-presentation-layer="geometry"] > line',
+      '[data-presentation-part="frame-extras"] > line:is([data-frame-edge="top"], [data-frame-edge="right"])',
+      'line[data-upset-axis]', 'line[data-upset-axis-tick]',
+      'line[data-axis-key][data-axis-line]', 'line[data-axis-key][data-axis-tick]'
+    ].join(',');
+    const paint = ['stroke', 'stroke-width', 'stroke-opacity', 'opacity', 'stroke-dasharray',
+      'stroke-dashoffset', 'stroke-linecap', 'vector-effect', 'transform', 'clip-path', 'visibility', 'display'];
+    for (const line of svg.querySelectorAll(selector)) {
+      const parent = line.parentNode;
+      // Cartesian rails carry an interaction key that their ticks don't need.
+      const axis = parent.hasAttribute('data-axis-presentation-layer') ? null
+        : line.getAttribute('data-axis-key') || line.getAttribute('data-frame-edge')
+          || line.getAttribute('data-upset-axis') || line.getAttribute('data-upset-axis-tick');
+      const style = {};
+      for (const name of paint) {
+        const value = line.style.getPropertyValue(name) || line.getAttribute(name);
+        if (value) style[name] = value;
+      }
+      if (style.stroke === 'transparent' || style.stroke === 'none') continue;
+      style['stroke-linecap'] ||= parent.getAttribute('stroke-linecap') || 'butt';
+      if (!layers.has(parent)) layers.set(parent, new Map());
+      const groups = layers.get(parent);
+      const key = JSON.stringify([axis, ...paint.map(name => style[name])]);
+      if (!groups.has(key)) groups.set(key, { style, lines: [] });
+      groups.get(key).lines.push(line);
+    }
+    for (const groups of layers.values()) {
+      for (const { style, lines } of groups.values()) {
+        if (lines.length < 2) continue;
+        const first = lines[0];
+        const path = svg.ownerDocument.createElementNS(first.namespaceURI, 'path');
+        path.setAttribute('fill', 'none');
+        for (const [name, value] of Object.entries(style)) path.setAttribute(name, value);
+        path.setAttribute('d', lines.map(line => {
+          const [x1, y1, x2, y2] = ['x1', 'y1', 'x2', 'y2'].map(name => line.getAttribute(name) || '0');
+          return 'M' + x1 + ' ' + y1 + 'L' + x2 + ' ' + y2;
+        }).join(''));
+        first.before(path);
+        lines.forEach(line => line.remove());
+      }
+    }
+  }
+
   function prepareSvgForExport(svgNode, contextLabel, options = {}) {
     if (!svgNode) {
       logDebug('prepareSvgForExport skipped', { contextLabel, reason: 'no svg node' });
@@ -3698,6 +3926,8 @@
       dottedLines: null,
       gridOverlaysRemoved: 0,
       editHighlightsRemoved: 0,
+      exportIgnoredNodesRemoved: 0,
+      transparentPaintsNormalized: 0,
       hiddenBoundaryLabelsRemoved: 0,
       scatterOptimization: null
     };
@@ -3731,6 +3961,9 @@
         });
       }
 
+      // Rotation needs a viewport-sized pointer target only in the live scene.
+      // Inkscape paints its transparent fill black when importing the SVG.
+      svgNode.querySelectorAll('[data-plot3d-rotation-hit-surface="1"]').forEach(surface => surface.remove());
       counters.axisHandlesRemoved = removeAxisInteractionHandles(svgNode);
       counters.dendrogramOverlaysRemoved = removeDendrogramControlOverlays(svgNode);
       counters.significanceOverlaysRemoved = removeSignificanceControlOverlays(svgNode);
@@ -3739,6 +3972,9 @@
       counters.dottedLines = replaceRoundCapZeroDashLinesForExport(svgNode);
       counters.gridOverlaysRemoved = removeGridControlOverlays(svgNode);
       counters.editHighlightsRemoved = removeEditHighlightArtifacts(svgNode);
+      counters.exportIgnoredNodesRemoved = removeExportIgnoredNodes(svgNode);
+      counters.transparentPaintsNormalized = normalizeTransparentPaintsForExport(svgNode);
+      combineAxisStrokes(svgNode);
       counters.hiddenBoundaryLabelsRemoved = removeHiddenBoundaryLabelsForExport(svgNode);
       if (typeof options.transparentBackground === 'boolean') {
         applyExportBackground(svgNode, { transparentBackground: true });

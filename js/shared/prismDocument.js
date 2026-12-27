@@ -71,7 +71,10 @@
     // and removal semantics belong to one codec; leaf-level paths would lose
     // that collection identity and bypass its saveback contract.
     if ((path === '/payload/config/axis/additionalTicks' || path === '/payload/config/axis/categoricalSeparators'
-      || path === '/payload/config/labelPositions/legend')
+      || path === '/payload/config/labelPositions/legend'
+      || path === '/payload/config/axisPresentation2d/scaleBars/bars'
+      || /^\/payload\/config\/legendText\/[^/]+$/.test(path)
+      || (value?.mode === 'distance' && /^\/payload\/config\/labelPositions\/(?:xLabel|yLabel)$/.test(path)))
       && value && typeof value === 'object') {
       output[path] = lightweightDigest(JSON.stringify(canonicalJsonValue(value)));
       return;
@@ -147,6 +150,29 @@
       const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
       return value == null ? undefined : value[key];
     }, root);
+  }
+
+  function readSavebackNumericValue(root, path){
+    const value = readJsonPointer(root, path);
+    if(path === '/payload/config/axisPresentation2d/scaleBars/axes') return value ?? null;
+    if(path === '/payload/config/axisPresentation2d/scaleBars/bars') return value ?? {};
+    const axis = /^\/layout\/svgBox\/dataset\/cartesianAxisLength([XY])$/.exec(path)?.[1];
+    const presentation = root?.payload?.config?.axisPresentation2d;
+    const dataset = root?.layout?.svgBox?.dataset;
+    if(!axis || !['line', 'scatter'].includes(root?.payload?.type)
+      || presentation?.frameStyle !== 'offset' || dataset?.cartesianAxisInsetGap == null) return value;
+    const gap = Number(dataset.cartesianAxisInsetGap);
+    const nominalX = Number(dataset.cartesianUserWidth) - Number(dataset.cartesianLockInsetHorizontal);
+    const nominalY = Number(dataset.cartesianUserHeight) - Number(dataset.cartesianLockInsetVertical);
+    const nominal = axis === 'X' ? nominalX : nominalY;
+    const effective = Number(value);
+    const resolved = Shared.cartesianAxisPresentation?.resolveInsetGeometry(presentation,
+      { x: 0, y: 0, width: nominalX, height: nominalY });
+    const equal = (a, b) => Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= 1e-6;
+    if(!(gap > 0) || !resolved || !equal(resolved.gapPx, gap) || !equal(effective + gap, nominal)
+      || !equal(effective, Number(dataset[axis === 'X' ? 'cartesianPlotWidth' : 'cartesianPlotHeight']))) return value;
+    const canonical = Number(nominal.toFixed(6));
+    return typeof value === 'string' ? String(canonical) : canonical;
   }
 
   function replaceBoxAxisThicknessWithSentinel(payload, layout, metadata = {}) {
@@ -231,6 +257,7 @@
       const config = projection.payload.config;
       delete config.styleIndexing;
       if(config.prismAnalysisEdit == null) delete config.prismAnalysisEdit;
+      if(config.groupSpacing == null) delete config.groupSpacing;
       // An older typed Strip graph and its migrated Point plot have the
       // same native meaning only when the migrated controls agree exactly
       // with the historical presentation. Never alias raw Point plots or
@@ -302,7 +329,16 @@
       projection.payload.data = trimPrismPadding(rawData);
     }
     if (schemaVersion >= 3) normalizeSavebackOwnership(projection);
-    if (schemaVersion >= 6) normalizePrismPresentationAliases(projection);
+    if (schemaVersion >= 6) {
+      normalizePrismPresentationAliases(projection);
+      const dataset = projection.layout?.svgBox?.dataset;
+      if(dataset){
+        for(const axis of ['X', 'Y']){
+          const key = 'cartesianAxisLength' + axis;
+          if(Object.hasOwn(dataset, key)) dataset[key] = readSavebackNumericValue(projection, '/layout/svgBox/dataset/' + key);
+        }
+      }
+    }
     if(projection.payload?.type==='roc'&&projection.payload.stats){
       // These are computed from the owner scores and interval settings, not
       // independent native options. Never suppress the interval or test inputs.
@@ -419,6 +455,96 @@
     return sha256(new TextEncoder().encode(JSON.stringify(canonicalJsonValue(verifiedViewIds ? [[...verifiedViewIds].sort(), definitions] : definitions))));
   }
 
+  function xyPredictionView(payload){
+    if(!['scatter','line'].includes(payload?.type)||payload.config?.inputData) return null;
+    const views=payload.dataViews?.views;
+    if(!Array.isArray(views)) return null;
+    const matches=views.filter(view=>view.computationKey===payload.type+':predictions');
+    if(matches.length!==1) return null;
+    const view=matches[0],persistence=Shared.dataViewPersistence,report=view.summary?.report;
+    if(report?.status!=='ok'||!Array.isArray(report.outcomes)||!report.outcomes.length
+      ||new Set(report.outcomes.map(row=>row.datasetId)).size!==1
+      ||!persistence?.verifyXYPredictionArchiveReceipt(view)||view.sourceDataStale===true
+      ||!persistence.verifyComputedViewOutput(views,view,{computationKey:payload.type+':predictions',
+        transformType:'xy-predictions',data:Shared.regressionTools.projectXYPredictionMatrix(report,
+          [{datasetId:report.outcomes[0].datasetId,label:view.data[1]?.[0]}])})) return null;
+    return view;
+  }
+
+  async function xyPredictionDefinitionHash(payload,projection){
+    const view=xyPredictionView(payload);
+    return view?primaryViewDefinitionHash(projection.payload,new Set([view.id]),new Set([view.id])):null;
+  }
+
+  // A verified terminal presentation may be selected without changing
+  // the primary scientific input. Admit this contextual local preference
+  // only after the caller has proved the complete original view definitions
+  // and independently admitted each eligible output. Do not globally
+  // classify active DataViews selection as local: a derived input can
+  // genuinely change the analysis.
+  function verifiedPrimaryPresentationNavigation(proof,payload,verifiedIds,changedPaths){
+    const paths=['/payload/activeDataViewId','/payload/dataViews/activeViewId'];
+    const changed=paths.filter(path=>changedPaths.includes(path));
+    if(!changed.length) return [];
+    const views=payload.dataViews?.views,selected=payload.activeDataViewId;
+    if(!Array.isArray(views)||selected!==payload.dataViews.activeViewId) return null;
+    const persistence=Shared.dataViewPersistence;
+    const eligible=['raw',...verifiedIds].filter(id=>{
+      const view=views.find(item=>item.id===id);
+      return !!view&&(id==='raw'||persistence.isPresentationView(view))
+        &&persistence.resolveAnalysisViewId(views,id)==='raw';
+    });
+    if(!eligible.includes(selected)) return null;
+    const original=eligible.filter(id=>paths.every(path=>
+      proof.fingerprints?.[path]===lightweightDigest(JSON.stringify(id))));
+    if(original.length!==1||original[0]===selected||changed.length!==paths.length) return null;
+    return changed;
+  }
+
+  // Protect all other views, their contents and every view definition.
+  // Source/recipe and numerical authority remain in the native transaction.
+  api.verifyXYPredictionRecipeTransition=async (proof,payload,layout,metadata,origin,comparison)=>{
+    if(proof?.schemaVersion!==7||!isSha256(proof.xyPredictionDefinitionHash)) return null;
+    const field=payload?.type==='scatter'?'stats':payload?.type==='line'?'regression':null;
+    if(!field||!origin?.enabled) return null;
+    const path='/payload/config/'+field+'/predictionSettings';
+    const expected={};
+    pathFingerprint(origin,path,expected);
+    const baseline=Object.keys(proof.fingerprints||{}).filter(key=>key===path||key.startsWith(path+'/'));
+    if(baseline.length!==Object.keys(expected).length
+      ||baseline.some(key=>proof.fingerprints[key]!==expected[key])) return null;
+    const view=xyPredictionView(payload);
+    if(!view||!comparison.changedPaths?.some(key=>key===path||key.startsWith(path+'/'))) return null;
+    const projection=normalizeSavebackProjection({payload:canonicalJsonValue(payload),
+      layout:canonicalJsonValue(layout),metadata:canonicalJsonValue(metadata)},6);
+    if(await xyPredictionDefinitionHash(payload,projection)!==proof.xyPredictionDefinitionHash) return null;
+    const navigation=verifiedPrimaryPresentationNavigation(proof,payload,[view.id],comparison.changedPaths);
+    if(!navigation||comparison.changedPaths.some(key=>key!=='/payload/dataViews/views'
+      &&key!==path&&!key.startsWith(path+'/')&&!navigation.includes(key))) return null;
+    return {path,view,settings:payload.config[field].predictionSettings,
+      localPaths:[...new Set([...comparison.localPaths,...navigation])]};
+  };
+
+  // The ordinary curve confidence preference is authoritative. Scatter's
+  // two persisted fit-spec mirrors must express that exact same edit.
+  // All other owner fields and scientific inputs remain protected.
+  api.verifyXYCurveConfidenceRecipeTransition=(proof,payload,origin,comparison)=>{
+    if(proof?.schemaVersion!==7||![90,95].includes(origin)
+      ||!['scatter','line'].includes(payload?.type)||payload.config?.inputData
+      ||payload.activeDataViewId!=='raw'||payload.dataViews?.activeViewId!=='raw') return null;
+    const path='/payload/config/regression/curveConfidenceLevel';
+    const paths=payload.type==='scatter'?[path,
+      '/payload/config/regression/fitSpec/curveConfidenceLevel',
+      '/payload/config/stats/fitSpec/curveConfidenceLevel']:[path];
+    const target=payload.config.regression?.curveConfidenceLevel;
+    if(![90,95].includes(target)||target===origin
+      ||comparison.changedPaths?.length!==paths.length
+      ||!paths.every(key=>comparison.changedPaths.includes(key)
+        &&proof.fingerprints?.[key]===lightweightDigest(JSON.stringify(origin))
+        &&readJsonPointer({payload},key)===target)) return null;
+    return {path,settings:target,localPaths:comparison.localPaths};
+  };
+
   function verifiedPrimaryViewDefinitionHash(payload, metadata) {
     if (!Array.isArray(payload?.dataViews?.views)) return null;
     if (payload.type === 'hist') {
@@ -433,9 +559,9 @@
       const ids=global.Components?.heatmap?.verifySavedRawCorrelationViews?.(payload,metadata?.uiState?.table);
       return ids?.length ? primaryViewDefinitionHash(payload,new Set(ids),new Set(ids)) : null;
     }
-    if (payload.type !== 'scatter' || !payload.dataViews.views.some(view =>
-      view?.computationKey === 'scatter:residuals' || view?.computationKey === 'scatter:residual-qq')) return null;
-    const ids = global.Components?.scatter?.verifySavedRawRegressionViews?.(payload, metadata?.uiState?.table);
+    if (!['line','scatter'].includes(payload.type) || !payload.dataViews.views.some(view =>
+      view?.computationKey === `${payload.type}:residuals` || view?.computationKey === `${payload.type}:residual-qq`)) return null;
+    const ids = global.Components?.[payload.type]?.verifySavedRawRegressionViews?.(payload, metadata?.uiState?.table);
     return ids?.length ? primaryViewDefinitionHash(payload, new Set(ids)) : null;
   }
 
@@ -499,6 +625,7 @@
       schemaVersion: 7,
       primaryViewDefinitionHash: await primaryViewDefinitionHash(projection.payload),
       verifiedPrimaryViewDefinitionHash: await verifiedPrimaryViewDefinitionHash(projection.payload, projection.metadata),
+      xyPredictionDefinitionHash: await xyPredictionDefinitionHash(payload,projection),
       nativeInvariantHash,
       localInvariantHash,
       axisThicknessSupported,
@@ -538,7 +665,7 @@
     return next;
   };
 
-  api.compareSavebackProof = async function compareSavebackProof(proof, payload, layout, metadata = {}) {
+  api.compareSavebackProof = async function compareSavebackProof(proof, payload, layout, metadata = {}, {groupedConditionTransform = null} = {}) {
     if (!proof || ![1, 2, 3, 4, 5, 6, 7].includes(proof.schemaVersion) || !isSha256(proof.invariantHash)) {
       return { valid: false, reason: 'missing-baseline-proof', changedPaths: [] };
     }
@@ -557,7 +684,30 @@
       const invariantHash = proof.schemaVersion === 7
         ? await joinedDomainHash(await hashCanonicalPartition(nativeValues), await hashCanonicalPartition(localValues))
         : await sha256(new TextEncoder().encode(JSON.stringify(projection)));
-      const before = proof.fingerprints || {};
+      // The writer supplies this transform only after verifying the complete
+      // native source/graph closure. Compare in the target condition address
+      // space; do not mutate or promote the original saved proof. New slots
+      // have no baseline, and non-condition fields retain their original
+      // identity. Genuine edits on surviving slots still reach the codecs.
+      const styleModel = groupedConditionTransform && projection.payload?.type === 'box'
+        ? global.Components?.__models?.boxIndexedStyles
+          || (typeof require === 'function' ? require('../components/boxIndexedStylesModel.js') : null)
+        : null;
+      if (groupedConditionTransform && !styleModel) {
+        return {valid:false,reason:'missing-structural-style-model',changedPaths:[]};
+      }
+      const projectFields = fields => {
+        if (!styleModel) return fields || {};
+        const result = {};
+        for (const [path,value] of Object.entries(fields || {})) {
+          const target = styleModel.projectConditionStylePath(path, groupedConditionTransform);
+          if (target === null) continue;
+          if (Object.hasOwn(result,target)) throw new Error('Ambiguous structural style baseline.');
+          result[target] = value;
+        }
+        return result;
+      };
+      const before = projectFields(proof.fingerprints);
       const legacyInlineArrays = Object.keys(before).filter(path =>
         /^\/payload\/config\/fontStyles\/(?:graphTitle|xTitle|yTitle)\/inlineSegments$/.test(path)
         && fingerprints[path] === undefined);
@@ -653,10 +803,17 @@
       // Older schema-7 proofs stored this hash only for read-only primaries.
       // Their definitions hash identically under the extended contract.
       const primaryHash = proof.primaryViewDefinitionHash ?? proof.computedPrimaryViewDefinitionHash;
-      const primaryViewUnchanged = (isSha256(primaryHash)
-        && primaryHash === await primaryViewDefinitionHash(projection.payload))
-        || (changed.includes('/payload/data') && isSha256(proof.verifiedPrimaryViewDefinitionHash)
-          && proof.verifiedPrimaryViewDefinitionHash === await verifiedPrimaryViewDefinitionHash(projection.payload, projection.metadata));
+      const primaryDefinitionUnchanged = isSha256(primaryHash)
+        && primaryHash === await primaryViewDefinitionHash(projection.payload);
+      // Frequency source admission already requires the independent
+      // definition even when the ordinary definition is unchanged. Produce
+      // that evidence once on the same canonical projection, not by
+      // normalizing and recomputing it again in the source owner planner.
+      const verifiedPrimaryViewUnchanged = changed.includes('/payload/data')
+        && isSha256(proof.verifiedPrimaryViewDefinitionHash)
+        && (!primaryDefinitionUnchanged || projection.payload?.type === 'hist')
+        && proof.verifiedPrimaryViewDefinitionHash === await verifiedPrimaryViewDefinitionHash(projection.payload, projection.metadata);
+      const primaryViewUnchanged = primaryDefinitionUnchanged || verifiedPrimaryViewUnchanged;
       const pathDispositions = changed.map(path => path === '/payload/dataViews/views' && primaryViewUnchanged
         ? { path, kind: 'derived-transient', reason: 'Unchanged primary view definition; its redundant matrix is verified against owner data.' }
         : { path, ...prismSaveDisposition(path, projection.payload?.type) });
@@ -682,6 +839,8 @@
         invariantHash,
         axisThicknessPx: Number.isFinite(axisThicknessPx) ? axisThicknessPx : null,
         allChangedPaths: changed,
+        primaryViewUnchanged,
+        verifiedPrimaryViewUnchanged,
         changedPaths,
         localPaths,
         derivedPaths,
@@ -692,7 +851,7 @@
         analysisPaths: changedPaths.filter(path => isPrismAnalysisPath(path, projection.payload?.type)),
         dataPaths,
         baselineNumericFields: proof.numericFields || {},
-        baselineStyleFields: proof.styleFields || {},
+        baselineStyleFields: projectFields(proof.styleFields),
         unrelatedPaths,
         savePolicy,
         reason: unrelatedPaths.length ? 'unsupported-source-state-changed' : null
@@ -768,6 +927,41 @@
   api.classifyPrismSavePath = prismSaveDisposition;
   api.isPrismIgnoredLayoutPath = isPrismIgnoredLayoutPath;
   api.readJsonPointer = readJsonPointer;
+  api.readSavebackNumericValue = readSavebackNumericValue;
+  // Exact leaf evidence is a consistency check, not independent authority.
+  api.matchesSavebackFingerprint = function matchesSavebackFingerprint(proof, path, value) {
+    const serialized = JSON.stringify(canonicalJsonValue(value));
+    return proof?.fingerprints?.[path] === lightweightDigest(serialized === undefined ? 'undefined' : serialized);
+  };
+
+  // Physical replicates share one native dataset title. The canonical matrix
+  // repeats that title to retain its rectangular physical column coordinates.
+  // Expand authored header changes at the source commit boundary, not during
+  // export or graph rendering. Dataset identity, never equal text, owns aliases.
+  api.expandSourceTitleWrites = function expandSourceTitleWrites(binding, record, writes) {
+    const columns=binding?.sourceCellMap?.sourceColumns;
+    if(!Array.isArray(columns)||!writes.some(write=>write.row===0)) return writes;
+    const width=record.cells[0].length;
+    if(columns.length!==width||columns.some((column,i)=>!column||column.sourceColumn!==i
+      ||column.tableUid!==binding.tableId||!column.datasetUid)) return null;
+    const groups=new Map();
+    columns.forEach((column,i)=>{
+      const key=column.datasetUid;
+      if(!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(i);
+    });
+    const result=new Map(writes.map(write=>[write.row*width+write.col,write]));
+    for(const write of writes){
+      if(write.row!==0) continue;
+      const group=groups.get(columns[write.col]?.datasetUid);
+      if(!group) return null;
+      for(const col of group){
+        if(result.has(col)&&!Object.is(result.get(col).value,write.value)) return null;
+        result.set(col,{row:0,col,value:write.value});
+      }
+    }
+    return [...result.values()];
+  };
   api.matchesAnalysisBaseline = function matchesAnalysisBaseline(proof,path,value,component) {
     if(!prismCapabilities.isAnalysisBaselinePath(path,component)||proof?.schemaVersion!==7) return false;
     if(proof.analysisFields&&Object.hasOwn(proof.analysisFields,path)){
@@ -776,7 +970,7 @@
     // Older schema-7 owners retain the exact source archive/graph SHA-256
     // authority but no separate analysisFields values. Use the existing
     // path fingerprint only as an additional baseline consistency check.
-    return proof.fingerprints?.[path]===lightweightDigest(JSON.stringify(canonicalJsonValue(value)));
+    return api.matchesSavebackFingerprint(proof, path, value);
   };
   api.canonicalJsonValue = canonicalJsonValue;
 
@@ -983,6 +1177,10 @@
   // a complete original/current independent frequency proof, unchanged
   // view definition and fixed physical source mapping may enter the native
   // dependency planner. That planner still has to resolve the retained ZIP.
+  // Geometry is a separate graph edit. Keep it in the full proof for
+  // the numeric writer, outside the source and analysis transition.
+  api.isAxisLengthPath = path => /^\/layout\/svgBox\/dataset\/cartesianAxisLength[XY]$|^\/payload\/config\/axis\/prismAxisTargetPx\/[xy]$/.test(path);
+
   async function verifyFrequencySourceEdit(entry, group, projection, frequencyOriginFor) {
     const {binding,tab} = entry;
     const proof = binding.savebackProof;
@@ -994,18 +1192,67 @@
     const metadata={title:tab.title,type:tab.type,uiState:tab.uiState};
     const comparison=await api.compareSavebackProof(proof,tab.payload,tab.layout,metadata);
     if(!comparison.changedPaths?.includes('/payload/data')) return null;
-    if(comparison.changedPaths.length===1 && comparison.derivedPaths?.includes('/payload/dataViews/views')){
-      const normalized=normalizeSavebackProjection({payload:canonicalJsonValue(tab.payload),
-        layout:canonicalJsonValue(tab.layout),metadata:canonicalJsonValue(metadata)},6);
-      if(proof.verifiedPrimaryViewDefinitionHash===await verifiedPrimaryViewDefinitionHash(
-        normalized.payload,normalized.metadata)) return {transition:null};
-    }
+    if(comparison.changedPaths.every(path=>path==='/payload/data'||api.isAxisLengthPath(path))
+      && comparison.derivedPaths?.includes('/payload/dataViews/views')
+      && comparison.verifiedPrimaryViewUnchanged===true) return {transition:null};
     const origin=frequencyOriginFor?.(binding);
     if(!origin) return null;
     const transition=await api.verifyFrequencyRecipeTransition(proof,tab.payload,tab.layout,metadata,
       origin.frequencySettings,{sourceChanged:true});
     return transition?{transition}:null;
   }
+
+  // Exclusions are owner-local in Graphitix but physical observation
+  // attributes in Prism. A source inverse must establish both masks and
+  // the exact physical mapping; it must never propagate a tab's mask.
+  api.verifySingleColumnExclusionOwner=async function(entry,group,originRows){
+    const {binding,tab}=entry, payload=tab.payload;
+    const proof=binding.savebackProof,view=tab.dataBindings?.[0];
+    const count=group.proof.rowCount;
+    if(group.changed||group.proof.width!==1||binding.datasetIds?.length!==1
+      ||!api.isFrequencySourceCopyCandidate(binding,view)
+      ||tab.type!=='hist'||payload?.type!=='hist'
+      ||tab.linkedSourceData.length!==count
+      ||!sameSourceProjection(binding.sourceProjection,view.projection)
+      ||!sameCanonicalValue(view.projection.cells,Array.from({length:count},(_,i)=>[i]))
+      ||!sameCanonicalValue(tab.linkedSourceData[0],binding.sourceHeader)) return null;
+    const cells=binding.sourceCellMap?.sourceCells;
+    if(!Array.isArray(cells)||cells.length!==count||cells.some((row,i)=>{
+      const c=row?.[0];
+      return row?.length!==1||c?.datasetUid!==binding.datasetIds[0]
+        ||c.tableUid!==binding.tableId||c.role!=='y'||c.subcolumnIndex!==0
+        ||c.replicateIndex!==0||c.physicalColumn!==0||c.viewRow!==i
+        ||c.viewColumn!==0||c.physicalRow!==(i===0?null:i-1);
+    })) return null;
+    const mask=payload.exclusions;
+    const targetRows=mask?.cells?.map(cell=>Array.isArray(cell)&&cell.length===2
+      &&Number.isSafeInteger(cell[0])&&cell[0]>0&&cell[0]<count&&cell[1]===0
+      ?cells[cell[0]][0].physicalRow:null);
+    if(!Array.isArray(targetRows)||targetRows.length>1||targetRows.includes(null)
+      ||targetRows.length===originRows.length) return null;
+    const toMask=rows=>({rows:[],cols:[],cells:rows.map(row=>[row+1,0])});
+    const origin=toMask(originRows),target=toMask(targetRows);
+    const raw=payload.dataViews?.views?.find(v=>v.id==='raw'&&v.kind==='raw');
+    if(!raw?.shareExclusions||!sameCanonicalValue(mask,target)
+      ||!sameCanonicalValue(raw.exclusions,target)
+      ||!sameCanonicalValue(payload.dataViews.sharedExclusions,target)) return null;
+    const expected={};
+    pathFingerprint(origin,'/payload/exclusions',expected);
+    pathFingerprint(origin,'/payload/dataViews/sharedExclusions',expected);
+    if(Object.entries(expected).some(([path,digest])=>proof.fingerprints?.[path]!==digest)) return null;
+    const metadata={title:tab.title,type:tab.type,uiState:tab.uiState};
+    const comparison=await api.compareSavebackProof(proof,payload,tab.layout,metadata);
+    const paths=['/payload/exclusions/cells','/payload/dataViews/sharedExclusions/cells','/payload/dataViews/views'];
+    if(!sameCanonicalValue(comparison.changedPaths?.slice().sort(),paths.slice().sort())) return null;
+    const projection=normalizeSavebackProjection({payload:canonicalJsonValue(payload),
+      layout:canonicalJsonValue(tab.layout),metadata:canonicalJsonValue(metadata)},6);
+    const ids=Shared.histFrequencyModel.verifySavedRawFrequencyViews(projection.payload,projection.metadata?.uiState?.table);
+    if(ids.length!==1) return null;
+    projection.payload.dataViews.views.find(v=>v.id==='raw').exclusions=origin;
+    if(await primaryViewDefinitionHash(projection.payload,new Set(ids),new Set(ids))
+      !==proof.verifiedPrimaryViewDefinitionHash) return null;
+    return targetRows;
+  };
 
   // An editable calculation recipe may change its generated view title and
   // transform spec. Verify its current output against the ordinary engine,
@@ -1041,6 +1288,7 @@
     const comparison=await api.compareSavebackProof(proof,payload,layout,metadata);
     if(!comparison.allChangedPaths||comparison.changedPaths.includes('/payload/data')!==sourceChanged
       ||comparison.changedPaths.some(path=>path!=='/payload/dataViews/views'
+        &&!api.isAxisLengthPath(path)
         &&!(sourceChanged&&path==='/payload/data')
         &&!owner.transitionPathsByClass.FREQUENCY_DISTRIBUTION.includes(path))) return null;
     // Inactive manual preferences remain in the Graphitix owner. They
@@ -1063,7 +1311,7 @@
 
   // Group the actual canonical source owners once. Computed views and
   // unqualified dependent raw owners never authorize an independent native write.
-  api.validateSourceTableOwners=async function validateSourceTableOwners(descriptor,bindings,{frequencyOriginFor=null}={}){
+  api.validateSourceTableOwners=async function validateSourceTableOwners(descriptor,bindings,{frequencyOriginFor=null,allowGroupedStructural=false}={}){
     const index = sourceTableProofIndex(descriptor);
     const groups = new Map(), datasetOwners = new Map();
     const textRows = rows => {
@@ -1082,7 +1330,9 @@
         if (binding.sourceTableOnly) throw new Error('Native source projection is missing.');
         continue;
       }
-      const data = tab.linkedSourceData, view = tab.dataBindings?.[0], projection = view?.projection;
+      const data = tab.linkedSourceData, view = tab.dataBindings?.[0];
+      const grouped = binding.sourceComputation?.kind==='grouped-cell-reduction';
+      const projection = grouped ? view?.computed?.sourceProjection : view?.projection;
       if (!tab.datasetId || view?.datasetId !== tab.datasetId || !projection || projection.width !== proof.width
         || !Array.isArray(data) || data[0]?.length !== proof.width) {
         throw new Error('The native source owner is no longer linked to its canonical table.');
@@ -1095,6 +1345,14 @@
       const rowIds = projection.sourceRowIds ?? projection.rowPlan?.sourceRowIds ?? null;
       const baseline = binding.sourceProjection;
       const baselineRows = baseline.sourceRowIds ?? baseline.rowPlan?.sourceRowIds ?? binding.sourceRowIds ?? null;
+      // This is a candidate for the modern archive dependency planner, not
+      // write authority. The planner must authenticate the retained physical
+      // rows, all replicate metadata and every affected graph before writing.
+      const structuralRows=!!(allowGroupedStructural&&descriptor.sourceFormat==='prism'
+        &&binding.tableType==='grouped'&&binding.dataFormat==='y_replicates'
+        &&!binding.retentionOnly&&(!binding.tableRetentionOnly||grouped)&&!binding.sourceTableOnly
+        &&(grouped||(tab.payload?.type==='box'&&view?.groupedReductionOwnerKey))
+        &&baselineRows&&rowIds&&!sameCanonicalValue(baselineRows,rowIds));
       const validIds = (ids, length) => Array.isArray(ids) && ids.length === length
         && ids.every(id=>Number.isSafeInteger(id)&&id>=0) && new Set(ids).size === ids.length;
       if (baselineRows || rowIds) {
@@ -1111,7 +1369,7 @@
         // (identical observations may swap without changing the matrix).
         // Keep existing append candidates, but require every original row
         // identity to remain at its original physical position.
-        if (baselineRows && (rowIds.length < baselineRows.length
+        if (!structuralRows && baselineRows && (rowIds.length < baselineRows.length
           || baselineRows.some((id,i)=>rowIds[i]!==id))) {
           throw new Error('Native source structural row changes are not yet certified.');
         }
@@ -1125,12 +1383,13 @@
       const hash = await api.sourceMatrixHash(data);
       let group = groups.get(proof.tableId);
       if (group && (group.datasetId !== tab.datasetId || group.hash !== hash
+        || group.structuralRows!==structuralRows
         || !sameCanonicalValue(group.rowIds,rowIds) || !sameCanonicalValue(group.sourceHeader,binding.sourceHeader))) {
         throw new Error('Independent owners contain conflicting versions of the same native source table.');
       }
       if (!group) {
         group = {datasetId:tab.datasetId,hash,proof,rowIds,sourceHeader:binding.sourceHeader,
-          changed:hash !== proof.matrixHash,entries:[],editableEntries:[],verifiedDerivedEntries:[],verifiedFrequencyEntries:[],frequencyRecipeTransitions:new Map()};
+          structuralRows,changed:hash !== proof.matrixHash||structuralRows,entries:[],editableEntries:[],verifiedDerivedEntries:[],verifiedFrequencyEntries:[],frequencyRecipeTransitions:new Map()};
         groups.set(proof.tableId,group);
       }
       group.entries.push(entry);
@@ -1145,7 +1404,26 @@
         // Only a captured imported recipe, with an unchanged projection,
         // authorizes a newly recomputed primary matrix. Legacy recipes
         // remain bounded by the existing graph diff and dependency gates.
-        if (binding.sourceComputation) {
+        if(grouped){
+          const owners=bindings.filter(other=>other.tab.datasetId===tab.datasetId
+            &&other.tab.dataBindings?.[0]?.groupedReductionOwnerKey===view.computed.sourceOwnerKey);
+          if(view.computed.version!==5 || view.computed.kind!=='grouped-cell-reduction'
+            || !Number.isSafeInteger(tab.linkedSourceRevision) || tab.linkedSourceRevision<0
+            || view.projection || owners.length!==1 || owners[0]===entry
+            || owners[0].binding?.sourceId!==binding.sourceId
+            || owners[0].tab.linkedSourceRevision!==tab.linkedSourceRevision
+            || !sameCanonicalValue(sourceTableIdentity(owners[0].binding,descriptor.sourceFormat),sourceTableIdentity(binding,descriptor.sourceFormat))
+            || binding.sourceComputation.sourceOwnerKey!==view.computed.sourceOwnerKey
+            || !owners[0].tab.dataBindings[0].projection
+            || !sameSourceProjection(owners[0].tab.dataBindings[0].projection,projection)){
+            throw new Error('Grouped native result has no unique canonical source owner.');
+          }
+          Shared.linkedDatasets.validateGroupedReductionOwners([owners[0].tab,tab],owner=>({
+            cells:owner.linkedSourceData,rowIds:owner.linkedSourceRows?.ids,columnIds:owner.linkedSourceColumns?.ids,
+            revision:owner.linkedSourceRevision,schema:owner.linkedSourceSchema
+          }));
+          group.verifiedDerivedEntries.push(entry);
+        } else if (binding.sourceComputation) {
           if (!sameCanonicalValue(binding.sourceComputation,view.computed)
             || !sameSourceProjection(binding.sourceProjection,projection)
             || !Shared.linkedDatasets.matchesProjectedData(data,projection,tab.payload.data,
@@ -1155,7 +1433,12 @@
           group.verifiedDerivedEntries.push(entry);
         }
       } else {
-        if (!sameCanonicalValue(baseline.cells,projection.cells)) {
+        if (structuralRows) {
+          const layout=Shared.linkedDatasets.describeProjectedGroupedConditions(tab.payload,view,{
+            cells:data,rowIds,columnIds:tab.linkedSourceColumns?.ids,schema:tab.linkedSourceSchema
+          });
+          if(!layout) throw new Error('Native grouped structural source has no complete condition projection.');
+        } else if (!sameCanonicalValue(baseline.cells,projection.cells)) {
           if (!baseline.rowPlan || !projection.rowPlan || !rowIds
             || (!baseline.rowPlan.keys && !sameCanonicalValue(binding.sourceRowIds,rowIds))) {
             throw new Error('Native source projection mapping has changed without a verified row plan.');
@@ -1247,6 +1530,64 @@
   // Retained native objects do not need an inverse codec to remain
   // unchanged. Their baseline is evidence for preservation only, never
   // authority to write a graph or table.
+  api.matchesGroupedReductionRecipe = function matchesGroupedReductionRecipe(binding,tab){
+    if(binding.sourceComputation?.kind!=='grouped-cell-reduction') return false;
+    const baselineRecipe={...binding.sourceComputation};
+    const currentRecipe={...tab.dataBindings?.[0]?.computed};
+    delete baselineRecipe.sourceRevision;
+    delete currentRecipe.sourceRevision;
+    return sameCanonicalValue(baselineRecipe,currentRecipe);
+  };
+
+  // Called only after validateSourceTableOwners has independently verified
+  // the current result against its canonical raw owner. A recipe edit may
+  // change generated values and the Raw view title, never source ownership,
+  // observation identities, masks, dimensions or unrelated view definitions.
+  api.verifyGroupedReductionRecipeTransition = async function verifyGroupedReductionRecipeTransition(binding,tab,nativeRecipe,sourceEffect=null){
+    const model=Shared.linkedDatasets,proof=binding.savebackProof;
+    const origin=binding.sourceComputation,current=tab.dataBindings?.[0]?.computed;
+    if(proof?.schemaVersion!==7||!isSha256(proof.primaryViewDefinitionHash)
+      ||origin?.version!==5||current?.version!==5||tab.payload?.type!=='heatmap'
+      ||origin.kind!=='grouped-cell-reduction'||current.kind!==origin.kind
+      ||!Array.isArray(tab.linkedSourceData)) return null;
+    const before=model.groupedReductionEndpoint(origin),after=model.groupedReductionEndpoint(current);
+    const keys=['method','rowLabelMode','columnLabelMode'];
+    const value=(recipe,key)=>recipe[key]??'source';
+    if(keys.some(key=>nativeRecipe?.[key]!==value(before,key))) return null;
+    const edits=keys.filter(key=>value(before,key)!==value(after,key)).map(key=>({
+      path:'/dataBindings/0/computed/'+key,baseline:value(before,key),value:value(after,key)
+    }));
+    const targetFields=Object.fromEntries(keys.map(key=>[key,value(after,key)]));
+    if((!edits.length&&!sourceEffect)||!sameCanonicalValue(model.editGroupedReductionEndpoint(before,targetFields),after)) return null;
+    // Historical undefined singleton dispersion has no native equivalent.
+    if([before,after].some(recipe=>['sd','sem','cv'].includes(recipe.method)&&recipe.singletonPolicy!=='zero')) return null;
+    const sourceProof=recipe=>{
+      const {method,title,rowLabelMode,columnLabelMode,singletonPolicy,sourceRevision,...source}=recipe;
+      return source;
+    };
+    const originSource=sourceProof(origin),currentSource=sourceProof(current);
+    if(sourceEffect?.sourceTransition){
+      for(const key of ['groups','conditions','mask',...(sourceEffect.structural
+        ?['sourceRowIds','sourceProjection','resultAxes']:[])]){
+        if(!sameCanonicalValue(originSource[key],sourceEffect.sourceTransition.origin[key])
+          ||!sameCanonicalValue(currentSource[key],sourceEffect.sourceTransition.target[key])) return null;
+        delete originSource[key];
+        delete currentSource[key];
+      }
+    }
+    if(!sameCanonicalValue(originSource,currentSource)) return null;
+    const originalData=normalizeSavebackProjection({payload:{type:'heatmap',
+      data:model.computePrimaryData(sourceEffect?.originalData??tab.linkedSourceData,origin)}},6).payload.data;
+    const projection=normalizeSavebackProjection({payload:canonicalJsonValue(tab.payload),
+      layout:canonicalJsonValue(tab.layout),metadata:canonicalJsonValue({title:tab.title,type:tab.type,uiState:tab.uiState})},6);
+    const raw=projection.payload.dataViews?.views?.find(view=>view.id==='raw'&&view.kind==='raw');
+    if(!raw||raw.readOnly!==true||raw.title!==after.title||!samePrimaryViewMatrix(raw,projection.payload)) return null;
+    if(!api.matchesSavebackFingerprint(proof,'/payload/data',originalData)) return null;
+    raw.title=before.title;
+    if(await primaryViewDefinitionHash(projection.payload)!==proof.primaryViewDefinitionHash) return null;
+    return {edits};
+  };
+
   api.compareRetentionProof = async function compareRetentionProof(descriptor,binding,tab) {
     const retained = binding?.retentionProof;
     if (!binding?.retentionOnly || retained?.sourceHash !== descriptor?.baselineHash
@@ -1255,6 +1596,10 @@
     }
     const result = await api.compareSavebackProof(retained.state,tab.payload,tab.layout,
       {title:tab.title,type:tab.type,uiState:tab.uiState});
+    if(binding.sourceComputation?.kind==='grouped-cell-reduction' && !api.matchesGroupedReductionRecipe(binding,tab)){
+      return {...result,valid:false,
+        reason:'unsupported-source-state-changed',changedPaths:[...(result.changedPaths||[]),'/dataBindings/0/computed']};
+    }
     return {...result,valid:result.valid && result.changedPaths.length===0};
   };
 

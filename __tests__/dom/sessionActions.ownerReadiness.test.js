@@ -208,6 +208,21 @@ describe('sessionActions — owner readiness and recovery snapshots', () => {
     expect(context.session.persistActiveTabState).not.toHaveBeenCalled();
   });
 
+  test.each(['recovery', 'autosave'])('%s refuses live capture if a frame interaction starts during readiness', async snapshotKind => {
+    const sessionActions = installSessionActions();
+    require('../../js/shared/dom.js');
+    let release;
+    const context = createContext({ workspaces: { scatter: { awaitReadyForSnapshot: async () => {
+      release = window.Shared.registerSvgPointerGestureForTab('tab-1', jest.fn());
+      return { ok: true };
+    } } } });
+    try {
+      await expect(sessionActions.createDocumentCheckpoint(context, { snapshotKind, policyMode: snapshotKind }))
+        .rejects.toMatchObject({ code: 'GRAPHITIX_RECOVERY_INTERACTION_ACTIVE', reason: 'pending-owner-interaction', stage: 'after-readiness' });
+      expect(context.session.persistActiveTabState).not.toHaveBeenCalled();
+    } finally { release?.(); }
+  });
+
   test.each(['autosave', 'autosave-interval', 'autosave-enabled'])('autosave defers an unsettled owner for %s', async reason => {
     const sessionActions = installSessionActions();
     window.Shared.fileIO.saveGraphFileAs = jest.fn();

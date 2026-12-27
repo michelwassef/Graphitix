@@ -18,6 +18,7 @@ function payloadFor(label, overrides = {}) {
     ],
     exclusions: [],
     filters: null,
+    meta: { statsReporting: { pValueScientific: !!overrides.scientific } },
     config: {
       showCI: true,
       showCensor: true,
@@ -49,7 +50,6 @@ const FIRST = payloadFor('Style A', {
   fontStyles: { __graph__: { fontFamily: 'Georgia', fill: '#660000' } },
   advisor: {
     open: true,
-    activated: true,
     answers: { analysisFocus: 'adjust', covariateStrategy: 'baseline' },
     lastApplied: { showHazardRatios: true, fitCoxModel: true }
   }
@@ -63,7 +63,6 @@ const SECOND = payloadFor('Style B', {
   fontStyles: { __graph__: { fontFamily: 'Arial', fill: '#003366' } },
   advisor: {
     open: false,
-    activated: true,
     answers: { analysisFocus: 'compare' },
     lastApplied: { showHazardRatios: false, fitCoxModel: false }
   }
@@ -78,6 +77,7 @@ async function activateTab(page, tabId) {
   await expect(tab).toBeVisible({ timeout: 20_000 });
   await tab.click({ force: true });
   await page.waitForSelector('#survivalPage:not([hidden])', { timeout: 20_000 });
+  await waitForComponentOwnerReady(page, 'survival', { expectedTabId: tabId, requireMountedRoot: true, requireIdle: true });
 }
 
 async function ensureSurvivalReady(page) {
@@ -96,10 +96,12 @@ async function ensureSurvivalReady(page) {
 
 async function loadPayload(page, payload) {
   await ensureSurvivalReady(page);
-  await page.evaluate((nextPayload) => {
-    window.Components.survival.loadFromPayload(nextPayload, { source: 'e2e-survival-style-report' });
-    window.Components.survival.draw({ reason: 'e2e-survival-style-report' });
+  await page.evaluate(async (nextPayload) => {
+    const tab = window.Main.session.getActiveTab();
+    window.Main.session.assignTabPayload(tab, nextPayload, { reason: 'e2e-survival-style-report' });
+    await window.Components.survival.loadFromPayload(nextPayload, { tab, tabId: tab.id, source: 'e2e-survival-style-report' });
   }, payload);
+  await waitForComponentOwnerReady(page, 'survival', { requireMountedRoot: true, requireIdle: true });
   await waitForPayload(page, payload);
 }
 
@@ -123,6 +125,7 @@ async function readSnapshot(page) {
       xLabel: config.xLabel || '',
       yLabel: config.yLabel || '',
       scientific: !!config.statsReportPScientific,
+      sharedScientific: window.Shared.statsReporting.captureTabState(window.Main.session.getActiveTab())?.pValueScientific,
       pairwiseCorrection: config.pairwiseCorrection || '',
       gridStyle: config.gridStyle || null,
       axis: config.axis || null,
@@ -139,6 +142,7 @@ function expectSnapshot(actual, expected) {
   expect(actual.xLabel).toBe(cfg.xLabel);
   expect(actual.yLabel).toBe(cfg.yLabel);
   expect(actual.scientific).toBe(cfg.statsReportPScientific);
+  expect(actual.sharedScientific).toBe(expected.meta.statsReporting.pValueScientific);
   expect(actual.pairwiseCorrection).toBe(cfg.pairwiseCorrection);
   expect(actual.gridStyle).toMatchObject(cfg.gridStyle);
   expect(actual.axis).toMatchObject(cfg.axis);

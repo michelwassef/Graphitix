@@ -158,6 +158,8 @@ describe('changed-path impact map', () => {
     ['js/shared/boxStatsModel.js', ['box'], ['stats', 'workers']],
     ['js/shared/boxPointSizing.js', ['box'], ['unit', 'integration']],
     ['js/shared/heatmapScaleModel.js', ['heatmap'], ['unit', 'integration']],
+    ['js/shared/heatmapInputModel.js', ['heatmap'], ['unit', 'workers', 'integration']],
+    ['js/shared/quantitativeRamp.js', ['heatmap', 'surface'], ['unit', 'dom', 'integration', 'e2e-contracts:chromium']],
     ['js/shared/pcaTableModel.js', ['pca'], ['unit', 'integration']],
     ['js/shared/lineOverlayModel.js', ['line'], ['unit', 'integration']],
     ['js/shared/scatterLabelModel.js', ['scatter'], ['unit', 'integration']],

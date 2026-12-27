@@ -4,13 +4,78 @@
   let activeTitleEditRecord = null;
   const svgKeyboardFocusRestoreByRoot = new WeakMap();
   const activeSvgPointerGestures = new Set();
+  const inlineDoubleClickFallbackByDocument = new WeakMap();
+
+  function installInlineEditDoubleClickFallback(doc){
+    if(!doc?.addEventListener || inlineDoubleClickFallbackByDocument.has(doc)) return;
+    const state = { last: null, suppressUntil: 0 };
+    inlineDoubleClickFallbackByDocument.set(doc, state);
+    doc.addEventListener('pointerdown', event => {
+      const now = Date.now();
+      if(event.button !== undefined && event.button !== 0){ state.last = null; return; }
+      const x = Number(event.clientX);
+      const y = Number(event.clientY);
+      if(!Number.isFinite(x) || !Number.isFinite(y)){ return; }
+      const editable = event.target?.closest?.('[data-inline-editable="1"]') || null;
+      const last = state.last;
+      if(last && editable !== last.el && now - last.time <= 550 && last.el?.isConnected === true){
+        const dx = x - last.x;
+        const dy = y - last.y;
+        if(dx * dx + dy * dy <= 64){
+          const rect = last.el.getBoundingClientRect?.();
+          const moved = !rect || x < rect.left - 2 || x > rect.right + 2 || y < rect.top - 2 || y > rect.bottom + 2;
+          const hit = typeof doc.elementFromPoint === 'function' ? doc.elementFromPoint(x, y) : null;
+          const stillHit = !!(hit && (hit === last.el || last.el.contains?.(hit)));
+          const overlayOpen = !!doc.querySelector?.('.inline-edit-overlay');
+          const handler = last.el.__graphitixInlineEditBinding?.dblclick;
+          if(moved && !stillHit && !overlayOpen && typeof handler === 'function'){
+            event.preventDefault?.();
+            event.stopImmediatePropagation?.();
+            state.suppressUntil = now + 500;
+            state.last = null;
+            try{
+              handler(event);
+            }catch(err){
+              console.error('Shared.makeEditable double-click fallback error', err);
+            }
+            return;
+          }
+        }
+      }
+      if(editable){
+        state.last = { el: editable, time: now, x, y };
+      }else if(last && now - last.time > 550){
+        state.last = null;
+      }
+    }, true);
+    const suppressCompatibilityEvents = event => {
+      if(Date.now() > state.suppressUntil) return;
+      event.preventDefault?.();
+      event.stopImmediatePropagation?.();
+    };
+    for(const type of ['mousedown', 'mouseup', 'click', 'dblclick']){
+      doc.addEventListener(type, suppressCompatibilityEvents, true);
+    }
+  }
+
+  Shared.notifyOwnerInteractionSettled = function notifyOwnerInteractionSettled(tabId){
+    global.dispatchEvent(new global.CustomEvent('graphitix:owner-interaction-settled', {
+      detail: { tabId }
+    }));
+  };
+
+  Shared.hasActiveSvgPointerGestures = () => activeSvgPointerGestures.size > 0;
 
   function registerSvgPointerGesture(tabId, cancel){
     const ownerTabId = String(tabId || '').trim();
     if(!ownerTabId || typeof cancel !== 'function') return () => {};
     const gesture = { tabId: ownerTabId, cancel };
     activeSvgPointerGestures.add(gesture);
-    return () => activeSvgPointerGestures.delete(gesture);
+    return () => {
+      if(!activeSvgPointerGestures.delete(gesture)) return false;
+      Shared.notifyOwnerInteractionSettled(ownerTabId);
+      return true;
+    };
   }
 
   Shared.cancelSvgPointerGesturesForTab = function cancelSvgPointerGesturesForTab(tabLike, reason = 'owner-deactivation'){
@@ -67,12 +132,24 @@
       && state.hiddenTargets.some(entry => entry.target === target);
   };
 
+  // Automatic snapshots must not turn a transient text/run draft into a
+  // user command. Explicit save, history and formatting retain their own
+  // admission boundaries.
+  Shared.hasPendingInlineTitleDraft = function hasPendingInlineTitleDraft(){
+    const record = activeTitleEditRecord;
+    const state = record?.state;
+    return !!(record?.ownerScopedTitle && state && !state.finished && state.input
+      && Shared.textBlock.normalizeText(state.input.value ?? '') !== state.editCheckpointValue);
+  };
+
   Shared.checkpointInlineTitleEditForTab = function checkpointInlineTitleEditForTab(tabId, reason = 'snapshot'){
     const ownerTabId = String(tabId || '').trim();
     const record = activeTitleEditRecord;
+    const beforeFontCommand = reason === 'before-font-command';
     if(!ownerTabId || !record || record.tabId !== ownerTabId || record.state?.finished){
-      return false;
+      return beforeFontCommand;
     }
+    if(beforeFontCommand && !record.ownerScopedTitle) return true;
     return typeof record.checkpoint === 'function' && record.checkpoint(reason) === true;
   };
 
@@ -1188,6 +1265,7 @@
       inputProps = {},
     } = options;
     const titleEditing = options.titleEditing === true || (options.titleEditing !== false && rolePolicy);
+    const titleOwner = options.titleOwner;
 
     const applyValueDelegate = typeof applyValueOption === 'function'
       ? applyValueOption
@@ -1597,19 +1675,35 @@
           return null;
         };
 
-        const notifyFontControlsInlineChange = (reason, detail = {}) => {
+        const notifyFontControlsInlineChange = (reason, detail = {}, candidate = state) => {
           const api = resolveFontControlsApi();
-          if (!api || typeof api.captureInlineState !== 'function') { return; }
+          if (!api || typeof api.captureInlineState !== 'function') { return true; }
           try {
-            api.captureInlineState(state.renderTarget || el, state, { reason, ...detail });
+            const accepted = api.captureInlineState(state.renderTarget || el, candidate, { reason, titleOwner, ...detail });
             logDebug('makeEditable fontControls notified', {
               reason,
-              hasInlineSegments: !!state.usingInlineSegments,
+              hasInlineSegments: !!candidate.usingInlineSegments,
               range: detail.range || null
             });
+            return accepted !== false;
           } catch (fontErr) {
             console.error('Shared.makeEditable fontControls.captureInlineState error', fontErr);
+            return false;
           }
+        };
+
+        const acceptTitleDraft = (candidate=state,reason='inline-title-commit',detail={}) => {
+          if(!titleOwner) return true;
+          if(state.admittingTitle) return false;
+          state.admittingTitle=true;
+          try{
+            if(!notifyFontControlsInlineChange(reason,detail,candidate)) return false;
+            state.editCheckpointValue=candidate.inlineText;
+            state.initialText=candidate.inlineText;
+            state.initialValue=candidate.inlineText;
+            state.initialStyleMap=candidate.styleMap.slice();
+            return true;
+          }finally{state.admittingTitle=false;}
         };
 
         const hideInlineVisibilityTarget = node => {
@@ -1835,27 +1929,30 @@
             }
             map[idx] = nextEntry;
           }
+          const baseStyle = {...state.baseStyle};
+          if(info.isFullRange){
+            for(const key of keys){
+              const value = patch[key] == null || patch[key] === '' ? null : patch[key];
+              if((baseStyle[key] ?? null) !== value) changed = true;
+              baseStyle[key] = value;
+            }
+          }
           if (!changed) {
-            return { handled: false, entire: info.isFullRange, range: { start: info.start, end: info.end } };
+            return { handled: true, partial: !info.isFullRange, entire: info.isFullRange, range: { start: info.start, end: info.end } };
           }
-          state.styleMap = map;
-          state.usingInlineSegments = hasStyledCharacters(map);
-          if (info.isFullRange && state.baseStyle && typeof state.baseStyle === 'object') {
-            keys.forEach(key => {
-              const value = patch[key];
-              if (value === null || value === '' || typeof value === 'undefined') {
-                state.baseStyle[key] = null;
-              } else {
-                state.baseStyle[key] = value;
-              }
-            });
-          }
-          refreshInlineRendering(false);
-          notifyFontControlsInlineChange('inline-style-patch', {
+          const candidate = {...state,styleMap:map,baseStyle,usingInlineSegments:hasStyledCharacters(map)};
+          const detail = {
             baseStylePatch: info.isFullRange ? patch : null,
             range: { start: info.start, end: info.end },
             entire: info.isFullRange
-          });
+          };
+          const accepted = titleOwner ? acceptTitleDraft(candidate,'inline-style-patch',detail)
+            : notifyFontControlsInlineChange('inline-style-patch',detail,candidate);
+          if(!accepted) return {handled:true,accepted:false,entire:info.isFullRange,partial:!info.isFullRange};
+          state.styleMap = candidate.styleMap;
+          state.baseStyle = candidate.baseStyle;
+          state.usingInlineSegments = candidate.usingInlineSegments;
+          refreshInlineRendering(false);
           logDebug('makeEditable inline selection style applied', {
             patchKeys: keys,
             range: { start: info.start, end: info.end },
@@ -1872,13 +1969,20 @@
 
         const resetStyleMapToBase = () => {
           const textValue = state.inlineText ?? '';
-          state.styleMap = new Array(textValue.length).fill(null);
-          refreshInlineRendering(true);
-          notifyFontControlsInlineChange('inline-style-reset', {
+          const candidate = {...state,styleMap:new Array(textValue.length).fill(null),usingInlineSegments:false};
+          const detail = {
             range: { start: 0, end: textValue.length },
             entire: true
-          });
+          };
+          const accepted = titleOwner
+            ? acceptTitleDraft(candidate,'inline-style-reset',detail)
+            : notifyFontControlsInlineChange('inline-style-reset',detail,candidate);
+          if(!accepted) return false;
+          state.styleMap = candidate.styleMap;
+          state.usingInlineSegments = false;
+          refreshInlineRendering(true);
           logDebug('makeEditable inline style reset', { length: textValue.length });
+          return true;
         };
 
         const updateInlineText = (nextText) => {
@@ -2037,21 +2141,8 @@
           const patchValue = shouldActivate ? config.value : null;
           const patch = { [config.propKey]: patchValue };
           const result = state.applyStylePatchToSelection(patch);
-          let handled = !!(result && result.handled);
-          if (handled && result.entire && state.baseStyle) {
-            state.baseStyle[config.propKey] = patchValue;
-          } else if (!handled && result && result.entire && state.baseStyle) {
-            const baseActive = config.match(state.baseStyle[config.propKey]);
-            const needsUpdate = shouldActivate ? !baseActive : baseActive;
-            if (needsUpdate) {
-              state.baseStyle[config.propKey] = patchValue;
-              handled = true;
-            }
-          }
-          if (!handled) { return false; }
-          if (!result || !result.handled) {
-            state.refreshInlineRendering(false);
-          }
+          if(result?.accepted === false) return true;
+          if (!result?.handled) { return false; }
           state.selection = { start: summary.info.start, end: summary.info.end };
           state.shouldRestoreSelection = true;
           rememberSelection({ reason: 'shortcut-applied' });
@@ -2233,6 +2324,10 @@
 
         function commit(nextValue, reason) {
           if(state.finished) return;
+          if(titleOwner && String(nextValue??'').trim()!==''){
+            state.updateInlineText(nextValue);
+            if(!acceptTitleDraft()) return;
+          }
           state.finished = true;
           let finalValue = nextValue ?? '';
           let emptyTitleVisibility = null;
@@ -2317,6 +2412,7 @@
         if(titleEditing && state.ownerTabId){
           activeTitleEditRecord = {
             tabId: state.ownerTabId,
+            ownerScopedTitle: !!titleOwner,
             componentKey: String(el?.dataset?.fontScope || '').trim(),
             titleKey: String(el?.dataset?.fontKey || el?.dataset?.fontRole || '').trim(),
             state,
@@ -2351,8 +2447,16 @@
               return true;
             },
             checkpoint: reason => {
-              if(state.finished || !state.input) return false;
+              if(state.finished || !state.input || state.admittingTitle) return false;
               const currentValue = Shared.textBlock.normalizeText(state.input.value ?? '');
+              if(titleOwner && currentValue.trim()!==''){
+                if(currentValue===state.editCheckpointValue) return reason==='before-font-command';
+                state.updateInlineText(currentValue);
+                return acceptTitleDraft();
+              }
+              // An empty draft is resolved by the existing title visibility
+              // command, never by publishing an empty text/run endpoint.
+              if(titleOwner && reason==='before-font-command') return true;
               let checkpointed = false;
               if(reason === 'history-command'){
                 if(currentValue === state.editCheckpointValue) return false;
@@ -2445,7 +2549,16 @@
                 restoredRaw ?? target?.dataset?.titleBlockText ?? target?.textContent ?? ''
               );
               state.input.value = restoredValue;
-              state.updateInlineText(restoredValue);
+              if(titleOwner){
+                const restored=buildStyleMapFromElement(target);
+                state.inlineText=restoredValue;
+                state.styleMap=adjustStyleMapForTextChange(restored.text,restoredValue,restored.styleMap);
+                state.baseStyle={...restored.baseStyle};
+                state.usingInlineSegments=hasStyledCharacters(state.styleMap);
+                state.initialText=restoredValue;
+                state.initialValue=restoredValue;
+                state.initialStyleMap=state.styleMap.slice();
+              }else state.updateInlineText(restoredValue);
               state.editCheckpointValue = restoredValue;
               safeCall(options.onEditCheckpoint, [restoredValue, target, 'history-restore'], 'Shared.makeEditable title history baseline restore error');
               if(typeof state.input.setSelectionRange === 'function'){
@@ -2672,6 +2785,7 @@
     };
     el.addEventListener('pointerup', pointerupHandler, { passive: false });
     el.__graphitixInlineEditBinding = { dblclick: handler, pointerup: pointerupHandler };
+    installInlineEditDoubleClickFallback(ownerDocument);
     logDebug('makeEditable bound', { hasOnChange: typeof onChange === 'function' });
     return true;
   }
@@ -2974,6 +3088,7 @@
       onDragMove,
       normalizePosition,
       onPositionChange,
+      commitPosition,
       cursor = 'move',
       syncChildX = false,
       normalizeDuringDrag = false,
@@ -3147,6 +3262,26 @@
       updateTransformForPosition(x, y);
       syncTextBlockAnchor(x, y);
     };
+    // A prepared owner edit records canonical settings, not SVG coordinates.
+    // Pointer movement is only a preview until the owner accepts the edit.
+    const restoreOwnerPreview = before => {
+      currentPos = { x: before.x, y: before.y };
+      applyPosition(before.x, before.y);
+      if(before.transform == null) el.removeAttribute('transform');
+      else el.setAttribute('transform', before.transform);
+    };
+    const finishOwnerPosition = (before, next, reason) => {
+      if(typeof commitPosition !== 'function') return false;
+      const changed = before.x !== next.x || before.y !== next.y;
+      const accepted = changed && positionMetrics && safeCall(commitPosition, [{
+        x: next.x, y: next.y,
+        relX: (next.x - positionMetrics.xOrigin) / positionMetrics.xScale,
+        relY: (next.y - positionMetrics.yOrigin) / positionMetrics.yScale
+      }], 'enableLabelDrag owner commit error') === true;
+      if(!accepted) restoreOwnerPreview(before);
+      logDebug('enableLabelDrag owner commit', { reason, accepted });
+      return true;
+    };
     const recordPositionUndo = (before, after) => {
       if(!shouldRecordUndo){ return; }
       try{
@@ -3214,6 +3349,9 @@
     };
     const cancelPointerGesture = reason => {
       if(!pointerDown) return false;
+      if(dragging && typeof commitPosition === 'function'){
+        restoreOwnerPreview({ ...origPos, transform: origTransform });
+      }
       clearPointerGesture();
       logDebug('enableLabelDrag cancelled', { reason: reason || 'cancelled', tabId: boundOwnerTabId || null });
       return true;
@@ -3310,6 +3448,10 @@
       if(activePointerId != null && typeof e.pointerId === 'number' && e.pointerId !== activePointerId){
         return;
       }
+      if(e?.type === 'pointercancel' && typeof commitPosition === 'function'){
+        cancelPointerGesture('pointer-cancelled');
+        return;
+      }
       if(!isInteractionOwnerActive()){
         cancelPointerGesture('owner-changed');
         return;
@@ -3341,6 +3483,7 @@
       finalY = constrained.y;
       currentPos = { x: finalX, y: finalY };
       applyPosition(finalX, finalY);
+      if(finishOwnerPosition({ ...origPos, transform: origTransform }, currentPos, 'drag-end')) return;
       recordPositionUndo(
         { x: origPos.x, y: origPos.y, transform: origTransform },
         { x: finalX, y: finalY, transform: el.getAttribute('transform') }
@@ -3402,6 +3545,7 @@
       applyPosition(next.x, next.y);
       currentPos = next;
       safeCall(onDragMove, [{ ...next, element: el, reason: 'keyboard-move' }], 'enableLabelDrag keyboard onDragMove error');
+      if(finishOwnerPosition(before, next, 'keyboard-move')) return;
       safeCall(onPositionChange, [{ ...next, element: el, reason: 'keyboard-move' }], 'enableLabelDrag keyboard onPositionChange error');
       recordPositionUndo(before, { ...next, transform: el.getAttribute('transform') });
       safeCall(onDragEnd, [{ ...next, element: el, reason: 'keyboard-move' }], 'enableLabelDrag keyboard onDragEnd error');
@@ -3414,6 +3558,7 @@
       svg,
       tabId: boundOwnerTabId,
       detach(){
+        if(typeof commitPosition === 'function') cancelPointerGesture('binding-detached');
         el.removeEventListener('pointerdown', handlePointerDown);
         el.removeEventListener('mousedown', handlePointerDown);
         el.removeEventListener('keydown', handleKeyDown);
@@ -3471,7 +3616,7 @@
   }
 
   function rehydrateLabelDrag(el, svg, options = {}){
-    if(!el || !svg || typeof options.onPositionChange !== 'function'){
+    if(!el || !svg || (typeof options.onPositionChange !== 'function' && typeof options.commitPosition !== 'function')){
       return false;
     }
     let metrics = null;
@@ -3490,17 +3635,21 @@
       positionKey,
       positionMetrics: metrics,
       deferInitialConstraint: true,
-      onPositionChange: position => options.onPositionChange({
-        ...position,
-        relX: (Number(position?.x) - metrics.xOrigin) / metrics.xScale,
-        relY: (Number(position?.y) - metrics.yOrigin) / metrics.yScale
-      })
+      ...(typeof options.commitPosition === 'function'
+        ? { commitPosition: options.commitPosition }
+        : {
+          onPositionChange: position => options.onPositionChange({
+            ...position,
+            relX: (Number(position?.x) - metrics.xOrigin) / metrics.xScale,
+            relY: (Number(position?.y) - metrics.yOrigin) / metrics.yScale
+          })
+        })
     });
     return el.__graphitixLabelDragBinding?.svg === svg;
   }
 
   function rehydrateLabelDrags(svg, options = {}){
-    if(!svg || typeof options.onPositionChange !== 'function'){
+    if(!svg || (typeof options.onPositionChange !== 'function' && typeof options.commitPosition !== 'function')){
       return false;
     }
     const labels = Array.from(svg.querySelectorAll?.('[data-keyboard-movable="label"][data-label-drag-position-key]') || []);
@@ -3512,7 +3661,9 @@
       return rehydrateLabelDrag(label, svg, {
         owner: options.owner || null,
         tabId: options.tabId || options.owner?.tabId || null,
-        onPositionChange: position => options.onPositionChange(key, label, position)
+        ...(typeof options.commitPosition === 'function'
+          ? { commitPosition: position => options.commitPosition(key, label, position) }
+          : { onPositionChange: position => options.onPositionChange(key, label, position) })
       });
     });
   }
@@ -3771,6 +3922,17 @@
 
     const undoApi = Shared && Shared.undoManager;
     const equals = (a, b) => a && b && a.x === b.x && a.y === b.y;
+    const preparedPosition = typeof options.commitPosition === 'function';
+    const finishPosition = (before, after, reason) => {
+      if(preparedPosition){
+        const accepted = !equals(before, after) && safeCall(options.commitPosition,
+          [after], 'enableLegendDrag owner commit error') === true;
+        if(!accepted) setPosition(before);
+        return;
+      }
+      recordUndo(before, after);
+      safeCall(options.onDragEnd, [{ ...after, element: group, reason }], 'enableLegendDrag onDragEnd error');
+    };
     const applyUndoPosition = (pos, reason) => {
       if (!pos || !isInteractionOwnerActive()) {
         return false;
@@ -3836,6 +3998,7 @@
     const cancelPointerGesture = reason => {
       if(!pointerDown) return false;
       const ownerTabId = gestureOwnerTabId || null;
+      if(preparedPosition) setPosition(originPos);
       clearPointerGesture();
       logDebug('enableLegendDrag cancelled', { reason: reason || 'cancelled', tabId: ownerTabId });
       return true;
@@ -3851,8 +4014,8 @@
       pointerDown = true;
       dragging = false;
       startPoint = pointerToSvg(event.clientX, event.clientY);
-      originPos = constrainPosition(getPosition());
-      setPosition(originPos);
+      originPos = preparedPosition ? normalizeLegendPoint(getPosition()) : constrainPosition(getPosition());
+      if(!preparedPosition) setPosition(originPos);
       currentPos = originPos;
       global.addEventListener('pointermove', handlePointerMove, true);
       global.addEventListener('pointerup', handlePointerUp, true);
@@ -3910,6 +4073,10 @@
       if(activePointerId != null && typeof event.pointerId === 'number' && event.pointerId !== activePointerId){
         return;
       }
+      if(preparedPosition && event.type === 'pointercancel'){
+        cancelPointerGesture('pointer-cancelled');
+        return;
+      }
       if(!isActiveGestureOwner()){
         cancelPointerGesture('owner-changed');
         return;
@@ -3922,10 +4089,7 @@
       event.preventDefault();
       event.stopPropagation();
       const finalPos = normalizeLegendPoint(currentPos || getPosition());
-      recordUndo(originPos, finalPos);
-      if (typeof options.onDragEnd === 'function') {
-        safeCall(options.onDragEnd, [{ x: finalPos.x, y: finalPos.y, element: group }], 'enableLegendDrag onDragEnd error');
-      }
+      finishPosition(originPos, finalPos, undefined);
       logDebug('enableLegendDrag end', { x: finalPos.x, y: finalPos.y });
     };
 
@@ -3955,8 +4119,7 @@
         ? normalizeLegendPoint(appliedPosition)
         : normalizeLegendPoint(next);
       safeCall(options.onPositionChange, [currentPos], 'enableLegendDrag keyboard onPositionChange error');
-      recordUndo(before, currentPos);
-      safeCall(options.onDragEnd, [{ ...currentPos, element: group, reason: 'keyboard-move' }], 'enableLegendDrag keyboard onDragEnd error');
+      finishPosition(before, currentPos, 'keyboard-move');
     };
 
     group.addEventListener('pointerdown', handlePointerDown);
@@ -4003,11 +4166,11 @@
       if (binding.positionAnchor) {
         position.anchor = binding.positionAnchor;
       }
-      safeCall(binding.onCommit, [position, binding.owner], 'bindLegendDragInteraction onCommit error');
+      return safeCall(binding.onCommit, [position, binding.owner], 'bindLegendDragInteraction onCommit error');
     };
     if (group.__graphitixLegendDragControl?.svg === svg) {
       const constrained = group.__graphitixLegendDragControl.constrainCurrentPosition?.();
-      if(constrained?.changed){
+      if(constrained?.changed && options.preparedPosition !== true){
         commitPosition(constrained.position);
       }
       return true;
@@ -4019,8 +4182,10 @@
       positionAnchor: options.positionAnchor || null,
       deferInitialConstraint: options.deferInitialConstraint,
       viewportPadding: options.viewportPadding,
-      onPositionConstrained: commitPosition,
-      onDragEnd: commitPosition
+      ...(options.preparedPosition === true ? { commitPosition } : {
+        onPositionConstrained: commitPosition,
+        onDragEnd: commitPosition
+      })
     });
     return group.__graphitixLegendDragControl?.svg === svg;
   }
@@ -4474,8 +4639,28 @@
     return raw || DEFAULT_EMPTY_PLOT_NOTICE;
   }
 
+  function createHtmlPlotNotice(doc, message){
+    const notice = doc.createElement('i');
+    notice.setAttribute('data-plot-notice', '1');
+    const text = getEmptyPlotNoticeMessage(message);
+    notice.textContent = text;
+    if(text === DEFAULT_EMPTY_PLOT_NOTICE){
+      const action = doc.createElement('button');
+      action.type = 'button';
+      action.className = 'plot-notice__example-action';
+      action.dataset.plotExampleAction = '1';
+      action.dataset.sessionIgnoreDirty = '1';
+      action.textContent = 'Load example data';
+      notice.appendChild(action);
+    }
+    return notice;
+  }
+
   function renderPlotNotice(target, message, options = {}){
     if(!target || typeof target.appendChild !== 'function'){
+      return null;
+    }
+    if(target.closest?.('[data-workspace-graph-hidden]')){
       return null;
     }
     const doc = target.ownerDocument || global.document;
@@ -4513,9 +4698,7 @@
       target.appendChild(notice);
       return notice;
     }
-    const notice = doc.createElement('i');
-    notice.setAttribute('data-plot-notice', '1');
-    notice.textContent = safeMessage;
+    const notice = createHtmlPlotNotice(doc, safeMessage);
     target.appendChild(notice);
     return notice;
   }
@@ -4591,7 +4774,7 @@
     if(!root?.querySelectorAll){
       return false;
     }
-    return Array.from(root.querySelectorAll('[data-graph-frame-publication="staged"]')).some(node => {
+    return Array.from(root.querySelectorAll('[data-graph-frame-publication="staged"], [data-graph-frame-publication="suppressed"]')).some(node => {
       const nodeComponent = String(node?.dataset?.graphFrameComponent || '').trim();
       const nodeTabId = String(node?.dataset?.graphFrameOwnerTabId || '').trim();
       return (!owner.component || !nodeComponent || nodeComponent === owner.component)
@@ -4621,6 +4804,58 @@
     }
     if(publishedNode !== frame && !frame.contains(publishedNode)){
       throw new Error('Published graph node must belong to the staged frame.');
+    }
+    if(Shared.componentLifecycle?.isGraphHidden?.(options.component, { tabId: options.tabId }) === true){
+      let state = 'staged';
+      const publicationOwner = normalizeGraphFramePublicationOwner(options);
+      const publicationToken = {};
+      Shared.componentLifecycle?.markOwnerDrawGraphHidden?.(options.component, options.tabId);
+      // Keep the staged frame mounted but hidden during computation so layout
+      // measurement code can run. It is always discarded by cleanup and never
+      // replaces the currently displayed figure.
+      frame.dataset.graphFramePublication = 'suppressed';
+      if(options.component){
+        frame.dataset.graphFrameComponent = String(options.component);
+      }
+      if(options.tabId){
+        frame.dataset.graphFrameOwnerTabId = String(options.tabId);
+      }
+      frame.setAttribute?.('aria-hidden', 'true');
+      frame.style?.setProperty?.('visibility', 'hidden');
+      frame.style?.setProperty?.('pointer-events', 'none');
+      frame.style?.setProperty?.('position', 'absolute');
+      frame.style?.setProperty?.('left', '0');
+      frame.style?.setProperty?.('top', '0');
+      frame.style?.setProperty?.('z-index', '1');
+      container.appendChild(frame);
+      registerStagedGraphFramePublication(publicationOwner, publicationToken);
+      return {
+        suppressed: true,
+        get state(){
+          return state;
+        },
+        commit(){
+          if(state !== 'staged'){
+            return false;
+          }
+          if(typeof options.canCommit === 'function' && options.canCommit() !== true){
+            return false;
+          }
+          state = 'committed';
+          return true;
+        },
+        cleanup(){
+          if(frame.parentNode === container){
+            container.removeChild(frame);
+          }
+          unregisterStagedGraphFramePublication(publicationOwner, publicationToken);
+          if(state === 'staged' || state === 'committed'){
+            state = 'discarded';
+            return true;
+          }
+          return false;
+        }
+      };
     }
 
     const previousNodes = Array.from(container.childNodes || []);
@@ -4697,11 +4932,21 @@
       get state(){
         return state;
       },
-      commit(){
+      commit({ admit } = {}){
         if(state !== 'staged' || frame.parentNode !== container){
           return false;
         }
         if(typeof options.canCommit === 'function' && options.canCommit() !== true){
+          return false;
+        }
+        if(Shared.componentLifecycle?.isGraphHidden?.(options.component, { tabId: options.tabId }) === true){
+          Shared.componentLifecycle?.markOwnerDrawGraphHidden?.(options.component, options.tabId);
+          return false;
+        }
+        // A synchronous, refusal-safe frame operation (such as an exact
+        // resizer projection) belongs after the owner guard and before the
+        // old scene is removed. It must not publish anything on refusal.
+        if(typeof admit === 'function' && admit() !== true){
           return false;
         }
         previousNodes.forEach(node => {
@@ -4755,6 +5000,7 @@
   Shared.serializeCleanSVG = serializeCleanSVG;
   Shared.DEFAULT_EMPTY_PLOT_NOTICE = DEFAULT_EMPTY_PLOT_NOTICE;
   Shared.getEmptyPlotNoticeMessage = getEmptyPlotNoticeMessage;
+  Shared.createHtmlPlotNotice = createHtmlPlotNotice;
   Shared.renderPlotNotice = renderPlotNotice;
   Shared.framePublication = Shared.framePublication || {};
   Shared.framePublication.stage = stageGraphFrame;

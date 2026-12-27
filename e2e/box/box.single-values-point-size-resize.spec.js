@@ -70,6 +70,28 @@ async function waitForBoxDrawIdle(page, markerKey) {
   await waitForAnimationFrame(page);
 }
 
+async function selectResponsivePointFixture(page) {
+  const ready = { requireMountedRoot: true, requirePublished: true, requireIdle: true };
+  await waitForComponentOwnerReady(page, 'box', ready);
+  const initialPolicy = await page.evaluate(() => {
+    const tabId = Main.session.getActiveTab().id;
+    const box = Components.box;
+    const payload = box.getPayload({ tabId });
+    const { size, sizeMode, ...paint } = payload.config.pointGlobalStyle;
+    // New Box plots intentionally start with fixed 3px points. These cases
+    // specifically exercise the responsive policy, via ordinary hydration.
+    payload.config.pointGlobalStyle = { ...paint, sizeMode: 'auto' };
+    box.loadFromPayload(payload, { tabId, reason: 'e2e-responsive-marker-fixture' });
+    return { size, sizeMode };
+  });
+  expect(initialPolicy).toEqual({ size: 3, sizeMode: 'manual' });
+  await waitForComponentOwnerReady(page, 'box', ready);
+  const policy = await page.evaluate(() => Components.box.getPayload({
+    tabId: Main.session.getActiveTab().id
+  }).config.pointGlobalStyle.sizeMode);
+  expect(policy).toBe('auto');
+}
+
 async function setFlipAxes(page, enabled) {
   const toggle = page.locator('#boxFlipAxes');
   await expect(toggle).toBeVisible({ timeout: 20_000 });
@@ -180,6 +202,7 @@ test.describe('Box single-values point sizing', () => {
         { type: 'box', pageId: 'boxPage', exampleButtonId: 'boxLoadExample' },
         { first: true, loadExample: true });
       await page.locator('#boxGraphType').selectOption('strip');
+      await selectResponsivePointFixture(page);
       await waitForBoxDrawIdle(page, `default-${size}`);
       const snapshot = await page.evaluate(readBoxPointSnapshot);
       const frame = await page.evaluate(() => {
@@ -212,6 +235,7 @@ test.describe('Box single-values point sizing', () => {
       { first: true, loadExample: true }
     );
     await page.locator('#boxGraphType').selectOption('strip');
+    await selectResponsivePointFixture(page);
     await waitForBoxDrawIdle(page, 'initial-strip');
 
     const initial = await page.evaluate(readBoxPointSnapshot);
@@ -276,6 +300,7 @@ test.describe('Box single-values point sizing', () => {
       { first: true, loadExample: true }
     );
     await page.locator('#boxGraphType').selectOption('strip');
+    await selectResponsivePointFixture(page);
     await waitForBoxDrawIdle(page, 'archive-initial-strip');
 
     const initial = await page.evaluate(readBoxPointSnapshot);

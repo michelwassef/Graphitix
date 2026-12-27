@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -29,7 +30,7 @@ async function prepareGroupedBand(page, { transparency = 65 } = {}) {
   });
   expect(grouped).toBe(true);
   await page.waitForFunction(() => window.Components?.line?.getPayload?.()?.config?.tableFormat === 'grouped', null, { timeout: 20_000 });
-  await page.locator('#linePage:not([hidden]) #lineLoadExample').click();
+  await clickExampleButton(page, 'line');
   await page.waitForFunction(() => {
     const state = window.Main?.session?.workspaceState;
     const active = state?.tabs?.find(tab => tab?.id === state.activeTabId) || null;

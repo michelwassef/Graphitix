@@ -1,5 +1,6 @@
 /* global afterEach, beforeEach, jest */
 const { loadProductionBootstrap } = require('./productionLoader');
+const { waitForIntegrationOwnerReady } = require('./readiness');
 
 async function flush() {
   await Promise.resolve();
@@ -19,6 +20,11 @@ async function handleGraphSelection(Main, type) {
     }
   }
   await flush();
+  // Duplicate confirmation starts an asynchronous workspace presentation.
+  // A single event-loop turn is not proof that the new owner's DOM is bound.
+  const tab = Main.tabs.getActiveTab();
+  await waitForIntegrationOwnerReady({ type, expectedTabId: tab.id, requireMountedRoot: true,
+    condition: () => window.Components?.[type]?.__boundTabId === tab.id });
 }
 
 async function activateTabById(Main, tabId, reason) {

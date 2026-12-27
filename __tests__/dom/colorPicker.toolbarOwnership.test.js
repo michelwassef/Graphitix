@@ -81,6 +81,8 @@ describe('shared color picker toolbar ownership', () => {
     const overlay = document.querySelector('.shared-color-picker[data-visible="1"]');
     expect(overlay).toBeTruthy();
     expect(overlay.querySelector('input[aria-label="Border thickness"]')).toBeTruthy();
+    expect(overlay.querySelector('.shared-color-picker__color-input').getAttribute('data-undo-ignore')).toBe('1');
+    expect(overlay.querySelector('.shared-color-picker__hex-input').getAttribute('data-undo-ignore')).toBe('1');
     expect(Shared.isColorPickerOpenFor(host)).toBe(true);
     expect(Shared.isColorPickerOpenFor(toolbarOwner)).toBe(true);
 
@@ -107,6 +109,119 @@ describe('shared color picker toolbar ownership', () => {
     expect(toolbarOwner.dataset.toolbarActiveSection).toMatch(/-general$/);
   });
 
+  test('fallback system color picker publishes only the confirmed selection and ignores cancelled or superseded selections', () => {
+    const { Shared } = window;
+    const originalEyeDropper = Object.getOwnPropertyDescriptor(window, 'EyeDropper');
+    const originalShowPicker = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'showPicker');
+    const anchor = document.getElementById('boxFontHost');
+    const onOverlayInput = jest.fn();
+    const onOverlayChange = jest.fn();
+    try{
+      Object.defineProperty(window, 'EyeDropper', {configurable:true,value:undefined});
+      Object.defineProperty(HTMLInputElement.prototype, 'showPicker', {configurable:true,value:jest.fn()});
+      const open = () => Shared.openColorPicker({anchor,color:'#123456',ownerTabId:'owner-a',
+        target:{onOverlayInput,onOverlayChange}});
+      const fallback = () => {
+        document.querySelector('.shared-color-picker__eyedropper').click();
+        return document.querySelector('.shared-color-picker__hidden-fallback-input');
+      };
+      const emit = (input,type,color) => {
+        input.value = color;
+        input.dispatchEvent(new Event(type,{bubbles:true}));
+      };
+      open();
+      let input = fallback();
+      emit(input,'input','#234567');
+      emit(input,'input','#345678');
+      expect(onOverlayInput).not.toHaveBeenCalled();
+      expect(onOverlayChange).not.toHaveBeenCalled();
+      emit(input,'change','#345678');
+      expect(onOverlayInput).toHaveBeenCalledTimes(1);
+      expect(onOverlayChange).toHaveBeenCalledTimes(1);
+      expect(onOverlayChange).toHaveBeenCalledWith('#345678',{source:'eyedropper'});
+      expect(input.isConnected).toBe(false);
+      input = fallback();
+      emit(input,'input','#456789');
+      input.dispatchEvent(new Event('cancel'));
+      expect(onOverlayChange).toHaveBeenCalledTimes(1);
+      expect(input.isConnected).toBe(false);
+      input = fallback();
+      open();
+      emit(input,'change','#567890');
+      expect(onOverlayChange).toHaveBeenCalledTimes(1);
+      Shared.closeColorPickerForTab('owner-a');
+    }finally{
+      if(originalEyeDropper) Object.defineProperty(window,'EyeDropper',originalEyeDropper);
+      else delete window.EyeDropper;
+      if(originalShowPicker) Object.defineProperty(HTMLInputElement.prototype,'showPicker',originalShowPicker);
+      else delete HTMLInputElement.prototype.showPicker;
+    }
+  });
+
+  test('prepared appearance controls project only admitted color and shape selections',()=>{
+    const anchor=document.getElementById('boxFontHost');
+    const mark=jest.fn();
+    const previous=window.Main;
+    window.Main={session:{markWorkspaceTargetUserModified:mark}};
+    const commitColor=jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const commitShape=jest.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    const onInput=jest.fn(),onChange=jest.fn();
+    try{
+      window.Shared.openColorPicker({anchor,color:'#123456',ownerTabId:'owner-a',commitColor,onInput,onChange,
+        shapePicker:{value:'circle',options:['circle','square'],commit:commitShape}});
+      const overlay=document.querySelector('.shared-color-picker[data-visible="1"]');
+      const hex=overlay.querySelector('.shared-color-picker__hex-input');
+      const choose=color=>{
+        hex.value=color;hex.dispatchEvent(new Event('input',{bubbles:true}));
+        expect(onInput).not.toHaveBeenCalled();expect(mark).not.toHaveBeenCalled();
+        hex.dispatchEvent(new Event('change',{bubbles:true}));
+      };
+      choose('#ABCDEF');
+      expect(commitColor).toHaveBeenLastCalledWith('#ABCDEF');
+      expect(hex.value).toBe('#123456');
+      choose('#ABCDEF');
+      expect(hex.value).toBe('#ABCDEF');
+      const circle=overlay.querySelector('input[value="circle"]');
+      const square=overlay.querySelector('input[value="square"]');
+      expect(circle.dataset.undoIgnore).toBe('1');
+      expect(square.dataset.undoIgnore).toBe('1');
+      expect(overlay.dataset.sessionIgnoreDirty).toBe('1');
+      square.click();
+      expect(commitShape).toHaveBeenLastCalledWith('square');
+      expect(circle.checked).toBe(true);
+      expect(square.checked).toBe(false);
+      square.click();
+      expect(square.checked).toBe(true);
+      expect(commitShape).toHaveBeenCalledTimes(2);
+      expect(mark).not.toHaveBeenCalled();
+      expect(onInput).not.toHaveBeenCalled();
+      expect(onChange).not.toHaveBeenCalled();
+    }finally{
+      window.Shared.closeColorPickerForTab('owner-a');
+      window.Main=previous;
+    }
+  });
+
+  test('selecting the displayed inherited shape still requests an authored owner edit', () => {
+    const anchor = document.getElementById('boxFontHost');
+    const commit = jest.fn().mockReturnValue(true);
+    window.Shared.openColorPicker({
+      anchor, color: '#123456', ownerTabId: 'owner-a',
+      shapePicker: { value: 'circle', options: ['circle', 'square'], commit }
+    });
+    try {
+      const circle = document.querySelector('.shared-color-picker__shape-input[value="circle"]');
+      expect(circle.checked).toBe(true);
+      expect(commit).not.toHaveBeenCalled();
+      circle.click();
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(commit).toHaveBeenCalledWith('circle');
+      expect(circle.checked).toBe(true);
+    } finally {
+      window.Shared.closeColorPickerForTab('owner-a');
+    }
+  });
+
   test('native color-picker fallback clicks its input when showPicker is unavailable', () => {
     const { host } = showBoxSymbolToolbar();
     const originalEyeDropper = Object.getOwnPropertyDescriptor(window, 'EyeDropper');
@@ -131,6 +246,7 @@ describe('shared color picker toolbar ownership', () => {
 
       expect(clickedFallbackInput).toBeTruthy();
       expect(clickedFallbackInput.isConnected).toBe(true);
+      expect(clickedFallbackInput.getAttribute('data-undo-ignore')).toBe('1');
     }finally{
       document.removeEventListener('click', recordFallbackClick, true);
       if(originalEyeDropper){

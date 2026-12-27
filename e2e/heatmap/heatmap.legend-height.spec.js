@@ -4,6 +4,7 @@ const {
   clickExpectedExampleButton
 } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { readSvgGeometryBounds } = require('../helpers/svgGeometry');
 
 async function waitForHeatmap(page) {
   await page.waitForFunction(() => {
@@ -39,7 +40,7 @@ async function setLegendMode(page, mode) {
 }
 
 async function captureGeometry(page) {
-  return page.evaluate(() => {
+  const geometry = await page.evaluate(() => {
     const svg = document.querySelector('#heatmapPage:not([hidden]) #heatmapSvg');
     const title = svg?.querySelector('text[data-font-role="graphTitle"]');
     const cells = svg?.querySelector('[data-export-layer="heatmap-cells"]');
@@ -60,33 +61,42 @@ async function captureGeometry(page) {
     const svgRect = rect(svg);
     const titleRect = rect(title);
     const cellsRect = rect(cells);
-    const barRect = rect(bar);
     return {
       mode: legend.dataset.heatmapLegendHeightMode,
       viewBox: svg.getAttribute('viewBox'),
       svg: svgRect,
       title: titleRect,
       cells: cellsRect,
-      bar: barRect,
       barTargetWidth: Number(legend.dataset.heatmapLegendDisplayWidth),
       barTargetHeight: Number(legend.dataset.heatmapLegendDisplayHeight),
       rowLabel: rect(rowLabel),
       columnLabel: rect(columnLabel),
       tickHeight: Math.max(...ticks.map(node => node.getBoundingClientRect().height)),
-      tickLength: Math.max(...tickLines.map(node => node.getBoundingClientRect().width)),
       tickTargetLength: Number(legend.dataset.heatmapLegendDisplayTickLength),
       legendTitle: legendTitleLines.map(node => node.textContent).join(' '),
       legendTitleRoles: legendTitleLines.map(node => node.dataset.fontRole),
       legendTitleCollections: legendTitleLines.map(node => node.dataset.fontCollection),
-      legendTitleBottom: Math.max(...legendTitleLines.map(node => node.getBoundingClientRect().bottom)),
       titleInside: titleRect.top >= svgRect.top - 1 && titleRect.bottom <= svgRect.bottom + 1,
       titleCenterDelta: Math.abs(
         (titleRect.left + titleRect.width / 2)
         - (cellsRect.left + cellsRect.width / 2)
-      ),
-      legendTopDelta: Math.abs(barRect.top - cellsRect.top)
+      )
     };
   });
+  if (!geometry) return null;
+  const { bar, ticks, titles } = await readSvgGeometryBounds(page, {
+    bar: '#heatmapPage:not([hidden]) #heatmapSvg [data-heatmap-color-scale-bar="1"]',
+    ticks: '#heatmapPage:not([hidden]) #heatmapSvg [data-heatmap-color-scale-tick="1"]',
+    titles: '#heatmapPage:not([hidden]) #heatmapSvg [data-heatmap-correlation-legend-title-line]'
+  });
+  if (bar.length !== 1 || !ticks.length || titles.length !== 2) return null;
+  return {
+    ...geometry,
+    bar: bar[0],
+    tickLength: Math.max(...ticks.map(tick => tick.width)),
+    legendTitleBottom: Math.max(...titles.map(title => title.bottom)),
+    legendTopDelta: Math.abs(bar[0].top - geometry.cells.top)
+  };
 }
 
 function expectGraphGeometryUnchanged(before, after) {

@@ -115,7 +115,7 @@ describe('owner-first capture and refresh normalization', () => {
     const source = read('js/components/line.js');
     const refresh = extractFunction(source, 'scheduleLineViewRefresh');
     const listener = extractFunction(source, 'ensureLineFontEventListener');
-    expect(listener).toContain("scheduleLineViewRefresh('font-style-change', { tabId: detail.tabId || null, renderImpact: 'layout' });");
+    expect(listener).toContain("scheduleLineViewRefresh('font-style-change', { tabId: detail.tabId || null, renderImpact: 'layout', userInitiated: detail.canonicalCommitted !== true });");
     expect(refresh).toContain('const ownerSession = ownerTabId');
     expect(refresh).toContain("resolveOwnerCaptureContext?.('line'");
     expect(refresh).toContain('if(!ownerSession){');

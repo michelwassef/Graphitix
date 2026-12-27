@@ -129,7 +129,17 @@ for(const type of ['scatter','line']){
     const baseline=await read();
     expect(baseline.lastRunVersion).toBeGreaterThan(0);
     const signature=JSON.parse(baseline.signature);
-    const observations=type==='scatter'?signature[2]:signature.at(-1)[0][4].map(entry=>entry[0]);
+    let observations;
+    if(type==='scatter'){
+      observations=signature[2];
+    }else{
+      expect(signature[0]).toBe('line-stats-v3');
+      // The raw Line contract ends with association version, inference version
+      // and comparison intent. The series records precede those three fields.
+      const series=signature.at(-4);
+      expect(series).toHaveLength(1);
+      observations=series[0][4].map(entry=>entry[0]);
+    }
     expect(observations.map(p=>p.slice(0,2))).toEqual(rows);
     await page.locator(`#${type}LogX`).click();
     const dialog=page.getByRole('dialog',{name:'Logarithmic scale'});

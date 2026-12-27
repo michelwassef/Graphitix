@@ -77,6 +77,21 @@ const scatterFile = 'v10/controlled/scatter-graph.prism';
     assert.equal(normal.prismSemanticShadow, undefined);
     assert.ok(normal.prismStyle && normal.prismGraphBinary);
   });
+  await test('native automatic spacing retains raw and effective evidence in the shared import style', async () => {
+    const result = await inspect('v10/controlled/axis-major-spacing-stale.prism');
+    assert.equal(result.prismStyle.axisRanges.primaryY.majorTickInterval, 2);
+    assert.deepEqual(result.prismStyle.axisMajorTickSpacing.primaryY, {
+      mode: 'automatic', observation: { tickInterval: 10, tickStart: 0 }
+    });
+    assert.deepEqual(result.prismGraphBinary.axisSemantics.primaryY.majorTickSpacing,
+      result.prismStyle.axisMajorTickSpacing.primaryY);
+    const receipt = result.prismSemanticShadow;
+    const spacing = receipt.comparisons.filter(row => row.role === 'primaryY.majorTickSpacing');
+    assert.equal(spacing.length, 3);
+    assert.ok(spacing.every(row => row.status === 'equal'));
+    assert.equal(receipt.coverage.divergent, 0);
+    assert.equal(receipt.coverage.writable, 0);
+  });
 
   await test('shadow comparison reports E1 disagreement without modifying the authoritative style', async () => {
     const { view } = await project(lineFile);

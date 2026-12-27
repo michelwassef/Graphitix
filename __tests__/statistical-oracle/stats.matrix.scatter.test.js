@@ -21,6 +21,54 @@ describe('Scatter statistics oracle matrix', () => {
     scatterHooks = loadStatsHooks(['scatter']).scatter;
   });
 
+  testWithOracle('general 5PL oracle matches independent sigmoid-domain fits and physical half-response', () => {
+    const fixtures = require('../fixtures/regression-sigmoid-domain-oracle.json').cases
+      .filter(fixture => fixture.mode === 'doseResponse5pl');
+    expect(fixtures).toHaveLength(6);
+    const cases = fixtures.map(fixture => ({
+      id: fixture.name, operation: 'regression_dose_response_5pl',
+      payload: {
+        x: fixture.groups.flatMap(([x,ys]) => ys.map(() => x)),
+        y: fixture.groups.flatMap(([,ys]) => ys),
+        evalXs: fixture.groups.map(([x]) => x)
+      }
+    }));
+    const results = indexOracleResults(runPythonOracle(cases));
+    // Solve the midpoint directly from the independently generated curve,
+    // without reusing either implementation's analytical inverse formula.
+    const halfResponse = fixture => {
+      const [bottom,top,location,hill,asymmetry] = fixture.coefficients;
+      const response = x => bottom+(top-bottom)/Math.pow(1+Math.pow(10,(location-x)*hill),asymmetry);
+      const half = (bottom+top)/2;
+      let low=fixture.groups[0][0],high=fixture.groups.at(-1)[0];
+      const rising=response(high)>response(low);
+      expect((response(low)-half)*(response(high)-half)).toBeLessThan(0);
+      for(let i=0;i<80;i++){
+        const mid=(low+high)/2;
+        if((response(mid)<half)===rising)low=mid;
+        else high=mid;
+      }
+      return (low+high)/2;
+    };
+    fixtures.forEach(fixture => {
+      const entry=results.get(fixture.name);
+      expect(entry?.ok).toBe(true);
+      const result=entry.result;
+      expect(result.valid).toBe(true);
+      const reference=halfResponse(fixture);
+      expectClose(result.metrics.sse,fixture.sse,fixture.name+' SSE',{abs:1e-8,rel:0});
+      fixture.predictions.forEach((value,i)=>expectClose(result.predictions[i],value,
+        fixture.name+' prediction '+i,{abs:1e-4,rel:0}));
+      const params=result.summary.parameters;
+      expect(params.LogLocation).toBe(result.coefficients[2]);
+      expectClose(params.LogIC50,reference,fixture.name+' log half response',{abs:1e-4,rel:0});
+      expectClose(params.IC50,Math.pow(10,reference),fixture.name+' concentration',{abs:1e-4,rel:1e-4});
+      expect(result.summary.primaryParameter).toEqual({label:'IC50',value:params.IC50});
+      if(fixture.name==='5PL small asymmetry')expect(params.Asymmetry).toBeLessThan(.1);
+      if(fixture.name==='5PL large asymmetry')expect(params.Asymmetry).toBeGreaterThan(10);
+    });
+  });
+
   testWithOracle('scatter oracle-backed matrix covers supported regression families and parameter routing', () => {
     expect(scatterHooks).toBeTruthy();
 

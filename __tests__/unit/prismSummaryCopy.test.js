@@ -224,6 +224,42 @@ test('shared XY axis projection preserves ranges, independent grids and persiste
   }
 });
 
+test('physical XY paint uses ordinary owner fields, not the historical nominal projection', () => {
+  const projection=require('../../js/shared/prismSemanticProjection.js');
+  const tableImport=require('../../js/shared/tableImport.js');
+  const paint=require('../../js/shared/prismCapabilities.js').projectCalibratedXYTickPaint({strokeUnits:12,codes:{x:3,y:4}});
+  if(typeof window==='undefined') global.window=global;
+  require('../../js/shared/chartStyle.js');
+  const native={axisThickness:{points:1},axisTickLengths:{x:{lengthPx:8},y:{lengthPx:10}},calibratedXYTickPaint:paint};
+  const before=JSON.stringify(native);
+  const normalizers={normalizeLogBase:Shared.chartStyle.normalizeLogBase,normalizeAutoRangeHint:Shared.chartStyle.axisTicks.normalizeAutoRangeHint};
+  for(const component of ['line','scatter']){
+    const initial={strokeWidth:1,x:{},y:{}};
+    const axisStyle=tableImport.resolvePrismAxisStyle(native);
+    const owner=projection.projectXYAxisSettings({component,currentSettings:initial,axisStyle,...normalizers});
+    const serialized=projection.serializeXYAxisSettings(component,owner);
+    assert.equal(serialized.strokeWidth,1.92);
+    assert.equal(serialized.majorTickLengthX,7.2);
+    assert.equal(serialized.majorTickLengthY,9.6);
+    assert.equal(serialized.minorTickLengthPercentX,100*22/45);
+    assert.equal(serialized.minorTickLengthPercentY,50);
+    assert.equal(serialized.minorTickStrokeY,'axis');
+    assert.equal(serialized.tickLengthReferenceX,'edge');
+    const receipt=projection.readXYAxisOwner({component,style:native,axisStyle,axisSettings:owner,controls:{}});
+    assert.equal(receipt.applied.filter(row=>row.sourcePath.startsWith('graph.axes.calibratedTickPaint.')).length,9);
+    assert.deepEqual(receipt.ambiguous,[]);
+    const legacyStyle=tableImport.resolvePrismAxisStyle({...native,calibratedXYTickPaint:null});
+    const legacy=projection.serializeXYAxisSettings(component,projection.projectXYAxisSettings({component,currentSettings:owner,axisStyle:legacyStyle,...normalizers}));
+    assert.equal(legacy.majorTickLengthX,8);
+    assert.equal(legacy.strokeWidth,1.9168);
+    assert.equal(Object.hasOwn(legacy,'tickLengthReferenceX'),false);
+    assert.equal(Object.hasOwn(legacy,'minorTickLengthPercentX'),false);
+    assert.equal(Object.hasOwn(legacy,'minorTickStrokeX'),false);
+    assert.equal(JSON.stringify(native),before);
+    assert.deepEqual(initial,{strokeWidth:1,x:{},y:{}});
+  }
+});
+
 test('workspace admission reuses the verified typed plan without changing native raw admission', () => {
   const {planPrismWorkspaceImport} = require('../../js/shared/tableImport.js');
   const native = view({sourceFormat:'prism',tableType:'column',sourceYSeries:[{

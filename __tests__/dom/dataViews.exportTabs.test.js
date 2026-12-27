@@ -666,6 +666,272 @@ describe('data view tab export menu', () => {
     expect(serialized.views[1].data[1][1]).toBe(2);
   });
 
+  test('source recomputation failure leaves DataViews source and live handles unchanged', () => {
+    const Shared = window.Shared;
+    const onComputedInvalidated = jest.fn();
+    const onActiveViewChanged = jest.fn();
+    const manager = Shared.dataViews.createManager({
+      componentKey: 'box', initialData: [['Value'], [2], [4]],
+      onComputedInvalidated, onActiveViewChanged
+    });
+    const derived = manager.applyTransform({ type: 'add', value: 3 }, {
+      transformOptions: { headerRows: 1, startCol: 0 }, activate: false
+    });
+    expect(derived.ok).toBe(true);
+    const raw = manager.getView('raw');
+    const child = manager.getView(derived.view.id);
+    const rawMatrix = raw.data;
+    const childMatrix = child.data;
+    const before = manager.serialize({ includeData: true });
+    onComputedInvalidated.mockClear();
+    onActiveViewChanged.mockClear();
+    const prepare = jest.spyOn(Shared.dataViewPersistence, 'recomputeDependents')
+      .mockImplementationOnce(() => { throw new Error('injected preparation failure'); });
+    try {
+      expect(() => manager.updateActiveData([['Value'], [5], [8]])).toThrow('injected preparation failure');
+    } finally {
+      prepare.mockRestore();
+    }
+    expect(manager.serialize({ includeData: true })).toEqual(before);
+    expect(manager.getView('raw')).toBe(raw);
+    expect(manager.getView(child.id)).toBe(child);
+    expect(raw.data).toBe(rawMatrix);
+    expect(child.data).toBe(childMatrix);
+    expect(onComputedInvalidated).not.toHaveBeenCalled();
+    expect(onActiveViewChanged).not.toHaveBeenCalled();
+    expect(manager.updateActiveData([['Value'], [5], [8]])).toBe(true);
+    expect(manager.getView('raw')).toBe(raw);
+    expect(manager.getView(child.id)).toBe(child);
+    expect(raw.data).toEqual([['Value'], [5], [8]]);
+    expect(raw.revision).toBe(before.views[0].revision + 1);
+    expect(child.data).toEqual([['Value'], [8], [11]]);
+  });
+
+  test.each(['shared', 'private', 'sharing'])('%s exclusion preparation failure preserves DataViews state', mode => {
+    const Shared = window.Shared;
+    const onComputedInvalidated = jest.fn();
+    const onActiveViewChanged = jest.fn();
+    const manager = Shared.dataViews.createManager({
+      componentKey: 'box', initialData: [['Value'], [2], [4], [6]],
+      onComputedInvalidated, onActiveViewChanged
+    });
+    const shared = { rows: [1], cols: [], cells: [] };
+    const isolated = { rows: [2], cols: [], cells: [] };
+    const next = { rows: [3], cols: [], cells: [] };
+    manager.updateSharedExclusions(shared);
+    const options = { transformOptions: { headerRows: 1, startCol: 0 }, activate: false };
+    const local = manager.applyTransform({ type: 'add', value: 3 }, {
+      ...options, shareExclusions: false, exclusions: isolated
+    });
+    const peer = manager.applyTransform({ type: 'add', value: 5 }, options);
+    expect(local.ok && peer.ok).toBe(true);
+    const raw = manager.getView('raw');
+    const child = manager.getView(local.view.id);
+    const sibling = manager.getView(peer.view.id);
+    expect(child.shareExclusions).toBe(false);
+    expect(sibling.shareExclusions).toBe(true);
+    if(mode === 'private') manager.activateView(child.id, { silent: true });
+    const before = manager.serialize({ includeData: true });
+    const matrices = [raw.data, child.data, sibling.data];
+    const change = () => mode === 'shared' ? manager.updateSharedExclusions(next)
+      : mode === 'private' ? manager.updateActiveExclusions(next)
+        : manager.setViewExclusionSharing(child.id, true);
+    onComputedInvalidated.mockClear();
+    onActiveViewChanged.mockClear();
+    const prepare = jest.spyOn(Shared.dataViewPersistence, 'recomputeDependents')
+      .mockImplementationOnce(() => { throw new Error('injected exclusion preparation failure'); });
+    try {
+      expect(change).toThrow('injected exclusion preparation failure');
+    } finally {
+      prepare.mockRestore();
+    }
+    expect(manager.serialize({ includeData: true })).toEqual(before);
+    expect(manager.getSharedExclusions()).toEqual(shared);
+    expect(manager.getView('raw')).toBe(raw);
+    expect(manager.getView(child.id)).toBe(child);
+    expect(manager.getView(sibling.id)).toBe(sibling);
+    [raw, child, sibling].forEach((view, index) => expect(view.data).toBe(matrices[index]));
+    expect(onComputedInvalidated).not.toHaveBeenCalled();
+    expect(onActiveViewChanged).not.toHaveBeenCalled();
+    expect(change()).toBe(true);
+    expect(manager.getView('raw')).toBe(raw);
+    expect(manager.getView(child.id)).toBe(child);
+    expect(manager.getView(sibling.id)).toBe(sibling);
+    expect(raw.data).toBe(matrices[0]);
+    expect(manager.getSharedExclusions()).toEqual(mode === 'shared' ? next : shared);
+    expect(raw.exclusions).toEqual(mode === 'shared' ? next : shared);
+    expect(sibling.exclusions).toEqual(mode === 'shared' ? next : shared);
+    expect(child.exclusions).toEqual(mode === 'shared' ? isolated : mode === 'private' ? next : shared);
+    expect(child.shareExclusions).toBe(mode === 'sharing');
+    expect(raw.revision).toBe(before.views[0].revision + (mode === 'shared' ? 1 : 0));
+    if(mode !== 'shared'){
+      expect(child.revision).toBe(before.views.find(view => view.id === child.id).revision + 1);
+      expect(sibling.data).toBe(matrices[2]);
+    }
+  });
+
+  test('prepared runtime output detaches an explicitly cleared mask only on publication',()=>{
+    const manager=window.Shared.dataViews.createManager({initialData:[['Value'],[1]]});
+    const operation={sourceViewId:'raw',expectedSourceRevision:manager.getView('raw').revision,
+      computationKey:'unit:frequency',transformSpec:{type:'histFrequencyTable',runtimeOnly:true},
+      data:[['Count'],[1]],shareExclusions:true,activate:false};
+    const output=manager.publishComputedView(operation);
+    const prepared=manager.prepareComputedPublication([{...operation,shareExclusions:false,exclusions:null}]);
+    expect(manager.getView(output.id).shareExclusions).toBe(true);
+    const candidate=prepared.serialize();
+    expect(candidate.views[1]).toMatchObject({shareExclusions:false,exclusions:null,revision:output.revision+1});
+    expect(prepared.publish()).toBe(true);
+    expect(manager.serialize()).toEqual(candidate);
+    expect(manager.getView('raw').shareExclusions).toBe(true);
+    manager.destroy();
+  });
+
+  test('prepared Raw source transition publishes the exact candidate only after acceptance', () => {
+    const api = window.Shared.dataViews;
+    const observed = [];
+    const source = [['Value'], [2], [4], [6]];
+    const manager = api.createManager({initialData:source,
+      onPresentationViewChanged: () => observed.push(manager.serialize()),
+      onComputedInvalidated: () => observed.push(manager.serialize())
+    });
+    const peer = api.createManager({initialData:source});
+    const child = manager.applyTransform({type:'add',value:3}, {
+      transformOptions:{headerRows:1,startCol:0},activate:false
+    }).view;
+    const raw = manager.getView('raw');
+    const params = {sourceViewId:'raw',expectedSourceRevision:raw.revision,
+      computationKey:'unit:prepared-output',data:[['Estimate'],[9]],
+      transformSpec:{type:'test-predictions',runtimeOnly:true,presentationOnly:true}};
+    const output = manager.publishComputedView(params);
+    manager.activateView(output.id);
+    observed.length = 0;
+    const before = manager.serialize(), peerBefore = peer.serialize();
+    const data = [['Value'],[5],[8],[9]];
+    const exclusions = {rows:[2],cols:[],cells:[]};
+    const filters = {version:1,columns:{c0:{kind:'condition',operator:'greaterThan',value:'5',columnType:'numeric'}}};
+    const prepared = manager.prepareActiveSourceUpdate({data,exclusions,filters});
+    const candidate = prepared.serialize();
+    expect(prepared.changed).toBe(true);
+    expect(prepared.isCurrent()).toBe(true);
+    expect(manager.serialize()).toEqual(before);
+    expect(observed).toEqual([]);
+    expect(candidate.activeViewId).toBe('raw');
+    expect(candidate.views[0].revision).toBe(raw.revision+1);
+    expect(candidate.views[0].data).toEqual(data);
+    expect(candidate.views[0].filters).toEqual(filters);
+    expect(candidate.sharedExclusions).toEqual(exclusions);
+    expect(candidate.views.find(v=>v.id===child.id).data).toEqual([['Value'],[8],[11],[12]]);
+    expect(candidate.views.find(v=>v.id===output.id).sourceDataStale).toBe(true);
+    data[1][0]=100;
+    exclusions.rows.push(3);
+    filters.columns.c0.value='99';
+    prepared.serialize().views[0].data[1][0]=-1;
+    expect(prepared.serialize()).toEqual(candidate);
+    expect(prepared.publish()).toBe(true);
+    expect(prepared.publish()).toBe(false);
+    expect(manager.serialize()).toEqual(candidate);
+    expect(manager.getView('raw')).toBe(raw);
+    expect(manager.getView(child.id)).toBe(child);
+    expect(manager.getView(output.id)).toBe(output);
+    expect(manager.hasPendingComputedSelection()).toBe(true);
+    expect(observed.length).toBeGreaterThan(0);
+    for(const snapshot of observed) expect(snapshot).toEqual(candidate);
+    expect(peer.serialize()).toEqual(peerBefore);
+    manager.publishComputedView({...params,expectedSourceRevision:raw.revision,data:[['Estimate'],[12]]});
+    expect(manager.getActiveViewId()).toBe(output.id);
+  });
+
+  test('prepared Raw source transition rejects stale candidates and preserves no-op identity', () => {
+    const manager = window.Shared.dataViews.createManager({initialData:[['Value'],[2]]});
+    const raw = manager.getView('raw'), matrix = raw.data;
+    const prepared = manager.prepareActiveSourceUpdate({data:[['Value'],[7]]});
+    manager.updateActiveFilters({version:1,columns:{c0:{kind:'condition',operator:'greaterThan',value:'1'}}});
+    const current = manager.serialize();
+    expect(prepared.isCurrent()).toBe(false);
+    expect(prepared.publish()).toBe(false);
+    expect(manager.serialize()).toEqual(current);
+    const noOp = manager.prepareActiveSourceUpdate({data:[['Value'],[2]],filters:current.views[0].filters});
+    expect(noOp.changed).toBe(false);
+    expect(noOp.publish()).toBe(true);
+    expect(manager.serialize()).toEqual(current);
+    expect(raw.data).toBe(matrix);
+    const retired = manager.prepareActiveSourceUpdate({data:[['Value'],[8]]});
+    manager.applyTransform({type:'add',value:1},{transformOptions:{headerRows:1,startCol:0}});
+    expect(retired.publish()).toBe(false);
+    expect(manager.prepareActiveSourceUpdate({data:[['Value'],[9]]})).toBeNull();
+  });
+
+  test('scientific settings stage all affected computed outputs before notifications', () => {
+    const observed = [];
+    const manager = window.Shared.dataViews.createManager({initialData:[['Value'],[2],[4]],
+      onComputedInvalidated:()=>observed.push(manager.serialize()),
+      onPresentationViewChanged:()=>observed.push(manager.serialize())});
+    const raw = manager.getView('raw');
+    const output = key => manager.publishComputedView({
+      sourceViewId:'raw',expectedSourceRevision:raw.revision,computationKey:key,
+      data:[['Estimate'],[9]],transformSpec:{type:'test-predictions',runtimeOnly:true,presentationOnly:true}
+    });
+    const a=output('unit:a'), b=output('unit:b'), c=output('unit:c');
+    manager.activateView(a.id);
+    observed.length=0;
+    const before=manager.serialize();
+    const prepared=manager.prepareComputedInvalidation(['unit:a','unit:b']);
+    const candidate=prepared.serialize();
+    expect(prepared.count).toBe(2);
+    expect(manager.serialize()).toEqual(before);
+    expect(observed).toEqual([]);
+    expect(candidate.activeViewId).toBe('raw');
+    expect(candidate.views.find(v=>v.id===a.id).sourceDataStale).toBe(true);
+    expect(candidate.views.find(v=>v.id===b.id).sourceDataStale).toBe(true);
+    expect(candidate.views.find(v=>v.id===c.id)).toEqual(before.views.find(v=>v.id===c.id));
+    expect(prepared.publish({deferNotifications:true})).toBe(true);
+    expect(observed).toEqual([]);
+    expect(manager.serialize()).toEqual(candidate);
+    expect(prepared.publish()).toBe(false);
+    expect(prepared.notify()).toBe(true);
+    expect(observed.length).toBeGreaterThan(0);
+    observed.forEach(snapshot=>expect(snapshot).toEqual(candidate));
+    expect(prepared.notify()).toBe(false);
+    expect(raw.revision).toBe(before.views[0].revision);
+    const stale=manager.prepareComputedInvalidation(['unit:c']);
+    manager.updateActiveFilters({version:1,columns:{c0:{kind:'condition',operator:'greaterThan',value:'1'}}});
+    const current=manager.serialize();
+    expect(stale.publish()).toBe(false);
+    expect(manager.serialize()).toEqual(current);
+  });
+
+  test('scientific settings select an admitted source without changing matrices or notifying early', () => {
+    const observed=[];
+    const manager=window.Shared.dataViews.createManager({initialData:[['Value'],[2],[4]],
+      onActiveViewChanged:()=>observed.push(manager.serialize())});
+    const raw=manager.getView('raw');
+    const transformed=manager.applyTransform({type:'add',value:1},{transformOptions:{headerRows:1,startCol:0}});
+    expect(transformed.ok).toBe(true);
+    const source=manager.getActiveViewId();
+    expect(source).not.toBe('raw');
+    const before=manager.serialize();
+    const rawMatrix=raw.data;
+    const transformedMatrix=manager.getView(source).data;
+    observed.length=0;
+    expect(manager.prepareComputedInvalidation([],{selectViewId:'missing'})).toBeNull();
+    const prepared=manager.prepareComputedInvalidation([],{selectViewId:'raw'});
+    expect(prepared.selectionChanged).toBe(true);
+    expect(prepared.count).toBe(0);
+    const candidate=prepared.serialize();
+    expect(candidate).toEqual({...before,activeViewId:'raw'});
+    expect(manager.serialize()).toEqual(before);
+    expect(prepared.publish({deferNotifications:true})).toBe(true);
+    expect(observed).toEqual([]);
+    expect(manager.serialize()).toEqual(candidate);
+    expect(prepared.notify()).toBe(true);
+    expect(manager.getView('raw').data).toBe(rawMatrix);
+    expect(manager.getView(source).data).toBe(transformedMatrix);
+    const reverse=manager.prepareComputedInvalidation([],{selectViewId:source});
+    expect(reverse.publish()).toBe(true);
+    expect(manager.serialize()).toEqual(before);
+    expect(observed).toEqual([candidate,before]);
+  });
+
   test('recomputes replayable descendants when Raw is edited', () => {
     const manager = window.Shared.dataViews.createManager({ componentKey: 'unit' });
     manager.initialize([
@@ -865,6 +1131,228 @@ describe('data view tab export menu', () => {
     expect(serialized.views[1].transformSpec?.type).toBe('pipeline');
     expect(serialized.views[1].transformOptions).toEqual({ headerRows: 1, startCol: 1 });
     expect(serialized.views[1].replayable).toBe(true);
+  });
+
+  test('terminal presentation selection preserves the scientific projection and its owner',()=>{
+    const api=window.Shared.dataViews;
+    const scientific=jest.fn(),presentation=jest.fn();
+    const raw=[['X','Y'],[1,2],[2,4]];
+    const a=api.createManager({initialData:raw,onActiveViewChanged:scientific,onPresentationViewChanged:presentation});
+    const b=api.createManager({initialData:[['X','Y'],[9,10]],onPresentationViewChanged:jest.fn()});
+    const options={computationKey:'unit:predictions',sourceViewId:'raw',expectedSourceRevision:0,
+      transformSpec:{type:'test-predictions',runtimeOnly:true,presentationOnly:true},data:[['Estimate','Other'],[3,6],[4,8]]};
+    const output=a.publishComputedView(options);
+    expect(output.shareExclusions).toBe(false);
+    expect(a.getActiveViewId()).toBe('raw');
+    a.activateView(output.id);
+    expect(a.getAnalysisViewId()).toBe('raw');
+    expect(a.getAnalysisView().data).toEqual(raw);
+    expect(a.getActiveView().data).toEqual(options.data);
+    expect(scientific).not.toHaveBeenCalled();
+    expect(presentation).toHaveBeenLastCalledWith(a.getActiveView(),expect.objectContaining({analysisViewId:'raw'}));
+    expect(a.applyTransform({type:'add',value:1}).ok).toBe(false);
+    expect(a.applyPipeline([{type:'add',value:1}]).ok).toBe(false);
+    expect(a.createDerivedView({sourceViewId:output.id,data:[[9]]})).toBeNull();
+    expect(a.publishComputedView({...options,sourceViewId:output.id,expectedSourceRevision:output.revision})).toBeNull();
+    expect(a.updateViewData(output.id,[[99]],{sourceRecomputed:true})).toBe(false);
+    expect(a.setViewExclusionSharing(output.id,true)).toBe(false);
+    a.publishComputedView({...options,data:[['Estimate'],[11]]});
+    expect(a.getActiveView().id).toBe(output.id);
+    expect(presentation).toHaveBeenLastCalledWith(a.getActiveView(),expect.objectContaining({reason:'presentation-recomputed'}));
+    expect(scientific).not.toHaveBeenCalled();
+    const before=b.serialize();
+    a.updateActiveData([['X','Y'],[3,4]]);
+    expect(a.getActiveViewId()).toBe('raw');
+    expect(a.getView(output.id).sourceDataStale).toBe(true);
+    expect(presentation).toHaveBeenLastCalledWith(null,expect.objectContaining({reason:'source-invalidated'}));
+    expect(a.publishComputedView(options)).toBeNull();
+    a.publishComputedView({...options,expectedSourceRevision:1,data:[['Estimate'],[7]]});
+    expect(a.getActiveViewId()).toBe(output.id);
+    expect(a.getAnalysisViewId()).toBe('raw');
+    expect(b.serialize()).toEqual(before);
+    a.removeView(output.id);
+    expect(a.getActiveViewId()).toBe('raw');
+    expect(scientific).not.toHaveBeenCalled();
+    a.destroy();b.destroy();
+  });
+
+  test('presentation outputs preserve transformed source semantics and require an explicit projection adapter',()=>{
+    const api=window.Shared.dataViews;
+    const scientific=jest.fn(),presentation=jest.fn();
+    const manager=api.createManager({initialData:[['X'],[1]],onActiveViewChanged:scientific,onPresentationViewChanged:presentation});
+    const legacy=manager.applyTransform({type:'add',value:2},{transformOptions:{headerRows:1,startCol:0}}).view;
+    expect(manager.getAnalysisViewId()).toBe(legacy.id);
+    const params={computationKey:'unit:terminal',sourceViewId:legacy.id,expectedSourceRevision:legacy.revision,
+      transformSpec:{type:'test-result',runtimeOnly:true,presentationOnly:true},data:[['Estimate'],[9]]};
+    const output=manager.publishComputedView(params);
+    scientific.mockClear();
+    manager.activateView(output.id);
+    expect(manager.getAnalysisViewId()).toBe(legacy.id);
+    expect(scientific).not.toHaveBeenCalled();
+    const saved=manager.serialize();
+    const reopened=api.createManager({onActiveViewChanged:scientific,onPresentationViewChanged:presentation});
+    reopened.deserialize(saved);
+    expect(reopened.getActiveViewId()).toBe(output.id);
+    expect(reopened.getAnalysisView().data).toEqual(legacy.data);
+    expect(scientific).toHaveBeenLastCalledWith(reopened.getAnalysisView(),expect.objectContaining({analysisViewId:legacy.id}));
+    expect(presentation).toHaveBeenLastCalledWith(reopened.getActiveView(),expect.anything());
+    reopened.removeView(output.id);
+    expect(reopened.getActiveViewId()).toBe(legacy.id);
+    const unadapted=api.createManager({initialData:[['X'],[1]]});
+    expect(unadapted.publishComputedView({...params,sourceViewId:'raw',expectedSourceRevision:0})).toBeNull();
+    unadapted.deserialize(saved);
+    expect(unadapted.getActiveViewId()).toBe(legacy.id);
+    expect(unadapted.activateView(output.id)).toBeNull();
+    const malformed=JSON.parse(JSON.stringify(saved));
+    const broken=malformed.views.find(view=>view.id===output.id);
+    broken.sourceViewId=broken.id;
+    reopened.deserialize(malformed);
+    expect(reopened.getActiveViewId()).toBe('raw');
+    expect(reopened.getView(output.id).sourceDataStale).toBe(true);
+    manager.destroy();reopened.destroy();unadapted.destroy();
+  });
+
+  test('typed source managers allow terminal outputs but reject scientific transformations',()=>{
+    const api=window.Shared.dataViews,raw=[['X','A','',''],[1,2,1,3]];
+    const manager=api.createManager({initialData:raw,terminalSource:true,onPresentationViewChanged:jest.fn()});
+    const opts={sourceViewId:'raw',expectedSourceRevision:0,data:[['Estimate'],[5]],
+      computationKey:'report',transformSpec:{type:'report',runtimeOnly:true,presentationOnly:true}};
+    expect(manager.applyTransform({type:'add',value:1}).ok).toBe(false);
+    expect(manager.applyPipeline([{type:'add',value:1}]).ok).toBe(false);
+    expect(manager.createDerivedView({data:raw,sourceViewId:'raw'})).toBeNull();
+    expect(manager.publishComputedView({...opts,transformSpec:{type:'residuals',runtimeOnly:true}})).toBeNull();
+    const result=manager.publishComputedView(opts);
+    manager.activateView(result.id);
+    expect(manager.getAnalysisView().data).toEqual(raw);
+    const saved=manager.serialize();
+    manager.deserialize(saved,{fallbackData:raw});
+    expect(manager.getActiveViewId()).toBe(result.id);
+    const broken={...saved,views:saved.views.map(view=>view.id===result.id?{...view,transformSpec:{type:'log'}}:view)};
+    expect(()=>manager.deserialize(broken,{fallbackData:raw})).toThrow(/derived data views/);
+    expect(manager.getActiveViewId()).toBe(result.id);
+    manager.destroy();
+  });
+
+  test('prediction identities are inspectable independently without changing the report or other owners',()=>{
+    require('../../js/shared/agGridAdapter.js');
+    require('../../js/shared/regression.js');
+    const original=window.agGrid, instances=[];
+    window.agGrid={createGrid:jest.fn((host,options)=>{
+      const api={destroy:jest.fn(),setGridOption:jest.fn(),refreshCells:jest.fn()};
+      instances.push({options,api});return api;
+    })};
+    const matrix=[['Dataset','Dataset identity','Target identity','Estimate'],['Same','dataset:1','target:2',7]];
+    const create=()=>{
+      const wrapper=document.body.appendChild(document.createElement('div'));
+      const source=wrapper.appendChild(document.createElement('div'));
+      const prefs={show:false};
+      const manager=window.Shared.dataViews.createManager({initialData:[['X'],[4]],presentationTable:true,
+        predictionPresentation:{read:()=>prefs.show,write:value=>{prefs.show=value;return true;}}});
+      manager.mount({wrapper,tableContainer:source});
+      const output=manager.publishComputedView({computationKey:'test:predictions',sourceViewId:'raw',expectedSourceRevision:manager.getView('raw').revision,
+        transformSpec:{type:'xy-predictions',runtimeOnly:true,presentationOnly:true},title:'Predictions',data:matrix});
+      manager.activateView(output.id);
+      return {wrapper,manager,output,prefs};
+    };
+    const a=create(),b=create();
+    try{
+      const names=defs=>defs.map(col=>col.headerName);
+      expect(names(instances[0].options.columnDefs)).toEqual(['Dataset','Estimate']);
+      expect(names(instances[1].options.columnDefs)).toEqual(['Dataset','Estimate']);
+      const before=a.manager.serialize({includeData:true});
+      const toggle=a.wrapper.querySelector('.data-view-host__result-options input');
+      toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+      expect(a.prefs.show).toBe(true);
+      expect(b.prefs.show).toBe(false);
+      expect(names(instances[0].api.setGridOption.mock.calls.find(([key])=>key==='columnDefs')[1])).toEqual(['Dataset','Estimate','Dataset identity','Target identity']);
+      expect(instances[1].api.setGridOption).not.toHaveBeenCalled();
+      expect(a.manager.serialize({includeData:true})).toEqual(before);
+      expect(a.manager.getView(a.output.id).data).toEqual(matrix);
+      expect(a.manager.getAnalysisView().data).toEqual([['X'],[4]]);
+      expect(b.wrapper.querySelector('.data-view-host__result-options input').checked).toBe(false);
+      toggle.checked=false;toggle.dispatchEvent(new Event('change',{bubbles:true}));
+      expect(names(instances[0].api.setGridOption.mock.calls.at(-1)[1])).toEqual(['Dataset','Estimate']);
+    }finally{
+      for(const owner of [a,b]){owner.manager.destroy();owner.wrapper.remove();}
+      window.agGrid=original;
+    }
+  });
+
+  test('read-only result projection is mounted independently of its scientific editor',()=>{
+    require('../../js/shared/agGridAdapter.js');
+    const original=window.agGrid;
+    const instances=[];
+    window.agGrid={createGrid:jest.fn((host,options)=>{
+      host.appendChild(document.createElement('div')).className='ag-root';
+      const api={destroy:jest.fn(),setGridOption:jest.fn(),refreshCells:jest.fn()};
+      instances.push({host,options,api});return api;
+    })};
+    const api=window.Shared.dataViews,changed=jest.fn();
+    const create=()=>{
+      const wrapper=document.body.appendChild(document.createElement('div'));
+      const source=wrapper.appendChild(document.createElement('div'));
+      source.appendChild(document.createElement('input')).value='source input';
+      const manager=api.createManager({initialData:[['X'],[4]],presentationTable:true,onActiveViewChanged:changed});
+      manager.mount({wrapper,tableContainer:source});
+      return {wrapper,source,manager};
+    };
+    const a=create(),b=create();
+    try{
+      const publish=(owner,data,revision=owner.manager.getView('raw').revision)=>owner.manager.publishComputedView({
+        computationKey:'test:report',sourceViewId:'raw',expectedSourceRevision:revision,
+        transformSpec:{type:'test-report',runtimeOnly:true,presentationOnly:true},
+        title:'Predictions',data
+      });
+      const output=publish(a,[['Estimate','CI'],[2,3]]);
+      const result=a.wrapper.querySelector('.data-view-host__result');
+      expect(result.hidden).toBe(true);
+      a.manager.activateView(output.id);
+      expect(a.wrapper.classList.contains('data-view-host--presentation')).toBe(true);
+      expect(result.hidden).toBe(false);
+      expect(result.getAttribute('aria-label')).toBe('Predictions (read-only results)');
+      expect(a.source.querySelector('input').value).toBe('source input');
+      expect(a.manager.getAnalysisView().data).toEqual([['X'],[4]]);
+      expect(changed).not.toHaveBeenCalled();
+      expect(instances).toHaveLength(1);
+      const first=instances[0];
+      expect(first.options.rowData).toEqual([{__rowIndex:1}]);
+      const col=first.options.columnDefs[0];
+      expect(col.headerName).toBe('Estimate');
+      expect(col.valueGetter({data:first.options.rowData[0]})).toBe(2);
+      expect(col.editable).toBe(false);
+      expect(col.valueSetter).toBeUndefined();
+      expect(b.wrapper.querySelector('.data-view-host__result').hidden).toBe(true);
+      a.manager.refresh();
+      expect(first.api.setGridOption).not.toHaveBeenCalled();
+      publish(a,[['Estimate','CI'],[6,7]]);
+      expect(col.valueGetter({data:{__rowIndex:1}})).toBe(6);
+      expect(first.api.refreshCells).toHaveBeenCalledTimes(1);
+      expect(a.manager.getActiveViewId()).toBe(output.id);
+      a.manager.updateActiveData([['X'],[8]]);
+      expect(result.hidden).toBe(true);
+      expect(first.api.destroy).toHaveBeenCalledTimes(1);
+      expect(a.wrapper.classList.contains('data-view-host--presentation')).toBe(false);
+      publish(a,[['Estimate','CI'],[9,10]]);
+      expect(result.hidden).toBe(false);
+      expect(instances).toHaveLength(2);
+      const saved=a.manager.serialize();
+      a.manager.unmount();
+      expect(instances[1].api.destroy).toHaveBeenCalledTimes(1);
+      expect(a.source.querySelector('input').value).toBe('source input');
+      expect(a.wrapper.querySelector('.data-view-host__result')).toBeNull();
+      a.manager.mount({wrapper:a.wrapper,tableContainer:a.source});
+      expect(instances).toHaveLength(3);
+      expect(a.manager.getActiveViewId()).toBe(output.id);
+      b.manager.deserialize(saved,{silent:true});
+      expect(b.wrapper.querySelector('.data-view-host__result').hidden).toBe(false);
+      expect(instances).toHaveLength(4);
+      expect(instances[3].options.columnDefs[0].valueGetter({data:{__rowIndex:1}})).toBe(9);
+      publish(a,[['Estimate','CI'],[11,12]]);
+      expect(instances[3].options.columnDefs[0].valueGetter({data:{__rowIndex:1}})).toBe(9);
+    }finally{
+      for(const owner of [a,b]){owner.manager.destroy();owner.wrapper.remove();}
+      window.agGrid=original;
+    }
   });
 
 });

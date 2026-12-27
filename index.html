@@ -67,6 +67,7 @@
   <script defer src="js/shared/debug.js"></script>
   <script defer src="js/shared/loaders.js"></script>
   <script defer src="js/shared/palette.js"></script>
+  <script defer src="js/shared/quantitativeRamp.js"></script>
   <script defer src="js/shared/theme/themeCatalog.js"></script>
   <script defer src="js/shared/theme/themeCompiler.js"></script>
   <script defer src="js/shared/theme/themeRuntime.js"></script>
@@ -118,6 +119,7 @@
   <script defer src="js/shared/resampling.js"></script>
   <script defer src="js/shared/numericMoments.js"></script>
   <script defer src="js/shared/heatmapClustering.js"></script>
+  <script defer src="js/shared/heatmapInputModel.js"></script>
   <script defer src="js/shared/stats.js"></script>
   <script defer src="js/shared/summaryData.js"></script>
   <script defer src="js/shared/statsFigureSummary.js"></script>
@@ -163,6 +165,7 @@
   <script defer src="js/shared/dendrogramControls.js"></script>
   <script defer src="js/shared/significanceControls.js"></script>
   <script defer src="js/shared/fontControls.js"></script>
+  <script defer src="js/shared/graphPresentationToolbar.js"></script>
   <script defer src="js/shared/formControls.js"></script>
   <script defer src="js/shared/hotFilterModel.js"></script>
   <script defer src="js/shared/heatmapScaleModel.js"></script>
@@ -668,7 +671,7 @@
         </div>
           <div class="row venn-inline-controls u-margin-top-6">
             <label class="venn-inline-checkbox">
-              <input id="caseSensitive" type="checkbox" />
+              <input id="caseSensitive" type="checkbox" data-undo-ignore="1" data-session-ignore-dirty="1" />
               <span>Case sensitive</span>
             </label>
           </div>
@@ -726,7 +729,7 @@
       <div class="panel workspace-graph-panel" id="vennGraphPanel">
         <section class="workspace-graph-content" aria-label="Venn graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Venn graph preview">
                 <div class="venn-plot-stack graph-plot-stack">
                 <div class="svgbox">
@@ -886,7 +889,7 @@
                 </fieldset>
               </div>
             </div>
-            <div class="row u-margin-top-8">
+            <div class="row u-margin-top-8" data-workspace-region="statistics">
               <label class="visually-hidden" for="regionSelect">Venn region</label>
               <select id="regionSelect">
                 <option value="A">Set 1 only</option>
@@ -898,16 +901,16 @@
                 <option value="ABC">Set 1∩Set 2∩Set 3</option>
               </select>
             </div>
-            <div id="regionListContainer" class="venn-region-list-container">
+            <div id="regionListContainer" class="venn-region-list-container" data-workspace-region="statistics">
               <button type="button" class="btn venn-copy-region-button" id="copyRegionBtn" hidden>Copy list</button>
               <div id="regionList" class="venn-region-list"></div>
             </div>
-            <details id="significanceSection" class="u-margin-top-8">
+            <details id="significanceSection" class="u-margin-top-8" data-workspace-region="statistics">
               <summary>Overlap significance</summary>
               <div class="row u-margin-top-4">
                 <label class="venn-gene-count-label">
                   Reference-universe size (total genes)
-                  <input id="totalGenes" type="number" min="1" class="u-width-full" />
+                  <input id="totalGenes" type="number" min="1" class="u-width-full" data-undo-ignore="1" data-session-ignore-dirty="1" />
                 </label>
               </div>
               <p id="vennUniverseHelp" class="stats-help-text">Use the full set of entities that could have appeared in any input list, such as all genes tested or measured. The observed list union is not automatically a valid background.</p>
@@ -918,7 +921,7 @@
               </div>
               <div id="significanceResults" class="venn-significance-results"></div>
             </details>
-            <div class="row analysis-controls u-margin-top-6">
+            <div class="row analysis-controls u-margin-top-6" data-workspace-region="statistics">
               <label>
                 Species
                 <select id="speciesSelect">
@@ -935,35 +938,35 @@
               <button type="button" class="btn" id="stringBtn">RUN STRING analysis</button>
               <button type="button" class="btn" id="stringOptsBtn" aria-label="STRING analysis options" aria-controls="stringOptions" aria-expanded="false">⚙️</button>
             </div>
-            <div id="goOptions" class="analysis-options venn-analysis-options-panel" hidden>
+            <div id="goOptions" class="analysis-options venn-analysis-options-panel" data-workspace-region="statistics" hidden>
               <label>
-                <input type="checkbox" id="goUseAllBackground" /> Use Union of All Input Genes as Background
+                <input type="checkbox" id="goUseAllBackground" data-undo-ignore="1" data-session-ignore-dirty="1" /> Use Union of All Input Genes as Background
               </label>
               <div class="u-margin-top-4">
                 <strong>GO Categories:</strong>
-                <label><input type="checkbox" class="goCategory" value="GO:BP" checked /> Biological process</label>
-                <label><input type="checkbox" class="goCategory" value="GO:MF" checked /> Molecular function</label>
-                <label><input type="checkbox" class="goCategory" value="GO:CC" checked /> Cellular component</label>
+                <label><input type="checkbox" class="goCategory" value="GO:BP" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Biological process</label>
+                <label><input type="checkbox" class="goCategory" value="GO:MF" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Molecular function</label>
+                <label><input type="checkbox" class="goCategory" value="GO:CC" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Cellular component</label>
               </div>
             </div>
-            <div id="stringOptions" class="analysis-options venn-analysis-options-panel" hidden>
+            <div id="stringOptions" class="analysis-options venn-analysis-options-panel" data-workspace-region="statistics" hidden>
               <div class="string-options-grid">
                 <div class="string-options-main">
                   <div class="u-margin-bottom-4">
                     <strong>Network Type:</strong>
-                    <label><input type="radio" name="stringNetworkType" value="full" checked /> Full STRING network</label>
-                    <label><input type="radio" name="stringNetworkType" value="physical" /> Physical subnetwork</label>
+                    <label><input type="radio" name="stringNetworkType" value="full" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Full STRING network</label>
+                    <label><input type="radio" name="stringNetworkType" value="physical" data-undo-ignore="1" data-session-ignore-dirty="1" /> Physical subnetwork</label>
                   </div>
                   <div class="u-margin-bottom-4">
                     <strong>Meaning of Network Edges:</strong>
-                    <label><input type="radio" name="stringEdgeMeaning" value="evidence" checked /> Evidence</label>
-                    <label><input type="radio" name="stringEdgeMeaning" value="confidence" /> Confidence</label>
+                    <label><input type="radio" name="stringEdgeMeaning" value="evidence" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Evidence</label>
+                    <label><input type="radio" name="stringEdgeMeaning" value="confidence" data-undo-ignore="1" data-session-ignore-dirty="1" /> Confidence</label>
                   </div>
                   <div>
                     <strong>Active Interaction Sources:</strong>
-                    <label><input type="checkbox" class="stringSource" value="textmining" checked /> Textmining</label>
-                    <label><input type="checkbox" class="stringSource" value="experiments" checked /> Experiments</label>
-                    <label><input type="checkbox" class="stringSource" value="databases" checked /> Databases</label>
+                    <label><input type="checkbox" class="stringSource" value="textmining" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Textmining</label>
+                    <label><input type="checkbox" class="stringSource" value="experiments" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Experiments</label>
+                    <label><input type="checkbox" class="stringSource" value="databases" checked data-undo-ignore="1" data-session-ignore-dirty="1" /> Databases</label>
                   </div>
                 </div>
                 <div class="string-overlay-panel" role="group" aria-label="Custom edge overlay options">
@@ -995,7 +998,7 @@
                 </div>
               </div>
             </div>
-            <div id="analysisResults">
+            <div id="analysisResults" data-workspace-region="statistics">
               <div class="analysis-results-tabs" id="analysisResultsTabs" role="tablist" aria-label="Analysis results">
                 <button class="analysis-results-tab is-active" id="analysisTabGo" type="button" role="tab" aria-selected="true" aria-controls="analysisPanelGo">GO analysis</button>
                 <button class="analysis-results-tab" id="analysisTabString" type="button" role="tab" aria-selected="false" aria-controls="analysisPanelString">STRING analysis</button>
@@ -1013,7 +1016,7 @@
                 </div>
               </div>
             </div>
-            <div class="row venn-set-counts-row">
+            <div class="row venn-set-counts-row" data-workspace-region="statistics">
               <span><span id="labelAName">Set 1</span>: <code id="countA">0</code></span>
               <span><span id="labelBName">Set 2</span>: <code id="countB">0</code></span>
               <span><span id="labelCName">Set 3</span>: <code id="countC">0</code></span>
@@ -1057,7 +1060,7 @@
         <div class="panel workspace-graph-panel" id="boxGraphPanel">
         <section class="workspace-graph-content" aria-label="Box graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Box graph preview">
                 <div class="box-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -1085,7 +1088,7 @@
                       </select>
                     </div>
                     <div class="control" id="boxPointModeCtl" hidden>
-                      <label>Display points</label>
+                      <label for="boxPointMode">Display points</label>
                       <select id="boxPointMode">
                         <option value="none">None</option>
                         <option value="overlay" selected>Overlay</option>
@@ -1093,11 +1096,6 @@
                         <option value="outliers">Outliers</option>
                       </select>
                     </div>
-                  </div>
-                  <div class="control box-option-control" id="boxConnectPointsCtl">
-                    <label class="graph-control-label" id="boxConnectPointsLabel">
-                      <input type="checkbox" id="boxConnectPointsAcrossDatasets" /> Connect points across datasets
-                    </label>
                   </div>
                   <div class="control box-option-control" id="boxShowLegendCtl">
                     <label class="graph-control-label" id="boxShowLegendLabel">
@@ -1126,14 +1124,6 @@
                       </label>
                     </div>
                   </div>
-                  <div class="control" id="boxLayoutModeCtl" hidden>
-                    <label>View</label>
-                    <select id="boxLayoutMode">
-                      <option value="interleaved" selected>Interleaved</option>
-                      <option value="separated">Separated</option>
-                      <option value="stacked">Stacked</option>
-                    </select>
-                  </div>
                   <div class="control box-conditional-control-row" id="boxIndividualSummaryCtl" hidden>
                     <label for="boxIndividualSummary">Summary overlay</label>
                     <select id="boxIndividualSummary">
@@ -1158,7 +1148,7 @@
                       <option value="both">Line + symbol</option>
                     </select>
                   </div>
-                  <div class="control box-conditional-control-row" id="boxPointErrorModeCtl" hidden>
+                  <div class="control box-conditional-control-row" id="boxPointErrorModeCtl" data-summary-display-anchor="before" hidden>
                     <label for="boxPointErrorMode">Error bars</label>
                     <select id="boxPointErrorMode" data-undo-ignore="1">
                       <option value="both">Both</option>
@@ -1166,11 +1156,19 @@
                       <option value="lower">Lower only</option>
                     </select>
                   </div>
+                  <div class="control box-option-control" id="boxConnectSummariesCtl" hidden>
+                    <label class="graph-control-label"><input type="checkbox" id="boxConnectSummaries" data-undo-ignore="1" /> Connect summary centers</label>
+                  </div>
                   <div class="control box-option-control" id="boxStripObservationsCtl" hidden>
                     <label class="graph-control-label"><input type="checkbox" id="boxStripObservations" data-undo-ignore="1" checked /> Show individual values</label>
                   </div>
+                  <div class="control box-option-control" id="boxConnectPointsCtl">
+                    <label class="graph-control-label" id="boxConnectPointsLabel">
+                      <input type="checkbox" id="boxConnectPointsAcrossDatasets" /> Connect points across datasets
+                    </label>
+                  </div>
                   <div class="control box-conditional-control-row" id="boxErrorModeCtl" hidden>
-                    <label class="graph-control-label">Error bars</label>
+                    <label class="graph-control-label" for="boxErrorMode">Error bars</label>
                     <select id="boxErrorMode">
                       <option value="both">Bidirectional</option>
                       <option value="upper" selected>Upper only</option>
@@ -1196,6 +1194,42 @@
                     <input type="range" id="boxViolinSamples" min="8" max="512" step="8" value="80" />
                     <input type="number" id="boxViolinSamplesValue" min="8" max="2048" step="1" value="80" />
                   </div>
+                  <div id="boxGraphQuartileMethodHost">
+                    <div class="control box-conditional-control-row" id="boxQuartileMethodCtl" hidden>
+                      <label class="graph-control-label" for="boxQuartileMethod">Quartile method</label>
+                      <select id="boxQuartileMethod" data-undo-ignore="1">
+                        <option value="linear">Linear (type 7)</option>
+                        <option value="prism">Weibull (type 6)</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div class="config-panel__aligned-fields" id="boxLayoutModeCtl" role="group" aria-labelledby="boxGroupedLayoutHeading" hidden>
+                    <div class="config-panel__aligned-fields-heading" id="boxGroupedLayoutHeading">Grouped layout</div>
+                    <div class="control">
+                      <label class="graph-control-label" for="boxLayoutMode">Arrangement</label>
+                      <select id="boxLayoutMode" data-undo-ignore="1">
+                        <option value="interleaved" selected>Interleaved</option>
+                        <option value="separated">Separated</option>
+                        <option value="stacked">Stacked</option>
+                        <option value="superimposed">Superimposed</option>
+                      </select>
+                    </div>
+                    <div class="config-panel__aligned-fields-body" id="boxGroupSpacingCtl" role="group" aria-label="Spacing" hidden>
+                      <div class="config-panel__aligned-field" id="boxAdjacentGapCtl">
+                        <label class="config-panel__label" for="boxAdjacentGap" title="Gap relative to nominal dataset width. 0% makes ordinary boxes and bars touch; individual symbols and side observations retain their own sizing.">Within condition (%)</label>
+                        <input id="boxAdjacentGap" type="number" min="0" max="10000" step="any" placeholder="50" value="50" data-undo-ignore="1" />
+                      </div>
+                      <div class="config-panel__aligned-field">
+                        <label class="config-panel__label" for="boxBetweenClusters" title="Extra gap between conditions, in addition to the within-condition gap. Clear for automatic spacing.">Extra condition gap (%)</label>
+                        <input id="boxBetweenClusters" type="number" min="0" max="1010000" step="any" placeholder="Auto" data-undo-ignore="1" />
+                      </div>
+                      <div class="config-panel__aligned-field">
+                        <label class="config-panel__label" for="boxGroupEndInset" title="Gap from each axis end to the nearest nominal dataset edge. Clear for automatic spacing.">Axis end gap (%)</label>
+                        <input id="boxGroupEndInset" type="number" min="0" max="1010000" step="any" placeholder="Auto" data-undo-ignore="1" />
+                      </div>
+                      <p class="config-panel__aligned-fields-hint" id="boxSpacingUnitHint">Gaps are percentages of nominal dataset width.</p>
+                    </div>
+                  </div>
                   <div class="control-row box-graph-row box-graph-row--significance" id="boxGraphSignificanceRow" hidden></div>
                   <div class="control stats-figure-controls stats-figure-controls--grouped" id="boxStatsFigureControls">
                     <div class="stats-figure-controls__result-row">
@@ -1219,8 +1253,9 @@
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label"><input type="checkbox" id="boxShowGrid" /> Show horizontal grid</label>
                     <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="boxShowFrame" /> Show frame</label>
-                    <label class="graph-control-label"><input type="checkbox" id="boxFlipAxes" /> Flip axes</label>
+                    <label class="graph-control-label"><input type="checkbox" id="boxFlipAxes" data-undo-ignore="1" data-session-ignore-dirty="1" /> Flip axes</label>
                   </div>
+
                   <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="box"></div>
                   <div class="axis-row" role="group" aria-label="Y axis">
                     <span class="axis-row__name">Value</span>
@@ -1246,7 +1281,7 @@
                 </fieldset>
               </div>
             </div>
-            <div id="statsPanel" class="statistics-panel-container">
+            <div id="statsPanel" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="boxStatsSettingsTitle">
@@ -1260,6 +1295,7 @@
                       <div id="boxAnalysisRecipeDetails" class="stats-help-text" aria-live="polite"></div>
                     </div>
                     <div id="statsControls"></div>
+                    <div id="boxStatsQuartileMethodHost" class="stats-analysis-settings__quartile" hidden></div>
                     <div id="statsPostHocHelp" class="stats-help-text stats-help-text--spaced"></div>
                     <div id="statsCorrectionNote" class="stats-correction-note stats-correction-note--spaced"></div>
                     <div id="boxStatsInferenceControls" class="stats-inference-controls" role="group" aria-label="Statistical inference settings"></div>
@@ -1314,7 +1350,7 @@
       <div class="panel workspace-graph-panel" id="scatterGraphPanel">
         <section class="workspace-graph-content" aria-label="Scatter graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Scatter graph preview">
                 <div class="scatter-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -1436,6 +1472,7 @@
                     <label class="config-panel__checkbox"><input type="checkbox" id="scatterShowGrid" /> <span>Show grid</span></label>
                     <label hidden data-axis-presentation-legacy="1" class="config-panel__checkbox"><input type="checkbox" id="scatterShowFrame" /> <span>Show frame</span></label>
                   </div>
+
                   <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="scatter"></div>
                   <div class="axis-row" role="group" aria-label="X axis">
                     <span class="axis-row__name">X</span>
@@ -1501,7 +1538,7 @@
                 </fieldset>
               </div>
             </div>
-            <div id="scatterStats" class="statistics-panel-container">
+            <div id="scatterStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset class="config-panel__fieldset">
                 <legend>Statistics</legend>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="scatterStatsSettingsTitle">
@@ -1579,13 +1616,17 @@
                     <div class="config-panel__line" id="scatterAssociationConfidenceRow">
                       <label class="config-panel__item">
                         <span class="config-panel__label">Association confidence (%)</span>
-                        <input type="number" id="scatterAssociationConfidenceLevel" min="50" max="99.9" step="0.1" placeholder="Same as fit" aria-label="Association confidence level, blank to match fitted model" />
+                        <input type="number" id="scatterAssociationConfidenceLevel" min="50" max="99.9" step="0.1" placeholder="Inherit" aria-label="Association confidence level, blank to match fitted model" />
                       </label>
                     </div>
 <label class="xy-analysis-field" hidden><span class="stats-analysis-field-label">Between-dataset comparisons</span><select id="scatterComparisonIntent" aria-describedby="scatterComparisonNote"><option value="none">None (separate analyses)</option></select></label>
 <label class="config-panel__item">
-                        <span class="config-panel__label">Confidence level (%)</span>
-                        <input type="number" id="scatterConfidenceLevel" min="50" max="99.9" step="0.1" value="95" />
+                        <span class="config-panel__label">Parameter confidence (%)</span>
+                        <input type="number" id="scatterConfidenceLevel" min="1" max="99.9" step="0.1" value="95" />
+                      </label>
+                      <label class="xy-analysis-field" id="scatterCurveConfidenceRow" hidden>
+                        <span class="stats-analysis-field-label">Curve confidence (%)</span>
+                        <input type="number" id="scatterCurveConfidenceLevel" min="1" max="99.9" step="0.1" placeholder="Inherit" aria-label="Curve confidence level, blank to match parameter confidence" />
                       </label>
                       <label class="xy-analysis-field" hidden>
                         <span class="stats-analysis-field-label">Parameter confidence intervals</span>
@@ -1642,6 +1683,7 @@
                         </details>
                       </div>
                     </details>
+                    <div id="scatterPredictionControls" data-session-ignore-dirty="1" hidden></div>
                     <div id="scatterStatsActionRow" class="stats-action-row">
                       <button type="button" class="btn stats-calculate-button" id="scatterComputeStats" disabled>Calculate statistics</button>
                       <span id="scatterStatsStatus" aria-live="polite"></span>
@@ -1685,7 +1727,7 @@
       <div class="panel workspace-graph-panel" id="pcaGraphPanel">
         <section class="workspace-graph-content" aria-label="PCA graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="PCA graph preview">
                 <div class="pca-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -1701,7 +1743,7 @@
                 <fieldset data-graph-selection-fieldset="1">
                   <legend>Graph</legend>
                   <div class="control graph-control-row--wrap">
-                    <label class="graph-control-label">
+                    <label class="graph-control-label" id="pcaMethodCtl">
                       Algorithm
                       <select id="pcaMethod">
                         <option value="pca">PCA</option>
@@ -1818,9 +1860,10 @@
                 </fieldset>
               </div>
             </div>
-            <div id="pcaStats" class="statistics-panel-container">
+            <div id="pcaStats" class="statistics-panel-container" data-workspace-region="statistics">
                 <fieldset>
                   <legend>Statistics</legend>
+                    <div id="pcaStatsAlgorithmHost" class="stats-region-control-host stats-region-control-host--inline" hidden></div>
                     <div id="pcaStatsResults" class="stats-panel">
                     <div id="pcaStatsSummary" class="stats-summary"></div>
                     <div id="pcaScreeVarianceRow" class="scree-variance-row" hidden>
@@ -1874,7 +1917,7 @@
       <div class="panel workspace-graph-panel" id="surfaceGraphPanel">
         <section class="workspace-graph-content" aria-label="Surface graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Surface graph preview">
                 <div class="surface-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -1906,7 +1949,7 @@
                     </div>
                   </div>
                 </fieldset>
-                <fieldset>
+                <fieldset id="surfaceInterpretationFieldset">
                   <legend>Data interpretation</legend>
                   <div class="control">
                     <label class="graph-control-label">
@@ -1961,9 +2004,10 @@
                 </fieldset>
               </div>
             </div>
-            <div id="surfaceStats" class="surface-stats statistics-panel-container">
+            <div id="surfaceStats" class="surface-stats statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
+                <div id="surfaceStatsInterpretationHost" class="stats-region-control-host" hidden></div>
                 <div id="surfaceStatsSummary" class="stats-summary"></div>
               </fieldset>
             </div>
@@ -2003,7 +2047,7 @@
       <div class="panel workspace-graph-panel" id="lineGraphPanel">
         <section class="workspace-graph-content" aria-label="Line graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Line graph preview">
                 <div class="line-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -2087,6 +2131,7 @@
                     <label hidden data-axis-presentation-legacy="1" class="graph-control-label"><input type="checkbox" id="lineShowFrame" /> Show frame</label>
                     <label class="graph-control-label"><input type="checkbox" id="lineShowLegend" checked /> Show legend</label>
                   </div>
+
                   <div class="cartesian-axis-presentation" data-cartesian-axis-presentation-host="line"></div>
                   <div class="axis-row" role="group" aria-label="X axis">
                     <span class="axis-row__name">X</span>
@@ -2148,7 +2193,7 @@
                 </fieldset>
               </div>
             </div>
-            <div id="lineStats" class="statistics-panel-container">
+            <div id="lineStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="lineStatsSettingsTitle">
@@ -2188,7 +2233,8 @@
                         </select>
                       </label>
 <label class="xy-analysis-field" hidden><span class="stats-analysis-field-label">Between-dataset comparisons</span><select id="lineComparisonIntent" aria-describedby="lineComparisonNote"><option value="none">None (separate analyses)</option></select></label>
-<label class="xy-analysis-field"><span class="stats-analysis-field-label">Confidence level (%)</span><input type="number" id="lineConfidenceLevel" min="1" max="99.9" step="0.1" value="95" /></label>
+<label class="xy-analysis-field"><span class="stats-analysis-field-label">Parameter confidence (%)</span><input type="number" id="lineConfidenceLevel" min="1" max="99.9" step="0.1" value="95" /></label>
+                      <label class="xy-analysis-field" hidden><span class="stats-analysis-field-label">Curve confidence (%)</span><input type="number" id="lineCurveConfidenceLevel" min="1" max="99.9" step="0.1" placeholder="Inherit" aria-label="Curve confidence level, blank to match parameter confidence" /></label>
                       <label class="xy-analysis-field" hidden>
                         <span class="stats-analysis-field-label">Parameter confidence intervals</span>
                         <select id="lineParameterConfidenceMethod">
@@ -2229,6 +2275,7 @@
                         </label>
                       </div>
                     </fieldset>
+                    <div id="linePredictionControls" data-session-ignore-dirty="1" hidden></div>
                     <div class="stats-action-row" id="lineStatsActionRow">
                       <button type="button" class="btn stats-calculate-button" id="lineComputeStats" disabled>Calculate statistics</button>
                       <span id="lineStatsStatus" aria-live="polite"></span>
@@ -2260,7 +2307,7 @@
       <div class="panel workspace-graph-panel" id="heatmapGraphPanel">
         <section class="workspace-graph-content" aria-label="Heatmap graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Heatmap graph preview">
                 <div class="heatmap-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -2289,6 +2336,38 @@
                         <input type="checkbox" id="heatmapMaskLower" />
                         <span class="heatmap-nowrap">Hide lower triangle</span>
                       </label>
+                    </div>
+                    <div class="heatmap-control-row">
+                      <label class="heatmap-inline-group">
+                        <span>Matrix long side (pt)</span>
+                        <input type="number" id="heatmapMatrixExtent" min="1" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" />
+                      </label>
+                    </div>
+                    <div class="heatmap-control-row">
+                      <label class="heatmap-control-block heatmap-control-grow">
+                        <span>Row labels</span>
+                        <select id="heatmapRowLabelSide" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="right">Right</option><option value="left">Left</option></select>
+                      </label>
+                      <label class="heatmap-control-block heatmap-control-grow">
+                        <span>Column labels</span>
+                        <select id="heatmapColumnLabelSide" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="top">Top</option><option value="bottom">Bottom</option></select>
+                      </label>
+                      <label class="heatmap-control-block heatmap-control-grow">
+                        <span>Column orientation</span>
+                        <select id="heatmapColumnLabelRotation" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="vertical">Vertical</option><option value="horizontal">Horizontal</option></select>
+                      </label>
+                    </div>
+                    <p class="presentation-field-help" data-heatmap-label-readability role="status" hidden></p>
+                    <div class="heatmap-control-row">
+                      <label class="heatmap-inline-group"><input type="checkbox" id="heatmapCellGrid" checked data-undo-ignore="1" data-session-ignore-dirty="1" />Cell grid</label>
+                      <label class="heatmap-inline-group"><input type="checkbox" id="heatmapMatrixBorder" data-undo-ignore="1" data-session-ignore-dirty="1" />Matrix border</label>
+                      <label class="heatmap-control-block heatmap-control-grow"><span>Missing values</span><select id="heatmapMissingMarker" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="none">Color only</option><option value="cross">Cross</option></select></label>
+                    </div>
+                    <div class="heatmap-control-row">
+                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar width (px)</span><input id="heatmapColorBarWidth" type="number" min="1" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar gap (px)</span><input id="heatmapColorBarGap" type="number" min="0" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar tick length (px)</span><input id="heatmapColorBarTickLength" type="number" min="0" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar tick count</span><select id="heatmapColorBarTickCount" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="">Auto</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
                     </div>
                     <div class="heatmap-control-row heatmap-correlation-only">
                       <label class="heatmap-control-block heatmap-control-grow">
@@ -2361,7 +2440,7 @@
                     </div>
                   </div>
                 </fieldset>
-                <fieldset class="heatmap-view-panel heatmap-clustering-panel">
+                <fieldset class="heatmap-view-panel heatmap-clustering-panel" id="heatmapClusteringFieldset">
                   <legend>Clustering</legend>
                   <div class="heatmap-control-list">
                     <div class="heatmap-subgroup">
@@ -2416,9 +2495,9 @@
                 </fieldset>
               </div>
             </div>
-            <div class="heatmap-lower-panels">
+            <div class="heatmap-lower-panels" data-workspace-region="shared">
               <div class="heatmap-lower-left">
-                <fieldset>
+                <fieldset data-session-defer-checkpoint="1">
                   <legend>Adjust data</legend>
                   <div class="heatmap-control-list">
                     <label class="heatmap-inline-group">
@@ -2467,7 +2546,7 @@
                     </label>
                   </div>
                 </fieldset>
-                <fieldset>
+                <fieldset data-session-defer-checkpoint="1">
                   <legend>Filter rows</legend>
                   <div class="heatmap-control-list heatmap-filter-list">
                     <div class="heatmap-inline-group heatmap-filter-row">
@@ -2496,9 +2575,10 @@
                 </fieldset>
               </div>
             </div>
-            <div id="heatmapStats" class="statistics-panel-container">
+            <div id="heatmapStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
+                <div id="heatmapStatsClusteringHost" class="stats-region-control-host" hidden></div>
                 <div id="heatmapStatsContent" class="heatmap-stats-content" data-stats-pvalue-format-label="Cell p-value format"></div>
               </fieldset>
             </div>
@@ -2524,7 +2604,7 @@
       <div class="panel workspace-graph-panel" id="rocGraphPanel">
       <section class="workspace-graph-content" aria-label="ROC graph workspace" tabindex="0">
         <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="ROC graph preview">
                 <div class="roc-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -2569,7 +2649,7 @@
                     </div>
                   </div>
                 </fieldset>
-                <fieldset data-roc-classification-fieldset="1">
+                <fieldset data-roc-classification-fieldset="1" id="rocClassificationFieldset">
                   <legend>Classification setup</legend>
                   <div class="control graph-control-row--wrap">
                     <label class="graph-control-label">
@@ -2604,9 +2684,10 @@
                 </fieldset>
               </div>
             </div>
-            <div id="rocStats" class="statistics-panel-container">
+            <div id="rocStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
+                <div id="rocStatsClassificationHost" class="stats-region-control-host" hidden></div>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="rocStatsSettingsTitle">
                   <div id="rocStatsAdvisor"><h3 id="rocStatsSettingsTitle">Analysis settings</h3></div>
                   <div class="stats-analysis-settings__body">
@@ -2646,7 +2727,7 @@
       <div class="panel workspace-graph-panel" id="survivalGraphPanel">
         <section class="workspace-graph-content" aria-label="Survival graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Survival graph preview">
                 <div class="survival-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -2700,7 +2781,7 @@
                 </fieldset>
               </div>
             </div>
-            <div id="survivalStats" class="statistics-panel-container">
+            <div id="survivalStats" class="statistics-panel-container" data-workspace-region="statistics">
                 <fieldset>
                   <legend>Statistics</legend>
                   <div class="stats-analysis-settings" role="group" aria-labelledby="survivalStatsSettingsTitle">
@@ -2752,7 +2833,7 @@
       <div class="panel workspace-graph-panel" id="histGraphPanel">
         <section class="workspace-graph-content" aria-label="Histogram graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Histogram graph preview">
                 <div class="hist-plot-stack graph-plot-stack">
                   <div class="svgbox">
@@ -2796,6 +2877,28 @@
                         <label class="graph-control-label"><input type="checkbox" id="histShowFigureSummary" class="stats-figure-summary-checkbox" data-parameter-stats-figure-summary="1" data-undo-ignore="1" disabled /> Summary table</label>
                       </div>
                     </div>
+                  </div>
+                  <div class="control graph-control-row--wrap" id="histBarLayoutRow">
+                    <label class="graph-control-label">Bars
+                      <select id="histBarBasis">
+                        <option value="intervals">Bin intervals</option>
+                        <option value="centers">Bin centers</option>
+                        <option value="rows">Source rows</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="control graph-control-row--wrap" id="histBarSpacingRow" hidden>
+                    <label class="axis-field" title="Space between bars as a percentage of bar width">Gap (%)
+                      <input type="number" id="histBarGap" min="0" max="10000" step="any" />
+                    </label>
+                    <label class="axis-field" title="Space at each end as a percentage of bar width">Ends (%)
+                      <input type="number" id="histBarEnds" min="0" max="10000" step="any" />
+                    </label>
+                  </div>
+                  <div class="control" id="histBarLegendRow" hidden>
+                    <label class="graph-control-label">Legend label
+                      <input type="text" id="histBarLegend" size="12" placeholder="Series name" />
+                    </label>
                   </div>
                   <div class="control graph-control-row--wrap" id="histPanelLayoutRow" hidden>
                     <label class="graph-control-label" id="histPanelArrangementCtl">
@@ -2913,9 +3016,10 @@
                 </fieldset>
               </div>
             </div>
-            <div id="histStats" class="statistics-panel-container">
+            <div id="histStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
+                <div id="histStatsBinsHost" class="stats-region-control-host" hidden></div>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="histStatsSettingsTitle">
                   <div id="histStatsAdvisor">
                     <h3 id="histStatsSettingsTitle">Analysis settings</h3>
@@ -2924,7 +3028,7 @@
                     <div id="histStatsControls">
                       <label class="hist-stats-field">
                         <span class="stats-analysis-field-label">Fit diagnostics</span>
-                        <select id="histStatsDiagnosticsMode">
+                        <select id="histStatsDiagnosticsMode" data-undo-ignore="1" data-session-ignore-dirty="1">
                           <option value="normal-vs-lognormal">Normal vs Log-normal</option>
                           <option value="normal-fit">Normal fit only</option>
                           <option value="lognormal-fit">Log-normal fit only</option>
@@ -2933,7 +3037,7 @@
                       </label>
                       <label class="hist-stats-field">
                         <span class="stats-analysis-field-label">Distribution comparison</span>
-                        <select id="histStatsComparisonMode">
+                        <select id="histStatsComparisonMode" data-undo-ignore="1" data-session-ignore-dirty="1">
                           <option value="ks">Kolmogorov-Smirnov (permutation)</option>
                           <option value="off" selected>Off</option>
                         </select>
@@ -2971,7 +3075,7 @@
       <div class="panel workspace-graph-panel" id="pieGraphPanel">
         <section class="workspace-graph-content" aria-label="Proportion graph workspace" tabindex="0">
           <div class="workspace-graph-track">
-            <div class="diagram-area">
+            <div class="diagram-area" data-workspace-region="graph">
               <section class="workspace-plot-region" aria-label="Proportion graph preview">
                 <div class="pie-plot-stack graph-plot-stack">
                 <div class="svgbox">
@@ -3033,7 +3137,7 @@
                 </fieldset>
               </div>
             </div>
-            <div id="pieStats" class="statistics-panel-container">
+            <div id="pieStats" class="statistics-panel-container" data-workspace-region="statistics">
               <fieldset>
                 <legend>Statistics</legend>
                 <div class="stats-analysis-settings" role="group" aria-labelledby="pieStatsSettingsTitle">

@@ -568,4 +568,154 @@ describe('tab preview PNG fallback', () => {
     expect(tab.previewMarkup).toContain('data-tab-preview-format="png"');
   });
 
+  test('hidden Graph owner publishes no preview, marker, gallery image or recovery artifact', () => {
+    const previews = window.Main.previews;
+    document.getElementById('workspaceTabsList').innerHTML =
+      '<button data-tab-id="hidden-graph"></button><button data-tab-id="visible-graph"></button>';
+    const hidden = {
+      id: 'hidden-graph', type: 'line', payloadSignature: 'hidden-payload', layoutSignature: 'hidden-layout',
+      uiState: { panelVisibility: { graph: false, statistics: true } }
+    };
+    const visible = {
+      id: 'visible-graph', type: 'line', payloadSignature: 'visible-payload', layoutSignature: 'visible-layout'
+    };
+    const hiddenMount = mountSvg(hidden, '<path d="M 0 0 L 10 10"></path>');
+    hidden.previewMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1 1"/></svg>';
+    hidden.previewSignature = 'hidden-payload';
+    hidden.previewMeta = { format: 'svg', layoutSignature: 'hidden-layout' };
+    previews.syncTabPreviewIndicator(hidden, { changed: true });
+    expect(document.querySelector('[data-tab-id="hidden-graph"]').dataset.hasPreview).toBeUndefined();
+    expect(previews.mayShowTabPreview(hidden)).toBe(false);
+    expect(previews.isPreviewEligible(hidden)).toBe(false);
+
+    expect(previews.updateTabPreviewFromWorkspace(hidden, hiddenMount.config, {
+      reason: 'hidden-owner'
+    })).toBe(false);
+    expect(hidden).toMatchObject({ previewMarkup: null, previewSignature: null, previewMeta: null });
+    expect(previews.captureWorkspacePreview(hiddenMount.config, hidden, { reason: 'hidden-owner' })).toBeNull();
+    hidden.previewMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L1 1"/></svg>';
+    expect(previews.captureCurrentPreview(hidden)).toBeNull();
+    expect(previews.getGalleryPreview(hidden)).toEqual({ status: 'hidden' });
+    expect(previews.refreshGalleryPreview(hidden)).toBe(false);
+    expect(window.Shared.exporter.svgElementToPngBlob).not.toHaveBeenCalled();
+
+    const visibleMount = mountSvg(visible, '<path d="M 0 0 L 30 30"></path>');
+    expect(previews.updateTabPreviewFromWorkspace(visible, visibleMount.config, {
+      forceCapture: true, reason: 'visible-owner'
+    })).toBe(true);
+    expect(visible.previewMeta.format).toBe('svg');
+    expect(previews.getGalleryPreview(visible).status).toBe('ready');
+    expect(previews.captureCurrentPreview(visible)?.previewMarkup).toBe(visible.previewMarkup);
+    previews.syncTabPreviewIndicator(visible);
+    expect(document.querySelector('[data-tab-id="visible-graph"]').dataset.hasPreview).toBe('true');
+  });
+
+  test('hovering a hidden inactive owner keeps a visible owner tooltip and clears only the hidden preview', () => {
+    const previews = window.Main.previews;
+    const hidden = {
+      id: 'hidden-hover', type: 'line', uiState: { panelVisibility: { graph: false } },
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><text>H</text></svg>',
+      previewSignature: 'hidden-signature', previewMeta: { format: 'svg' }
+    };
+    const visible = {
+      id: 'visible-hover', type: 'line', payloadSignature: 'visible-payload', layoutSignature: 'visible-layout',
+      previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><text>V</text></svg>',
+      previewSignature: 'visible-payload', previewMeta: { format: 'svg', layoutSignature: 'visible-layout' }
+    };
+    window.Main.session.workspaceState.tabs = [hidden, visible];
+    window.Main.session.workspaceState.activeTabId = 'other-tab';
+    const hiddenAnchor = document.createElement('button');
+    const visibleAnchor = document.createElement('button');
+    visibleAnchor.getBoundingClientRect = () => ({ left: 12, top: 240, width: 90, height: 24, bottom: 264 });
+    document.body.append(hiddenAnchor, visibleAnchor);
+
+    previews.showTabPreviewTooltip(visible, visibleAnchor);
+    const tooltip = previews.ensureTabPreviewTooltipElement();
+    expect(tooltip.style.display).toBe('block');
+    expect(tooltip.dataset.tabId).toBe('visible-hover');
+
+    previews.handleTabPreviewEnter({ currentTarget: hiddenAnchor }, hidden);
+    expect(hidden).toMatchObject({ previewMarkup: null, previewSignature: null, previewMeta: null });
+    expect(visible.previewMarkup).toContain('<text>V</text>');
+    expect(tooltip.style.display).toBe('block');
+    expect(tooltip.dataset.tabId).toBe('visible-hover');
+
+    previews.showTabPreviewTooltip(hidden, hiddenAnchor);
+    expect(tooltip.dataset.tabId).toBe('visible-hover');
+    previews.hideTabPreviewTooltip('test-cleanup');
+  });
+
+  test('rejects a pending PNG result after hide, show and hide', async () => {
+    const previews = window.Main.previews;
+    let resolveBlob;
+    window.Shared.exporter.svgElementToPngBlob.mockImplementation(
+      () => new Promise(resolve => { resolveBlob = resolve; })
+    );
+    const tab = {
+      id: 'pending-hide', type: 'scatter', payloadSignature: 'pending-payload',
+      layoutSignature: 'pending-layout', payloadVersion: 1, layoutVersion: 1
+    };
+    const { config } = mountSvg(
+      tab, '<foreignObject data-point-renderer="canvas"><canvas></canvas></foreignObject>'
+    );
+    previews.updateTabPreviewFromWorkspace(tab, config, { forceCapture: true, reason: 'pending-png' });
+    expect(tab.previewMarkup).toContain('Preparing preview');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(typeof resolveBlob).toBe('function');
+
+    tab.uiState = { panelVisibility: { graph: false } };
+    expect(previews.updateTabPreviewFromWorkspace(tab, config, { reason: 'hide' })).toBe(false);
+    expect(tab.previewMarkup).toBeNull();
+    expect(previews.getGalleryPreview(tab)).toEqual({ status: 'hidden' });
+
+    tab.uiState = null;
+    tab.uiState = { panelVisibility: { graph: false } };
+    resolveBlob({ id: 'late' });
+    for (let pass = 0; pass < 8; pass += 1) await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(window.Shared.exporter.blobToDataUrl).not.toHaveBeenCalled();
+    expect(tab.previewMarkup).toBeNull();
+  });
+
+  test('rejects a pending PNG result after the owning tab is disposed', async () => {
+    const previews = window.Main.previews;
+    let resolveBlob;
+    window.Shared.exporter.svgElementToPngBlob.mockImplementation(
+      () => new Promise(resolve => { resolveBlob = resolve; })
+    );
+    const tab = {
+      id: 'pending-dispose', type: 'scatter', payloadSignature: 'dispose-payload',
+      layoutSignature: 'dispose-layout', payloadVersion: 1, layoutVersion: 1
+    };
+    const { config } = mountSvg(
+      tab, '<foreignObject data-point-renderer="canvas"><canvas></canvas></foreignObject>'
+    );
+    previews.updateTabPreviewFromWorkspace(tab, config, { forceCapture: true, reason: 'pending-dispose' });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    window.Main.session.workspaceState.tabs = [];
+    resolveBlob({ id: 'orphan' });
+    for (let pass = 0; pass < 8; pass += 1) await Promise.resolve();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(window.Shared.exporter.blobToDataUrl).not.toHaveBeenCalled();
+    expect(tab.previewMarkup).not.toContain('data-tab-preview-format="png"');
+  });
+
+  test('revealing Graph resumes ordinary preview generation from the current frame', () => {
+    const previews = window.Main.previews;
+    const tab = {
+      id: 'reveal-tab', type: 'line', payloadSignature: 'reveal-payload', layoutSignature: 'reveal-layout',
+      uiState: { panelVisibility: { graph: false } }
+    };
+    const { config } = mountSvg(tab, '<path d="M 0 0 L 30 30"></path>');
+    expect(previews.updateTabPreviewFromWorkspace(tab, config, {
+      forceCapture: true, reason: 'hidden'
+    })).toBe(false);
+    expect(tab.previewMarkup).toBeNull();
+    tab.uiState = null;
+    expect(previews.updateTabPreviewFromWorkspace(tab, config, { reason: 'revealed' })).toBe(true);
+    expect(tab.previewMarkup).toContain('<svg');
+    expect(tab.previewSignature).toBe('reveal-payload');
+    expect(previews.getGalleryPreview(tab).status).toBe('ready');
+  });
+
 });

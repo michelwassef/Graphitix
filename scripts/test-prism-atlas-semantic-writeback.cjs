@@ -115,7 +115,7 @@ async function main() {
         requestedEdits: options.edits.map(edit => ({path: edit.path, value: edit.newValue})),
         writeFieldCoverage: options.edits.map(edit => {
           const field = S.prismDocument.classifyPrismWritePath(edit.path);
-          return {path: edit.path, capabilityId: field.id, writer: field.writer};
+          return {path: edit.path, capabilityId: field.id, baselineReader: field.baselineReader, writer: field.writer};
         }) });
     }
     checks += 12;

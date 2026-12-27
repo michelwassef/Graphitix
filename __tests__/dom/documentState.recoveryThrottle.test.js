@@ -175,6 +175,29 @@ describe('documentState recovery snapshot throttling', () => {
     expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
   });
 
+  test('actual registered owner interactions defer recovery until the last settlement, without losing the due revision', async () => {
+    require('../../js/shared/dom.js');
+    const releaseA = window.Shared.registerSvgPointerGestureForTab('tab-1', jest.fn());
+    const releaseB = window.Shared.registerSvgPointerGestureForTab('tab-2', jest.fn());
+    const { sessionActions } = installDocumentState();
+    await expect(window.Main.documentState.writeRecoverySnapshot('recovery-interval')).resolves.toEqual({
+      status: 'deferred', reason: 'pending-owner-interaction', revision: 1
+    });
+    expect(sessionActions.buildWorkspaceArchiveBlob).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(15000);
+    await flushTimers();
+    expect(sessionActions.buildWorkspaceArchiveBlob).not.toHaveBeenCalled();
+    releaseA();
+    jest.advanceTimersByTime(0);
+    await flushTimers();
+    expect(sessionActions.buildWorkspaceArchiveBlob).not.toHaveBeenCalled();
+    releaseB();
+    jest.advanceTimersByTime(0);
+    await flushTimers();
+    expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
+    expect(releaseB()).toBe(false);
+  });
+
   test('a rotation that starts during checkpoint readiness converts the race into a deferred recovery', async () => {
     const activeError = Object.assign(new Error('rotation active'), {
       code: 'GRAPHITIX_RECOVERY_INTERACTION_ACTIVE',
@@ -752,6 +775,50 @@ describe('documentState recovery snapshot throttling', () => {
     expect(storedRevision).toBe(2);
   });
 
+  test('recovery archive builds serialize and keep only the latest pending revision', async () => {
+    let finishFirstBuild;
+    const firstBuild = new Promise(resolve => {
+      finishFirstBuild = resolve;
+    });
+    const snapshotBlob = {
+      size: 3,
+      arrayBuffer: jest.fn().mockResolvedValue(Uint8Array.from([1, 2, 3]).buffer)
+    };
+    let workspaceState;
+    const builtRevisions = [];
+    const { workspaceState: installedWorkspaceState, sessionActions } = installDocumentState({
+      sessionActions: {
+        buildWorkspaceArchiveBlob: jest.fn(() => {
+          builtRevisions.push(workspaceState.sessionRevision);
+          return builtRevisions.length === 1 ? firstBuild : Promise.resolve(snapshotBlob);
+        })
+      }
+    });
+    workspaceState = installedWorkspaceState;
+
+    const firstWrite = window.Main.documentState.writeRecoverySnapshot('revision-one');
+    expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
+
+    workspaceState.sessionRevision = 2;
+    const supersededWrite = window.Main.documentState.writeRecoverySnapshot('revision-two');
+    workspaceState.sessionRevision = 3;
+    const latestWrite = window.Main.documentState.writeRecoverySnapshot('revision-three');
+    expect(sessionActions.buildWorkspaceArchiveBlob).toHaveBeenCalledTimes(1);
+    await expect(supersededWrite).resolves.toEqual({
+      status: 'skipped', reason: 'superseded', revision: 2, currentRevision: 3
+    });
+
+    finishFirstBuild(snapshotBlob);
+    await expect(firstWrite).resolves.toMatchObject({
+      status: 'skipped', reason: 'stale-revision', revision: 1, currentRevision: 3
+    });
+    await expect(latestWrite).resolves.toMatchObject({ status: 'saved', via: 'desktop' });
+
+    expect(builtRevisions).toEqual([1, 3]);
+    expect(window.desktop.writeRecoverySnapshot).toHaveBeenCalledTimes(1);
+    expect(window.desktop.writeRecoverySnapshot.mock.calls[0][0].meta.revision).toBe(3);
+  });
+
   test('a delayed recovery clear cannot erase a checkpoint for a newer revision', async () => {
     let finishOldWrite;
     let storedRevision = null;
@@ -791,6 +858,7 @@ describe('documentState recovery snapshot throttling', () => {
 
     expect(window.desktop.clearRecoverySnapshot).not.toHaveBeenCalled();
     jest.advanceTimersByTime(2500);
+    await flushUntil(() => window.desktop.writeRecoverySnapshot.mock.calls.some(call => call[0].meta.revision === 2));
     await flushTimers();
     expect(storedRevision).toBe(2);
   });

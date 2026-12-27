@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
@@ -153,7 +154,7 @@ test('Box native distribution styles stay coupled through edits and workspace re
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
   await page.evaluate(() => {
     const box = window.Components.box, tabId = window.Main.session.getActiveTab().id;
@@ -185,7 +186,7 @@ test('Violin summary marks use the ordinary owner style through flip and reopen'
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await expect(page.locator('#boxSvg [data-box-shape="body"]').first()).toBeVisible();
   await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true });
   await page.locator('#boxGraphType').selectOption('violin');

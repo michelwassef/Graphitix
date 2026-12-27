@@ -250,20 +250,10 @@
 
   const DEFAULT_AXIS_COLOR = '#000000';
   const DEFAULT_GRID_COLOR = '#dddddd';
-  const MIN_MINOR_TICK_SUBDIVISIONS = 1;
-  const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
     ? chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS
     : 3;
 
-  function clampMinorTickSubdivisions(value){
-    const numeric = Number(value);
-    if(!Number.isFinite(numeric)){
-      return DEFAULT_MINOR_TICK_SUBDIVISIONS;
-    }
-    const rounded = Math.round(numeric);
-    return Math.max(MIN_MINOR_TICK_SUBDIVISIONS, Math.min(MAX_MINOR_TICK_SUBDIVISIONS, rounded));
-  }
 
   function createDefaultAxisSettings(){
     return {
@@ -587,6 +577,8 @@
       actions.className = 'stats-advisor__actions';
       const apply = document.createElement('button');
       apply.type = 'button';
+      apply.dataset.undoIgnore = '1';
+      apply.dataset.sessionIgnoreDirty = '1';
       apply.textContent = 'Apply recommendation';
       apply.dataset.advisorFocus = 'apply';
       apply.setAttribute('aria-describedby', summary.id);
@@ -596,14 +588,7 @@
           readContext:() => readHistAdvisorContext(session),
           decide:computeHistAdvisorRecommendation,
           refresh:() => renderHistStatsAdvisor(session),
-          commit:next => {
-            session.state.statsSettings = { ...session.state.statsSettings, ...next.settings };
-            state.statsSettings = { ...session.state.statsSettings };
-            invalidateHistStatsAnalysis(session);
-            syncHistStatsControls();
-            persistHistOwnerState(null, session, 'hist-advisor-apply');
-            scheduleHistOwnerDraw({ tabId: session.tabId, session }, { reason: 'hist-advisor-apply', renderImpact: 'analysis' });
-          }
+          commit:next => commitHistScientificSettings(session,next.settings,'hist-advisor-apply')
         });
       });
       const reset = document.createElement('button');
@@ -640,6 +625,7 @@
       xMin: '',
       xMax: '',
       yMax: '',
+      legendLayout: null,
       fontSize: '12'
     };
   }
@@ -657,7 +643,8 @@
       xMin: src.xMin != null ? String(src.xMin) : defaults.xMin,
       xMax: src.xMax != null ? String(src.xMax) : defaults.xMax,
       yMax: src.yMax != null ? String(src.yMax) : defaults.yMax,
-      fontSize: src.fontSize != null ? String(src.fontSize) : defaults.fontSize
+      fontSize: src.fontSize != null ? String(src.fontSize) : defaults.fontSize,
+      legendLayout: chartStyle.normalizeLegendLayout(src.legendLayout)
     };
   }
 
@@ -858,13 +845,79 @@
     };
   }
 
+  function normalizeHistBars(input){
+    if(!['centers','rows'].includes(input?.basis)) return null;
+    const percent = value => Number.isFinite(value) && value >= 0
+      && value <= Shared.cartesianLayout.categoricalGroupSpacing.limits.adjacentGapPercent
+      ? value : Shared.cartesianLayout.categoricalGroupSpacing.defaultAdjacentGapPercent;
+    return { basis: input.basis, gap: percent(input.gap), ends: percent(input.ends),
+      legend: typeof input.legend === 'string' ? input.legend.trim() : '' };
+  }
+
+  function activeHistBars(settings){
+    return settings.plotMode === HIST_PLOT_MODE_DENSITY ? null : settings.seriesLayout?.bars;
+  }
+
+  function projectHistBarControls(owner){
+    const bars = activeHistBars(state);
+    const density = state.plotMode === HIST_PLOT_MODE_DENSITY;
+    const byId = id => getHistNodeById(id, owner?.tabId);
+    const basis = byId('histBarBasis');
+    if(!basis) return;
+    byId('histBarLayoutRow').hidden = density;
+    basis.value = bars?.basis || 'intervals';
+    byId('histBarSpacingRow').hidden = !bars;
+    byId('histBarLegendRow').hidden = !bars || owner?.cache.legendSeriesCount !== 1
+      || isHistPanelDisplayActive() || !histLegendChecked(state, 1);
+    byId('histBarGap').value = bars?.gap ?? '';
+    byId('histBarEnds').value = bars?.ends ?? '';
+    byId('histBarLegend').value = bars?.legend || '';
+    byId('histXMin').closest('.axis-row').hidden = !!bars;
+    byId('histShowPdf').closest('fieldset').hidden = !!bars;
+    const bins = byId('histBinsFieldset');
+    bins.hidden = density || bars?.basis === 'rows';
+    bins.setAttribute('aria-hidden', String(bins.hidden));
+  }
+
+  function bindHistBarControls(){
+    for(const [id,key] of [['histBarBasis','basis'],['histBarGap','gap'],['histBarEnds','ends'],['histBarLegend','legend']]){
+      const input = getHistNodeById(id);
+      input.dataset.undoIgnore = '1';
+      input.addEventListener('change', event => runHistEventOwnerCallback(event,'hist-bar-layout',({session})=>{
+        const current = activeHistBars(session.state);
+        const value = input.type === 'number' ? input.valueAsNumber : input.value;
+        if(!input.validity.valid || (input.type === 'number' && !Number.isFinite(value))){
+          projectHistBarControls(session);
+          return;
+        }
+        const next = normalizeHistBars({ ...current, [key]: value });
+        const fields = bars => ({ seriesLayout: bars ? { bars } : {} });
+        const accepted = commitHistPresentation(session, 'bar-layout', {
+          read: () => normalizeHistBars(session.state.seriesLayout.bars), next,
+          selectConfig: config => fields(normalizeHistBars(config.seriesLayout?.bars)),
+          configChange: fields(next),
+          project(bars){
+            session.state.seriesLayout = sanitizeHistSeriesLayout({ ...session.state.seriesLayout, bars });
+            if(isHistSessionActiveForModuleState(session)){
+              state.seriesLayout = sanitizeHistSeriesLayout(session.state.seriesLayout);
+              projectHistBarControls(session);
+            }
+          }
+        });
+        if(!accepted) projectHistBarControls(session);
+      }));
+    }
+  }
+
   function sanitizeHistSeriesLayout(source = {}){
     const defaults = createDefaultHistSeriesLayout();
     const candidate = source && typeof source === 'object' ? source : {};
+    const bars = normalizeHistBars(candidate.bars);
     return {
       display: sanitizeHistSeriesDisplay(candidate.display ?? candidate.mode),
       arrangement: sanitizeHistPanelArrangement(candidate.arrangement ?? candidate.direction),
-      sharedY: candidate.sharedY !== undefined ? !!candidate.sharedY : defaults.sharedY
+      sharedY: candidate.sharedY !== undefined ? !!candidate.sharedY : defaults.sharedY,
+      ...(bars ? { bars } : {})
     };
   }
 
@@ -889,10 +942,9 @@
   const HIST_DEFAULT_FILL = '#0000ff';
   const HIST_DEFAULT_BORDER = '#000000';
   const HIST_DEFAULT_BORDER_WIDTH = 1;
-  const HIST_RENDER_GEOMETRY_VERSION = 3;
+  const HIST_RENDER_GEOMETRY_VERSION = 4;
   const HIST_DEFAULT_MULTI_SERIES_TRACE_OPACITY = 0.65;
   const HIST_DEFAULT_DENSITY_FILL_OPACITY = 0.18;
-  const HIST_DEFAULT_DENSITY_STROKE_WIDTH = 1.5;
   const HIST_DEFAULT_DENSITY_SAMPLE_COUNT = 240;
 
   function normalizeHistTraceOpacity(value, fallback = null){
@@ -917,6 +969,20 @@
     }, {});
   }
 
+  function normalizeHistSeriesBorderWidths(value){
+    if(!value || typeof value !== 'object' || Array.isArray(value)){
+      return {};
+    }
+    return Object.entries(value).reduce((result, [seriesKey, width]) => {
+      const key = String(seriesKey || '').trim();
+      const numeric = Number(width);
+      if(key && Number.isFinite(numeric) && numeric >= 0){
+        result[key] = numeric;
+      }
+      return result;
+    }, {});
+  }
+
 
   function createDefaultHistModuleState(){
     return {
@@ -931,6 +997,7 @@
       yLabelText: getHistDefaultYLabel(HIST_PLOT_MODE_HISTOGRAM),
       yLabelAuto: true,
       showLegend: true,
+      legendUserOverride: false,
       seriesColors: {},
       fillPatterns: {},
       barFillPattern: 'solid',
@@ -942,6 +1009,7 @@
       barFill: HIST_DEFAULT_FILL,
       barBorder: HIST_DEFAULT_BORDER,
       barBorderWidth: HIST_DEFAULT_BORDER_WIDTH,
+      seriesBorderWidths: {},
       svgBox: null,
       layout: null,
       minSvgWidth: 0,
@@ -1037,6 +1105,7 @@
       densityLines: cloneSimple(src.densityLines) || {},
       traceOpacity: normalizeHistTraceOpacity(src.traceOpacity),
       seriesOpacities: normalizeHistSeriesOpacities(src.seriesOpacities),
+      seriesBorderWidths: normalizeHistSeriesBorderWidths(src.seriesBorderWidths),
       fill: typeof src.fill === 'string' && src.fill.trim() ? src.fill : HIST_DEFAULT_FILL,
       border: typeof src.border === 'string' && src.border.trim() ? src.border : HIST_DEFAULT_BORDER,
       borderWidth: Number.isFinite(Number(src.borderWidth)) ? Number(src.borderWidth) : HIST_DEFAULT_BORDER_WIDTH
@@ -1086,6 +1155,7 @@
           densityLines: src.densityLineColors,
           traceOpacity: src.traceOpacity,
           seriesOpacities: src.seriesOpacities,
+          seriesBorderWidths: src.seriesBorderWidths,
           fill: src.barFill,
           border: src.barBorder,
           borderWidth: src.barBorderWidth
@@ -1097,7 +1167,7 @@
       plotMode: normalizeHistPlotMode(src.plotMode),
       seriesLayout: sanitizeHistSeriesLayout(src.seriesLayout || src.histogramLayout || src.panelLayout || {}),
       labels: createDefaultHistLabelsState(labelsSource),
-      showLegend: Object.prototype.hasOwnProperty.call(src, 'showLegend') ? src.showLegend !== false : true,
+      ...histLegendIntent(src),
       colors: createDefaultHistColorState(colorSource),
       axisSettings: cloneSimple(src.axisSettings || src.axis) || createDefaultAxisSettings(),
       gridStyle: cloneSimple(src.gridStyle) || null,
@@ -1331,9 +1401,14 @@
       scaleY: metrics.plotHeight,
       positionAnchor: chartStyle.LEGEND_POSITION_ANCHOR,
       undoLabel: 'hist-legend-position',
-      onCommit: (position, dragOwner) => {
-        patchHistLabelPosition(dragOwner, 'legend', position, { reason: 'hist-legend-position' });
-      }
+      preparedPosition: true,
+      onCommit: (value, dragOwner) => Shared.styleUndo.commitLegendPosition({
+        owner:dragOwner,value,
+        isLive:()=>histSessionsByTabId.get(dragOwner.tabId) === dragOwner,
+        read:()=>getHistLabelsState(dragOwner).positions.legend,
+        project:position=>patchHistLabelPosition(dragOwner,'legend',position,{reason:'hist-legend-position'}),
+        redraw:reason=>scheduleHistOwnerDraw(dragOwner,{reason,renderImpact:'layout',userInitiated:true,silentOverlay:true})
+      })
     }) === true;
   }
 
@@ -1896,6 +1971,7 @@
       densityLines: state.densityLineColors,
       traceOpacity: state.traceOpacity,
       seriesOpacities: state.seriesOpacities,
+      seriesBorderWidths: state.seriesBorderWidths,
       fill: state.barFill,
       border: state.barBorder,
       borderWidth: state.barBorderWidth
@@ -1904,7 +1980,7 @@
       plotMode: state.plotMode,
       seriesLayout: state.seriesLayout,
       labels,
-      showLegend: state.showLegend,
+      ...histLegendIntent(state),
       colors,
       axisSettings: state.axisSettings,
       gridStyle: state.gridStyle,
@@ -1952,7 +2028,7 @@
     state.yLabelText = labels.y;
     state.yLabelAuto = !!labels.yAuto;
     state.labelPositions = normalizeHistLabelPositions(labels.positions || durable.labelPositions);
-    state.showLegend = durable.showLegend !== false;
+    Object.assign(state, histLegendIntent(durable));
     state.seriesColors = cloneSimple(colors.series) || {};
     state.fillPatterns = cloneSimple(colors.fillPatterns) || {};
     state.barFillPattern = Shared.fillPatterns?.normalize(colors.fillPattern) || 'solid';
@@ -1961,6 +2037,7 @@
     state.densityLineColors = cloneSimple(colors.densityLines) || {};
     state.traceOpacity = normalizeHistTraceOpacity(colors.traceOpacity);
     state.seriesOpacities = normalizeHistSeriesOpacities(colors.seriesOpacities);
+    state.seriesBorderWidths = normalizeHistSeriesBorderWidths(colors.seriesBorderWidths);
     state.barFill = colors.fill || HIST_DEFAULT_FILL;
     state.barBorder = colors.border || HIST_DEFAULT_BORDER;
     state.barBorderWidth = Number.isFinite(Number(colors.borderWidth)) ? Number(colors.borderWidth) : HIST_DEFAULT_BORDER_WIDTH;
@@ -2062,10 +2139,11 @@
       // applying one must not silently reset a newer Save As name.
       nextState.fileName = existingSession.state.fileName || nextState.fileName;
       // Runtime records are projections and can lag behind the owner session. The
-      // panel contract is payload-backed durable state, so a runtime replay must
-      // never replace a newer in-session layout. A runtime record may seed the field
+      // panel layout and legend intent are payload-backed, so a runtime replay
+      // must never replace newer choices. A runtime record may seed them
       // only when no owner session exists yet.
       nextState.seriesLayout = sanitizeHistSeriesLayout(existingSession.state.seriesLayout || {});
+      Object.assign(nextState, histLegendIntent(existingSession.state));
     }
     session.state = nextState;
     if(Object.prototype.hasOwnProperty.call(record, 'advisor')){
@@ -2149,6 +2227,7 @@
       xLabel: 'Value',
       yLabel: getHistDefaultYLabel(defaultPlotMode, frequency),
       showLegend: true,
+      legendUserOverride: false,
       seriesColors: {},
       fillPatterns: {},
       barFillPattern: 'solid',
@@ -2157,6 +2236,7 @@
       densityLineColors: {},
       traceOpacity: null,
       seriesOpacities: {},
+      seriesBorderWidths: {},
       colorScheme: Shared.colorSchemes?.getDefaultSchemeId?.('hist') || 'normal',
       fill: HIST_DEFAULT_FILL,
       border: HIST_DEFAULT_BORDER,
@@ -2254,10 +2334,10 @@
     };
   }
 
-  function invalidateHistStatsAnalysis(session = null, reason = 'settings'){
+  function invalidateHistStatsAnalysis(session = null, reason = 'settings', {settingsPrepared=false}={}){
     const owner = ensureHistSessionOwnershipShape(session || getActiveHistSessionForState());
     if(!owner){ return false; }
-    if(reason === 'settings') Shared.componentLifecycle?.statsCalculation?.settingsChanged('hist', owner);
+    if(reason === 'settings' && !settingsPrepared) Shared.componentLifecycle?.statsCalculation?.settingsChanged('hist', owner);
     Shared.jobs?.getActiveFor?.({ component: 'hist', tabId: owner.tabId, kind: 'analysis' })
       ?.cancel?.('hist-statistics-input-changed');
     owner.timers.statsCalculationToken = (Number(owner.timers.statsCalculationToken) || 0) + 1;
@@ -2291,6 +2371,38 @@
       }
     }
     return true;
+  }
+
+  function commitHistScientificSettings(owner, patch, reason){
+    if(!isHistSessionActiveForModuleState(owner)) return false;
+    const select = settings => ({
+      diagnosticsMode:sanitizeHistDiagnosticsMode(settings?.diagnosticsMode),
+      comparisonMode:sanitizeHistComparisonMode(settings?.comparisonMode)
+    });
+    const read=()=>select(owner.state.statsSettings);
+    const next=select({...read(),...patch});
+    const accepted=Shared.componentLifecycle.statsCalculation.commitSettings('hist',owner,{
+      read,next,isLive:()=>getHistSession(owner.tabId,{reason},{create:false})===owner,
+      selectConfig:config=>({stats:select(config.stats)}),configChange:{stats:next},
+      label:'hist:analysis-setting',scope:'histStats',reason,outputKeys:[],
+      preparePayload(payload){
+        return {...payload,config:{...payload.config,stats:{...payload.config.stats,
+          analysisSignature:'stale',analysisModel:null,resultsModel:null,reportModel:null}}};
+      },
+      project(settings){
+        owner.state.statsSettings={...settings};
+        state.statsSettings={...settings};
+        invalidateHistStatsAnalysis(owner,'settings',{settingsPrepared:true});
+        syncHistStatsControls(collectHistSeries().length);
+      },
+      afterCommit(){
+        if(getHistNodeById('histPlot',owner.tabId)?.querySelector('[data-hist-plot-stats="1"]')){
+          scheduleHistOwnerDraw({tabId:owner.tabId,session:owner},{reason,renderImpact:'analysis'});
+        }
+      }
+    });
+    if(!accepted) syncHistStatsControls(collectHistSeries().length);
+    return accepted;
   }
 
   Shared.componentLifecycle?.statsCalculation?.register('hist', {
@@ -2870,12 +2982,101 @@
     return next;
   }
 
+  function histLegendIntent(config){
+    return { showLegend: config.showLegend !== false, legendUserOverride: config.legendUserOverride === true };
+  }
+
+  // A single series starts without a legend. Explicit choices survive changes
+  // in series count, and remain dormant while panels use their own titles.
+  function histLegendChecked(settings, seriesCount){
+    return settings.showLegend !== false && (seriesCount !== 1 || settings.legendUserOverride === true);
+  }
+
+  function projectHistLegendControl(owner, seriesCount){
+    if(seriesCount !== undefined) owner.cache.legendSeriesCount = seriesCount;
+    const input = getHistNodeById('histShowLegend', owner.tabId);
+    if(input) input.checked = histLegendChecked(owner.state, owner.cache.legendSeriesCount);
+    projectHistBarControls(owner);
+  }
+
+  function commitHistLegendVisibility(owner, visible){
+    if(isHistPanelDisplayActive(owner.state.seriesLayout)) return false;
+    const next = { showLegend: visible, legendUserOverride: true };
+    return commitHistPresentation(owner, 'legend-visibility', {
+      read: () => histLegendIntent(owner.state), next,
+      selectConfig: histLegendIntent, configChange: next,
+      project(intent){
+        Object.assign(owner.state, intent);
+        if(isHistSessionActiveForModuleState(owner)){
+          Object.assign(state, intent);
+          projectHistLegendControl(owner);
+        }
+      },
+    });
+  }
+
+  function commitHistLegendLayout(owner, value){
+    const next = chartStyle.normalizeLegendLayout(value);
+    return commitHistPresentation(owner, 'legend-layout', {
+      read: () => normalizeHistRuntimeControls(owner?.state?.runtimeControls || {}).legendLayout,
+      next,
+      selectConfig: config => {
+        const layout = chartStyle.normalizeLegendLayout(config?.legendLayout);
+        return layout ? { legendLayout: layout } : {};
+      },
+      configChange: next ? { legendLayout: next } : {},
+      project(layout){
+        const normalized = chartStyle.normalizeLegendLayout(layout);
+        owner.state.runtimeControls = normalizeHistRuntimeControls({ ...(owner.state.runtimeControls || {}), legendLayout: normalized });
+        owner.updatedAt = Date.now();
+        if(isHistSessionActiveForModuleState(owner)){
+          state.runtimeControls = normalizeHistRuntimeControls({ ...(state.runtimeControls || {}), legendLayout: normalized });
+          Shared.graphPresentationToolbar?.refresh?.();
+        }
+      }
+    });
+  }
+
+  function commitHistLabelPosition(owner, key, value){
+    return commitHistPresentation(owner, key + '-position', {
+      read: () => normalizeHistLabelPositions(getHistLabelsState(owner)?.positions || state.labelPositions)[key] ?? null,
+      next: value,
+      selectConfig: config => Object.hasOwn(config.labelPositions || {}, key)
+        ? { labelPositions: { [key]: config.labelPositions[key] } } : {},
+      configChange: { labelPositions: { [key]: value } },
+      project(position){
+        patchHistLabelPosition(owner, key, position, { reason: 'hist-' + key + '-position' });
+        if(isHistSessionActiveForModuleState(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      }
+    });
+  }
+
+  function commitHistPresentation(owner, name, fields){
+    const tab = global.Main.session.getActiveTab();
+    if(tab?.id !== owner.tabId) return false;
+    const reason = 'hist-' + name;
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      ...fields, tab, reason, label: 'hist:' + name, scope: 'histGraphPanel',
+      isLive: () => histSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => hist.getPayload({ tab, tabId: owner.tabId }),
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('hist', { tabId: owner.tabId, reason });
+        if(isHistSessionActiveForModuleState(owner)){
+          scheduleHistOwnerDraw({ session: owner, tabId: owner.tabId }, {
+            reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true
+          });
+        }
+      }
+    });
+  }
+
   function syncHistSeriesLayoutControls(){
     if(typeof document === 'undefined'){
       return;
     }
     const settings = sanitizeHistSeriesLayout(state.seriesLayout || {});
     state.seriesLayout = settings;
+    projectHistBarControls(getActiveHistSessionForState());
     const displaySelect = getHistNodeById('histSeriesDisplay');
     const panelLayoutRow = getHistNodeById('histPanelLayoutRow');
     const arrangementControl = getHistNodeById('histPanelArrangementCtl');
@@ -3148,10 +3349,8 @@
     if(plotModeSelect){
       plotModeSelect.value = state.plotMode;
     }
-    const legendInput = getHistNodeById('histShowLegend');
-    if(legendInput){
-      legendInput.checked = state.showLegend !== false;
-    }
+    const legendOwner = getActiveHistSessionForState();
+    if(legendOwner) projectHistLegendControl(legendOwner);
     syncHistSeriesLayoutControls();
     const controls = normalizeHistRuntimeControls(state.runtimeControls || {});
     state.runtimeControls = controls;
@@ -3445,15 +3644,6 @@
     return dataViewsApi.resolveAnalysisSourceContext(hot, hot?.__histDataViewsManager || null, isHistFrequencyTableDataView);
   }
 
-  function getHistFrequencyTableViewRecords(manager){
-    if(!manager || typeof manager.getViews !== 'function' || typeof manager.getView !== 'function'){
-      return [];
-    }
-    return (manager.getViews() || [])
-      .map(view => manager.getView(view.id))
-      .filter(isHistFrequencyTableDataView);
-  }
-
   function trimHistViewMatrix(matrix){
     if(!Array.isArray(matrix)){
       return [];
@@ -3522,75 +3712,33 @@
     return true;
   }
 
-  function removeHistFrequencyTableDataViews(options = {}){
-    const manager = options.manager || resolveHistViewContext(options.hot).manager;
-    if(!manager || typeof manager.removeView !== 'function'){
-      return false;
+  function syncHistFrequencyTableDataView(model, settings, context){
+    const {manager, hot, publicationOwner, sourceViewId, sourceRevision} = context;
+    if(!manager || !publicationOwner) return false;
+    const computationKey = 'hist:frequency-table';
+    const operation = { computationKey, sourceViewId, expectedSourceRevision: sourceRevision };
+    const retire = model?.type !== 'frequency';
+    if(retire && !manager.getViews().some(isHistFrequencyTableDataView)){
+      return true;
     }
-    const views = getHistFrequencyTableViewRecords(manager);
-    if(!views.length){
-      return false;
-    }
-    const activeViewId = String(manager.getActiveViewId?.() || '');
-    let removedAny = false;
-    let activeRemoved = false;
-    let fallbackViewId = String(options.fallbackViewId || resolveHistViewContext(options.hot).sourceViewId || 'raw');
-    views.forEach(view => {
-      if(!view?.id){
-        return;
-      }
-      if(view.id === activeViewId){
-        activeRemoved = true;
-        fallbackViewId = String(view.sourceViewId || fallbackViewId || 'raw');
-      }
-      removedAny = manager.removeView(view.id, {
-        reason: options.reason || 'hist-frequency-view-remove',
-        silent: true
-      }) || removedAny;
-    });
-    if(activeRemoved){
-      manager.activateView(fallbackViewId || 'raw', {
-        reason: options.reason || 'hist-frequency-view-remove'
-      });
-    }
-    return removedAny;
-  }
-
-  function syncHistFrequencyTableDataView(model, settings, options = {}){
-    const context = options.context || resolveHistViewContext(options.hot);
-    const manager = context.manager;
-    const hot = context.hot;
-    if(!manager || !Number.isSafeInteger(context.sourceRevision)
-      || manager.getView(context.sourceViewId)?.revision !== context.sourceRevision){
-      return false;
-    }
-    if(!model || model.type !== 'frequency'){
-      return removeHistFrequencyTableDataViews({
-        manager,
-        hot,
-        fallbackViewId: context.sourceViewId || 'raw',
-        reason: options.reason || 'hist-frequency-view-clear'
-      });
-    }
-    const data = buildHistFrequencyTableViewData(model);
-    if(!Array.isArray(data) || !data.length){
-      return false;
-    }
-    const title = buildHistFrequencyTableViewTitle(settings);
-    const summary = buildHistFrequencyTableSummary(model, settings);
-    const transformSpec = buildHistFrequencyTransformSpec(settings);
-    const targetView = getHistFrequencyTableViewRecords(manager)[0] || null;
-    const published = manager.publishComputedView({
-      viewId: targetView?.id || null,
-      computationKey: 'hist:frequency-table',
-      title, data, sourceViewId: context.sourceViewId || 'raw',
-      expectedSourceRevision: context.sourceRevision,
-      transformSpec, summary, shareExclusions: false, exclusions: null,
-      activate: options.activate === true,
-      reason: options.reason || 'hist-frequency-view-sync'
-    });
-    if(!published) return false;
-    manager.setViewExclusionSharing(published.id, false, { exclusions: null });
+    const data = retire ? null : buildHistFrequencyTableViewData(model);
+    if(!retire && !data?.length) return false;
+    const prepared = manager.prepareComputedPublication([retire ? {
+      ...operation, retire: true, transformType: HIST_FREQUENCY_TABLE_TRANSFORM
+    } : {
+      ...operation, data, title: buildHistFrequencyTableViewTitle(settings),
+      transformSpec: buildHistFrequencyTransformSpec(settings),
+      summary: buildHistFrequencyTableSummary(model, settings),
+      shareExclusions: false, exclusions: null, activate: false
+    }]);
+    if(!prepared || !global.Main.session.publishDerivedTabPayload(publicationOwner, {}, {
+      computedPublication: prepared, reason: retire ? 'hist-frequency-view-remove' : 'hist-frequency-view-sync',
+      acceptUnchanged: true
+    })) return false;
+    if(retire) return true;
+    // Notification can activate another tab before the grid projection.
+    if(!isHistSessionActiveForModuleState(context.drawSession)) return true;
+    const published = prepared.getResult(computationKey);
     if(String(manager.getActiveViewId?.() || '') === published.id
       && hot && typeof hot.loadData === 'function'){
       const currentData = typeof hot.getData === 'function' ? hot.getData() : null;
@@ -3869,8 +4017,8 @@
       state.axisSettings.y.minorTicks = false;
     }
     state.axisSettings.x.labelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(state.axisSettings.x.labelAngle);
-    state.axisSettings.x.minorTickSubdivisions = clampMinorTickSubdivisions(state.axisSettings.x.minorTickSubdivisions);
-    state.axisSettings.y.minorTickSubdivisions = clampMinorTickSubdivisions(state.axisSettings.y.minorTickSubdivisions);
+    state.axisSettings.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(state.axisSettings.x.minorTickSubdivisions);
+    state.axisSettings.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(state.axisSettings.y.minorTickSubdivisions);
     for(const axis of ['x', 'y']) state.axisSettings[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(state.axisSettings[axis].minorTickSpacing);
     const strokeNumeric = Number(state.axisSettings.strokeWidth);
     state.axisSettings.strokeWidth = Number.isFinite(strokeNumeric) && strokeNumeric > 0 ? strokeNumeric : 1;
@@ -3950,17 +4098,33 @@
     return Number.isFinite(numeric) && numeric > 0 ? numeric : null;
   }
 
-  function updateAxisTickInterval(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    if(value === null || value === undefined || value === ''){
-      settings[axis].tickInterval = null;
-    } else {
-      const numeric = Number(value);
-      settings[axis].tickInterval = Number.isFinite(numeric) && numeric > 0 ? numeric : null;
-    }
-    histDebug('Debug: hist axis tick interval updated',{ axis, tickInterval: settings[axis].tickInterval });
-    scheduleActiveHistDraw({ reason: `hist-${axis}-tick-interval-change`, renderImpact: 'layout' });
+  function updateAxisTickSetting(axis, value, owner, setting = 'interval'){
+    if(!['x','y'].includes(axis) || !owner?.state?.axisSettings?.[axis]) return false;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    const reason = 'hist-axis-tick-' + setting;
+    return Shared.styleUndo.commitAxisTickSetting({
+      tab, axis, value, setting,
+      read: () => setting === 'interval'
+        ? { interval: owner.state.axisSettings[axis].tickInterval ?? null }
+        : { [setting]: owner.state.axisSettings[axis][setting] ?? null },
+      isLive: () => histSessionsByTabId.get(owner.tabId) === owner
+        && (setting.startsWith('minor') || axis !== 'y' || !normalizeHistRuntimeControls(owner.state.runtimeControls).logY),
+      captureInitialPayload: () => hist.getPayload({ tab, tabId: owner.tabId }),
+      project(snapshot){
+        const settings = owner.state.axisSettings;
+        owner.state.axisSettings = { ...settings, [axis]: { ...settings[axis], ...(setting === 'interval' ? { tickInterval: snapshot.interval } : { [setting]: snapshot[setting] }) } };
+        owner.updatedAt = Date.now();
+        if(isHistSessionActiveForModuleState(owner)) state.axisSettings = cloneSimple(owner.state.axisSettings);
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('hist', { tabId: owner.tabId, reason });
+        if(isHistSessionActiveForModuleState(owner)){
+          scheduleHistOwnerDraw({ session: owner, tabId: owner.tabId }, {
+            reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true
+          });
+        }
+      }
+    });
   }
 
   function getAxisMajorTickLength(axis){
@@ -4015,27 +4179,6 @@
     return owner?.state?.axisSettings?.[axis] || null;
   }
 
-  function updateOwnedMinorTickSetting(axis, field, value, owner){
-    if(!['x', 'y'].includes(axis) || !owner?.tabId || getHistSession(owner.tabId, {}, { create: false }) !== owner) return false;
-    const previous = getOwnedMinorTickSettings(axis, owner);
-    if(!previous) return false;
-    const next = field === 'minorTicks' ? value === true
-      : field === 'minorTickSubdivisions' ? clampMinorTickSubdivisions(value)
-      : chartStyle.normalizeMinorTickSpacing(value);
-    if(Object.is(previous[field] ?? null, next)) return false;
-    const settings = { ...owner.state.axisSettings, [axis]: { ...previous, [field]: next } };
-    owner.state.axisSettings = settings;
-    owner.updatedAt = Date.now();
-    if(isHistSessionActiveForModuleState(owner)) state.axisSettings = cloneSimple(settings);
-    const reason = 'hist-axis-minor-ticks';
-    Shared.componentLifecycle.persistOwnedUserState('hist', owner, {
-      reason,
-      payloadPatch: { config: { axis: { [field + axis.toUpperCase()]: next } } }
-    });
-    scheduleHistViewRefresh(reason, { tabId: owner.tabId, renderImpact: 'layout', userInitiated: true });
-    return true;
-  }
-
   function getAxisStrokeWidthBase(){
     return ensureAxisSettings().strokeWidth;
   }
@@ -4068,9 +4211,7 @@
     }
     histDebug('Debug: hist axis stroke width updated',{ strokeWidth: settings.strokeWidth });
     syncHistAxisSettingsToOwner('hist-axis-stroke-width-change');
-    if(!projectHistAxisStyle({ strokeWidth: settings.strokeWidth })){
-      scheduleHistViewRefresh('hist-axis-stroke-width-change');
-    }
+    scheduleHistViewRefresh('hist-axis-stroke-width-change', { renderImpact: 'layout' });
   }
 
   function getAxisColor(){
@@ -4095,7 +4236,7 @@
       axis,
       scopeId: 'hist',
       tabId: owner?.tabId || null,
-      getTickInterval: () => getAxisTickInterval(axis),
+      getTickInterval: () => owner?.state?.axisSettings?.[axis]?.tickInterval ?? null,
       getEffectiveTickInterval: () => axisMeta?.effectiveTickInterval ?? null,
       getMajorTickLength: () => getAxisMajorTickLength(axis),
       onMajorTickLengthChange: value => updateAxisMajorTickLength(axis, value),
@@ -4106,19 +4247,21 @@
       majorTickLengthPlaceholder: 'Auto',
       getThickness: () => getAxisStrokeWidthBase(),
       getColor: () => getAxisColor(),
-      isTickIntervalEnabled: () => axis === 'y' ? !logY : true,
+      isTickIntervalEnabled: () => axis === 'y' ? !logY : !activeHistBars(owner.state),
       getTickIntervalDisabledMessage: () => axis === 'y'
         ? 'Tick interval is disabled while the Y axis uses a logarithmic scale.'
         : 'Tick interval available for numeric axes.',
       tickPlaceholder: 'Auto',
-      onTickIntervalChange: value => updateAxisTickInterval(axis, value),
+      onTickIntervalChange: value => updateAxisTickSetting(axis, value, owner),
       getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis, owner)?.minorTicks === true,
-      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis, 'minorTicks', value, owner),
-      isMinorTicksSupported: () => true,
-      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
-      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSubdivisions', value, owner),
+      onMinorTicksChange: value => updateAxisTickSetting(axis, value, owner, 'minorTicks'),
+      isMinorTicksSupported: () => axis !== 'x' || !activeHistBars(owner.state),
+      getMinorTickSubdivisions: () => chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings(axis, owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickSubdivisions'),
+      getMinorTickExtent: () => chartStyle.normalizeMinorTickExtent(getOwnedMinorTickSettings(axis, owner)?.minorTickExtent),
+      onMinorTickExtentChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickExtent'),
       getMinorTickSpacing: () => getOwnedMinorTickSettings(axis, owner)?.minorTickSpacing ?? null,
-      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis, 'minorTickSpacing', value, owner),
+      onMinorTickSpacingChange: value => updateAxisTickSetting(axis, value, owner, 'minorTickSpacing'),
       onThicknessChange: value => updateAxisStrokeWidth(value),
       onColorChange: value => updateAxisColor(value),
       getNotationMode: () => getAxisNotation(axis),
@@ -4164,6 +4307,17 @@
     });
   }
 
+  hist.resolveTableSourceDefaults = (payload,{previousData}) =>
+    chartStyle.axisTicks.planXYSourceRangeDefaults(payload,previousData,false);
+  hist.matchesTableSourceDefaults = (config,expected) => chartStyle.axisTicks.matchesXYSourceRangeDefaults(config,expected);
+  hist.installTableSourceDefaults = tab => {
+    const owner = getHistSession(tab.id,{reason:'hist-source-range-committed'},{create:false,fallbackActive:false});
+    if(!owner?.state) return;
+    owner.state.axisSettings = chartStyle.axisTicks.projectXYSourceRangeDefaults(owner.state.axisSettings,tab.payload.config);
+    owner.updatedAt = Date.now();
+    if(isHistSessionActiveForModuleState(owner)) state.axisSettings = owner.state.axisSettings;
+  };
+
   function applyAxisSettings(settings){
     const base = createDefaultAxisSettings();
     if(settings && typeof settings === 'object'){
@@ -4178,6 +4332,7 @@
       const yInterval = settings.tickIntervalY ?? settings.yTickInterval ?? settings?.y?.tickInterval ?? null;
       base.x.tickInterval = xInterval === '' ? null : xInterval;
       base.y.tickInterval = yInterval === '' ? null : yInterval;
+      base.y.autoRangeHint = chartStyle.axisTicks.normalizeAutoRangeHint(settings.autoRangeHintY ?? settings.y?.autoRangeHint);
       const xMajorTickLength = settings.majorTickLengthX ?? settings.xMajorTickLength ?? settings?.x?.majorTickLength ?? null;
       const yMajorTickLength = settings.majorTickLengthY ?? settings.yMajorTickLength ?? settings?.y?.majorTickLength ?? null;
       base.x.majorTickLength = chartStyle.normalizeOptionalMajorTickLength(xMajorTickLength);
@@ -4187,8 +4342,9 @@
       base.y.minorTicks = !!(settings.minorTicksY ?? settings.y?.minorTicks ?? false);
       const xMinorSubdiv = settings.minorTickSubdivisionsX ?? settings.minorSubdivisionsX ?? settings.x?.minorTickSubdivisions ?? settings.x?.minorSubdivisions ?? null;
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
-      base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
-      base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      base.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(xMinorSubdiv);
+      base.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(yMinorSubdiv);
+      for(const axis of ['x','y']) base[axis].minorTickExtent=chartStyle.readMinorTickExtent(settings,axis);
       for(const axis of ['x', 'y']){
         const field = 'minorTickSpacing' + axis.toUpperCase();
         base[axis].minorTickSpacing = chartStyle.normalizeMinorTickSpacing(
@@ -4321,6 +4477,35 @@
     state.densityLineColors[key] = nextColor;
   }
 
+  function getHistSeriesBorderWidth(seriesKey){
+    const key = String(seriesKey == null ? '' : seriesKey).trim();
+    const stored = key ? state.seriesBorderWidths?.[key] : null;
+    const seriesWidth = Number(stored);
+    if(stored != null && stored !== '' && Number.isFinite(seriesWidth) && seriesWidth >= 0){
+      return seriesWidth;
+    }
+    const globalWidth = Number(state.barBorderWidth);
+    return Number.isFinite(globalWidth) && globalWidth >= 0 ? globalWidth : HIST_DEFAULT_BORDER_WIDTH;
+  }
+
+  function setHistSeriesBorderWidth(seriesKey, width){
+    const key = String(seriesKey == null ? '' : seriesKey).trim();
+    const numeric = Number(width);
+    const normalized = Number.isFinite(numeric) ? Math.max(0, numeric) : 0;
+    if(!key){
+      state.barBorderWidth = normalized;
+      state.seriesBorderWidths = {};
+      return normalized;
+    }
+    state.seriesBorderWidths = normalizeHistSeriesBorderWidths(state.seriesBorderWidths);
+    state.seriesBorderWidths[key] = normalized;
+    return normalized;
+  }
+
+  function getHistSeriesBorderWidthPx(seriesKey, styleScaleInfo){
+    return chartStyle.scaleStrokeWidth(getHistSeriesBorderWidth(seriesKey), styleScaleInfo, { context: 'hist-border', min: 0 });
+  }
+
   function getHistConfiguredTraceOpacity(seriesKey){
     const key = String(seriesKey == null ? '' : seriesKey).trim();
     const seriesOpacity = key ? normalizeHistTraceOpacity(state.seriesOpacities?.[key]) : null;
@@ -4345,6 +4530,46 @@
     state.traceOpacity = normalized;
     state.seriesOpacities = {};
     return normalized;
+  }
+
+  // Uniform categories use one body width as the unit for gaps and end margins.
+  // Source rows retain their positions even when a value is missing or excluded.
+  function histCategoryLayout(bars, frequency, matrix, series){
+    // The frequency calculation is independent of the displayed bar spacing.
+    if(!bars) return null;
+    const byRow = bars.basis === 'rows';
+    let count = byRow ? matrix.length - 1 : frequency.centers.length;
+    const numberAt = (row, column) => Shared.dataTransforms.toFiniteNumber(matrix[row]?.[column]);
+    if(byRow){
+      while(count > 0 && !series.some(entry => Number.isFinite(numberAt(count,entry.colIndex)))) count--;
+    }
+    const pitch = 1 + bars.gap / 100;
+    const inset = (0.5 + bars.ends / 100) / pitch;
+    const ticks = Array.from({length:count}, (_,i)=>i);
+    const labels = byRow ? ticks.map(i=>i+1) : frequency.centers;
+    return {
+      scale: { min:-inset, max:count-1+inset, ticks, step:1 },
+      labels, halfWidth:0.5 / pitch,
+      series: byRow ? series.map(entry=>({key:entry.key,label:entry.label,
+        values:ticks.map(i=>numberAt(i+1,entry.colIndex))})) : frequency.series
+    };
+  }
+
+  function histBarGeometry(values, edges, categories, x2px, y2px, logY, yMin, borderWidthPx, base){
+    const baselineY = !logY && yMin < 0 ? y2px(0) : base;
+    return values.map((value,index)=>{
+      const left = x2px(categories ? index - categories.halfWidth : edges[index]);
+      const right = x2px(categories ? index + categories.halfWidth : edges[index+1]);
+      if(!Number.isFinite(value) || value === 0 || (logY && value < 0) || !(right > left)) return {visible:false};
+      const y = y2px(logY ? Math.log10(Math.max(value,yMin)) : value);
+      const inset = Math.min(Math.abs(y-baselineY),borderWidthPx/2);
+      return {visible:true,left,right,baselineY,topY:y+Math.sign(baselineY-y)*inset};
+    });
+  }
+
+  function histTickFormatter(scale, categories, options){
+    const format = chartStyle.createAxisTickFormatter(categories?.labels || scale.ticks, options);
+    return categories ? index => format(categories.labels[index]) : format;
   }
 
   function buildHistBarFillPath(barGeometries){
@@ -4377,6 +4602,11 @@
         const current = bars[index];
         const next = index + 1 < bars.length ? bars[index + 1] : null;
         outline.push(`L ${current.right} ${current.topY}`);
+        if(next?.visible && next.left !== current.right){
+          outline.push(`L ${current.right} ${current.baselineY}`);
+          index += 1;
+          break;
+        }
         if(next?.visible){
           const shorterTop = Math.max(current.topY, next.topY);
           separators.push(`M ${current.right} ${current.baselineY} L ${current.right} ${shorterTop}`);
@@ -4639,8 +4869,11 @@
               scheduleHistOwnerDraw(owner, { viewOnly: true, reason: 'hist-bar-border-change', renderImpact: 'paint' });
             }
           },
-          getWidth(){
-            const inputWidth = Number(state.barBorderWidth);
+          getWidth(context){
+            const scopedSeriesKey = resolveScopedSeriesKey(context);
+            const inputWidth = Number(
+              scopedSeriesKey ? getHistSeriesBorderWidth(scopedSeriesKey) : state.barBorderWidth
+            );
             if(Number.isFinite(inputWidth)){ return inputWidth; }
             const nodeWidth = Number(target?.getAttribute?.('stroke-width'));
             return Number.isFinite(nodeWidth) ? nodeWidth : 0;
@@ -4649,15 +4882,21 @@
             if(!isHistCallbackOwnerActive(owner)){ return; }
             const numeric = Number(value);
             const normalized = Number.isFinite(numeric) ? Math.max(0, numeric) : 0;
-            state.barBorderWidth = normalized;
+            const scopedSeriesKey = resolveScopedSeriesKey(context);
+            setHistSeriesBorderWidth(scopedSeriesKey, normalized);
             const borderNodes = densityTraceMode
-              ? resolveSeriesDensityLineNodes('')
-              : resolveHistogramBorderNodes();
-            const projected = projectTraceBorder('', {
+              ? resolveSeriesDensityLineNodes(scopedSeriesKey)
+              : resolveHistogramBorderNodes(scopedSeriesKey);
+            const missingSeriesBorder = normalized > 0 && (scopedSeriesKey
+              ? borderNodes.length === 0
+              : activeSeries.some(entry => (densityTraceMode
+                  ? resolveSeriesDensityLineNodes(entry.key)
+                  : resolveHistogramBorderNodes(entry.key)).length === 0));
+            const projected = projectTraceBorder(scopedSeriesKey, {
               strokeWidth: normalized
             });
             commitHistActiveStateToOwner(owner, { reason: 'hist-bar-border-width-change' });
-            if(!projected || !borderNodes.length){
+            if(!projected || !borderNodes.length || missingSeriesBorder){
               scheduleHistOwnerDraw(owner, { viewOnly: true, reason: 'hist-bar-border-width-change', renderImpact: 'paint' });
             }
           }
@@ -5452,6 +5691,7 @@
         });
       });
     }
+    bindHistBarControls();
     if(histSeriesDisplay){
       histSeriesDisplay.value = state.seriesLayout.display;
       histSeriesDisplay.addEventListener('change', event => {
@@ -5501,13 +5741,10 @@
     }
     syncHistSeriesLayoutControls();
     if(histShowLegend){
-      histShowLegend.checked = state.showLegend !== false;
+      histShowLegend.dataset.undoIgnore = '1';
       histShowLegend.addEventListener('change', event => {
-        runHistEventOwnerCallback(event, 'hist-legend-toggle', owner => {
-          state.showLegend = !!histShowLegend.checked;
-          const ownerSession = commitHistActiveStateToOwner(owner, { reason: 'hist-legend-toggle' });
-          persistHistOwnerState(owner, ownerSession, 'hist-legend-toggle');
-          scheduleHistOwnerDraw(owner, { reason: 'hist-legend-toggle', tabId: owner.tabId || undefined, renderImpact: 'layout' });
+        runHistEventOwnerCallback(event, 'hist-legend-toggle', ({ session }) => {
+          if(!commitHistLegendVisibility(session, histShowLegend.checked)) projectHistLegendControl(session);
         });
       });
     }
@@ -5515,11 +5752,7 @@
       histStatsDiagnosticsMode.value = sanitizeHistDiagnosticsMode(state.statsSettings?.diagnosticsMode);
       histStatsDiagnosticsMode.addEventListener('change', event => {
         runHistEventOwnerCallback(event, 'hist-stats-diagnostics-change', owner => {
-          state.statsSettings.diagnosticsMode = sanitizeHistDiagnosticsMode(histStatsDiagnosticsMode.value);
-          invalidateHistStatsAnalysis(owner.session);
-          syncHistStatsControls(collectHistSeries().length);
-          const ownerSession = commitHistActiveStateToOwner(owner, { reason: 'hist-stats-diagnostics-change' });
-          persistHistOwnerState(owner, ownerSession, 'hist-stats-diagnostics-change');
+          commitHistScientificSettings(owner.session,{diagnosticsMode:histStatsDiagnosticsMode.value},'hist-stats-diagnostics-change');
         });
       });
     }
@@ -5527,11 +5760,7 @@
       histStatsComparisonMode.value = sanitizeHistComparisonMode(state.statsSettings?.comparisonMode);
       histStatsComparisonMode.addEventListener('change', event => {
         runHistEventOwnerCallback(event, 'hist-stats-comparison-change', owner => {
-          state.statsSettings.comparisonMode = sanitizeHistComparisonMode(histStatsComparisonMode.value);
-          invalidateHistStatsAnalysis(owner.session);
-          syncHistStatsControls(collectHistSeries().length);
-          const ownerSession = commitHistActiveStateToOwner(owner, { reason: 'hist-stats-comparison-change' });
-          persistHistOwnerState(owner, ownerSession, 'hist-stats-comparison-change');
+          commitHistScientificSettings(owner.session,{comparisonMode:histStatsComparisonMode.value},'hist-stats-comparison-change');
         });
       });
     }
@@ -5660,23 +5889,25 @@
     const histAxisPresentationHost = getHistAxisPresentationHost();
     Shared.cartesianAxisPresentationControls.mount(histAxisPresentationHost);
     Shared.cartesianAxisPresentationControls.getInputs(histAxisPresentationHost).forEach(input => {
+      input.dataset.undoIgnore = '1';
+      input.dataset.sessionIgnoreDirty = '1';
       input.addEventListener('change', event => {
         runHistEventOwnerCallback(event, 'hist-axis-presentation', owner => {
           const ownerSession = owner?.session;
           if(!ownerSession?.state) return;
-          const prior = normalizeHistRuntimeControls(ownerSession.state.runtimeControls || {});
-          const axisPresentation2d = Shared.cartesianAxisPresentationControls.read(histAxisPresentationHost, prior.axisPresentation2d, { showFrame: prior.showFrame });
-          const nextControls = normalizeHistRuntimeControls({ ...prior, axisPresentation2d,
-            showFrame: Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d) });
-          // Commit to the owner before changing the active DOM/module projection.
-          ownerSession.state.runtimeControls = nextControls;
-          ownerSession.updatedAt = Date.now();
-          state.runtimeControls = nextControls;
-          const frameCheckbox = getHistNodeById('histShowFrame');
-          if(frameCheckbox) frameCheckbox.checked = state.runtimeControls.showFrame;
-          Shared.cartesianAxisPresentationControls.project(histAxisPresentationHost, axisPresentation2d, { showFrame: state.runtimeControls.showFrame });
-          commitHistActiveStateToOwner(owner, { reason: 'hist-axis-presentation' });
-          scheduleHistOwnerDraw(owner, { reason: 'hist-axis-presentation', tabId: owner.tabId || undefined, renderImpact: 'layout' });
+          Shared.styleUndo.commitOwnerCartesianAxisPresentation({
+            owner: ownerSession, host: histAxisPresentationHost,
+            readControls: () => ownerSession.state.runtimeControls,
+            isLive: () => histSessionsByTabId.get(ownerSession.tabId) === ownerSession,
+            isActive: () => isHistSessionActiveForModuleState(ownerSession),
+            writeControls(axisPresentation2d, showFrame){
+              ownerSession.state.runtimeControls = normalizeHistRuntimeControls({ ...ownerSession.state.runtimeControls, axisPresentation2d, showFrame });
+              ownerSession.updatedAt = Date.now();
+              if(isHistSessionActiveForModuleState(ownerSession)) state.runtimeControls = ownerSession.state.runtimeControls;
+            },
+            frameControl: () => getHistNodeById('histShowFrame'),
+            redraw: options => scheduleHistOwnerDraw(owner, options)
+          });
         });
       });
     });
@@ -5883,13 +6114,14 @@
         });
         activeSession.updatedAt = Date.now();
       }
+      const runtimeControls = normalizeHistRuntimeControls(state.runtimeControls || {});
       const c={
         plotMode,
         seriesLayout: sanitizeHistSeriesLayout(state.seriesLayout || {}),
         title:state.titleText,
         xLabel:state.xLabelText,
         yLabel:state.yLabelText,
-        showLegend: state.showLegend !== false,
+        ...histLegendIntent(state),
         seriesColors: state.seriesColors && typeof state.seriesColors === 'object' ? { ...state.seriesColors } : {},
         fillPatterns: state.fillPatterns && typeof state.fillPatterns === 'object' ? { ...state.fillPatterns } : {},
         fillPattern: state.barFillPattern,
@@ -5898,32 +6130,36 @@
         densityLineColors: state.densityLineColors && typeof state.densityLineColors === 'object' ? { ...state.densityLineColors } : {},
         traceOpacity: normalizeHistTraceOpacity(state.traceOpacity),
         seriesOpacities: normalizeHistSeriesOpacities(state.seriesOpacities),
+        seriesBorderWidths: normalizeHistSeriesBorderWidths(state.seriesBorderWidths),
         colorScheme: Shared.colorSchemes?.getSelectedSchemeId?.('hist') || 'normal',
         fill:state.barFill,
         border:state.barBorder,
         borderWidth:state.barBorderWidth,
-        bins: normalizeHistRuntimeControls(state.runtimeControls || {}).bins,
+        bins: runtimeControls.bins,
         frequency: sanitizeHistFrequencySettings(state.frequencySettings),
-        showGrid: !!normalizeHistRuntimeControls(state.runtimeControls || {}).showGrid,
+        showGrid: !!runtimeControls.showGrid,
         gridStyle:getGridStyle(axisSettings.strokeWidth),
-        showFrame: !!normalizeHistRuntimeControls(state.runtimeControls || {}).showFrame,
-        axisPresentation2d: normalizeHistRuntimeControls(state.runtimeControls || {}).axisPresentation2d,
-        showStatsSummary: !!normalizeHistRuntimeControls(state.runtimeControls || {}).showStatsSummary,
-        logY: !!normalizeHistRuntimeControls(state.runtimeControls || {}).logY,
-        fontSize: normalizeHistRuntimeControls(state.runtimeControls || {}).fontSize,
+        showFrame: !!runtimeControls.showFrame,
+        axisPresentation2d: runtimeControls.axisPresentation2d,
+        showStatsSummary: !!runtimeControls.showStatsSummary,
+        logY: !!runtimeControls.logY,
+        fontSize: runtimeControls.fontSize,
+        ...(runtimeControls.legendLayout ? { legendLayout: runtimeControls.legendLayout } : {}),
         fontStyles: (exportFontStyles('hist', { tabId: activeSession?.tabId || getHistProjectionTabId() || null }) || undefined),
         axis:{
           strokeWidth: axisSettings.strokeWidth,
           color: axisSettings.color,
           tickIntervalX: axisSettings.x?.tickInterval ?? null,
           tickIntervalY: axisSettings.y?.tickInterval ?? null,
+          autoRangeHintY: axisSettings.y?.autoRangeHint ?? null,
           majorTickLengthX: axisSettings.x?.majorTickLength ?? null,
           majorTickLengthY: axisSettings.y?.majorTickLength ?? null,
           xLabelAngle: axisSettings.x?.labelAngle ?? null,
           minorTicksX: axisSettings.x?.minorTicks ?? false,
           minorTicksY: axisSettings.y?.minorTicks ?? false,
-          minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-          minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+          ...chartStyle.serializeMinorTickExtent(axisSettings),
+          minorTickSubdivisionsX: chartStyle.normalizeMinorTickCount(axisSettings.x?.minorTickSubdivisions),
+          minorTickSubdivisionsY: chartStyle.normalizeMinorTickCount(axisSettings.y?.minorTickSubdivisions),
           minorTickSpacingX: chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
           minorTickSpacingY: chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing),
           notationX: axisSettings.x?.notation ?? 'auto',
@@ -5956,7 +6192,8 @@
       };
     const payload = {
         type:'hist',
-        data: includeDataViews ? payloadSourceData : Shared.hot.trimTrailingEmptyCols(payloadSourceData),
+        data: includeDataViews ? payloadSourceData : (Shared.hot.resolveCommittedRawPayloadMatrix(activeHot, payloadSourceData)
+          || Shared.hot.trimTrailingEmptyCols(payloadSourceData)),
         exclusions: activeHot?.exportExclusions?.() || Shared.hot.exportExclusions(activeHot),
         filters: activeHot?.exportFilters?.() || Shared.hot.exportFilters(activeHot),
         dataViews: includeDataViews ? dataViewsPayload : undefined,
@@ -6076,14 +6313,13 @@
       const histBinsInput = getHistNodeById('histBins');
       if(histBinsInput){ histBinsInput.value = config.bins || histBinsInput.value; }
       syncHistFrequencyControls();
-      const histShowLegendInput = getHistNodeById('histShowLegend');
-      state.showLegend = config.showLegend !== false;
-      if(histShowLegendInput){ histShowLegendInput.checked = state.showLegend; }
+      Object.assign(state, histLegendIntent(config));
       syncHistSeriesLayoutControls();
       state.seriesColors = config.seriesColors && typeof config.seriesColors === 'object' ? { ...config.seriesColors } : {};
       state.densityLineColors = config.densityLineColors && typeof config.densityLineColors === 'object' ? { ...config.densityLineColors } : {};
       state.traceOpacity = normalizeHistTraceOpacity(config.traceOpacity);
       state.seriesOpacities = normalizeHistSeriesOpacities(config.seriesOpacities);
+      state.seriesBorderWidths = normalizeHistSeriesBorderWidths(config.seriesBorderWidths);
       const histShowGridInput = getHistNodeById('histShowGrid');
       if(histShowGridInput){ histShowGridInput.checked = !!config.showGrid; }
       setGridStyle(config.gridStyle, config.axis?.strokeWidth);
@@ -6113,6 +6349,7 @@
         const sourceAxis = (meta?.unmergedConfig ?? config).axis || (meta?.unmergedConfig ?? config).axisSettings || {};
       const nextAxis = { ...axisConfig };
       for(const axis of ['x', 'y']){
+        nextAxis['minorTickExtent'+axis.toUpperCase()]=chartStyle.readMinorTickExtent(sourceAxis,axis);
         const field = 'minorTickSpacing' + axis.toUpperCase();
         nextAxis[field] = Object.prototype.hasOwnProperty.call(sourceAxis, field) ? sourceAxis[field]
           : sourceAxis[axis]?.minorTickSpacing ?? (styleOnly ? state.axisSettings?.[axis]?.minorTickSpacing : null);
@@ -6178,7 +6415,8 @@
       // reset to defaults rather than inheriting the previously projected tab.
       state.labelPositions = normalizeHistLabelPositions(config.labelPositions);
       state.runtimeControls = normalizeHistRuntimeControls({ ...state.runtimeControls,
-        showFrame: !!config.showFrame, axisPresentation2d: config.axisPresentation2d });
+        showFrame: !!config.showFrame, axisPresentation2d: config.axisPresentation2d,
+        legendLayout: config.legendLayout });
       syncHistRuntimeControlsFromDom();
       Shared.cartesianAxisPresentationControls.project(getHistAxisPresentationHost(), state.runtimeControls.axisPresentation2d,
         { showFrame: state.runtimeControls.showFrame });
@@ -6193,11 +6431,12 @@
       if(scheduleBackup && state.scheduleDraw === mutedScheduleDraw){
         state.scheduleDraw = scheduleBackup;
       }
-      captureHistSessionStateFromActive(getHistProjectionSession({ reason: 'hist-projection-mutation' }), {
+      const hydratedOwner = captureHistSessionStateFromActive(getHistProjectionSession({ reason: 'hist-projection-mutation' }), {
         reason: `hist-payload-${source}`,
         syncControls: false,
         captureStatsPanel: false
       });
+      if(hydratedOwner) projectHistLegendControl(hydratedOwner);
       const rowCount = Array.isArray(dataToLoad) ? dataToLoad.length : 0;
       histDebug('Debug: hist payload applied', { source, rows: rowCount });
       return true;
@@ -6246,7 +6485,9 @@
     hist.loadFromPayload = function loadFromPayload(payload, options = {}){
       if(!applyHistPayload(payload, { source: 'payload', ...options })){
         console.warn('hist payload application failed', { source: 'payload' });
+        return false;
       }
+      return true;
     };
   }
 
@@ -7820,6 +8061,7 @@
     if(!(yMax > yMin)){
       yMax = logY ? yMin * 10 : yMin + 1;
     }
+    if(!logY) yMin = values.reduce((min,value)=>Number.isFinite(value) ? Math.min(min,value) : min,0);
     const manualYMax = Number(context.manualYMax);
     if(Number.isFinite(manualYMax) && manualYMax > yMin){
       yMax = manualYMax;
@@ -7830,6 +8072,7 @@
   async function drawHistPanelLayout(context = {}){
     const {
       drawOptions,
+      bars, matrix, titles,
       plotEl,
       drawSession,
       seriesEntries,
@@ -7843,7 +8086,6 @@
       drawableFrame,
       fontInfo,
       styleScaleInfo,
-      borderWidthPx,
       includePdf,
       includeCdf,
       checkpoint,
@@ -7853,16 +8095,16 @@
     const resolvedPlotMode = normalizeHistPlotMode(plotMode);
     const densityMode = resolvedPlotMode === HIST_PLOT_MODE_DENSITY;
     const seriesCount = seriesEntries.length;
-    const W = Math.max(50, Math.floor(drawableFrame.width || 50));
-    const H = Math.max(40, Math.floor(drawableFrame.height || 40));
+    const W = Math.max(50, drawableFrame.width || 50);
+    const H = Math.max(40, drawableFrame.height || 40);
     const fs = fontInfo.scaledPx;
     const requestedBins = Math.max(1, Math.floor(Number(controls.bins) || 10));
     const logY = !!controls.logY;
-    const manualIntervalX = getAxisTickInterval('x');
+    const manualIntervalX = bars ? null : getAxisTickInterval('x');
     const manualIntervalY = logY ? null : getAxisTickInterval('y');
-    const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
     const axisStrokeWidthBase = getAxisStrokeWidthBase();
     const axisStrokeWidth = chartStyle.scaleStrokeWidth(axisStrokeWidthBase, styleScaleInfo, { context: 'hist-axis', min: 0, exact: true });
+    const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo, axisStrokeWidth);
     const axisStroke = getAxisColor();
     const tickLen = axisMetrics.tickLength;
     const xMajorTickLength = getAxisMajorTickLength('x') ?? tickLen;
@@ -7902,7 +8144,7 @@
       targetTickCount: chartStyle.estimateTickCount(Math.max(80, contentWidth), { axis: 'x', fallback: 6 })
     });
     xScale = applyHistManualScaleInterval(xScale, manualIntervalX);
-    formatTickX = chartStyle.createAxisTickFormatter(xScale.ticks, histAxisFormatOptionsX);
+    let categories = null;
     let frequencyModel = null;
     let frequencyByKey = new Map();
     const densityByKey = new Map();
@@ -7938,9 +8180,12 @@
       if(!frequencyModel){
         return { ok: false, frequencyModel: null };
       }
-      frequencyByKey = new Map(frequencyModel.series.map(entry => [entry.key, entry]));
+      categories = histCategoryLayout(bars,frequencyModel,matrix,seriesEntries);
+      frequencyByKey = new Map((categories || frequencyModel).series.map(entry => [entry.key, entry]));
       binWidth = Number(frequencyModel.binWidth) || ((xScale.max - xScale.min) / Math.max(requestedBins, 1)) || 1;
     }
+    if(categories) xScale = categories.scale;
+    formatTickX = histTickFormatter(xScale,categories,histAxisFormatOptionsX);
     const extentContext = {
       plotMode: resolvedPlotMode,
       includePdf,
@@ -7970,9 +8215,7 @@
       };
     });
     if(layoutSettings.sharedY){
-      const sharedMin = logY
-        ? panelModels.reduce((min, model) => Math.min(min, model.extent.yMin), Infinity)
-        : 0;
+      const sharedMin = panelModels.reduce((min, model) => Math.min(min, model.extent.yMin), Infinity);
       const sharedMax = panelModels.reduce((max, model) => Math.max(max, model.extent.yMax), 0);
       panelModels.forEach(model => {
         model.extent = {
@@ -8057,10 +8300,13 @@
       max,
       ...model.yTickLabels.map(label => chartStyle.measureText(label, yTickMeasureFont))
     ), 0);
-    const baselineFullLeftInset = yMajorTickLength + tickGap + 8;
-    const requiredFullLeftInset = baselineFullLeftInset + maxYLabelWidth;
-    const compactLeftInset = Math.max(5, axisStrokeWidth * 2);
-    const rightInset = Math.max(6, axisStrokeWidth * 2);
+    // Solve equal plot tracks with nominal ticks. The panel envelope owns
+    // extra space for longer ticks, wider strokes and measured text.
+    const baselineTickReach = tickLen + axisMetrics.baselineTickLabelGap;
+    const baselineFullLeftInset = baselineTickReach + 8;
+    const requiredFullLeftInset = yMajorTickLength + tickGap + 8 + maxYLabelWidth;
+    const compactLeftInset = 5;
+    const rightInset = 6;
     const provisionalColumnInsets = Array.from({ length: grid.cols }, (_, col) => (
       layoutSettings.sharedY && col > 0 ? compactLeftInset : baselineFullLeftInset
     ));
@@ -8069,7 +8315,7 @@
       - (gapX * (grid.cols - 1))
       - provisionalColumnInsets.reduce((sum, leftInset) => sum + leftInset + rightInset, 0)
     ) / grid.cols);
-    const panelBottomBase = Math.max(8, xMajorTickLength + tickGap + fs * 1.15);
+    const panelBottomBase = Math.max(8, baselineTickReach + fs * 1.15);
     const bottomLayout = chartStyle.computeBottomLayout({
       labels: xTickLabels,
       fontSize: fs,
@@ -8081,9 +8327,9 @@
       manualLabelRotationAngleDeg: getXAxisTickLabelAngle(drawSession),
       bottomReserveMode: 'projected-tick-label'
     });
-    const baselineFullBottomInset = Math.max(bottomLayout.bottom, xMajorTickLength + tickGap + fs * 1.2);
-    const requiredFullBottomInset = Math.max(bottomLayout.requiredBottom || baselineFullBottomInset, baselineFullBottomInset);
-    const compactBottomInset = Math.max(5, xMajorTickLength + 2);
+    const baselineFullBottomInset = Math.max(bottomLayout.bottom, baselineTickReach + fs * 1.2);
+    const requiredFullBottomInset = Math.max(bottomLayout.requiredBottom, xMajorTickLength + tickGap + fs * 1.2);
+    const compactBottomInset = Math.max(5, tickLen + 2);
     const panelTracks = resolveHistPanelTrackLayout({
       rows: grid.rows,
       cols: grid.cols,
@@ -8141,9 +8387,9 @@
     ];
     const histPanelFontStyles = exportFontStyles('hist', { tabId: histPanelLayoutOwner.tabId }) || null;
     const histPanelTitleBlocks = {
-      graphTitle: chartStyle.resolveTitleBlockLayout({ text: state.titleText, role: 'graphTitle', styles: histPanelFontStyles, fallbackPx: fs }),
-      xTitle: chartStyle.resolveTitleBlockLayout({ text: state.xLabelText, role: 'xTitle', styles: histPanelFontStyles, fallbackPx: fs }),
-      yTitle: chartStyle.resolveTitleBlockLayout({ text: state.yLabelText, role: 'yTitle', styles: histPanelFontStyles, fallbackPx: fs })
+      graphTitle: chartStyle.resolveTitleBlockLayout({ text: titles.title, role: 'graphTitle', styles: histPanelFontStyles, fallbackPx: fs }),
+      xTitle: chartStyle.resolveTitleBlockLayout({ text: bars ? titles.x : state.xLabelText, role: 'xTitle', styles: histPanelFontStyles, fallbackPx: fs }),
+      yTitle: chartStyle.resolveTitleBlockLayout({ text: titles.y, role: 'yTitle', styles: histPanelFontStyles, fallbackPx: fs })
     };
     let histPanelCartesianPlan = Shared.cartesianLayout?.planCartesianLayout?.({
       owner: histPanelLayoutOwner,
@@ -8246,13 +8492,16 @@
       logY
     });
     const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-    const minorSubdivisionsX = clampMinorTickSubdivisions(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
-    const minorTicksX = (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
+    const minorSubdivisionsX = chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
+    const minorTicksX = !bars && (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
+          axisLengthPx: panelTracks.plotWidth,
           majorTicks: xRenderTicks,
           min: xScale.min,
           max: xScale.max,
           scale: 'linear',
+          majorStep: xScale.step,
+          extent: getOwnedMinorTickSettings('x', drawSession)?.minorTickExtent,
           subdivisions: minorSubdivisionsX,
           spacing: getOwnedMinorTickSettings('x', drawSession)?.minorTickSpacing,
           notation: getOwnedMinorTickSettings('x', drawSession)?.notation
@@ -8279,12 +8528,12 @@
         'data-hist-panel-plot-height': model.plot.height
       });
       const plot = model.plot;
+      const panelBorderWidthPx = getHistSeriesBorderWidthPx(model.fitSet.key, styleScaleInfo);
       const x2px = value => plot.x + (plot.width * (value - xScale.min) / Math.max(xScale.max - xScale.min, 1e-12));
       const y2px = value => plot.y + (plot.height * (1 - ((value - model.yScale.min) / Math.max(model.yScale.max - model.yScale.min, 1e-12))));
       const clipId = `hist-panel-clip-${model.index}`;
       const clipPath = add('clipPath', { id: clipId }, defs);
       add('rect', { x: plot.x, y: plot.y, width: plot.width, height: plot.height }, clipPath);
-      const dataLayer = add('g', { 'clip-path': `url(#${clipId})`, 'data-layer': 'hist-panel-data' }, panelGroup);
       if(showGrid){
         const panelGridSegments = model.renderYTicks.map(value => ({
           x1: plot.x,
@@ -8304,8 +8553,11 @@
           }, panelGroup);
         }
       }
+      // Paint order matches Box: grid, then data marks, then axes and labels.
+      const dataLayer = add('g', { 'clip-path': `url(#${clipId})`, 'data-layer': 'hist-panel-data' }, panelGroup);
       const minorTicksY = (getOwnedMinorTickSettings('y', drawSession)?.minorTicks === true)
         ? chartStyle.computeMinorTickPositions({
+            axisLengthPx: plot.height,
             majorTicks: model.renderYTicks,
             min: model.yScale.min,
             max: model.yScale.max,
@@ -8313,13 +8565,17 @@
             domainMin: logY ? model.extent.yMin : null,
             domainMax: logY ? model.extent.yMax : null,
             logBase: 10,
-            subdivisions: clampMinorTickSubdivisions(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions),
+            majorStep: model.yScale.step,
+            extent: getOwnedMinorTickSettings('y', drawSession)?.minorTickExtent,
+            subdivisions: chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions),
             spacing: getOwnedMinorTickSettings('y', drawSession)?.minorTickSpacing,
             notation: getOwnedMinorTickSettings('y', drawSession)?.notation
           })
         : [];
       const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
         plotRect: plot, xTicks: xRenderTicks.map(x2px), yTicks: model.renderYTicks.map(y2px),
+        xUnitPx: Shared.cartesianAxisPresentation.linearUnitPixels(xScale,plot.width),
+        yUnitPx: !logY ? Shared.cartesianAxisPresentation.linearUnitPixels(model.yScale,plot.height) : null,
         xMinorTicks: minorTicksX.map(x2px), yMinorTicks: minorTicksY.map(y2px),
         xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
         xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
@@ -8387,7 +8643,7 @@
             'text-anchor': 'middle',
             fill: chartStyle.TEXT_COLOR
           }, axisRoles.x);
-          text.textContent = formatTickX(value);
+          chartStyle.setSvgMathText(text, formatTickX(value));
           Shared.applyTextBaseline?.(text, 'hanging', fs);
           markFontEditable(text, 'xTick');
           xTickNodes.push(text);
@@ -8457,7 +8713,6 @@
         }
         if(points.length >= 2){
           const densityFillOpacity = getHistTraceOpacity(model.fitSet.key, 0.24);
-          const densityStrokeOpacity = getHistTraceOpacity(model.fitSet.key, 1);
           const baselineY = y2px(baselineDomain);
           const areaPath = [`M ${points[0][0]} ${baselineY}`]
             .concat(points.map(point => `L ${point[0]} ${point[1]}`))
@@ -8474,25 +8729,25 @@
             'data-series': model.fitSet.label,
             'data-series-role': 'density-area'
           }, dataLayer);
-          const lineColor = getHistDensityLineColor(model.fitSet.key, model.index, fill);
-          const line = add('path', {
-            d: points.map((point, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${point[0]} ${point[1]}`).join(' '),
-            fill: 'none',
-            stroke: lineColor,
-            'stroke-width': Math.max(
-              borderWidthPx,
-              chartStyle.scaleStrokeWidth(HIST_DEFAULT_DENSITY_STROKE_WIDTH, styleScaleInfo, { context: 'hist-density-line', min: 1 })
-            ),
-            'stroke-opacity': densityStrokeOpacity,
-            'stroke-linejoin': 'round',
-            'stroke-linecap': 'round',
-            'class': 'hist-bar hist-density-line',
-            'data-hist-bar': '1',
-            'data-series-key': model.fitSet.key,
-            'data-series': model.fitSet.label,
-            'data-series-role': 'density-line'
-          }, dataLayer);
-          [area, line].forEach(node => {
+          const densityNodes = [area];
+          if(panelBorderWidthPx > 0){
+            const lineColor = getHistDensityLineColor(model.fitSet.key, model.index, fill);
+            densityNodes.push(add('path', {
+              d: points.map((point, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${point[0]} ${point[1]}`).join(' '),
+              fill: 'none',
+              stroke: lineColor,
+              'stroke-width': panelBorderWidthPx,
+              'stroke-opacity': getHistTraceOpacity(model.fitSet.key, 1),
+              'stroke-linejoin': 'round',
+              'stroke-linecap': 'round',
+              'class': 'hist-bar hist-density-line',
+              'data-hist-bar': '1',
+              'data-series-key': model.fitSet.key,
+              'data-series': model.fitSet.label,
+              'data-series-role': 'density-line'
+            }, dataLayer));
+          }
+          densityNodes.forEach(node => {
             node.style.cursor = 'pointer';
             node.addEventListener('click', event => {
               event.stopPropagation();
@@ -8506,24 +8761,8 @@
           ?? (seriesEntries.length > 1 ? HIST_DEFAULT_MULTI_SERIES_TRACE_OPACITY : 1);
         const fillOpacity = configuredTraceOpacity == null && seriesEntries.length === 1 ? 0.72 : 1;
         const counts = Array.isArray(model.frequencySeries?.values) ? model.frequencySeries.values : [];
-        const barGeometries = counts.map((count, binIndex) => {
-          const numericCount = Number(count);
-          const left = x2px(frequencyModel.edges[binIndex]);
-          const right = x2px(frequencyModel.edges[binIndex + 1]);
-          const baselineY = plot.y + plot.height;
-          if(!(numericCount > 0) || !(right > left)){
-            return { visible: false, left, right, topY: baselineY, baselineY };
-          }
-          const domainValue = logY ? Math.log10(Math.max(numericCount, model.extent.yMin)) : numericCount;
-          const strokeInset = borderWidthPx > 0 ? borderWidthPx / 2 : 0;
-          return {
-            visible: true,
-            left,
-            right,
-            topY: Math.min(baselineY, y2px(domainValue) + strokeInset),
-            baselineY
-          };
-        });
+        const barGeometries = histBarGeometry(counts, frequencyModel.edges, categories,
+          x2px, y2px, logY, model.extent.yMin, panelBorderWidthPx, plot.y + plot.height);
         const fillPath = buildHistBarFillPath(barGeometries);
         if(fillPath){
           const traceGroup = add('g', {
@@ -8550,14 +8789,14 @@
             showHistBarFormatControls(event.currentTarget);
           });
           let borderShape = null;
-          if(borderWidthPx > 0){
+          if(panelBorderWidthPx > 0){
             const borderPath = buildHistBarBorderPath(barGeometries);
             if(borderPath){
               borderShape = add('path', {
                 d: borderPath,
                 fill: 'none',
                 stroke: borderColor,
-                'stroke-width': borderWidthPx,
+                'stroke-width': panelBorderWidthPx,
                 'stroke-linecap': 'butt',
                 'stroke-linejoin': 'miter',
                 'stroke-miterlimit': 2,
@@ -8620,7 +8859,6 @@
                 'data-overlay-type': 'pdf',
                 'data-series-key': model.fitSet.key,
                 'data-series': model.fitSet.label,
-                'data-series-role': 'density-line',
                 'pointer-events': 'stroke',
                 'class': 'hist-overlay hist-overlay--pdf'
               }, dataLayer);
@@ -8656,7 +8894,6 @@
                 'data-overlay-type': 'cdf',
                 'data-series-key': model.fitSet.key,
                 'data-series': model.fitSet.label,
-                'data-series-role': 'density-line',
                 'pointer-events': 'stroke',
                 'class': 'hist-overlay hist-overlay--cdf'
               }, dataLayer);
@@ -8689,7 +8926,8 @@
       'text-anchor': 'middle',
       fill: chartStyle.TEXT_COLOR
     });
-    xLabel.textContent = state.xLabelText;
+    xLabel.textContent = bars ? titles.x : state.xLabelText;
+    Shared.cartesianAxisPresentation?.positionTitle?.(xLabel, 'xLabel', state.labelPositions?.xLabel, { x: globalPlotLeft, y: globalPlotTop, width: globalPlotWidth, height: globalPlotHeight }, axisStrokeWidth);
     markFontEditable(xLabel, 'xTitle', 'xTitle');
     bindHistInlineTextInteraction(xLabel, drawSession, 'x');
     Shared.enableLabelDrag?.(xLabel, svg, {
@@ -8722,7 +8960,8 @@
       transform: `rotate(-90 ${yLabelPos.x} ${yLabelPos.y})`,
       fill: chartStyle.TEXT_COLOR
     });
-    yLabel.textContent = state.yLabelText;
+    yLabel.textContent = titles.y;
+    Shared.cartesianAxisPresentation?.positionTitle?.(yLabel, 'yLabel', state.labelPositions?.yLabel, { x: globalPlotLeft, y: globalPlotTop, width: globalPlotWidth, height: globalPlotHeight }, axisStrokeWidth);
     markFontEditable(yLabel, 'yTitle', 'yTitle');
     bindHistInlineTextInteraction(yLabel, drawSession, 'y');
     Shared.enableLabelDrag?.(yLabel, svg, {
@@ -8754,7 +8993,8 @@
       'text-anchor': 'middle',
       fill: chartStyle.TEXT_COLOR
     });
-    title.textContent = state.titleText;
+    title.textContent = titles.title;
+    Shared.cartesianAxisPresentation?.positionTitle?.(title, 'title', state.labelPositions?.title, { x: globalPlotLeft, y: globalPlotTop, width: globalPlotWidth, height: globalPlotHeight }, axisStrokeWidth);
     markFontEditable(title, 'graphTitle', 'graphTitle');
     bindHistInlineTextInteraction(title, drawSession, 'title');
     Shared.enableLabelDrag?.(title, svg, {
@@ -8772,7 +9012,6 @@
       }, { reason: 'hist-title-position' })
     });
     const traceStrokeScale = chartStyle.scaleStrokeWidth(1, styleScaleInfo, { context: 'hist-trace-live-style', min: 0 });
-    const densityStrokeMinimum = chartStyle.scaleStrokeWidth(HIST_DEFAULT_DENSITY_STROKE_WIDTH, styleScaleInfo, { context: 'hist-density-line-live-style', min: 1 });
     const traceBorderRoles = new Set(['hist-border', 'density-line']);
     seriesEntries.forEach(entry => {
       Array.from(svg.querySelectorAll('[data-series-key][data-series-role]'))
@@ -8785,7 +9024,6 @@
             tabId: drawSession?.tabId || getHistProjectionTabId() || getHistActiveTabId() || null,
             key: entry.key,
             strokeWidthFactor: traceStrokeScale,
-            strokeWidthMinimum: String(node.getAttribute('data-series-role') || '') === 'density-line' ? densityStrokeMinimum : 0,
             properties: ['stroke', 'strokeWidth']
           });
         });
@@ -8805,7 +9043,6 @@
       renderedStrokeWidth: minorTickStyle.strokeWidth
     });
     registerHistGridControlTarget(svg, { fallbackThickness: axisStrokeWidthBase });
-    chartStyle.renderFontSizeLabel({ element: getHistNodeById('histFontSizeVal', drawSession?.tabId), fontInfo, input: getHistNodeById('histFontSize', drawSession?.tabId) });
     const histPanelRenderWidth = Math.max(W, histPanelCartesianPlan?.contentEnvelope?.maxX || W);
     const histPanelRenderHeight = Math.max(H, histPanelCartesianPlan?.contentEnvelope?.maxY || H);
     ensureGraphViewport(svg, {
@@ -8853,7 +9090,7 @@
             && (!drawSession || isHistSessionActiveForModuleState(drawSession)),
           projectionTarget: svg,
           commitFrame: () => framePublication.commit(),
-          commitPresentation: plan => histPanelContentViewport.commit(plan)
+          presentation: histPanelContentViewport
         })
       : false;
     if(histPanelCartesianPlan && !panelLayoutPublished){
@@ -8863,6 +9100,7 @@
       if(!framePublication.commit()) return { ok: false, frequencyModel };
       histPanelContentViewport.commit();
     }
+    chartStyle.publishPreparedFontSize(fontInfo, getHistNodeById('histFontSizeVal', drawSession?.tabId));
     return { ok: true, frequencyModel, grid, panelTracks };
     }finally{
       framePublication?.cleanup?.();
@@ -8908,14 +9146,7 @@
       })), ownerSession, analysisModel.ksResult, analysisModel);
       const status = getHistNodeById('histStatsStatus', ownerSession?.tabId || null);
       if(status){ status.textContent = 'Statistics are up to date.'; }
-      if(!densityMode){
-        syncHistFrequencyTableDataView(frequencyModel, frequencySettings, {
-          context: viewContext,
-          activate: false,
-          reason: 'hist-frequency-view-sync'
-        });
-      }
-      return true;
+      return densityMode || syncHistFrequencyTableDataView(frequencyModel, frequencySettings, viewContext);
     }
     // Unsigned legacy reports are unverified, even when their settings look
     // compatible with the current data. They must not be adopted as computed.
@@ -8935,14 +9166,7 @@
       }
       const status = getHistNodeById('histStatsStatus', ownerSession?.tabId || null);
       if(status){ status.textContent = 'Statistics are up to date.'; }
-      if(!densityMode){
-        syncHistFrequencyTableDataView(frequencyModel, frequencySettings, {
-          context: viewContext,
-          activate: false,
-          reason: 'hist-frequency-view-sync'
-        });
-      }
-      return true;
+      return densityMode || syncHistFrequencyTableDataView(frequencyModel, frequencySettings, viewContext);
     }
     updateHistStats(fitSets.map((entry, seriesIndex) => ({
       key: entry.key,
@@ -8960,14 +9184,7 @@
           ? Shared.componentLifecycle.statsCalculation.invalidationMessage('hist', ownerSession)
           : 'Descriptive results are available; select an optional analysis to run tests.';
     }
-    if(!densityMode){
-      syncHistFrequencyTableDataView(frequencyModel, frequencySettings, {
-        context: viewContext,
-        activate: false,
-        reason: 'hist-frequency-view-sync'
-      });
-    }
-    return true;
+    return densityMode || syncHistFrequencyTableDataView(frequencyModel, frequencySettings, viewContext);
   }
 
   function histParameterSlug(value){
@@ -9027,10 +9244,17 @@
       const slug=histParameterSlug(seriesKey);
       if(slug){set(`series-fill-patterns-${slug}`,pattern);}
     });
+    Object.entries(state.seriesBorderWidths || {}).forEach(([seriesKey, width]) => {
+      const slug = histParameterSlug(seriesKey);
+      if(slug){ set(`series-border-widths-${slug}`, width); }
+    });
   }
 
   async function draw(options = {}, session = null){
     const drawSession = ensureHistSessionOwnershipShape(session || getHistSessionForDrawOptions(options));
+    const histGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('hist', {
+      tabId: drawSession?.tabId || options?.tabId || null
+    }) === true;
     if(drawSession && !isHistSessionActiveForModuleState(drawSession)){
       markHistOwnerDrawPending(drawSession, {
         ...(options || {}),
@@ -9046,6 +9270,8 @@
     const densityMode = plotMode === HIST_PLOT_MODE_DENSITY;
     const frequencySettings = sanitizeHistFrequencySettings(state.frequencySettings);
     const viewContext = resolveHistViewContext();
+    viewContext.drawSession = drawSession;
+    viewContext.publicationOwner = global.Main.session.captureDerivedPublicationOwner(drawSession?.tabId);
     const execution = Shared.jobs?.createExecutionContext?.({
       component: 'hist',
       tabId: drawSession?.tabId || options?.tabId || null,
@@ -9064,19 +9290,29 @@
     };
     let framePublication = null;
     try{
-    const seriesEntries = await collectHistSeriesCooperatively({ matrix: dataViewsApi.readAnalysisSourceMatrix(viewContext), checkpoint });
-    if(!seriesEntries){ return false; }
+    const bars = activeHistBars(drawSession.state);
+    const matrix = dataViewsApi.readAnalysisSourceMatrix(viewContext);
+    const seriesEntries = await collectHistSeriesCooperatively({ matrix, checkpoint });
+    if(!seriesEntries || !isHistSessionActiveForModuleState(drawSession)){ return false; }
     const observationExtent = getHistObservationExtent(seriesEntries);
+    const byRow = bars?.basis === 'rows';
+    const automaticX = !state.xLabelText || state.xLabelText.trim() === 'Value';
+    const singleLabel = seriesEntries.length === 1 ? seriesEntries[0].label : 'Value';
+    const titles = {
+      title: byRow && state.titleAuto ? 'Values by row' : state.titleText,
+      x: automaticX ? (byRow ? 'Row' : bars ? 'Bin center' : singleLabel) : state.xLabelText,
+      y: byRow && state.yLabelAuto ? singleLabel : state.yLabelText
+    };
     const plotEl=getHistNodeById('histPlot');
     if(!observationExtent.count){
-      syncHistFrequencyTableDataView(null, frequencySettings, {
-        context: viewContext,
-        reason: 'hist-frequency-view-clear-empty'
-      });
+      if(!syncHistFrequencyTableDataView(null, frequencySettings, viewContext)) return false;
       if(typeof Shared.renderPlotNotice === 'function'){
         Shared.renderPlotNotice(plotEl, Shared.getEmptyPlotNoticeMessage ? Shared.getEmptyPlotNoticeMessage() : null, { resetAspect: true, show: true });
-      }else{
+      }else if(!histGraphHidden){
         plotEl.innerHTML='<i>Add data to the input table to generate a plot.</i>';
+      }
+      if(!histGraphHidden){
+        projectHistLegendControl(drawSession, 0);
       }
       updateHistStats([]);
       return true;
@@ -9089,9 +9325,9 @@
     }
     // Density mode does not use cumulative frequency tables; do not gate PDF overlays
     // on histogram-only frequency mode in that case.
-    const includePdf = !!state.distributionSettings.showPdf
+    const includePdf = !bars && !!state.distributionSettings.showPdf
       && (densityMode || frequencySettings.createMode !== HIST_FREQUENCY_CREATE_MODE.cumulative);
-    const includeCdf = densityMode ? false : !!state.distributionSettings.showCdf;
+    const includeCdf = !bars && !densityMode && !!state.distributionSettings.showCdf;
     if(includePdf && !fitSets.some(entry => Array.isArray(entry.fits) && entry.fits.length)){
       fitSets.forEach(entry => {
         const fallbackFit = createNormalFallbackFit(entry.values);
@@ -9104,6 +9340,7 @@
     const {min:rawXMin,max:rawXMax} = observationExtent;
     const drawDebugEnabled = typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
     const manualAxisLimits = readHistAxisLimitsFromInputs();
+    if(bars){ manualAxisLimits.xMin = null; manualAxisLimits.xMax = null; }
     const hasManualXMin = Number.isFinite(manualAxisLimits.xMin);
     const hasManualXMax = Number.isFinite(manualAxisLimits.xMax);
     let xMin = hasManualXMin ? manualAxisLimits.xMin : rawXMin;
@@ -9130,10 +9367,10 @@
       manualYMax = null;
     }
     const panelDisplayActive = isHistPanelDisplayActive(state.seriesLayout);
-    const legendVisible = !panelDisplayActive && state.showLegend !== false && seriesEntries.length > 1;
+    const legendVisible = !panelDisplayActive && histLegendChecked(drawSession.state, seriesEntries.length);
     const drawableFrame = resolveHistDrawableFrame(plotEl);
-    const baseWidth = Math.max(50, Math.floor(drawableFrame.width || 50));
-    const H = Math.max(40, Math.floor(drawableFrame.height || 40));
+    const baseWidth = Math.max(50, drawableFrame.width || 50);
+    const H = Math.max(40, drawableFrame.height || 40);
     if(xMax === xMin || !Number.isFinite(xMax - xMin)){
       const basePad = Number.isFinite(xMin) ? Math.abs(xMin) : 0;
       let pad = basePad > 1 ? basePad * 0.05 : 1;
@@ -9154,26 +9391,27 @@
         adjustedMax: xMax
       });
     }
-    const fontInfo=chartStyle.resolveScaledFontSize({
+    const fontInfo = chartStyle.prepareScaledFontSize({
       rawSize: controls.fontSize,
       width: drawableFrame.width,
       height: drawableFrame.height,
       zoomScale: 1,
       svgBox: state.svgBox,
-      input: getHistNodeById('histFontSize')
+      input: histFontSize
     });
     const fs=fontInfo.scaledPx;
     const styleScaleInfo=fontInfo.scaleInfo;
     const borderWidthRaw=Number(state.barBorderWidth)||0;
     const borderWidthPx=chartStyle.scaleStrokeWidth(borderWidthRaw, styleScaleInfo, { context: 'hist-border', min: 0 });
+    const histFontStyles = exportFontStyles('hist', { tabId: drawSession?.tabId || null });
     const legendEntries = legendVisible
       ? seriesEntries.map((entry, index) => ({
-          label: entry.label,
+          label: seriesEntries.length === 1 && bars?.legend ? bars.legend : entry.label,
           fill: getHistSeriesColor(entry.key, index),
           fillPattern: densityMode ? null : getHistSeriesFillPattern(entry.key),
           fillPatternColor: densityMode ? null : getHistSeriesPatternColor(entry.key),
           stroke: state.barBorder || HIST_DEFAULT_BORDER,
-          strokeWidth: borderWidthPx > 0 ? borderWidthPx : 1,
+          strokeWidth: getHistSeriesBorderWidthPx(entry.key, styleScaleInfo),
           key: entry.key,
           editable: true
         }))
@@ -9181,10 +9419,13 @@
     const legendLayout = legendVisible
       ? chartStyle.computeLegendLayout({
           entries: legendEntries,
+          legendLayout: controls.legendLayout,
+          fontStyles: histFontStyles,
+          svgBox: state.svgBox,
           fontSize: fs,
           viewportHeight: drawableFrame.height,
           scaleInfo: styleScaleInfo,
-          strokeWidth: borderWidthPx > 0 ? borderWidthPx : 1,
+          strokeWidth: borderWidthPx,
           textColor: chartStyle.TEXT_COLOR,
           swatchShape: 'rectangle',
           onSwatchClick: ({ entry, swatch, event, index }) => {
@@ -9254,6 +9495,7 @@
     if(panelDisplayActive){
       const panelResult = await drawHistPanelLayout({
         drawOptions: options,
+        bars, matrix, titles,
         plotEl,
         drawSession,
         seriesEntries,
@@ -9267,7 +9509,6 @@
         drawableFrame,
         fontInfo,
         styleScaleInfo,
-        borderWidthPx,
         includePdf,
         includeCdf,
         checkpoint,
@@ -9276,6 +9517,7 @@
       if(!panelResult?.ok){
         return false;
       }
+      projectHistLegendControl(drawSession, seriesEntries.length);
       const analysisPublished = publishHistAnalysisResults(
         fitSets,
         panelResult.frequencyModel,
@@ -9303,12 +9545,14 @@
     const logY=!!controls.logY;
     const storedManualIntervalX = getAxisTickInterval('x');
     const storedManualIntervalY = getAxisTickInterval('y');
-    const manualIntervalX = storedManualIntervalX;
+    const manualIntervalX = bars ? null : storedManualIntervalX;
     const manualIntervalY = logY ? null : storedManualIntervalY;
     if(logY && storedManualIntervalY){
       histDebug('Debug: hist manual interval suppressed',{ axis: 'y', reason: 'log-scale', stored: storedManualIntervalY });
     }
-    plotEl.style.position='relative';
+    if(!histGraphHidden){
+      plotEl.style.position='relative';
+    }
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('width', String(W));
     svg.setAttribute('height', String(H));
@@ -9351,7 +9595,6 @@
       axisStroke,
       styleScale: styleScaleInfo?.styleScale
     }); // Debug: histogram style scaling summary
-    chartStyle.renderFontSizeLabel({ element: histFontSizeVal, fontInfo, input: histFontSize });
     histDebug('Debug: hist font scaling applied',{
       input:controls.fontSize,
       fontSizePt:fontInfo.pt,
@@ -9361,12 +9604,11 @@
       containerWidth:drawableFrame.width,
       containerHeight:drawableFrame.height
     });
-    const axisMetrics=chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
+    const axisMetrics=chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo, axisStrokeWidth);
     histDebug('Debug: hist axis metrics',axisMetrics);
     let xTickTarget=chartStyle.estimateTickCount(baseWidth,{axis:'x',fallback:6});
     let yTickTarget=chartStyle.estimateTickCount(H,{axis:'y',fallback:6});
     histDebug('Debug: hist initial tick targets',{xTickTarget,yTickTarget,width:W,height:H});
-    const histFontStyles = exportFontStyles('hist', { tabId: drawSession?.tabId || null });
     const xTickMeasureFont = (chartStyle && typeof chartStyle.resolveScopedLabelMeasureFont === 'function')
       ? chartStyle.resolveScopedLabelMeasureFont({ styles: histFontStyles, role: 'xTick', fallbackPx: fs }).fontSpec
       : chartStyle.makeFont(fs);
@@ -9421,7 +9663,7 @@
     let yTickLabels=[];
     let histogramSeries=[];
     let densitySeriesByKey=new Map();
-    let sharedEdges=[];
+    let categories = null;
     let binWidth=0;
     let frequencyModel=null;
     let bins=requestedBins;
@@ -9478,19 +9720,19 @@
             }
           });
         }
-        sharedEdges = Array.isArray(frequencyModel?.edges) ? frequencyModel.edges.slice() : [];
+        if(!frequencyModel) return false;
+        categories = histCategoryLayout(bars,frequencyModel,matrix,seriesEntries);
         binWidth = Number(frequencyModel?.binWidth) || ((xScale.max - xScale.min) / Math.max(requestedBins, 1)) || 1;
         bins = Math.max(1, Number(frequencyModel?.binCount) || requestedBins);
-        histogramSeries = Array.isArray(frequencyModel?.series)
-          ? frequencyModel.series.map(entry => ({ ...entry, counts: Array.isArray(entry.values) ? entry.values.slice() : [] }))
-          : [];
-        yMin=0;
-        yMax = Number(frequencyModel?.yMax) || histogramSeries.reduce((max, entry) => Math.max(max, Math.max(...entry.counts, 0)), 0);
+        histogramSeries = (categories || frequencyModel).series;
+        if(categories) xScale = categories.scale;
+        yMin = byRow && !logY ? Math.min(0,rawXMin) : 0;
+        yMax = byRow ? Math.max(0,rawXMax) : frequencyModel.yMax;
         if(logY){
-          const minPositive = Number.isFinite(Number(frequencyModel?.minPositive))
+          const minPositive = !byRow && Number.isFinite(Number(frequencyModel?.minPositive))
             ? Number(frequencyModel.minPositive)
             : histogramSeries.reduce((min, entry) => {
-              const localMin = entry.counts.reduce((inner, val) => (val > 0 && val < inner ? val : inner), Infinity);
+              const localMin = entry.values.reduce((inner, val) => (val > 0 && val < inner ? val : inner), Infinity);
               return localMin < min ? localMin : min;
             }, Infinity);
           yMin = Number.isFinite(minPositive) ? Math.max(minPositive, 1e-3) : 0.1;
@@ -9542,7 +9784,7 @@
       }
       yMinT=logY?Math.log10(yMin):yMin;
       yMaxT=logY?Math.log10(yMax):yMax;
-      yScale=buildHistAxisScale({ dataMin: yMinT, dataMax: yMaxT, targetTickCount: yTickTarget, manualMin: logY ? Math.log10(yMin) : yMin, manualMax: Number.isFinite(manualYMax) && manualYMax > yMin ? yMaxT : null });
+      yScale=buildHistAxisScale({ dataMin: yMinT, dataMax: yMaxT, autoRangeHint: bars && !logY ? state.axisSettings.y.autoRangeHint : null, targetTickCount: yTickTarget, manualMin: logY ? Math.log10(yMin) : yMin, manualMax: Number.isFinite(manualYMax) && manualYMax > yMin ? yMaxT : null });
       if(logY && axisTickTools?.applyLogTicks){
         axisTickTools.applyLogTicks(yScale, {
           manualMin: null,
@@ -9580,10 +9822,7 @@
           histDebug('Debug: hist manual interval applied',{ axis: 'y', interval: manualIntervalY, tickCount: manualY.ticks.length });
         }
       }
-      formatTickX = chartStyle.createAxisTickFormatter(
-        xScale.ticks,
-        histAxisFormatOptionsX
-      );
+      formatTickX = histTickFormatter(xScale,categories,histAxisFormatOptionsX);
       formatTickY = chartStyle.createAxisTickFormatter(
         yScale.ticks.map(t => logY ? Math.pow(10, t) : t),
         histAxisFormatOptionsY
@@ -9634,12 +9873,12 @@
     const histAspectData = state.svgBox?.dataset || {};
     const histLayoutFontStyles = exportFontStyles('hist', { tabId: histLayoutOwner.tabId }) || null;
     const histLayoutTitleBlocks = {
-      graphTitle: chartStyle.resolveTitleBlockLayout({ text: state.titleText, role: 'graphTitle', styles: histLayoutFontStyles, fallbackPx: fs }),
+      graphTitle: chartStyle.resolveTitleBlockLayout({ text: titles.title, role: 'graphTitle', styles: histLayoutFontStyles, fallbackPx: fs }),
       xTitle: chartStyle.resolveTitleBlockLayout({
-        text: String(state.xLabelText || '') === 'Value' && seriesEntries.length === 1 ? seriesEntries[0].label : state.xLabelText,
+        text: titles.x,
         role: 'xTitle', styles: histLayoutFontStyles, fallbackPx: fs
       }),
-      yTitle: chartStyle.resolveTitleBlockLayout({ text: state.yLabelText, role: 'yTitle', styles: histLayoutFontStyles, fallbackPx: fs })
+      yTitle: chartStyle.resolveTitleBlockLayout({ text: titles.y, role: 'yTitle', styles: histLayoutFontStyles, fallbackPx: fs })
     };
     const histCartesianTransaction = histAspectData.resizerAspectLocked === 'true'
       ? state.svgBox?.__sharedResizableBoxApi?.getCartesianLayoutTransaction?.({ resizePhase: options?.resizePhase })
@@ -9672,6 +9911,27 @@
       minimumPlot: { width: 20, height: 20 },
       rounding: { mode: 'none', precision: 6 }
     }) || null;
+    // The saved Prism axis length is geometry, not a data-axis range. Reuse
+    // the exact same shared frame solver as Line/Scatter, owner-scoped.
+    const nativeAxisTarget = state.axisSettings?.prismAxisTargetPx;
+    if(nativeAxisTarget && histCartesianPlan){
+      const fitStatus = Shared.cartesianLayout?.applyAxisLengthTarget?.({
+        plan: histCartesianPlan,
+        target: nativeAxisTarget,
+        frame: drawableFrame,
+        svgBox: state.svgBox,
+        reason: 'hist-prism-axis-length-import',
+        owner: histLayoutOwner
+      });
+      if(fitStatus === 'invalid') state.axisSettings.prismAxisTargetPx = null;
+      if(fitStatus === 'applied'){
+        scheduleHistOwnerDraw({ session: drawSession, tabId: drawSession?.tabId }, {
+          force: true, silentOverlay: true, reason: 'hist-prism-axis-length-followup',
+          skipThresholdEvaluation: true, renderImpact: 'layout'
+        });
+        return false;
+      }
+    }
     if(histCartesianPlan){
       margin = {
         left: histCartesianPlan.plotRect.x,
@@ -9725,6 +9985,8 @@
         }
         histDebug('Debug: hist grid stroke scaled',{horizontal:yScale.ticks.length,gridStrokeStyle});
       }
+    // Paint order matches Box: grid, then data marks, then axes, labels and legend.
+    const dataLayer = add('g', { 'data-layer': 'hist-data' });
     const xFrameSpan=chartStyle.axisTicks?.resolveFrameSpan?.(xScale,x2px)||null;
     const yFrameSpan=chartStyle.axisTicks?.resolveFrameSpan?.(yScale,y2px)||null;
     let axisXStart=xFrameSpan?xFrameSpan.start:margin.left;
@@ -9735,14 +9997,17 @@
     if(axisYStart===axisYEnd){axisYStart=margin.top;axisYEnd=margin.top+plotH;}
     histDebug('Debug: hist axis span',{axisXStart,axisXEnd,axisYStart,axisYEnd});
     const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-    const minorSubdivisionsX = clampMinorTickSubdivisions(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
-    const minorSubdivisionsY = clampMinorTickSubdivisions(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
-    const minorTicksX = (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
+    const minorSubdivisionsX = chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings('x', drawSession)?.minorTickSubdivisions);
+    const minorSubdivisionsY = chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings('y', drawSession)?.minorTickSubdivisions);
+    const minorTicksX = !bars && (getOwnedMinorTickSettings('x', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
+          axisLengthPx: plotW,
           majorTicks: xScale.ticks,
           min: Number.isFinite(xScale.min) ? xScale.min : xMin,
           max: Number.isFinite(xScale.max) ? xScale.max : xMax,
           scale: 'linear',
+          majorStep: xScale.step,
+          extent: getOwnedMinorTickSettings('x', drawSession)?.minorTickExtent,
           subdivisions: minorSubdivisionsX,
           spacing: getOwnedMinorTickSettings('x', drawSession)?.minorTickSpacing,
           notation: getOwnedMinorTickSettings('x', drawSession)?.notation
@@ -9750,6 +10015,7 @@
       : [];
     const minorTicksY = (getOwnedMinorTickSettings('y', drawSession)?.minorTicks === true)
       ? chartStyle.computeMinorTickPositions({
+          axisLengthPx: plotH,
           majorTicks: yScale.ticks,
           min: Number.isFinite(yScale.min) ? yScale.min : yMinT,
           max: Number.isFinite(yScale.max) ? yScale.max : yMaxT,
@@ -9757,6 +10023,8 @@
           domainMin: logY ? yMin : null,
           domainMax: logY ? yMax : null,
           logBase: 10,
+          majorStep: yScale.step,
+          extent: getOwnedMinorTickSettings('y', drawSession)?.minorTickExtent,
           subdivisions: minorSubdivisionsY,
           spacing: getOwnedMinorTickSettings('y', drawSession)?.minorTickSpacing,
           notation: getOwnedMinorTickSettings('y', drawSession)?.notation
@@ -9769,6 +10037,8 @@
       const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
         plotRect: { x: margin.left, y: margin.top, width: plotW, height: plotH },
         xTicks: xScale.ticks.map(x2px), yTicks: yScale.ticks.map(y2px),
+        xUnitPx: Shared.cartesianAxisPresentation.linearUnitPixels(xScale,plotW),
+        yUnitPx: !logY ? Shared.cartesianAxisPresentation.linearUnitPixels(yScale,plotH) : null,
         xMinorTicks: minorTicksX.map(x2px), yMinorTicks: minorTicksY.map(y2px),
         xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
         xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
@@ -9811,7 +10081,7 @@
         add('line',{x1:x,y1:margin.top+plotH,x2:x,y2:margin.top+plotH+(axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-hist-axis-style-target':'1'});
         const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
         const txt=add('text',{x,y:margin.top+plotH+xMajorTickLength+tickGap+extra,'font-size':fs,'text-anchor':'middle',fill:chartStyle.TEXT_COLOR});
-        txt.textContent=formatTickX(t);
+        chartStyle.setSvgMathText(txt, formatTickX(t));
         Shared.applyTextBaseline && Shared.applyTextBaseline(txt,'hanging',fs);
         markFontEditable(txt,'xTick');
         xTickFontCount+=1;
@@ -9841,7 +10111,7 @@
         const y=y2px(t);
         add('line',{x1:margin.left+(axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),y1:y,x2:margin.left,y2:y,stroke:axisStroke,'stroke-width':axisStrokeWidth,'data-hist-axis-style-target':'1'});
         const txt=add('text',{x:margin.left-(yMajorTickLength+tickGap),y,'font-size':fs,'text-anchor':'end','dominant-baseline':'middle',fill:chartStyle.TEXT_COLOR});
-        txt.textContent=formatTickY(logY?Math.pow(10,t):t);
+        chartStyle.setSvgMathText(txt, formatTickY(logY?Math.pow(10,t):t));
         markFontEditable(txt,'yTick');
         yTickFontCount+=1;
       });
@@ -9874,7 +10144,6 @@
           entry.key,
           seriesEntries.length > 1 ? HIST_DEFAULT_DENSITY_FILL_OPACITY : 0.24
         );
-        const densityStrokeOpacity = getHistTraceOpacity(entry.key, 1);
         const areaPath = [`M ${points[0][0]} ${y2px(baselineDomain)}`]
           .concat(points.map(point => `L ${point[0]} ${point[1]}`))
           .concat([`L ${points[points.length - 1][0]} ${y2px(baselineDomain)}`, 'Z'])
@@ -9889,23 +10158,27 @@
           'data-series-key': entry.key,
           'data-series': entry.label,
           'data-series-role': 'density-area'
-        });
-        const lineColor = getHistDensityLineColor(entry.key, seriesIndex, fill);
-        const line = add('path',{
-          d: points.map((point, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${point[0]} ${point[1]}`).join(' '),
-          fill: 'none',
-          stroke: lineColor,
-          'stroke-width': Math.max(borderWidthPx, chartStyle.scaleStrokeWidth(HIST_DEFAULT_DENSITY_STROKE_WIDTH, styleScaleInfo, { context: 'hist-density-line', min: 1 })),
-          'stroke-opacity': densityStrokeOpacity,
-          'stroke-linejoin': 'round',
-          'stroke-linecap': 'round',
-          'class': 'hist-bar hist-density-line',
-          'data-hist-bar': '1',
-          'data-series-key': entry.key,
-          'data-series': entry.label,
-          'data-series-role': 'density-line'
-        });
-        [area, line].forEach(node => {
+        }, dataLayer);
+        const densityNodes = [area];
+        const entryBorderWidthPx = getHistSeriesBorderWidthPx(entry.key, styleScaleInfo);
+        if(entryBorderWidthPx > 0){
+          const lineColor = getHistDensityLineColor(entry.key, seriesIndex, fill);
+          densityNodes.push(add('path',{
+            d: points.map((point, pointIndex) => `${pointIndex === 0 ? 'M' : 'L'} ${point[0]} ${point[1]}`).join(' '),
+            fill: 'none',
+            stroke: lineColor,
+            'stroke-width': entryBorderWidthPx,
+            'stroke-opacity': getHistTraceOpacity(entry.key, 1),
+            'stroke-linejoin': 'round',
+            'stroke-linecap': 'round',
+            'class': 'hist-bar hist-density-line',
+            'data-hist-bar': '1',
+            'data-series-key': entry.key,
+            'data-series': entry.label,
+            'data-series-role': 'density-line'
+          }, dataLayer));
+        }
+        densityNodes.forEach(node => {
           node.style.cursor='pointer';
           node.addEventListener('click', evt=>{
             evt.stopPropagation();
@@ -9920,30 +10193,9 @@
         const traceOpacity = configuredTraceOpacity
           ?? (seriesEntries.length > 1 ? HIST_DEFAULT_MULTI_SERIES_TRACE_OPACITY : 1);
         const fillOpacity = configuredTraceOpacity == null && seriesEntries.length === 1 ? 0.72 : 1;
-        const barGeometries = entry.counts.map((count, binIndex) => {
-          const numericCount = Number(count);
-          const xStart = x2px(sharedEdges[binIndex]);
-          const xEnd = x2px(sharedEdges[binIndex + 1]);
-          const baselineY = margin.top + plotH;
-          if(!(numericCount > 0) || !(xEnd > xStart)){
-            return {
-              visible: false,
-              left: xStart,
-              right: xEnd,
-              topY: baselineY,
-              baselineY
-            };
-          }
-          const value = logY ? Math.log10(Math.max(numericCount, yMin)) : numericCount;
-          const strokeInset = borderWidthPx > 0 ? borderWidthPx / 2 : 0;
-          return {
-            visible: true,
-            left: xStart,
-            right: xEnd,
-            topY: Math.min(baselineY, y2px(value) + strokeInset),
-            baselineY
-          };
-        });
+        const entryBorderWidthPx = getHistSeriesBorderWidthPx(entry.key, styleScaleInfo);
+        const barGeometries = histBarGeometry(entry.values, frequencyModel.edges, categories,
+          x2px, y2px, logY, yMin, entryBorderWidthPx, margin.top + plotH);
         const fillPath = buildHistBarFillPath(barGeometries);
         if(!fillPath){
           return;
@@ -9954,7 +10206,7 @@
           'data-series-key': entry.key,
           'data-series': entry.label,
           'data-series-role': 'hist-trace'
-        });
+        }, dataLayer);
         const fillShape=add('path',{
           d:fillPath,
           fill,
@@ -9972,14 +10224,14 @@
           showHistBarFormatControls(evt.currentTarget);
         });
         let borderShape = null;
-        if(borderWidthPx > 0){
+        if(entryBorderWidthPx > 0){
           const borderPath = buildHistBarBorderPath(barGeometries);
           if(borderPath){
             borderShape = add('path',{
               d: borderPath,
               fill: 'none',
               stroke: borderColor,
-              'stroke-width': borderWidthPx,
+              'stroke-width': entryBorderWidthPx,
               'stroke-linecap': 'butt',
               'stroke-linejoin': 'miter',
               'stroke-miterlimit': 2,
@@ -10000,7 +10252,7 @@
       });
     }
     if((includePdf || includeCdf) && fitSets.some(entry => entry.fits.length)){
-      const overlayGroup = add('g',{ 'class':'hist-overlay-group' });
+      const overlayGroup = add('g',{ 'class':'hist-overlay-group' }, dataLayer);
       const effectiveBinWidth = densityMode ? ((xScale.max - xScale.min) || 1) : (binWidth || ((xScale.max - xScale.min) || 1));
       const sampleSteps = Math.min(240, Math.max(32, Math.round(plotW)));
       const yLowerBound = densityMode ? yMin : Math.max(0, yMin);
@@ -10092,7 +10344,7 @@
         });
       });
       if(!overlayGroup.hasChildNodes()){
-        svg.removeChild(overlayGroup);
+        dataLayer.removeChild(overlayGroup);
       }
     }
     const xAxisBase=margin.top+plotH;
@@ -10105,15 +10357,12 @@
       }
       return { x: defaults.x, y: defaults.y };
     };
-    const storedXLabel = String(state.xLabelText == null ? '' : state.xLabelText);
-    const renderedXLabel = storedXLabel
-      ? (storedXLabel.trim() === 'Value' && seriesEntries.length === 1 ? seriesEntries[0].label : storedXLabel)
-      : (seriesEntries.length === 1 ? seriesEntries[0].label : 'Value');
     const xLabelPos = resolveLabelPosition(state.labelPositions?.xLabel, { x: margin.left+plotW/2, y: xAxisBase+bottomLayout.titleOffset, originX: margin.left, originY: xAxisBase }, plotW, plotH + margin.top);
     const xText=add('text',{x: xLabelPos.x, y: xLabelPos.y,'text-anchor':'middle','font-size':fs,fill:chartStyle.TEXT_COLOR});
-    xText.textContent=renderedXLabel;
+    xText.textContent=titles.x;
+    Shared.cartesianAxisPresentation?.positionTitle?.(xText, 'xLabel', state.labelPositions?.xLabel, { x: margin.left, y: margin.top, width: plotW, height: plotH }, axisStrokeWidth);
     markFontEditable(xText,'xTitle','xTitle');
-    if(seriesEntries.length === 1){
+    if(!bars && automaticX && seriesEntries.length === 1){
       xText.dataset.histSourceColumnIndex = String(seriesEntries[0].colIndex);
     }
     bindHistInlineTextInteraction(xText, drawSession, 'x');
@@ -10139,7 +10388,8 @@
     const yLabelOffsetSpan = (maxYLabelWidth + yMajorTickLength + tickGap + axisMetrics.axisTitleGap + fs * 0.5);
     const yLabelPos = resolveLabelPosition(state.labelPositions?.yLabel, { x: margin.left - yLabelOffsetSpan - histTitleShiftX, y: margin.top+plotH/2, originX: margin.left - histTitleShiftX, originY: margin.top }, yLabelOffsetSpan, plotH);
     const yText=add('text',{x:yLabelPos.x,y:yLabelPos.y,'dominant-baseline':'middle',transform:`rotate(-90 ${yLabelPos.x} ${yLabelPos.y})`,'text-anchor':'middle','font-size':fs,fill:chartStyle.TEXT_COLOR});
-    yText.textContent=state.yLabelText;
+    yText.textContent=titles.y;
+    Shared.cartesianAxisPresentation?.positionTitle?.(yText, 'yLabel', state.labelPositions?.yLabel, { x: margin.left, y: margin.top, width: plotW, height: plotH }, axisStrokeWidth);
     markFontEditable(yText,'yTitle','yTitle');
     bindHistInlineTextInteraction(yText, drawSession, 'y');
     if(typeof Shared.enableLabelDrag === 'function'){
@@ -10163,7 +10413,8 @@
     }
     const titlePos = resolveLabelPosition(state.labelPositions?.title, { x: margin.left+plotW/2, y: (margin.top - histTitleShiftY) / 2, originX: margin.left, originY: margin.top - histTitleShiftY }, plotW, plotH);
     const titleText=add('text',{x: titlePos.x, y: titlePos.y,'text-anchor':'middle','font-size':fs,fill:chartStyle.TEXT_COLOR});
-    titleText.textContent=state.titleText;
+    titleText.textContent=titles.title;
+    Shared.cartesianAxisPresentation?.positionTitle?.(titleText, 'title', state.labelPositions?.title, { x: margin.left, y: margin.top, width: plotW, height: plotH }, axisStrokeWidth);
     markFontEditable(titleText,'graphTitle','graphTitle');
     bindHistInlineTextInteraction(titleText, drawSession, 'title');
     if(typeof Shared.enableLabelDrag === 'function'){
@@ -10262,26 +10513,18 @@
       }
     }
     const traceStrokeScale = chartStyle.scaleStrokeWidth(1, styleScaleInfo, { context: 'hist-trace-live-style', min: 0 });
-    const densityStrokeMinimum = chartStyle.scaleStrokeWidth(
-      HIST_DEFAULT_DENSITY_STROKE_WIDTH,
-      styleScaleInfo,
-      { context: 'hist-density-line-live-style', min: 1 }
-    );
     const traceBorderRoles = new Set(['hist-border', 'density-line', 'legend-swatch']);
     seriesEntries.forEach(entry => {
       const traceBorderTargets = Array.from(svg.querySelectorAll('[data-series-key][data-series-role]'))
         .filter(node => String(node.getAttribute('data-series-key') || '') === entry.key
           && traceBorderRoles.has(String(node.getAttribute('data-series-role') || '')));
       traceBorderTargets.forEach(node => {
-        const role = String(node.getAttribute('data-series-role') || '');
         Shared.visualProjection?.bind?.(node, {
           component: 'hist',
           channel: 'trace-border',
           tabId: drawSession?.tabId || getHistProjectionTabId() || getHistActiveTabId() || null,
           key: entry.key,
           strokeWidthFactor: traceStrokeScale,
-          strokeWidthMinimum: role === 'density-line' ? densityStrokeMinimum : 0,
-          strokeWidthZeroFallback: role === 'legend-swatch' ? 1 : undefined,
           properties: ['stroke', 'strokeWidth']
         });
       });
@@ -10336,7 +10579,9 @@
         rounding: { mode: 'none', precision: 6 }
       });
     }
-    registerHistChartMarks(plotEl, svg, drawSession?.tabId || null);
+    if(!histGraphHidden){
+      registerHistChartMarks(plotEl, svg, drawSession?.tabId || null);
+    }
     const histLayoutPublished = histCartesianPlan
       ? Shared.cartesianLayout?.publishCartesianLayout?.(state.svgBox, histCartesianPlan, {
            tabId: histLayoutOwner.tabId,
@@ -10347,40 +10592,28 @@
             && (!drawSession || isHistSessionActiveForModuleState(drawSession)),
           projectionTarget: svg,
           commitFrame: () => framePublication.commit(),
-          commitPresentation: plan => histContentViewport.commit(plan)
+          presentation: histContentViewport
         })
       : false;
     if(histCartesianPlan && !histLayoutPublished){
       return false;
     }
+    if(histLayoutPublished && nativeAxisTarget && !histGraphHidden
+      && Shared.cartesianLayout.confirmPublishedAxisLengthTarget({
+        svgBox: state.svgBox, svg, owner: histLayoutOwner, target: nativeAxisTarget
+      })) state.axisSettings.prismAxisTargetPx = null;
     if(!histCartesianPlan){
       if(!framePublication.commit()) return false;
-      histContentViewport.commit();
-    }
-    // The saved Prism axis length is geometry, not a data-axis range. Reuse
-    // the exact same shared frame solver as Line/Scatter, owner-scoped.
-    const nativeAxisTarget = state.axisSettings?.prismAxisTargetPx;
-    if(nativeAxisTarget && histCartesianPlan){
-      const fitStatus = Shared.cartesianLayout?.applyAxisLengthTarget?.({
-        plan: histCartesianPlan,
-        target: nativeAxisTarget,
-        frame: drawableFrame,
-        svgBox: state.svgBox,
-        reason: 'hist-prism-axis-length-import',
-        owner: { tabId: drawSession?.tabId, component: 'hist' }
-      });
-      if(fitStatus === 'settled' || fitStatus === 'applied' || fitStatus === 'invalid'){
-        state.axisSettings.prismAxisTargetPx = null;
-        if(fitStatus === 'applied'){
-          scheduleHistOwnerDraw({ session: drawSession, tabId: drawSession?.tabId }, {
-            force: true, silentOverlay: true, reason: 'hist-prism-axis-length-followup',
-            skipThresholdEvaluation: true, renderImpact: 'layout'
-          });
-        }
+      if(!histGraphHidden){
+        histContentViewport.commit();
       }
     }
-    state.layout?.syncPanels?.({ skipSchedule: true });
-    syncHistAutoDrawNoticeWidth('draw');
+    if(!histGraphHidden){
+      projectHistLegendControl(drawSession, seriesEntries.length);
+      state.layout?.syncPanels?.({ skipSchedule: true });
+      syncHistAutoDrawNoticeWidth('draw');
+    }
+    chartStyle.publishPreparedFontSize(fontInfo, histFontSizeVal);
     const analysisPublished = publishHistAnalysisResults(
       fitSets,
       frequencyModel,
@@ -10403,6 +10636,8 @@
   // pending flag expresses deferred/manual edits, not a running draw.
   async function runHistOwnedDraw(options, owner){
     if(!owner || !isHistSessionActiveForModuleState(owner)) return false;
+    const publication = Shared.componentLifecycle.beginOwnerDrawPublication('hist', owner.tabId);
+    let status = 'cancelled';
     owner.timers.drawInFlight=(Number(owner.timers.drawInFlight)||0)+1;
     try{
       const result=await draw(options,owner);
@@ -10410,10 +10645,19 @@
         captureHistSessionStateFromActive(owner,{
           reason:options?.reason || 'hist-draw',syncControls:false,captureStatsPanel:true
         });
+        status = 'complete';
       }
       return result;
+    }catch(error){
+      status = 'error';
+      throw error;
     }finally{
       owner.timers.drawInFlight-=1;
+      resolveHistOverlay({ reason: status, status, tabId: owner.tabId });
+      Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
+        componentKey: 'hist', tabId: owner.tabId, action: 'draw-settled',
+        reason: options?.reason || 'hist-draw', phase: status
+      });
     }
   }
 
@@ -10613,23 +10857,7 @@
         resolveHistOverlay({ reason: cycleOptions?.reason || 'inactive-owner', tabId: ownerTabId || null });
         return;
       }
-      let status = 'complete';
-      try{
-        const result = await runHistOwnedDraw(cycleOptions, getHistSessionForDrawOptions(cycleOptions, { reason: cycleOptions?.reason || 'hist-draw-cycle', create: false }));
-        if(result === false){ status = 'cancelled'; }
-      }catch(err){
-        status = 'error';
-        throw err;
-      }finally{
-        resolveHistOverlay({ reason: status, status, tabId: ownerTabId || null });
-        Shared.componentLifecycle?.emitLifecycleEvent?.({
-          componentKey: 'hist',
-          tabId: ownerTabId || null,
-          action: 'draw-settled',
-          reason: cycleOptions?.reason || 'hist-draw',
-          phase: status
-        });
-      }
+      return runHistOwnedDraw(cycleOptions, getHistSessionForDrawOptions(cycleOptions, { reason: cycleOptions?.reason || 'hist-draw-cycle', create: false }));
     };
     const scheduleHistBase = Shared.componentLifecycle?.createTabScopedFrameDebouncer
       ? Shared.componentLifecycle.createTabScopedFrameDebouncer(hist, 'hist', options => runHistDrawCycle(options || {}), { reason: 'hist-draw-frame' })
@@ -10723,11 +10951,13 @@
     const plan = options.plan || null;
     const owner = tabId ? getHistSession(tabId, { reason: 'prism-frequency-import' },
       { create: false, fallbackActive: false }) : null;
+    const presentation = plan?.presentation;
+    const rows = presentation?.basis === 'rows';
     if(!owner || !isHistSessionActiveForModuleState(owner)
       || !plan || plan.graphId !== options.graphId
-      || !plan.analysisId || ![HIST_BINNING_MODE.auto,HIST_BINNING_MODE.width,HIST_BINNING_MODE.exact].includes(plan.frequencySettings?.binningMode)
+      || (!rows && (!plan.analysisId || ![HIST_BINNING_MODE.auto,HIST_BINNING_MODE.width,HIST_BINNING_MODE.exact].includes(plan.frequencySettings?.binningMode)
       || !Object.values(HIST_FREQUENCY_CREATE_MODE).includes(plan.frequencySettings?.createMode)
-      || !Object.values(HIST_FREQUENCY_TABULATE_MODE).includes(plan.frequencySettings?.tabulateMode)){
+      || !Object.values(HIST_FREQUENCY_TABULATE_MODE).includes(plan.frequencySettings?.tabulateMode)))){
       return { ok: false, reason: 'invalid-or-inactive-native-frequency-owner' };
     }
     const style = options.style && typeof options.style === 'object' ? options.style : null;
@@ -10743,7 +10973,7 @@
         if(importedAxis.tickLengths?.[axis] != null){
           axisSettings[axis].majorTickLength = importedAxis.tickLengths[axis];
         }
-        if(importedAxis.tickIntervals?.[axis] != null){
+        if((!presentation || axis !== 'x') && importedAxis.tickIntervals?.[axis] != null){
           axisSettings[axis].tickInterval = importedAxis.tickIntervals[axis];
         }
         const sourceAxis = axis === 'x' ? 'x' : 'primaryY';
@@ -10764,6 +10994,11 @@
       }
       const xRange = importedAxis.ranges?.x;
       const yRange = importedAxis.ranges?.y;
+      if(presentation){
+        axisSettings.y.autoRangeHint = rows || plan.hasResults
+          ? chartStyle.axisTicks.normalizeAutoRangeHint(importedAxis.autoRanges?.y) : null;
+        axisSettings.x.labelAngle = rows ? -45 : 0;
+      }
       if(xRange){ runtimeControls.xMin = String(xRange.min); runtimeControls.xMax = String(xRange.max); }
       if(yRange){ runtimeControls.yMax = String(yRange.max); }
     }
@@ -10777,7 +11012,13 @@
       plotMode: HIST_PLOT_MODE_HISTOGRAM,
       axisSettings,
       runtimeControls,
-      frequencySettings: plan.frequencySettings,
+      frequencySettings: plan.frequencySettings || owner.state.frequencySettings,
+      ...(presentation ? {
+        seriesLayout: { bars: presentation },
+        showLegend: presentation.visible, legendUserOverride: true,
+        colors: { ...owner.state.colors, fill:presentation.fill, border:presentation.fill, borderWidth:0,
+          traceOpacity:presentation.opacity, series:{'col-0':presentation.fill} }
+      } : {}),
       labels: { ...owner.state?.labels, title, titleAuto: false,
         x: xLabel, y: yLabel, yAuto: style?.yLabel == null }
     });
@@ -10897,7 +11138,7 @@
       selectors: ['#histSvg', 'svg', 'canvas'],
       markupPattern: /(<svg\b|id=["']histSvg["']|<canvas\b)/i
     }) ?? (Number(plotCache?.count || 0) > 0);
-    const extra = { renderGeometryVersion: HIST_RENDER_GEOMETRY_VERSION };
+    const extra = { renderGeometryVersion: HIST_RENDER_GEOMETRY_VERSION, legendSeriesCount: owner.cache.legendSeriesCount };
     const cacheMeta = Shared.renderCacheSchema?.createMetadata?.({ component: 'hist', tabId: owner.tabId, complete, extra })
       || { version: 2, component: 'hist', type: 'hist', tabId: owner.tabId || null, complete, ...extra };
     const cache = { plot: plotCache, stats: statsCache, __graphitixRenderCache: cacheMeta };
@@ -11071,6 +11312,10 @@
       restoredStats = restoreChildren(stats, cache.stats);
     }
     if(restoredPlot){
+      // Older caches predate the series count. Resolve the graph source,
+      // which can differ from the selected frequency result table.
+      projectHistLegendControl(owner, cache.__graphitixRenderCache.legendSeriesCount
+        ?? collectHistSeries({ matrix: dataViewsApi.readAnalysisSourceMatrix(resolveHistViewContext()) }).length);
       chartStyle.rehydrateLegendViewports?.(plot);
       const svg = plot?.querySelector?.('#histSvg') || null;
       bindHistLegendInteractions(
@@ -11162,7 +11407,7 @@
       fileName: sessionState.fileName,
       seriesLayout: sanitizeHistSeriesLayout(sessionState.seriesLayout || {}),
       labels: cloneSimple(sessionState.labels) || createDefaultHistLabelsState(),
-      showLegend: sessionState.showLegend !== false,
+      ...histLegendIntent(sessionState),
       colors: cloneSimple(sessionState.colors) || createDefaultHistColorState(),
       axisSettings: cloneSimple(sessionState.axisSettings) || null,
       gridStyle: cloneSimple(sessionState.gridStyle) || null,
@@ -11316,4 +11561,26 @@
     }
     return action() || { status: 'handled' };
   };
+  Shared.graphPresentationToolbar?.register?.('hist', {
+    titlePositions(tabId){
+      const owner = histSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const labels = getHistLabelsState(owner);
+      const positions = normalizeHistLabelPositions(labels.positions || owner.state.labelPositions);
+      return { positions: { title: positions.title || null, xLabel: positions.xLabel || null, yLabel: positions.yLabel || null }, roles: ['title', 'xLabel', 'yLabel'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = histSessionsByTabId.get(tabId);
+      if(owner?.state) commitHistLabelPosition(owner, role, value);
+    },
+    legendLayout(tabId){
+      const owner = histSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      return { value: normalizeHistRuntimeControls(owner.state.runtimeControls || {}).legendLayout, available: true };
+    },
+    commitLegendLayout(tabId, value){
+      const owner = histSessionsByTabId.get(tabId);
+      if(owner?.state) commitHistLegendLayout(owner, value);
+    }
+  });
 })(window);

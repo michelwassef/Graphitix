@@ -232,3 +232,61 @@ test('unresolved analysis with source-sheet-only input blocks the private freque
   expect(plan(f,settings({tabulateMode:'percent'}))).toBeNull();
 });
 
+function nativeRocGraphPlan(referenceDataSetId, equationLines,
+  identityReferencePlotId=referenceDataSetId===65535?'reference':null, legendFlags=1){
+  const analysis={uid:'roc-analysis',raw:{analysisClass:'ROC_CURVE',isAllDataAnalyzed:true},
+    inputSheets:['source-sheet'],inputDatasetUids:['control','patient'],resultDatasetUids:['result'],
+    parameters:{$id:'analyses/roc_curve/parameters.schema.json',content:{
+      data:{controlID:{col:{uid:'control'}},patientID:{col:{uid:'patient'}}},
+      options:{confidenceMethod:'CLOPPER_PEARSON',confidenceLevel:95,reportResultsAs:'PERCENTAGE'}}},
+    resultViews:[{raw:{viewIdx:2,name:'ROC curve',dataSheet:'result-sheet'},declaration:{title:'ROC curve'}}]};
+  const graph={binaryInfo:{identityReferencePlotId,equationLines,
+    seriesGraphLegendControlCandidate:{status:'candidate',flags:legendFlags}}};
+  const index={
+    tablesByUid:new Map([
+      ['source-table',{uid:'source-table',kind:'source',sheetUid:'source-sheet',
+        raw:{format:'column',dataFormat:'y_single',dataSets:['control','patient']}}],
+      ['result-table',{uid:'result-table',kind:'derived',originAnalysisUid:'roc-analysis',sheetUid:'result-sheet',
+        raw:{format:'view',dataFormat:'y_single',dataSets:['result']}}]
+    ]),
+    analysesByUid:new Map([['roc-analysis',analysis]]),
+    datasetsByUid:new Map([['control',{metadata:{title:'Control'}}],['patient',{metadata:{title:'Patient'}}]]),
+    graphsByUidOrLocator:new Map([['roc-graph',graph]])
+  };
+  const originalSourceModel=global.Shared.prismSourceModel;
+  global.Shared.prismSourceModel={
+    resolveGraphLineage:()=>({status:'analysis-derived',sourceTableOwners:['source-table'],
+      analysisUids:['roc-analysis'],inputs:[{datasetUid:'result'}]}),
+    resolveGraphPlotOccurrences:()=>({status:'complete',occurrences:[
+      {status:'native-id-verified',plotObjectId:'curve',datasetUid:'result',presentation:{flags:0x0840,
+        drawFlags:12,mode:0,code:2,errorCode:0,connectLines:true}},
+      ...(referenceDataSetId===null?[]:[{status:'native-reference-plot',plotObjectId:'reference',
+        nativeDataSetId:referenceDataSetId}])
+    ]})
+  };
+  try{
+    return analyses.planNativeRocGraph(index,'roc-graph','source-table') || null;
+  }finally{
+    global.Shared.prismSourceModel=originalSourceModel;
+  }
+}
+
+test.each([
+  ['absent reference',null,[],null,false],
+  ['chance plot',65533,[],null,false],
+  ['disabled identity line',65535,[],'reference',false],
+  ['enabled identity line',65535,[{plotObjectId:'reference'}],'reference',true],
+  ['mismatched identity owner',65535,[{plotObjectId:'reference'}],'other',null]
+])('ROC reference visibility follows the exact identity owner: %s',(_name,dataSetId,equationLines,identityPlotId,expected)=>{
+  expect(nativeRocGraphPlan(dataSetId,equationLines,identityPlotId)?.referenceLineVisible ?? null).toBe(expected);
+});
+
+test.each([[0,false],[1,false],[2,null],[3,null],[4,false],[6,true],[8,null],[10,null]])(
+  'verified native ROC owner interprets only controlled legend header states: %i', (flags,expected)=>{
+    const plan=nativeRocGraphPlan(65533,[],null,flags);
+    expect(plan?.legendVisible ?? null).toBe(expected);
+    expect(analyses.nativeRocLegendControlIssue(plan)).toBe(expected === null
+      ? 'The native ROC legend control is unverified; this analysis graph is not imported as editable.' : '');
+  }
+);
+

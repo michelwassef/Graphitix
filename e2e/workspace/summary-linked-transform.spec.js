@@ -17,6 +17,7 @@ for(const type of ['scatter','line']){
     expect(await page.evaluate(async({schema,matrix})=>Main.tabs.createIndependentInputTab(Main.session.getActiveTab().id,schema,{rows:52,matrix}),{schema,matrix})).toBe(true);
     const source=await page.evaluate(()=>Main.session.getActiveTab().id);
     await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true,requirePublished:true});
+    const independent=await page.evaluate(()=>Main.session.getActiveTab().payload.sourceAxes);
     await page.locator('#'+type+'Page:not([hidden])').getByRole('tab',{name:'Data',exact:true}).click();
     await page.getByRole('button',{name:'Create linked log10(X) summary graph',exact:true}).click({timeout:15000});
     await expect.poll(()=>page.evaluate(()=>Main.session.getActiveTab().dataBindings?.[0]?.computed?.version)).toBe(2);
@@ -28,6 +29,11 @@ for(const type of ['scatter','line']){
     });
     let computed=await snapshot();
     expect(computed.readOnly).toBe(true);
+    expect(computed.datasetId).toBe(independent.sourceId);
+    expect(await page.evaluate(()=>{const t=Main.session.getActiveTab(),r=Main.session.linkedDatasetStore.get(t.datasetId);
+      return {revision:r.revision,rowIds:r.rowIds,columnIds:r.columnIds,nextRowId:r.nextRowId,nextColumnId:r.nextColumnId};
+    })).toEqual({revision:independent.revision,rowIds:independent.rowIds,columnIds:independent.columnIds,
+      nextRowId:independent.nextRowId,nextColumnId:independent.nextColumnId});
     expect(computed.rows.slice(1).map(row=>row[0])).toEqual([-2,0,1,'','']);
     await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,0,99,'edit'));
     expect((await snapshot()).rows[1][0]).toBe(-2);
@@ -35,6 +41,13 @@ for(const type of ['scatter','line']){
     await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
     expect((await snapshot()).readOnly).toBe(false);
     expect((await snapshot()).datasetId).toBe(computed.datasetId);
+    expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),source)).toBe(true);
+    await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
+    expect(await page.evaluate(()=>Main.session.getActiveTab().payload.sourceAxes)).toEqual(independent);
+    expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),source)).toBe(true);
+    await waitForOwnerReady(page,{type,expectedTabId:target,requireIdle:true});
+    await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click();
+    await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
     await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,0,100,'edit'));
     await expect.poll(async()=>(await snapshot()).rows[1][0]).toBe(100);
     await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click();
@@ -57,5 +70,24 @@ for(const type of ['scatter','line']){
       expect(restored[0].rows[1][0]).toBe(100);
       expect(restored[1].rows[1][0]).toBe(2);
     }finally{await fresh.close();}
+    // Exercise both mounted active detachment and inactive-owner detachment.
+    if(type==='scatter'){
+      await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click();
+      await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
+    }
+    await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click({button:'right'});
+    await page.locator('#tabContextUnlink').click();
+    if(type==='scatter') await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click();
+    await waitForOwnerReady(page,{type,expectedTabId:target,requireIdle:true});
+    const detached=await snapshot();
+    expect(detached.datasetId).toBeNull();
+    expect(detached.readOnly).toBe(false);
+    expect(detached.rows[1][0]).toBe(2);
+    const fork=await page.evaluate(()=>Main.session.getActiveTab().payload.sourceAxes);
+    expect(fork.sourceId).not.toBe(independent.sourceId);
+    expect(fork.revision).toBe(0);
+    await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,0,9,'edit'));
+    await expect.poll(async()=>(await snapshot()).rows[1][0]).toBe(9);
+    expect(await page.evaluate(id=>Main.session.linkedDatasetStore.get(id).cells[1][0],computed.datasetId)).toBe(100);
   });
 }

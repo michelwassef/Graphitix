@@ -1,6 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
-const { clickExampleButton } = require('../helpers/uiDriver');
+const { clickExampleButton, activateToolbarSection } = require('../helpers/uiDriver');
+const { COMPONENT_CATALOG } = require('../../test-support/componentCatalog');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -143,3 +144,74 @@ test('scatter: Data -> click empty page area must return to General', async ({ p
   expect(afterBlankClick.activeTab?.label).toBe('General');
   expect(issues.critical).toEqual([]);
 });
+
+for (const component of COMPONENT_CATALOG) {
+  test(`${component.type}: example data is first in Data and available from the empty graph`, async ({ page }) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, component, { first: true });
+    const root = page.locator(`#${component.pageId}:not([hidden])`);
+    const toolbar = root.locator('.workspace-toolbar');
+    const example = toolbar.locator('[data-load-example-data]');
+    await activateToolbarSection(page, component, 'General');
+    await expect(example).toHaveCount(1);
+    await expect(example).toBeHidden();
+    await activateToolbarSection(page, component, 'Data');
+    await expect(example).toBeVisible();
+    if (['box', 'line', 'scatter'].includes(component.type)) {
+      const input = toolbar.getByRole('group', {name:'Input data', exact:true});
+      await expect(input).toHaveCount(1);
+      await expect(input).toBeVisible();
+      await expect(input.getByRole('button',{name:'Raw values',exact:true})).toBeInViewport({ratio:1});
+      await expect(input.getByRole('button',{name:'Summary data',exact:true})).toBeInViewport({ratio:1});
+      expect(await input.evaluate(node => {
+        const track = node.closest('[data-toolbar-overflow-track]');
+        const replicates = track.querySelector('.workspace-toolbar__panel--replicates');
+        const transform = track.querySelector('.workspace-toolbar__panel--transform');
+        return node.previousElementSibling?.classList.contains('workspace-toolbar__example-actions')
+          && !!(node.compareDocumentPosition(replicates) & Node.DOCUMENT_POSITION_FOLLOWING)
+          && !!(replicates.compareDocumentPosition(transform) & Node.DOCUMENT_POSITION_FOLLOWING);
+      })).toBe(true);
+    }
+    await expect(example).toHaveAccessibleName('Load example data');
+    const examplePanel = toolbar.locator('.workspace-toolbar__example-actions');
+    await expect(examplePanel.locator('.workspace-toolbar__panel-title')).toHaveText('Load example data');
+    await expect(example.locator('.workspace-toolbar__label')).toHaveCount(0);
+    await expect(example.locator('.workspace-toolbar__icon svg')).toBeVisible();
+    const geometry = await example.evaluate(button => {
+      const panel = button.closest('.workspace-toolbar__example-actions');
+      const rect = button.getBoundingClientRect();
+      const bounds = panel.getBoundingClientRect();
+      const ribbon = panel.closest('[data-toolbar-overflow-track]').getBoundingClientRect();
+      const caption = panel.querySelector('.workspace-toolbar__panel-title').getBoundingClientRect();
+      const peer = panel.parentElement.querySelector('.workspace-toolbar__panel--replicates:not([hidden]) > .workspace-toolbar__panel-title, .workspace-toolbar__panel--transform > .workspace-toolbar__panel-title');
+      const peerRect = peer?.getBoundingClientRect();
+      const peerVisible = peerRect && peerRect.height > 0;
+      const style = getComputedStyle(button);
+      const icon = button.querySelector('.workspace-toolbar__icon').getBoundingClientRect();
+      return {
+        contained: rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.bottom <= ribbon.bottom,
+        captionContained: caption.top >= rect.bottom && caption.bottom <= ribbon.bottom,
+        captionAligned: !peerVisible || Math.abs(caption.bottom - peerRect.bottom) <= 1,
+        circular: Math.abs(rect.width - rect.height) <= 1 && style.borderRadius === '50%',
+        iconCentered: icon.left >= rect.left && icon.right <= rect.right && icon.top >= rect.top && icon.bottom <= rect.bottom
+          && Math.abs((icon.left + icon.right - rect.left - rect.right) / 2) <= 1
+          && Math.abs((icon.top + icon.bottom - rect.top - rect.bottom) / 2) <= 1
+      };
+    });
+    expect(geometry.contained).toBe(true);
+    expect(geometry.captionContained).toBe(true);
+    expect(geometry.captionAligned).toBe(true);
+    expect(geometry.circular).toBe(true);
+    expect(geometry.iconCentered).toBe(true);
+    expect(await example.evaluate(button => button.closest('.workspace-toolbar__example-actions') ===
+      button.closest('[data-toolbar-overflow-track]').firstElementChild)).toBe(true);
+    await activateToolbarSection(page, component, 'General');
+    const action = root.locator('[data-plot-example-action]');
+    await expect(action).toBeVisible();
+    await action.click();
+    await expect(action).toHaveCount(0, { timeout: 30000 });
+    await waitForComponentOwnerReady(page, component, { requireIdle: true });
+    await expect(example).toBeHidden();
+  });
+}

@@ -54,8 +54,19 @@ test('Pie example honors the initially checked legend option', async ({ page }) 
   const viewport = await captureViewport(page, pieCase);
   expect(viewport.legendUnclipped, JSON.stringify(viewport)).toBe(true);
   expect(viewport.reserveWidth).toBeGreaterThan(0);
-  expect(viewport.viewportWidth).toBeCloseTo(viewport.baseWidth + viewport.reserveWidth, 2);
-  expect(viewport.projectedWidth).toBeCloseTo(viewport.viewportWidth, 2);
+  // The full SVG includes outward left and right reserves; the host slot
+  // deliberately excludes left growth so it cannot move the canonical frame.
+  expect(viewport.contentReserveLeft).toBeGreaterThanOrEqual(0);
+  expect(viewport.contentReserveRight).toBeGreaterThanOrEqual(viewport.reserveWidth);
+  expect(viewport.renderedScaleX).toBeGreaterThan(0);
+  expect(viewport.viewBoxMinX).toBeCloseTo(-viewport.contentReserveLeft, 2);
+  expect(viewport.viewportWidth).toBeCloseTo(
+    viewport.baseWidth + viewport.contentReserveLeft + viewport.contentReserveRight, 2
+  );
+  expect(viewport.projectedWidth).toBeCloseTo(
+    (viewport.baseWidth + viewport.contentReserveRight) * viewport.renderedScaleX, 2
+  );
+  expect(viewport.legendShellRightGapPx).toBeGreaterThanOrEqual(0);
 });
 
 async function setLegend(page, componentCase, visible) {
@@ -183,7 +194,7 @@ async function readBoxLegendPosition(page) {
       x: transform ? Number(transform[1]) : NaN,
       y: transform ? Number(transform[2]) : NaN,
       baseWidth: Number(svg?.dataset?.legendBaseWidth),
-      plotRight: Number(svg?.dataset?.boxPlotLeft) + Number(svg?.dataset?.boxPlotW),
+      plotRight: Number(svg?.dataset?.cartesianPlotX) + Number(svg?.dataset?.cartesianPlotWidth),
       label: state?.labelPositions?.legend || state?.labels?.labelPositions?.legend || null,
       payloadLabel: tab?.payload?.config?.labelPositions?.legend || null
     };
@@ -303,6 +314,9 @@ async function captureViewport(page, componentCase) {
       baseWidth: Number(svg?.dataset?.legendBaseWidth),
       componentBaseWidth: Number(svg?.getAttribute?.(`data-${componentType}-base-width`)) || 0,
       reserveWidth: Number(svg?.dataset?.legendReserveWidth),
+      contentReserveLeft: Number(svg?.dataset?.graphContentReserveLeft),
+      contentReserveRight: Number(svg?.dataset?.graphContentReserveRight),
+      renderedScaleX: Number(svg?.dataset?.graphContentRenderedScaleX),
       viewportWidth: Number(viewBox[2]),
       projectedWidth: Number.parseFloat(viewportHost?.style?.getPropertyValue?.('--graph-content-viewport-width')) || 0,
       plotSpan: Math.max(0, ...horizontalLines.map(entry => entry.units), Number(dataBounds?.width) || 0),

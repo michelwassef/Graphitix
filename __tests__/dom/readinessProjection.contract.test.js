@@ -43,4 +43,53 @@ describe('minimal DOM readiness projection', () => {
       asyncIdle: true
     }));
   });
+
+  test('idle owner readiness requires the production publication to settle', () => {
+    jest.resetModules();
+    require('../../js/shared/dom.js');
+    require('../../js/shared/componentLifecycle.js');
+    const root = document.getElementById('boxPage');
+    const plot = root.querySelector('.svgbox');
+    const svg = () => document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const previous = svg();
+    previous.id = 'boxSvg';
+    plot.appendChild(previous);
+    window.Shared.workspaceTabs.getMountedRoot = () => root;
+    window.Main.components = {
+      get: () => ({ hasRenderedGraph: () => plot.querySelector('#boxSvg') !== null })
+    };
+    const owner = window.Components.box;
+    let ownerIdle = true;
+    owner.isIdleForSnapshot = () => ownerIdle;
+    const request = { type: 'box', expectedTabId: 'box-a', requireMountedRoot: true,
+      requirePublished: true, requireIdle: true, diagnostic: true };
+    expect(inspectOwnerReadiness(request).ready).toBe(true);
+
+    // The old committed graph remains visible and the async scope can be
+    // idle during a separate staged frame publication.
+    const stage = window.Shared.framePublication.stage({
+      container: plot, frame: svg(), publishedId: 'boxSvg', component: 'box', tabId: 'box-a'
+    });
+    expect(plot.querySelector('#boxSvg')).toBe(previous);
+    expect(inspectOwnerReadiness(request)).toMatchObject({
+      ready: false, phase: 'frame-publication-pending'
+    });
+    expect(stage.commit()).toBe(true);
+    expect(inspectOwnerReadiness(request).ready).toBe(true);
+
+    // An independent owner must not block this one.
+    const peerPlot = document.createElement('div');
+    document.body.appendChild(peerPlot);
+    const peerStage = window.Shared.framePublication.stage({
+      container: peerPlot, frame: svg(), publishedId: 'boxSvg', component: 'box', tabId: 'box-b'
+    });
+    expect(inspectOwnerReadiness(request).ready).toBe(true);
+    expect(peerStage.cleanup()).toBe(true);
+    ownerIdle = false;
+    expect(inspectOwnerReadiness(request)).toMatchObject({
+      ready: false, phase: 'component-not-idle'
+    });
+    ownerIdle = true;
+    expect(inspectOwnerReadiness(request).ready).toBe(true);
+  });
 });

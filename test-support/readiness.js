@@ -40,6 +40,9 @@ function inspectOwnerReadiness(options = {}) {
   if (activeTab.type !== type) {
     return failure('active-component-mismatch', { activeType: activeTab.type || null });
   }
+  if (requireIdle && window.Main?.tabs?.isWelcomeLaunchPending?.(activeTab)) {
+    return failure('welcome-launch-checkpoint-pending');
+  }
 
   const component = window.Components?.[type] || null;
   if (!component) return failure('component-unavailable');
@@ -67,6 +70,7 @@ function inspectOwnerReadiness(options = {}) {
   const root = mountedRoot || pageRoot || null;
   if (!root) return failure('component-root-unavailable');
   if (root.isConnected === false) return failure('component-root-disconnected');
+  if (root.inert || root.classList.contains('workspace-restoring')) return failure('workspace-presentation-pending');
 
   const workspaceSelector = [
     '.ag-root-wrapper',
@@ -96,6 +100,21 @@ function inspectOwnerReadiness(options = {}) {
   }
   if (session?.tabId && String(session.tabId) !== activeTabId) {
     return failure('session-owner-mismatch', { sessionOwnerTabId: session.tabId, activeTabId });
+  }
+  // An idle async generation and an existing visible graph do not prove
+  // the replacement frame has finished publishing. Use the same owner
+  // settlement predicate as production snapshot/cache capture.
+  if (requireIdle && typeof lifecycle?.isPublicationSettled === 'function') {
+    const settlement = lifecycle.isPublicationSettled(component, {
+      tab: activeTab, tabId: activeTabId, componentKey: type, root
+    });
+    if (settlement.ok !== true) {
+      return failure(settlement.staged ? 'frame-publication-pending' : 'component-not-idle', {
+        publicationIdle: settlement.idle,
+        staged: settlement.staged,
+        idleError: settlement.idleError || null
+      });
+    }
   }
   const evidence = {
     requestedTabId: expectedTabId || activeTabId,

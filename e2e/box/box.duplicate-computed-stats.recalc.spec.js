@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -32,8 +33,7 @@ test('box duplicate tab with precomputed stats can recalculate without annotatio
   await expect(page.locator('#welcomeScreen')).toBeVisible();
 
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await expect(page.locator('#boxLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await computeStats(page);
 
   await duplicateBoxWithReuse(page);

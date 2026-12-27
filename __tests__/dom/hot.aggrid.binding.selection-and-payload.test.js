@@ -237,6 +237,37 @@ describe('Shared.hot AG Grid binding', () => {
     expect(afterSelectionEnd).not.toHaveBeenCalled();
   });
 
+  test('typed XY DataViews borrow exact committed axes, not equivalent editor padding or foreign schemas',()=>{
+    require('../../js/shared/dataViewPersistence.js');
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/summaryData.js');
+    require('../../js/main/session.js');
+    const Shared=window.Shared,session=window.Main.session;
+    const schema=Shared.summaryData.createSourceReader({layout:'xy',datasets:1,
+      format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}}).schema;
+    const canonical=[['X','A','',''],[1,2,.25,4],[null,null,null,null]];
+    const padded=[['X','A','',''],[1,2,.25,4],['','','',''],['','','','']];
+    for(const type of ['scatter','line']){
+      const payload=Shared.linkedDatasets.sourceAxes.withIndependent(null,{type,data:canonical,
+        config:{inputData:schema}},{kind:'edit'});
+      const tab=session.createTab({type,title:type,payload});
+      session.workspaceState.tabs.push(tab);
+      let projection={schema,matrix:padded};
+      const table={__workspaceTabId:tab.id,getSummarySourcePayload:()=>projection};
+      const owned=jest.spyOn(Shared.hot,'getOwnedTable').mockImplementation(owner=>owner===tab?table:null);
+      try{
+        expect(Shared.hot.readDataViewsInputMatrix(table)).toBe(tab.payload.data);
+        projection={schema,matrix:padded.map((row,index)=>index===1?[1,7,.25,4]:row)};
+        expect(Shared.hot.readDataViewsInputMatrix(table)).toBe(projection.matrix);
+        projection={schema:{...schema,datasets:2},matrix:padded};
+        expect(Shared.hot.readDataViewsInputMatrix(table)).toBe(padded);
+        projection={schema,matrix:padded};
+        owned.mockReturnValue(null);
+        expect(Shared.hot.readDataViewsInputMatrix(table)).toBe(padded);
+      }finally{owned.mockRestore();}
+    }
+  });
+
   test('derived views reject user edits without mutating their source or owner payload', () => {
     require('../../js/shared/dataTransforms.js');
     require('../../js/shared/dataViewPersistence.js');

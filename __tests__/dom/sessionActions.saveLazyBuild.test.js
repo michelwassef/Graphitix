@@ -177,6 +177,49 @@ describe('sessionActions — save policy decisions', () => {
     expect(context.session.clearSessionDirty).toHaveBeenCalledWith('graph-save-success', 0);
   });
 
+  test('archive snapshot of a hidden Graph owner omits stored previews and skips regeneration', async () => {
+    const sessionActions = installSessionActions();
+    window.Shared.fileIO.saveGraphFileAs = jest.fn(async options => {
+      await options.getPayload();
+      return { status: 'saved', via: 'picker', fileName: 'workspace.graph' };
+    });
+    window.Shared.renderCacheSchema = { matches: jest.fn(() => true) };
+    const context = createContext();
+    const previews = {
+      mayShowTabPreview: tab => tab.uiState?.panelVisibility?.graph !== false,
+      hasUsableStoredPreview: jest.fn(() => true),
+      updateTabPreviewFromWorkspace: jest.fn(),
+      awaitPendingCaptures: jest.fn()
+    };
+    context.previews = previews;
+    context.workspaces = { scatter: { awaitReadyForSnapshot: jest.fn(async () => ({ ok: true })) } };
+    const tab = context.workspaceState.tabs[0];
+    tab.payloadSignature = 'legacy-payload';
+    tab.layoutSignature = null;
+    tab.uiState = { panelVisibility: { graph: false, statistics: true } };
+    tab.previewMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/></svg>';
+    tab.previewSignature = 'legacy-payload';
+    tab.previewMeta = { format: 'svg', layoutSignature: null };
+    tab.archiveRenderCache = { preview: { markup: '<svg></svg>' } };
+    tab.archiveRenderCacheSignature = 'legacy-payload';
+    tab.archiveRenderCacheLayoutSignature = null;
+
+    const result = await sessionActions.saveWorkspaceArchiveWithScope(context, {
+      scope: 'workspace',
+      includeRenderCacheInSnapshot: true
+    });
+
+    expect(result.status).toBe('saved');
+    const payload = window.Shared.graphArchive.buildArchiveBlob.mock.calls[0][0];
+    expect(payload.tabs[0].archiveRenderCache).toEqual({ preview: { markup: '<svg></svg>' } });
+    expect(payload.tabs[0]).toMatchObject({
+      previewMarkup: null, previewSignature: null, previewMeta: null,
+      uiState: { panelVisibility: { graph: false, statistics: true } }
+    });
+    expect(previews.hasUsableStoredPreview).not.toHaveBeenCalled();
+    expect(previews.updateTabPreviewFromWorkspace).not.toHaveBeenCalled();
+  });
+
   test('failed preparation after choosing a destination does not write or mark saved', async () => {
     const sessionActions = installSessionActions();
     require('../../js/shared/fileIO.js');

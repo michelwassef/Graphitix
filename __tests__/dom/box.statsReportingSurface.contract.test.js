@@ -67,7 +67,10 @@ describe('Box statistics reporting surface contract', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', '..', 'js', 'components', 'box.js'), 'utf8');
     expect(source).toContain("box-stats-assumption-container stats-assumption-container");
     expect(source).toContain("setAttribute('data-stats-section', 'diagnostics')");
-    expect(source).toMatch(/refreshSharedStatsReportingPanels\('box-stats-before-capture',\s*\{\s*synchronous:\s*true\s*\}\)/);
+    const publication = source.match(/function commitBoxMaterializedStatsModel[\s\S]*?const panelModel = captureBoxStatsPanelModel\(owner\);/)?.[0] || '';
+    expect(publication).toMatch(/!api\.isDerivedPublicationCurrent\(receipt\)/);
+    expect(publication).toMatch(/if\(!applyBoxStatsModel\(model, projectionContext\)\) return null;/);
+    expect(publication).toMatch(/refreshSharedStatsReportingPanels\(reason \|\| 'box-stats-computed',\s*\{\s*synchronous:\s*true\s*\}\);\s*const panelModel = captureBoxStatsPanelModel\(owner\);/);
     expect(source).toMatch(/enhancePanelNow\(target,/);
     expect(source).toMatch(/figureSummary:\s*report\.figureSummary\s*\|\|\s*null/);
     expect(source).toMatch(/tabId:\s*resolveBoxExplicitOrBoundTabId\(\)\s*\|\|\s*getActiveBoxWorkspaceTabId\(\)/);

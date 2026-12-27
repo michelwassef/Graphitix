@@ -12,6 +12,147 @@ describe('domControls render-cache and activation isolation', () => {
     }
   });
 
+  function payloadAcceptanceFixture(loadFromPayload, activateWorkspace = jest.fn(), initialized = true, sessionOverrides = {}){
+    document.body.innerHTML = '<div id="scatterPage"><svg><circle cx="5" cy="5" r="4"/></svg></div>';
+    const root = document.getElementById('scatterPage');
+    const tab = { id: 'payload-owner', type: 'scatter',
+      payload: { type: 'scatter', data: [['X','Y'],[1,2]], config: {} },
+      payloadSignature: 'p', layoutSignature: 'l' };
+    const config = { type: 'scatter', element: root,
+      ensure: jest.fn(), loadFromPayload: jest.fn(loadFromPayload),
+      createEmptyPayload: () => ({ type: 'scatter', data: [], config: {} }),
+      applyLayoutState: jest.fn(), draw: jest.fn(),
+      hasRenderedGraph: () => !!root.querySelector('svg'), hasRenderablePayload: () => true };
+    const workspaceState = { activeTabId: tab.id, tabs: [tab], loadedWorkspaces: {}, renderedWorkspaceByType: {} };
+    ensureWorkspaceTabs({ activateWorkspace });
+    if (initialized) window.Main.domControls.markWorkspaceInitialized('scatter');
+    const activate = () => window.Main.domControls.showWorkspaceForTab({ tab, workspaceState,
+      workspaces: { scatter: config }, dom: {}, session: { fastClonePayload: deepClone, ...sessionOverrides } });
+    return { tab, config, workspaceState, activate };
+  }
+
+  test('blank hydration is certified only after the canonical endpoint is initialized', async () => {
+    const initializeCanonicalWorkspace = jest.fn(tab => {
+      expect(config.loadFromPayload).toHaveBeenCalledTimes(1);
+      expect(config.applyLayoutState).toHaveBeenCalledTimes(1);
+      expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+      tab.payload = { type: 'scatter', data: [], config: {} };
+      tab.payloadSignature = 'initialized-p';
+      return true;
+    });
+    const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(() => true, jest.fn(), true, { initializeCanonicalWorkspace });
+    tab.payload = null;
+    tab.payloadSignature = null;
+    expect(await activate()).toBe(config);
+    expect(initializeCanonicalWorkspace).toHaveBeenCalledWith(tab);
+    expect(workspaceState.loadedWorkspaces[tab.id]?.payloadSignature).toBe('initialized-p');
+  });
+
+  test('refused blank initialization cannot certify an editable owner', async () => {
+    const initializeCanonicalWorkspace = jest.fn(() => false);
+    const { tab, workspaceState, activate } = payloadAcceptanceFixture(() => true, jest.fn(), true, { initializeCanonicalWorkspace });
+    tab.payload = null;
+    tab.payloadSignature = null;
+    expect(await activate()).toBe(false);
+    expect(tab.activationError?.reason).toBe('workspace-hydration-failed');
+    expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+    expect(tab.payload).toBeNull();
+    expect(initializeCanonicalWorkspace).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['false', () => false],
+    ['throw', () => { throw new Error('injected synchronous rejection'); }],
+    ['async false', () => Promise.resolve(false)],
+    ['async rejection', () => Promise.reject(new Error('injected async rejection'))]
+  ])('failed payload hydration (%s) cannot publish or restore layout', async (_label, load) => {
+    const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(load);
+    const original = tab.payload;
+    expect(await activate()).toBe(false);
+    expect(tab.activationError?.reason).toBe('workspace-hydration-failed');
+    expect(tab.payload).toBe(original);
+    expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+    expect(config.applyLayoutState).not.toHaveBeenCalled();
+    expect(config.draw).not.toHaveBeenCalled();
+    config.loadFromPayload.mockReturnValue(true);
+    expect(await activate()).toBe(config);
+    expect(tab.activationError).toBeUndefined();
+    expect(workspaceState.loadedWorkspaces[tab.id]?.payloadSignature).toBe('p');
+    expect(config.applyLayoutState).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['false', () => false],
+    ['null', () => null],
+    ['throw', () => { throw new Error('injected initialization failure'); }],
+    ['async false', () => Promise.resolve(false)],
+    ['async null', () => Promise.resolve(null)],
+    ['async rejection', () => Promise.reject(new Error('injected initialization failure'))]
+  ].flatMap(([label, ensure]) => [true, false].map(initialized => [label, initialized, ensure])))(
+    'initialization failure (%s, initialized=%s) blocks hydration and permits retry',
+    async (_label, initialized, ensure) => {
+      const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(() => true, jest.fn(), initialized);
+      config.ensure.mockImplementation(ensure);
+      const original = tab.payload;
+      expect(await activate()).toBe(false);
+      expect(tab.activationError?.reason).toBe('workspace-hydration-failed');
+      expect(tab.payload).toBe(original);
+      expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+      expect(config.loadFromPayload).not.toHaveBeenCalled();
+      expect(config.applyLayoutState).not.toHaveBeenCalled();
+      expect(config.draw).not.toHaveBeenCalled();
+      if (!initialized) expect(window.Main.domControls.isWorkspaceInitialized('scatter')).toBe(false);
+      config.ensure.mockReturnValue(true);
+      expect(await activate()).toBe(config);
+      expect(tab.activationError).toBeUndefined();
+      expect(workspaceState.loadedWorkspaces[tab.id]?.payloadSignature).toBe('p');
+    }
+  );
+
+  test('a refused activation hook cannot start payload hydration', async () => {
+    const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(() => true, jest.fn(() => false));
+    expect(await activate()).toBe(false);
+    expect(tab.activationError?.reason).toBe('workspace-hydration-failed');
+    expect(config.loadFromPayload).not.toHaveBeenCalled();
+    expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+  });
+
+  test('async payload acceptance precedes layout and publication', async () => {
+    let finish, started;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const entered = new Promise(resolve => { started = resolve; });
+    const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(() => { started(); return pending; });
+    const activation = activate();
+    await entered;
+    expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+    expect(config.applyLayoutState).not.toHaveBeenCalled();
+    finish(true);
+    expect(await activation).toBe(config);
+    expect(config.applyLayoutState).toHaveBeenCalledTimes(1);
+    expect(workspaceState.loadedWorkspaces[tab.id]?.payloadSignature).toBe('p');
+  });
+
+  test('late payload completion cannot certify an older activation of the same owner', async () => {
+    let finish, started;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const entered = new Promise(resolve => { started = resolve; });
+    const { tab, config, workspaceState, activate } = payloadAcceptanceFixture(() => { started(); return pending; });
+    const old = activate();
+    await entered;
+    tab.payload = { ...tab.payload, data: [['X','Y'],[9,10]] };
+    tab.payloadSignature = 'new-p';
+    config.loadFromPayload.mockReturnValue(true);
+    expect(await activate()).toBe(config);
+    const certificate = workspaceState.loadedWorkspaces[tab.id];
+    expect(certificate?.payloadSignature).toBe('new-p');
+    const layouts = config.applyLayoutState.mock.calls.length;
+    finish(true);
+    expect(await old).toBe(false);
+    expect(workspaceState.loadedWorkspaces[tab.id]).toBe(certificate);
+    expect(config.applyLayoutState).toHaveBeenCalledTimes(layouts);
+    expect(tab.activationError).toBeUndefined();
+  });
+
   test('a pristine imported tab never reuses decorative SVG as a published graph', () => {
     const root = document.createElement('div');
     root.id = 'scatterPage';
@@ -99,6 +240,52 @@ describe('domControls render-cache and activation isolation', () => {
     await activation;
     expect(root.classList.contains('workspace-restoring')).toBe(false);
     expect(workspaceState.loadedWorkspaces[tab.id].tabId).toBe(tab.id);
+  });
+
+  test('a tab with hidden Graph activates through its owned table without a draw or published figure', async () => {
+    document.body.innerHTML = '<div id="welcomeScreen"></div><main><div id="heatmapPage" hidden></div></main>';
+    const root = document.getElementById('heatmapPage');
+    const config = { type: 'heatmap', element: root,
+      createEmptyPayload: () => ({ type: 'heatmap', data: [], config: {} }),
+      loadFromPayload: jest.fn(), draw: jest.fn(),
+      hasRenderedGraph: () => !!root.querySelector('svg'), hasRenderablePayload: () => true };
+    const tab = { id: 'hidden-graph-owner', type: 'heatmap', payload: { type: 'heatmap', data: [['X'], [1]], config: {} },
+      payloadSignature: 'p', layoutSignature: 'l',
+      uiState: { panelVisibility: { graph: false, statistics: true } } };
+    const workspaceState = { activeTabId: tab.id, tabs: [tab], loadedWorkspaces: {}, renderedWorkspaceByType: {} };
+    ensureWorkspaceTabs({ activateWorkspace: jest.fn() });
+    window.Main.domControls.markWorkspaceInitialized('heatmap');
+    const previousHot = window.Shared.hot;
+    window.Shared.hot = { getOwnedTable: tabLike => tabLike === tab ? { __destroyed: false } : null };
+    try {
+      const result = await window.Main.domControls.showWorkspaceForTab({
+        tab, workspaceState, workspaces: { heatmap: config },
+        dom: { welcomeScreen: document.getElementById('welcomeScreen') },
+        options: { reason: 'hidden-graph-activation', awaitReadyForRestore: true },
+        session: { fastClonePayload: deepClone,
+          readPanelVisibility: owner => ({ graph: owner?.uiState?.panelVisibility?.graph !== false,
+            statistics: owner?.uiState?.panelVisibility?.statistics !== false }) }
+      });
+      expect(result).toBe(config);
+      expect(config.draw).not.toHaveBeenCalled();
+      expect(workspaceState.loadedWorkspaces[tab.id].tabId).toBe(tab.id);
+      expect(tab.activationError).toBeUndefined();
+      window.Shared.hot = { getOwnedTable: () => ({ __destroyed: true }) };
+      delete workspaceState.loadedWorkspaces[tab.id];
+      const refused = await window.Main.domControls.showWorkspaceForTab({
+        tab, workspaceState, workspaces: { heatmap: config },
+        dom: { welcomeScreen: document.getElementById('welcomeScreen') },
+        options: { reason: 'hidden-graph-activation-destroyed-table', awaitReadyForRestore: true, forceReload: true },
+        session: { fastClonePayload: deepClone,
+          readPanelVisibility: owner => ({ graph: owner?.uiState?.panelVisibility?.graph !== false,
+            statistics: owner?.uiState?.panelVisibility?.statistics !== false }) }
+      });
+      expect(refused).toBe(false);
+      expect(config.draw).not.toHaveBeenCalled();
+      expect(workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+    } finally {
+      window.Shared.hot = previousHot;
+    }
   });
 
   test('an older ensure completion cannot overwrite a newer activation of the same owner', async () => {

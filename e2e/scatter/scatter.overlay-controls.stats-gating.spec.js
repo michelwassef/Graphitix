@@ -1,5 +1,6 @@
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const {
   openComponentFromWelcome
 } = require('../helpers/workspaceDriver');
@@ -7,8 +8,7 @@ const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 
 async function loadScatterExample(page) {
-  await expect(page.locator('#scatterLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];
@@ -137,6 +137,16 @@ test('grouped Scatter overlay toggles preserve their owner and render each fit',
   const confidence = page.locator('#scatterPage:not([hidden]) #scatterShowCI');
   const trendPaths = page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="trend"]');
   const confidenceBands = page.locator('#scatterPage:not([hidden]) #scatterPlot svg path[data-scatter-overlay="confidence"]');
+  const fitLegendLines = page.locator('#scatterPage:not([hidden]) #scatterPlot svg [data-legend-line="1"]');
+  const fitLegendKeys = () => fitLegendLines.evaluateAll(nodes => nodes.map(node => node.dataset.legendKey));
+  const showLegend = page.locator('#scatterPage:not([hidden]) #scatterShowLegend');
+  if (!(await showLegend.isVisible())) {
+    await page.locator('#scatterPage:not([hidden]) .resizer-options-summary').first().click();
+  }
+  if (!(await showLegend.isChecked())) {
+    await showLegend.check();
+    await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
+  }
   await expect(line).toBeDisabled();
   await page.locator('#scatterComputeStats').click();
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
@@ -145,30 +155,42 @@ test('grouped Scatter overlay toggles preserve their owner and render each fit',
   await line.check();
   await expect(line).toBeChecked();
   await expect(trendPaths).toHaveCount(2, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(2);
+  expect(await fitLegendKeys()).toEqual(['group:0', 'group:1']);
+  expect(await fitLegendLines.evaluateAll(nodes => nodes.every(node => !!node.parentElement?.querySelector('[data-legend-marker="1"]')))).toBe(true);
   await confidence.check();
   await expect(confidence).toBeChecked();
   await expect(confidenceBands).toHaveCount(2, { timeout: 30_000 });
   const seriesOptions = page.locator('#scatterRegressionOverlayMenu [data-fit-curve-key]');
   await expect(seriesOptions).toHaveCount(2);
   const drug = page.locator('#scatterRegressionOverlayMenu [data-fit-curve-key="group:0"]');
-  const before = await page.evaluate(()=>Components.scatter.getPayload().config.stats);
+  const before = await page.evaluate(() => Components.scatter.getPayload().config.stats);
   await drug.uncheck();
-  await expect(trendPaths).toHaveCount(1, {timeout:30000});
-  await expect(confidenceBands).toHaveCount(1, {timeout:30000});
-  expect(await page.evaluate(()=>Components.scatter.getPayload().config.labelStyles['group:0'].fitCurveVisible)).toBe(false);
-  expect(await page.evaluate(()=>Components.scatter.getPayload().config.stats)).toEqual(before);
-  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
-  await expect(trendPaths).toHaveCount(2, {timeout:30000});
-  await expect(confidenceBands).toHaveCount(2, {timeout:30000});
+  await expect(trendPaths).toHaveCount(1, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(1);
+  expect(await fitLegendKeys()).toEqual(['group:1']);
+  await expect(confidenceBands).toHaveCount(1, { timeout: 30_000 });
+  expect(await page.evaluate(() => Components.scatter.getPayload().config.labelStyles['group:0'].fitCurveVisible)).toBe(false);
+  expect(await page.evaluate(() => Components.scatter.getPayload().config.stats)).toEqual(before);
+  expect(await page.evaluate(() => Shared.undoManager.undo())).toBe(true);
+  await expect(trendPaths).toHaveCount(2, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(2);
+  expect(await fitLegendKeys()).toEqual(['group:0', 'group:1']);
+  await expect(confidenceBands).toHaveCount(2, { timeout: 30_000 });
   await expect(drug).toBeChecked();
-  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
-  await expect(trendPaths).toHaveCount(1, {timeout:30000});
-  await expect(confidenceBands).toHaveCount(1, {timeout:30000});
+  expect(await page.evaluate(() => Shared.undoManager.redo())).toBe(true);
+  await expect(trendPaths).toHaveCount(1, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(1);
+  expect(await fitLegendKeys()).toEqual(['group:1']);
+  await expect(confidenceBands).toHaveCount(1, { timeout: 30_000 });
   await expect(drug).not.toBeChecked();
   await drug.check();
-  await expect(trendPaths).toHaveCount(2, {timeout:30000});
+  await expect(trendPaths).toHaveCount(2, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(2);
+  expect(await fitLegendKeys()).toEqual(['group:0', 'group:1']);
   await line.uncheck();
   await expect(trendPaths).toHaveCount(0, { timeout: 30_000 });
+  await expect(fitLegendLines).toHaveCount(0);
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.');
   expect(issues.critical).toEqual([]);
 });

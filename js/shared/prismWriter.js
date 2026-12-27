@@ -301,7 +301,8 @@
       profileSupported,
       profileId: profileSupported ? `prism-${prismPlatform}-format-${formatVersion}` : null,
       document,
-      Zip
+      Zip,
+      zip
     };
   }
 
@@ -446,7 +447,8 @@
     // Graph-associated data can use Prism-derived dataset identifiers. The
     // importer has already proven this graph/table association; require both
     // member identities to remain exact, not raw dataset-ID containment.
-    return { graphSheet, tableSheet, sourceIndex, transformPlan, summaryPlan, summaryPlotIndices, binaryName: `graphs/${graphId}/data.bin` };
+    return { graphSheet, tableSheet, sourceIndex, transformPlan, summaryPlan, summaryPlotIndices,
+      formatVersion:document.formatVersion,binaryName: `graphs/${graphId}/data.bin` };
   }
 
   function normalizedTableCell(value) {
@@ -516,12 +518,12 @@
     return { columns: position, starts, entries, yWidth };
   }
 
-  async function buildColumnTablePatches(zip, binding, tab, identity, graphId) {
+  async function buildColumnTablePatches(zip, binding, tab, identity, graphId, structure=null) {
     const table = identity.tableSheet?.table || {};
     const tableType = String(table.format || binding.tableType || '').toLowerCase();
     const dataFormat = String(table.dataFormat || binding.dataFormat || '').toLowerCase();
     if (binding.sourceProjection || tableType !== 'column' || dataFormat !== 'y_single') {
-      return buildMappedTablePatches(zip, binding, tab, identity, graphId);
+      return buildMappedTablePatches(zip, binding, tab, identity, graphId, structure);
     }
     const datasetIds = Array.isArray(table.dataSets) ? table.dataSets.map(String) : [];
     const projectedIds = Array.isArray(binding.viewDatasetIds) && binding.viewDatasetIds.length
@@ -637,7 +639,7 @@
     return { patches, changedDatasetIds: [...new Set([...touchedColumns, ...touchedTitles])].map(index => datasetIds[index]) };
   }
 
-  async function buildMappedTablePatches(zip, binding, tab, identity, graphId) {
+  async function buildMappedTablePatches(zip, binding, tab, identity, graphId, structure=null) {
     const table = identity.tableSheet.table;
     const type = String(table.format || '').toLowerCase();
     const entered = Shared.prismDocument.isSummaryWritebackBinding(binding);
@@ -650,7 +652,7 @@
     const contentName = `data/tables/${binding.tableId}/content.json`;
     const csvBefore = await memberBytes(zip, csvName, MAX_UNCOMPRESSED_BYTES);
     const csvText = CSV_UTF8.decode(csvBefore);
-    const records = parseNativeCsvRecords(csvText, true);
+    let records = parseNativeCsvRecords(csvText, true);
     const originalRows = records.length;
     const sourceCells = records.map(record => record.cells.slice());
     const contentBefore = await memberBytes(zip, contentName, MAX_JSON_BYTES);
@@ -693,6 +695,12 @@
     }
     const series = projectedIds.map(id => allSeries[sourceIndexById.get(id)]);
     const columns = physical.columns;
+    if(structure){
+      if(type!=='grouped'||!binding.sourceProjection||structure.nativeRows.length!==structure.sourceRows.length
+        ||structure.metadata.length!==models.length) throw new Error('Invalid grouped physical structure plan.');
+      records=structure.sourceRows.map(index=>index===null?{cells:Array(columns).fill(''),raw:null,ending:''}:records[index]);
+      if(records.some(record=>!record)) throw new Error('Grouped physical row identity is unavailable.');
+    }
     const writeCell = createNativeCsvCellWriter(records, columns);
     if (entered) {
       const format=prismSourceModel.fixedMeanSummaryFormat(table.dataFormat);
@@ -767,7 +775,7 @@
       }
       const projection = tab.dataBindings?.[0]?.projection || binding.sourceProjection;
       Shared.prismDocument.validateSourceViewCells(binding,tab);
-      const requestedRows = source.length - 1;
+      const requestedRows = structure?structure.nativeRows.length:source.length - 1;
       for (const set of models) {
         const baselineTitle = binding.sourceHeader?.[set.start];
         if (baselineTitle != null ? source[0][set.start] !== baselineTitle : set.id !== binding.rowTitlesDatasetId) {
@@ -775,9 +783,9 @@
         }
         for (let rep = 0; rep < set.replicates.length; rep++) {
           for (let sourceRow = 0; sourceRow < requestedRows; sourceRow++) {
-            value(set, rep, sourceRow, source[sourceRow + 1][set.start + rep]);
+            value(set, rep, sourceRow, structure?structure.nativeRows[sourceRow].cells[set.start+rep]:source[sourceRow + 1][set.start + rep]);
           }
-          if (requestedRows !== originalRows) set.touched.add(rep);
+          if (structure||requestedRows !== originalRows) set.touched.add(rep);
         }
       }
       while (records.length < requestedRows) records.push({ cells: Array(columns).fill(''), raw: null, ending: '' });
@@ -910,6 +918,9 @@
     if (data.some(values => Array.isArray(values) && values.slice(expectedColumns).some(cell => normalizedTableCell(cell) !== ''))) {
       throw new Error('Prism table edits cannot add or move source dataset columns.');
     }
+    if(structure&&!sameStyleValue(records.map(record=>record.cells),structure.nativeRows.map(record=>record.cells))){
+      throw new Error('Grouped physical source differs from its verified structure plan.');
+    }
     if (!models.some(set => set.touched.size || set.titleChanged)) return { patches: [], changedDatasetIds: [] };
     const patches = [];
     const patch = (name, before, after) => patches.push({ kind: 'table-data', graphId, graphIds: [graphId], tableId: binding.tableId,
@@ -924,7 +935,16 @@
     }
     const changedSets = models.filter(set => set.touched.size || set.titleChanged);
     for (const set of changedSets) {
-      if (set.touched.size) {
+      if(structure){
+        const effect=structure.metadata.find(item=>item.name===set.name);
+        if(!effect||!bytesEqual(effect.before,set.before)) throw new Error('Grouped physical dataset baseline changed.');
+        const planned=prismSourceModel.readReplicateMetadata(effect.dataset,set.replicates.length);
+        if(planned.some((rep,index)=>{
+          const bounds=nativeReplicateBounds(records,set.start+index);
+          return !rep||rep.firstRow!==bounds.firstRow||rep.lastRow!==bounds.lastRow;
+        })) throw new Error('Grouped physical replicate bounds differ from the verified plan.');
+        set.model=effect.dataset;
+      }else if (set.touched.size) {
         for (const rep of set.touched) {
           Object.assign(set.replicates[rep], nativeReplicateBounds(records, set.start + rep));
         }
@@ -1009,6 +1029,28 @@
       && transition.resultSchema==='analyses/frequency_distribution/results.schema.json';
   }
 
+  // The qualified band-only native profile has no binary parameter cache.
+  // Recheck the exact policy and physical absence at compilation AND ZIP
+  // assembly, independently of the recipe planner's member enumeration.
+  function validTransitionParameterCachePolicy(t,hasMember){
+    const prefix='analyses/'+t.analysisId+'/',member=prefix+'parameters.dt';
+    if(t.parameterCachePolicy===undefined||t.parameterCachePolicy==='remove-owned-binary-parameters')
+      return t.cacheMembers.includes(member);
+    if(t.parameterCachePolicy!=='require-absent-binary-parameters'||hasMember(member)
+      ||!t.olsGraphId||t.parameterOnly!==true||t.sourceOnly!==false||t.sourceDataChanged!==false
+      ||t.resultSchema!=='analyses/simple_linear_regression/results.schema.json'
+      ||t.materializedCachePolicy!=='remove'||t.retainedResultTableIds.length!==2
+      ||t.jsonChanges.length!==1||t.obsoleteMembers.length) return false;
+    const change=t.jsonChanges[0],origin=change.before?.content?.graph?.regressionLineBands,
+      target=change.after?.content?.graph?.regressionLineBands;
+    if(change.name!==prefix+'parameters.json'||origin?.type!=='CONFIDENCE'||target?.type!=='CONFIDENCE'
+      ||![90,95].includes(origin.level)||![90,95].includes(target.level)||origin.level===target.level) return false;
+    const expected=JSON.parse(JSON.stringify(change.before));
+    expected.content.graph.regressionLineBands.level=target.level;
+    return sameStyleValue(expected,change.after)&&equalIds(t.cacheMembers,[prefix+'results.json',
+      ...t.retainedResultTableIds.flatMap(id=>['content.json','data.csv','data.dt'].map(name=>'data/tables/'+id+'/'+name))]);
+  }
+
   function archivePatchOperations(inventory,patches) {
     const byName=new Map(),removed=new Set();
     const names=new Set(inventory.entries.map(entry=>entry.name));
@@ -1076,7 +1118,7 @@
             ||!expected.includes('analyses/'+patch.analysisId+'/parameters.json')
           :!expected.includes('analyses/'+patch.analysisId+'/sheet.json')))
         ||!t.cacheMembers.includes('analyses/'+patch.analysisId+'/results.json')
-        ||!t.cacheMembers.includes('analyses/'+patch.analysisId+'/parameters.dt')
+        ||!validTransitionParameterCachePolicy(t,name=>names.has(name))
         ||expected.some(name=>byName.get(name)?.transition!==t
           ||byName.get(name)?.kind!=='analysis-transition'
           ||byName.get(name)?.analysisId!==patch.analysisId
@@ -1089,7 +1131,8 @@
       if(removal.kind==='analysis-transition') continue;
       if(removal.kind==='analysis-materialized-invalidation'){
         const result=byName.get(`analyses/${removal.analysisId}/results.json`);
-        if(result?.kind!=='analysis-result-invalidation'||!result.dataMember
+        if(result?.kind!=='analysis-result-invalidation'||(!result.dataMember && !result.resizeMember)
+          ||result.resizeMember!==removal.resizeMember
           ||result.dataMember!==removal.dataMember||result.tableId!==removal.tableId
           ||!equalIds(result.graphIds,removal.graphIds)
           ||!result.resultTableIds?.includes(removal.resultTableId)
@@ -1118,7 +1161,7 @@
             return part?.kind==='analysis-materialized-invalidation'
               &&part.analysisId===removal.analysisId&&part.resultTableId===id
               &&part.tableId===removal.tableId&&part.dataMember===removal.dataMember
-              &&equalIds(part.graphIds,removal.graphIds);
+              &&part.sourceEffect===removal.sourceEffect&&equalIds(part.graphIds,removal.graphIds);
           }))){
           throw new Error('Prism result-cache removal requires every declared materialized cache member.');
         }
@@ -1128,11 +1171,23 @@
         && pair.graphIds.length && (removal.dataMember
           ? pair.graphIds.every(id=>removal.graphIds.includes(id))
           : equalIds(pair.graphIds,removal.graphIds));
+      const toggle=table?.sourceEffect==='single-cell-exclusion-toggle'
+        &&removal.sourceEffect===table.sourceEffect&&removal.resultTableIds?.length===2
+        &&parseJson(removal.before,removal.name)?.$id==='analyses/frequency_distribution/results.schema.json'
+        &&prismSourceModel.classifyNativeSingleColumnExclusionEffect(parseJson(table.before,table.name),parseJson(table.after,table.name));
       const dataCause = table?.kind === 'table-data' && table.tableId === removal.tableId
-        && table.name === `data/tables/${removal.tableId}/data.csv`
+        && (toggle?table.name==='data/sets/'+toggle.datasetId+'.json':
+          !table.sourceEffect&&!removal.sourceEffect&&table.name==='data/tables/'+removal.tableId+'/data.csv')
         && equalIds(table.graphIds, removal.graphIds)
         && !bytesEqual(table.before, table.after);
-      if ((!parameterCause && !dataCause) || (pair && !parameterCause)
+      const graph = removal.resizeMember && byName.get(removal.resizeMember);
+      const resizeCause = graph?.kind==='graph' && graph.component==='hist'
+        && equalIds([graph.graphId],removal.graphIds) && graph.name==='graphs/'+graph.graphId+'/data.bin'
+        && removal.resultTableIds?.length===2 && !removal.dataMember
+        && parseJson(removal.before,removal.name)?.$id==='analyses/frequency_distribution/results.schema.json'
+        && graph.edits.some(edit=>Shared.prismDocument.isAxisLengthPath(edit.path) && /x$/i.test(edit.path))
+        && !bytesEqual(graph.before,graph.after);
+      if ((!parameterCause && !dataCause && !resizeCause) || (pair && !parameterCause)
         || (removal.dataMember && !dataCause)) {
         throw new Error('Prism result-cache invalidation requires its owned parameter or source-data replacement.');
       }
@@ -1275,8 +1330,10 @@
       })) {
       throw new Error('Prism candidate changed ZIP member identity or metadata framing.');
     }
-    for (const entry of remaining) {
-      const next = after.entries.find(item => item.name === entry.name);
+    // The preceding framing check proves the same ordered member identities.
+    // Avoid a quadratic search through the inventory for large projects.
+    for (const [index,entry] of remaining.entries()) {
+      const next = after.entries[index];
       const originalLocal = new Uint8Array(before.bytes.subarray(entry.localOffset, entry.dataOffset));
       const nextLocal = new Uint8Array(after.bytes.subarray(next.localOffset, next.dataOffset));
       const originalCentral = new Uint8Array(before.bytes.subarray(
@@ -1401,7 +1458,8 @@
       return context ? Shared.prismCodec[field.baselineReader](context.bytes,path,context.styleOptions) : {found:false};
     }
     return Shared.prismCodec[field.baselineReader](bytes, path, {
-      component: binding.component, fontTable: options.fontTable
+      component: binding.component, fontTable: options.fontTable,
+      sourceFormat: binding.sourceFormat, formatVersion: options.document?.formatVersion
     });
   }
 
@@ -1448,6 +1506,32 @@
       ? header.replace(/ Rep 1$/, '') : header;
   }
 
+  function scatterGroupLabelsFollowXYSource(entry, styleOptions) {
+    const binding = entry.binding;
+    const payload = entry.tab.payload;
+    const config = payload?.config;
+    const current = config?.groupLabels;
+    const sourceCount = styleOptions?.sourceDatasetIds?.length;
+    if(binding.component !== 'scatter' || binding.tableType !== 'xy' || config?.inputData
+      || !Array.isArray(config?.prismDatasetIds) || !Array.isArray(current)
+      || !Array.isArray(styleOptions?.sourceDatasetIds) || !Array.isArray(styleOptions?.seriesLabels)
+      || !Array.isArray(payload?.data?.[0]) || !Number.isInteger(sourceCount) || sourceCount < 1
+      || config.prismDatasetIds.length !== sourceCount || current.length !== sourceCount
+      || styleOptions.seriesLabels.length < sourceCount || !Array.isArray(styleOptions.renamedLabels)
+      || styleOptions.renamedLabels.length < 1) return false;
+    if(config.prismDatasetIds.some((id, index) => String(id) !== String(styleOptions.sourceDatasetIds[index]))) return false;
+    const headerOffset = 2;
+    const headerCount = payload.data[0].length - headerOffset;
+    if(headerCount < sourceCount || headerCount % sourceCount !== 0) return false;
+    const replicates = headerCount / sourceCount;
+    const labels = styleOptions.seriesLabels.slice(0, sourceCount).map(item => String(item.label || '').trim());
+    const nextHeaders = Array.from({length: sourceCount}, (_, index) =>
+      String(xySeriesHeader(entry, index, replicates) || '').trim());
+    const sameLabels = (left, right) => left.length === right.length
+      && left.every((label, index) => typeof label === 'string' && label.trim() === right[index]);
+    return labels.every(Boolean) && sameLabels(current, nextHeaders);
+  }
+
   // Ordinary summary Scatter/Line series are keyed by typed block
   // position, not by the editable dataset display label.
   function summaryGroupIndices(entry,seriesIndices){
@@ -1459,6 +1543,36 @@
       || seriesIndices.some(index=>!Number.isInteger(index)||index<0)
       || new Set(seriesIndices).size!==seriesIndices.length) return null;
     return seriesIndices.slice();
+  }
+
+  // Raw XY style slots follow physical response groups. Bind each visible
+  // source to its native graph target through the retained dataset and plot
+  // identities; never infer the relation from labels or array position.
+  function rawXYGroupTargets(entry,seriesIndices,sourceIds){
+    const binding=entry.binding,config=entry.tab.payload?.config||{};
+    if(!['line','scatter'].includes(binding.component)||binding.tableType!=='xy'
+      ||config.inputData||Shared.linkedDatasets?.isSummaryProjection(binding.sourceProjection)) return null;
+    const records=Shared.datasetPresentation?.normalize(config.prismDatasetPresentation);
+    const datasetIds=config.prismDatasetIds;
+    if(!records||!Array.isArray(datasetIds)||records.length!==datasetIds.length
+      ||!Array.isArray(sourceIds)||sourceIds.length!==seriesIndices.length
+      ||records.some((record,index)=>record.role!=='dataset-series'||record.order!==index
+        ||record.sourceId==null||String(record.sourceId)!==String(datasetIds[index])
+        ||record.plotObjectId==null)
+      ||new Set(records.map(record=>record.sourceId)).size!==records.length
+      ||new Set(records.map(record=>record.plotObjectId)).size!==records.length
+      ||new Set(sourceIds.map(String)).size!==sourceIds.length
+      ||new Set(seriesIndices).size!==seriesIndices.length) return null;
+    const bySource=new Map(records.map(record=>[record.sourceId,record]));
+    const targets=[];
+    for(let sourceIndex=0;sourceIndex<sourceIds.length;sourceIndex+=1){
+      const sourceId=String(sourceIds[sourceIndex]);
+      const record=bySource.get(sourceId),nativeIndex=seriesIndices[sourceIndex];
+      if(!record||!Number.isInteger(nativeIndex)||nativeIndex<0) return null;
+      targets.push({groupIndex:record.order,sourceIndex,nativeIndex,sourceId,
+        plotObjectId:record.plotObjectId});
+    }
+    return targets;
   }
 
   async function pzfxGraphStyleOptions(transport, entry) {
@@ -1518,30 +1632,136 @@
       ...categoricalGraphStyleOptions(entry, binding.tableType),
       tableFormat: binding.tableType, dataFormat: binding.dataFormat, seriesIndices, seriesLabels, renamedLabels, sliceLabels,
       summaryGroupIndices:summaryGroupIndices(entry,seriesIndices),
+      xyGroupTargets:rawXYGroupTargets(entry,seriesIndices,selected.map(String)),
       graphDatasetIds: binding.graphDatasetIds.map(String), sourceDatasetIds: selected.map(String),
       plotStyles: entry.tab.payload?.config?.plotStyles || {},
       plotOccurrences: entry.tab.payload?.config?.prismDatasetPresentation || [], survivalStrokeProperty, fontTable };
   }
 
-  // These fields address axis-owned native records, not plotted series.
-  function isGraphOwnedColorPath(path) {
+  // These fields address graph-owned native records, not plotted series.
+  function isGraphOwnedStylePath(path,component) {
     return path === '/payload/config/axis/color'
       || /^\/payload\/config\/fontStyles\/(x|y)Tick\/fill$/.test(path)
-      || /^\/payload\/config\/gridStyle\/(color|transparency)$/.test(path);
+      || /^\/payload\/config\/gridStyle\/(color|transparency)$/.test(path)
+      || (component==='heatmap' && (/^\/payload\/config\/colors\/(?:palette|scale\/(?:min|max))$/.test(path)
+        || path==='/payload/config/matrixAppearance/colorBarTickCount'
+        || path==='/payload/config/matrixExtentPt'
+        || /^\/dataBindings\/0\/computed\/(?:method|rowLabelMode|columnLabelMode|conditionCount)$/.test(path)));
   }
 
   function graphOwnedStyleOptions(entry, sourceFormat, tableFormat, dataFormat) {
     return { sourceFormat, component: entry.binding.component,
-      graphType: entry.tab.payload?.config?.graphType, tableFormat, dataFormat };
+      graphType: entry.tab.payload?.config?.graphType, tableFormat, dataFormat,
+      ...(entry.binding.component==='heatmap'
+        ? {heatmapTickCount:entry.tab.payload?.config?.matrixAppearance?.colorBarTickCount??null} : {}),
+      ...(entry.binding.sourceComputation?.kind==='grouped-cell-reduction'
+        ? { groupedReductionDomain:Shared.linkedDatasets.groupedReductionDomain(entry.tab.payload.data) } : {}) };
   }
 
-  function needsSeriesStyleOptions(editGroups) {
+  function needsSeriesStyleOptions(editGroups,component) {
     return editGroups.has('patchCategoricalSeparators')
-      || (editGroups.get('patchGraphStyleFields') || []).some(edit => !isGraphOwnedColorPath(edit.path));
+      || editGroups.has('patchLegendTextFields')
+      || (editGroups.get('patchGraphStyleFields') || []).some(edit => !isGraphOwnedStylePath(edit.path,component));
+  }
+
+  function hasPhysicalMarkerProof(entry) {
+    return Shared.prismDocument.matchesSavebackFingerprint(entry.binding.savebackProof,
+      '/payload/config/markerSizePolicy', 'fixed');
+  }
+
+  function snapshotOwnerSource(tab) {
+    const view=tab.dataBindings?.[0],projection=view?.projection;
+    return {sourceEvidence:Shared.linkedDatasets.sourceAxes.resolveOwner(tab.payload,view,{
+      id:tab.datasetId,revision:Number.isSafeInteger(tab.linkedDatasetRevision)?tab.linkedDatasetRevision:0,
+      cells:tab.linkedSourceData,rowIds:projection?.sourceRowIds??tab.linkedSourceRows?.ids,
+      columnIds:projection?.sourceColumnIds??tab.linkedSourceColumns?.ids})};
+  }
+
+  function resolveBoundSummaryPlotOwners(entry,identity,originalRows){
+    const {binding,tab} = entry;
+    const physical = physicalPrismColumnLayout(identity.tableSheet.table,binding.sourceProjection.width);
+    const roles = prismSourceModel.fixedMeanSummaryFormat(binding.dataFormat).columnRoles;
+    const columns = physical.entries.flatMap(set=>Array.from({length:set.width},(_,index)=>({
+      datasetUid:set.id,role:set.role,summaryRole:set.role==='y'?roles[index]:null
+    })));
+    Shared.prismDocument.validateFixedSummaryWriteback(binding,tab,
+      columns.map(column=>column.role==='row-title'?'label':column.summaryRole||column.role),originalRows);
+    const baseline = binding.savebackProof.styleFields['/payload/config/prismDatasetPresentation'];
+    const presentation = tab.payload.config.prismDatasetPresentation;
+    const admitted = prismSourceModel.bindSummaryXYPlotOwners(binding,snapshotOwnerSource(tab),baseline,tab.payload.config.inputData,columns);
+    if(!admitted || !Array.isArray(presentation) || presentation.length !== admitted.length
+      || admitted.some(record=>!baseline.some(item=>item.sourceId===record.sourceId
+        && item.plotObjectId===record.plotObjectId && item.sourceDatasetId===record.sourceDatasetId)
+        || presentation.filter(item=>item.sourceId===record.sourceId && item.plotObjectId===record.plotObjectId
+          && item.sourceDatasetId===record.sourceDatasetId).length!==1)) return null;
+    return admitted;
+  }
+
+  async function resolveBoundCustomLegendTargets(zip,identity,entry,info,binary){
+    const {binding,tab} = entry;
+    if(!tab.payload.config?.legendText || identity.formatVersion !== '1-2-0' || binding.component !== 'scatter'
+      || binding.tableType !== 'xy' || binding.dataFormat !== 'y_sd_n'
+      || !Shared.prismDocument.isSummaryWritebackBinding(binding)
+      || binding.sourceComputation || binding.derivedTransform || binding.derivedFrequency
+      || !identity.sourceIndex) return null;
+    const model = Shared.datasetPresentation.legendOccurrences;
+    const preferences = model.normalizeText(tab.payload.config?.legendText);
+    if(!preferences || !Object.values(preferences).some(value=>value.mode==='custom')) return null;
+    const content = parseJson(await memberBytes(zip,`data/tables/${binding.tableId}/content.json`,MAX_JSON_BYTES));
+    if(!Number.isSafeInteger(content.numberOfRows) || content.numberOfColumns !== binding.sourceProjection.width) return null;
+    const admitted = resolveBoundSummaryPlotOwners(entry,identity,content.numberOfRows);
+    const plots = prismSourceModel.resolveGraphPlotOccurrences(identity.sourceIndex,binding.graphId,info);
+    if(!admitted || plots.status !== 'complete') return null;
+    const reader = Shared.prismBinary, outer = reader.parseOuter(binary);
+    const targets = {};
+    for(const record of admitted){
+      const key = model.key({datasetId:record.sourceDatasetId},record);
+      if(preferences[key]?.mode !== 'custom') continue;
+      const matches = plots.occurrences.filter(plot=>plot.datasetUid===record.sourceId
+        && String(plot.plotObjectId)===record.plotObjectId && plot.status==='native-id-verified'
+        && plot.sourceRole==='source' && plot.upstreamSourceTables.length===1
+        && plot.upstreamSourceTables[0]===binding.tableId);
+      if(matches.length!==1) continue;
+      const target = {dataSetIndex:matches[0].dataSetIndex,plotObjectId:record.plotObjectId};
+      const layout = reader.locateSeriesLegendTextLayout(outer,target,'custom');
+      if(layout && record.legendLabel===layout.text.value) targets[key] = target;
+    }
+    return targets;
+  }
+
+  function resolveBoundLegendTargets(entry, info, graphIds) {
+    const {binding,tab} = entry;
+    const proof = binding.savebackProof;
+    const baseline = proof?.styleFields?.['/payload/config/prismDatasetPresentation'];
+    const current = tab.payload?.config?.prismDatasetPresentation;
+    if(!Array.isArray(baseline) || !baseline.length || !baseline.every(record=>record.sourceDatasetId)
+      || !Array.isArray(current) || current.length !== baseline.length
+      || info.calibratedXYMarkerProfile?.component !== 'line'
+      || graphIds.length !== binding.graphDatasetIds?.length
+      || graphIds.some((id,index)=>id !== binding.graphDatasetIds[index])) return null;
+    const admitted=prismSourceModel.bindDirectXYLegendOccurrences(binding,snapshotOwnerSource(tab),
+      baseline,info.seriesLegendObjects);
+    if(!admitted) return null;
+    const model=Shared.datasetPresentation.legendOccurrences;
+    const targets={};
+    for(const record of admitted.records){
+      const matches=baseline.filter(item=>item.sourceId===record.sourceId && item.plotObjectId===record.plotObjectId);
+      const live=current.filter(item=>item.sourceId===record.sourceId && item.plotObjectId===record.plotObjectId);
+      if(matches.length!==1 || live.length!==1 || matches[0].sourceDatasetId!==record.sourceDatasetId
+        || live[0].sourceDatasetId!==record.sourceDatasetId) return null;
+      const id=model.key({datasetId:record.sourceDatasetId},record);
+      const path='/payload/config/legendMembership/'+id.replace(/~/g,'~0').replace(/\//g,'~1');
+      const original=proof.styleFields[path];
+      // Automatic and explicit visible have the same native flag. Hidden
+      // must match the retained source; absent is not an existing object.
+      if(admitted.membership?.[id]==='hidden' ? original!=='hidden' : original!=null && original!=='visible') return null;
+      targets[id]={dataSetIndex:graphIds.indexOf(record.sourceId),plotObjectId:record.plotObjectId};
+    }
+    return targets;
   }
 
   async function readGraphSeriesStyleBaseline(entry, path, options, cache) {
-    if (isGraphOwnedColorPath(path)) {
+    if (isGraphOwnedStylePath(path,entry.binding.component)) {
       const bytes = await readGraphBaselineBytes(entry, options, cache);
       if (!bytes) return { found: false };
       const binding = entry.binding;
@@ -1631,10 +1851,21 @@
       });
     }
     if (component === 'pie') sliceLabels.slice().forEach((item, index) => alias(sliceLabels, item, data?.[index + 1]?.[0]));
+    const physicalMarkerSize = hasPhysicalMarkerProof(entry);
+    if(physicalMarkerSize && (identity.formatVersion !== '1-2-0' || table.format !== 'xy'
+      || table.dataFormat !== 'y_single' || entry.tab.payload?.config?.markerSizePolicy !== 'fixed'
+      || identity.transformPlan || identity.summaryPlan || sourceIds.length !== graphIds.length
+      || !sourceIds.every(id=>graphIds.includes(id)))){
+      throw new Error('Prism physical marker size requires its original calibrated source-only XY profile.');
+    }
     return { sourceFormat: 'prism', component, graphType: entry.tab.payload?.config?.graphType, tableFormat: table.format, dataFormat: table.dataFormat,
+      physicalMarkerSize,
+      legendOccurrenceTargets:resolveBoundLegendTargets(entry,info,graphIds),
+      legendTextTargets:await resolveBoundCustomLegendTargets(zip,identity,entry,info,binary),
       ...categoricalGraphStyleOptions(entry, table.format),
       seriesIndices, seriesLabels, renamedLabels, sliceLabels,
       summaryGroupIndices:summaryGroupIndices(entry,seriesIndices),
+      xyGroupTargets:rawXYGroupTargets(entry,seriesIndices,sourceIds),
       graphDatasetIds: graphIds, sourceDatasetIds: sourceIds,
       plotStyles: entry.tab.payload?.config?.plotStyles || {},
       plotOccurrences: entry.tab.payload?.config?.prismDatasetPresentation || [], survivalStrokeProperty };
@@ -1662,8 +1893,9 @@
   }
 
   const LEGEND_PLACEMENT_PATH = '/payload/config/labelPositions/legend';
+  const SCALE_BAR_PLACEMENT_PATH = '/payload/config/axisPresentation2d/scaleBars/bars';
 
-  function projectLegendPlacement(entry, position, { resized = false } = {}) {
+  function projectLegendPlacement(entry, position, { resized = false, baseline } = {}) {
     const data = entry.tab.layout?.svgBox?.dataset;
     const rect = ['X','Y','Width','Height'].map(key => Number(data?.['cartesianPlot' + key]));
     const [x,y,plotWidth,plotHeight] = rect;
@@ -1675,6 +1907,11 @@
       throw new Error('Prism legend placement needs a current, owner-bound Cartesian plot position.');
     }
     const offsetX = Number(data.cartesianLegendOffsetX), offsetY = Number(data.cartesianLegendOffsetY);
+    if(baseline?.anchor==='sample-start'){
+      const sampleX=Number(data.cartesianLegendSampleOffsetX),sampleY=Number(data.cartesianLegendSampleOffsetY);
+      if(!Number.isFinite(sampleX)||!Number.isFinite(sampleY)) throw new Error('Prism legend placement requires its current rendered sample anchor.');
+      return {offsetX:sampleX,offsetY:sampleY,plotWidth,plotHeight,anchor:'sample-start'};
+    }
     if (Number.isFinite(offsetX) && Number.isFinite(offsetY)) return {offsetX,offsetY,plotWidth,plotHeight};
     if (resized) throw new Error('Prism combined resizing requires the current owned rendered legend position.');
     if (position == null) return null;
@@ -1710,20 +1947,35 @@
 
   function groupNativeGraphChanges(changes) {
     const groups = new Map();
-    for (const change of changes.filter(item => prismWriteContract.stateChangeReasons.graph.includes(item.reason))) {
+    const graphChanges = changes.filter(item => prismWriteContract.stateChangeReasons.graph.includes(item.reason));
+    for (const change of changes) {
+      for (const dependency of change.sourceLegendRenames || []) graphChanges.push(dependency);
+    }
+    for (const change of graphChanges) {
       const { tabId, graphId, expectedGraphBinaryHash } = change;
       if (!graphId || !expectedGraphBinaryHash) throw new Error('Prism graph operation has no verified owner baseline.');
       const group = groups.get(graphId) || { tabId, graphId, expectedGraphBinaryHash, edits: [] };
       if (group.tabId !== tabId || group.expectedGraphBinaryHash !== expectedGraphBinaryHash) {
         throw new Error('Prism graph baseline hashes or owners conflict.');
       }
+      if(change.physicalTickPaint){
+        if(group.physicalTickPaint && !sameStyleValue(group.physicalTickPaint, change.physicalTickPaint)){
+          throw new Error('Prism physical tick paint owners conflict.');
+        }
+        group.physicalTickPaint = change.physicalTickPaint;
+      }
       const edits = change.reason === 'axis-thickness'
         ? [{ path: '/payload/config/axis/strokeWidth', value: Shared.prismCapabilities.strokeWidthToCssPixels(change.points) }]
-        : change.edits;
+        : change.edits || [];
+      if(change.legendEdits?.length){
+        if(group.legendEdits) throw new Error('Prism inherited legend dependencies conflict.');
+        group.legendEdits = change.legendEdits;
+      }
       for (const edit of edits) {
         const previous = group.edits.find(item => item.path === edit.path);
         if (previous) {
-          if (!sameStyleValue(previous.value, edit.value) || !sameStyleValue(previous.baseline, edit.baseline)) {
+          if (!sameStyleValue(previous.value, edit.value) || !sameStyleValue(previous.baseline, edit.baseline)
+            || previous.minorDensityAuthority !== edit.minorDensityAuthority) {
             throw new Error('Prism graph edits conflict: ' + edit.path);
           }
         } else group.edits.push(edit);
@@ -1750,7 +2002,18 @@
     let after = new Uint8Array(binary);
     const ranges = [];
     let points = null;
-    let committedGeometry = null;
+    const committedGeometry = new Map();
+    const geometryOptions = {component:options.component,fontTable:options.fontTable,
+      sourceFormat:options.styleOptions?.sourceFormat,formatVersion:options.formatVersion};
+    const reader=Shared.prismBinary;
+    const sourceOuter=reader.parseOuter(after);
+    const explicitScaleBars=sourceOuter&&reader.extractGraphObjectTree(sourceOuter).objects.some(object=>
+      object.kindCode===3&&(object.flags&0x3000)!==0);
+    if(explicitScaleBars){
+      const baseline=Shared.prismCodec.readNativeFieldBaseline(after,SCALE_BAR_PLACEMENT_PATH,geometryOptions);
+      if(!baseline.found)throw new Error('Prism explicit scale-bar ownership is not verified.');
+      committedGeometry.set(SCALE_BAR_PLACEMENT_PATH,baseline.value);
+    }
     // Axis settings and typed drawing geometry share an immutable source
     // baseline and one explicit dependency transaction. Other codecs run
     // only after that transaction produces coherent geometry.
@@ -1758,17 +2021,16 @@
     const nativeEdits = grouped.get('patchNativeFieldContracts') || [];
     if (axisEdits.length || nativeEdits.length) {
       const patch = runGraphWriteStage([...axisEdits,...nativeEdits], () =>
-        Shared.prismCodec.patchGraphGeometryFields(after, axisEdits, nativeEdits, {
-          component:options.component,fontTable:options.fontTable
-        }));
+        Shared.prismCodec.patchGraphGeometryFields(after, axisEdits, nativeEdits, geometryOptions));
       ensureOnlyPatchRanges(after, patch.after, patch.ranges);
       after = patch.after;
       ranges.push(...patch.ranges);
       points = patch.points;
-      if (nativeEdits.some(edit => edit.path === LEGEND_PLACEMENT_PATH)) {
-        const baseline = Shared.prismCodec.readNativeFieldBaseline(after, LEGEND_PLACEMENT_PATH, {component:options.component});
-        if (!baseline.found) throw new Error('Prism committed legend geometry is unavailable.');
-        committedGeometry = baseline.value;
+      for(const path of [LEGEND_PLACEMENT_PATH,SCALE_BAR_PLACEMENT_PATH]){
+        if(!nativeEdits.some(edit=>edit.path===path))continue;
+        const baseline=Shared.prismCodec.readNativeFieldBaseline(after,path,geometryOptions);
+        if(!baseline.found)throw new Error('Prism committed drawing geometry is unavailable: '+path);
+        committedGeometry.set(path,baseline.value);
       }
     }
     for (const writer of new Set(prismWriteContract.fields.map(field => field.writer))) {
@@ -1785,6 +2047,9 @@
         if (writer === 'patchGraphStyleFields') {
           return Shared.prismCodec.patchGraphStyleFields(after,fieldEdits,options.styleOptions||{});
         }
+        if (writer === 'patchLegendTextFields') {
+          return Shared.prismCodec.patchLegendTextFields(after,fieldEdits,options.styleOptions||{});
+        }
         if (writer === 'patchTextFields') {
           return Shared.prismCodec.patchTextFields(after,fieldEdits,{fontTable:options.fontTable});
         }
@@ -1795,10 +2060,29 @@
       ranges.push(...patch.ranges);
       if (patch.points != null) points = patch.points;
     }
-    if (committedGeometry) {
-      const final = Shared.prismCodec.readNativeFieldBaseline(after, LEGEND_PLACEMENT_PATH, {component:options.component});
-      if (!final.found || !sameStyleValue(final.value, committedGeometry)) {
-        throw new Error('Prism later graph edits changed committed legend geometry: ' + LEGEND_PLACEMENT_PATH);
+    if(options.legendEdits?.length){
+      const patch = Shared.prismCodec.patchSourceLegendLabels(after,options.legendEdits);
+      ensureOnlyPatchRanges(after,patch.after,patch.ranges);
+      after = patch.after;
+      ranges.push(...patch.ranges);
+    }
+    for(const [path,value] of committedGeometry){
+      const final=Shared.prismCodec.readNativeFieldBaseline(after,path,geometryOptions);
+      if(!final.found||!sameStyleValue(final.value,value)){
+        throw new Error('Prism later graph edits changed committed drawing geometry: '+path);
+      }
+    }
+    if(options.physicalTickPaint){
+      const reader = Shared.prismBinary;
+      const actual = reader.extractCalibratedXYTickPaintProfile(reader.parseOuter(after));
+      if(!sameStyleValue(actual, options.physicalTickPaint)){
+        throw new Error('Prism candidate cannot retain its calibrated physical XY tick appearance.');
+      }
+    }
+    if(options.styleOptions?.physicalMarkerSize){
+      const reader = Shared.prismBinary;
+      if(reader.extractCalibratedXYMarkerProfile(reader.parseOuter(after))?.component !== options.styleOptions.component){
+        throw new Error('Prism candidate cannot retain its calibrated physical XY marker profile.');
       }
     }
     return { after, ranges, points };
@@ -1810,7 +2094,7 @@
     // values must leave the Prism graph binary byte-for-byte unchanged.
     const replayEdits = patch.edits.map(edit => {
       const field = Shared.prismDocument.classifyPrismWritePath(edit.path);
-      if (field?.writer === 'patchTextFields') return { ...edit, baseline: edit.value };
+      if (field?.writer === 'patchTextFields' || field?.writer === 'patchLegendTextFields') return { ...edit, baseline: edit.value };
       if (field?.writer === 'patchAxisNumericFields' && edit.path.endsWith('/fontFamily')) {
         return { ...edit, baseline: edit.value };
       }
@@ -1829,10 +2113,13 @@
         const baseline = Shared.prismCodec.readGraphStyleBaseline(actual, edit.path, patch.styleOptions);
         return { ...edit, baseline: baseline.found ? baseline.value : edit.value };
       }
-      return { path: edit.path, value: edit.value };
+      return { path: edit.path, value: edit.value,
+        ...(['automatic', 'full'].includes(edit.minorDensityAuthority) ? { minorDensityAuthority: edit.minorDensityAuthority } : {}) };
     });
     const verifiedBytes = patchGraphFields(actual, replayEdits, {
-      component: patch.component, styleOptions: patch.styleOptions, fontTable: fontTable
+      component: patch.component, styleOptions: patch.styleOptions, fontTable,
+      physicalTickPaint: patch.physicalTickPaint, formatVersion: patch.formatVersion,
+      legendEdits: patch.legendEdits?.map(edit => ({...edit,baseline:edit.value}))
     }).after;
     if (!bytesEqual(verifiedBytes, actual)) {
       throw new Error(`Prism candidate settings are not stable after readback: ${patch.name || patch.graphId}.`);
@@ -1866,13 +2153,15 @@
   // inverse. Display labels are fallbacks, not identities for typed blocks.
   function effectiveSeriesStyleTargets(config, component, context) {
     const styles = component === 'line' ? config.seriesStyles : config.labelStyles;
-    const {seriesIndices, seriesLabels, renamedLabels, summaryGroupIndices,
+    const {seriesIndices, seriesLabels, renamedLabels, summaryGroupIndices,xyGroupTargets,
       sourceDatasetIds, plotOccurrences} = context;
     return seriesIndices.map((nativeIndex, sourceIndex) => {
       const labels = seriesLabels.filter(item => item.index === nativeIndex && !renamedLabels.includes(item.label));
       if (labels.length !== 1) throw new Error('Prism global style has ambiguous series labels.');
       const label = labels[0].label;
       if (summaryGroupIndices) return { key: 'group:' + sourceIndex, label };
+      const groupTarget=xyGroupTargets?.find(target=>target.sourceIndex===sourceIndex);
+      if(groupTarget) return {key:'group:'+groupTarget.groupIndex,label};
       const plots = (plotOccurrences || []).filter(record =>
         record.index === sourceIndex && String(record.sourceId ?? record.dataSetId) === String(sourceDatasetIds[sourceIndex])
         && record.plotObjectId != null);
@@ -2063,8 +2352,44 @@
     return {edits, paths:new Set(paths.map(item=>item.path))};
   }
 
-  async function collectGraphStyleEdits(entry, stylePaths, options, cache) {
-    const proofFields = entry.binding?.savebackProof?.styleFields || {};
+  // A single disconnected XY plot has one native size. Scatter's manual
+  // input and its captured display value are coupled ordinary owner fields,
+  // not independent native edits. Adaptive mode has no qualified inverse.
+  async function collectPhysicalScatterSizeEdit(entry, stylePaths, options, cache) {
+    const rawPath = '/payload/config/dotSizeOverrideRaw';
+    const sizePath = '/payload/config/dotSize';
+    const paths = stylePaths.filter(path => path === rawPath || path === sizePath
+      || /^\/payload\/config\/labelStyles\/[^/]+\/size$/.test(path));
+    if(!paths.length) return null;
+    if(entry.binding.component !== 'scatter' || !hasPhysicalMarkerProof(entry)) {
+      if(paths.includes(rawPath)) throw new Error('Prism manual marker size requires a qualified physical Scatter profile.');
+      return null;
+    }
+    const context = await graphSeriesStyleContext(entry, options, cache);
+    const config = entry.tab.payload.config;
+    const proof = entry.binding.savebackProof;
+    if(!context?.styleOptions.physicalMarkerSize || context.styleOptions.seriesIndices.length !== 1
+      || config.dotSizeOverrideEnabled !== true
+      || !Shared.prismDocument.matchesSavebackFingerprint(proof, '/payload/config/dotSizeOverrideEnabled', true)) {
+      throw new Error('Prism physical Scatter size requires its original single manual-size owner.');
+    }
+    const [{key,label}] = effectiveSeriesStyleTargets(config, 'scatter', context.styleOptions);
+    const path = `/payload/config/labelStyles/${escapeJsonPointerSegment(key)}/size`;
+    const source = await readGraphSeriesStyleBaseline(entry, path, options, cache);
+    const value = Number(config.dotSizeOverrideRaw);
+    const invert = Shared.prismCapabilities.invertCalibratedXYMarkerRadius;
+    const matchesOriginal = field => Shared.prismDocument.matchesSavebackFingerprint(proof, field, source.value)
+      || Shared.prismDocument.matchesSavebackFingerprint(proof, field, String(source.value));
+    if(!source.found || !matchesOriginal(rawPath) || !matchesOriginal(sizePath)
+      || invert(value) == null || value !== Number(config.dotSize)
+      || value !== Number(effectiveDatasetStyle(config, 'scatter', key, label).size)
+      || paths.some(item => item !== rawPath && item !== sizePath && item !== path)) {
+      throw new Error('Prism physical Scatter marker size must be one exactly representable manual size.');
+    }
+    return { paths: new Set(paths), edits: value === source.value ? [] : [{path, value, baseline:source.value}] };
+  }
+
+  async function collectGraphStyleEdits(entry, stylePaths, options, cache, proofFields = entry.binding?.savebackProof?.styleFields || {}) {
     const projection = {
       payload: entry.tab.payload,
       layout: entry.tab.layout,
@@ -2074,6 +2399,7 @@
       && entry.tab.payload.config?.tableFormat === 'grouped'
       ? Math.max(1, Number(entry.tab.payload.config.grouped?.replicatesPerGroup) || 1) : 1;
     const boxMarkerPaint = await collectBoxMarkerPaintEdits(entry, stylePaths, options, cache, groupedCount);
+    const scatterSize = await collectPhysicalScatterSizeEdit(entry, stylePaths, options, cache);
     // Native grouped series share one style across all conditions. A local
     // condition override remains valid in .graph, but must never silently
     // overwrite its siblings when writing the original Prism series.
@@ -2095,7 +2421,7 @@
         throw new Error('Prism shares this style across conditions. Apply the same style to the whole group before saving to Prism.');
       }
     }
-    const edits = boxMarkerPaint?.edits || [];
+    const edits = [...(boxMarkerPaint?.edits || []), ...(scatterSize?.edits || [])];
     // Native parts-of-whole vertical slices encode chart type and direction
     // together. There is no independent writable stack-direction field.
     const pieTypePath = '/payload/config/chartType';
@@ -2117,6 +2443,57 @@
     for (const path of stylePaths) {
       if (entry.binding.component === 'pie' && (path === pieTypePath || path === pieOrderPath)) continue;
       if(boxMarkerPaint?.paths.has(path)) continue;
+      if(scatterSize?.paths.has(path)) continue;
+      if(path.startsWith('/payload/config/legendText/')){
+        const value = Shared.prismDocument.readJsonPointer(projection,path);
+        const context = await graphSeriesStyleContext(entry,options,cache);
+        const source = context && Shared.prismCodec.readLegendTextBaseline(context.bytes,path,context.styleOptions);
+        if(!source?.found || value?.mode !== 'custom'){
+          throw new Error('Prism legend text requires an existing qualified custom occurrence; mode conversion is not supported.');
+        }
+        if(!sameStyleValue(source.value,value)) edits.push({path,value,baseline:source.value});
+        continue;
+      }
+      if(path.startsWith('/payload/config/legendMembership/')){
+        const config=projection.payload.config;
+        if(config.showLegend!==true || stylePaths.includes('/payload/config/showLegend')){
+          throw new Error('Prism cannot independently encode the graph-wide legend switch and occurrence membership.');
+        }
+        const state=Shared.prismDocument.readJsonPointer(projection,path);
+        if(state!=null && !['visible','hidden'].includes(state)){
+          throw new Error('Prism selective visibility requires an existing legend object; absent or unresolved entries are not writable.');
+        }
+        const source=await readGraphSeriesStyleBaseline(entry,path,options,cache);
+        if(!source.found || typeof source.value!=='boolean') throw new Error('Prism legend occurrence has no verified source identity.');
+        const value=state!=='hidden';
+        if(source.value!==value) edits.push({path,value,baseline:source.value});
+        continue;
+      }
+      if(path==='/payload/config/showLegend' && proofFields['/payload/config/prismDatasetPresentation']?.some(record=>record.sourceDatasetId)){
+        throw new Error('This Prism profile stores individual legend flags, not an independent graph-wide legend switch.');
+      }
+      if(path==='/payload/config/pointPlot/connectSummaries'){
+        const config=projection.payload.config;
+        const value=config?.pointPlot?.connectSummaries===true;
+        const source=await readGraphSeriesStyleBaseline(entry,path,options,cache);
+        if(!source.found) throw new Error('Prism summary connection visibility has no verified native baseline.');
+        // An older disconnected archive may lack the dormant native paint.
+        // Never enable a line that would use different ordinary defaults.
+        const style=config.pointPlot?.connectionStyle;
+        if(!style||style.opacity!==1||style.pattern!=='solid'){
+          throw new Error('Prism summary connection visibility requires explicit uniform opaque solid connection styling.');
+        }
+        for(const field of ['color','thickness']){
+          const stylePath='/payload/config/pointPlot/connectionStyle/'+field;
+          const original=await readGraphSeriesStyleBaseline(entry,stylePath,options,cache);
+          if(!original.found||style[field]==null
+            ||(!sameStyleValue(style[field],original.value)&&!stylePaths.includes(stylePath))){
+            throw new Error('Prism summary connection visibility must preserve the owned line style.');
+          }
+        }
+        if(value!==source.value) edits.push({path,value,baseline:source.value});
+        continue;
+      }
       const globalPatternEdits = await collectGlobalBoxFillPatternEdits(entry, path, stylePaths, options, cache);
       if (globalPatternEdits) {
         edits.push(...globalPatternEdits);
@@ -2503,6 +2880,240 @@
     return changes;
   }
 
+  // Resolve the ordinary mixed-lineage OLS owner once for all qualified
+  // parameter edits, with exact native descriptor and physical roles.
+  function resolveOlsOwnerRecipe(index,entry,kind){
+    const {binding,tab}=entry,codec=analysisCodec(),payload=tab.payload;
+    const field=binding.component==='scatter'?'stats':binding.component==='line'?'regression':null;
+    const bridges=payload?.config?.prismAnalysisBridges;
+    if(!field||binding.component!==tab.type||binding.component!==payload?.type
+      ||!Array.isArray(bridges)||bridges.length!==1||binding.sourceFormat!=='prism'
+      ||binding.sourceTableOnly||binding.retentionOnly||binding.tableRetentionOnly
+      ||!binding.graphId||binding.tableType!=='xy'
+      ||binding.dataFormat!==(kind==='prediction'?'y_single':'y_replicates')) return null;
+    const bridge=codec.parameterOnlyBridge(bridges[0]);
+    const analysis=index.analysesByUid.get(bridge?.analysisId);
+    if(!analysis||analysis.analysisClass!=='SIMPLE_LINEAR_REGRESSION'
+      ||!sameStyleValue(bridge.nativeDescriptor.parameters,analysis.parameters)
+      ||!sameStyleValue(bridge.nativeDescriptor.sheet,analysis.raw)
+      ||!equalIds(analysis.inputSheets,[binding.dataSheetId])
+      ||!equalIds(analysis.inputDatasetUids,binding.datasetIds)
+      ||!equalIds(binding.viewDatasetIds,binding.datasetIds)) return null;
+    const options={component:binding.component,rows:payload.data,sourceBinding:binding,
+      exclusions:payload.exclusions};
+    return {bridge,analysis,options,field};
+  }
+
+  function resolveOlsTransitionRecipe(index,entry,kind){
+    const owner=resolveOlsOwnerRecipe(index,entry,kind);
+    if(!owner) return null;
+    const {bridge,analysis,options,field}=owner;
+    const codec=analysisCodec(),payload=entry.tab.payload;
+    if(kind==='curve-confidence'){
+      const origin=codec.planNativeXYLinearRegression([bridge],options);
+      const settings=payload.config.regression?.curveConfidenceLevel;
+      const edit=codec.planNativeOlsCurveConfidenceParameterEdit([bridge],options,settings);
+      return origin&&edit?.changed?{bridge,analysis,options,origin:origin.controls.curveConfidenceLevel,settings,edit}:null;
+    }
+    const origin=codec.planNativeXYLinearRegression([bridge],{...options,predictionReportImport:true});
+    const settings=payload.config[field]?.predictionSettings;
+    const edit=codec.planNativeLinearPredictionParameterEdit([bridge],options,settings);
+    return origin?.predictionSettings&&edit?.changed?{bridge,analysis,options,origin:origin.predictionSettings,settings,edit}:null;
+  }
+
+  async function collectOlsTransition(entry,options,group,comparison){
+    const {binding,tab}=entry,proof=binding.savebackProof;
+    const field=binding.component==='scatter'?'stats':binding.component==='line'?'regression':null;
+    const path='/payload/config/'+field+'/predictionSettings';
+    if(!field) return null;
+    const prediction=comparison.changedPaths?.some(key=>key===path||key.startsWith(path+'/'));
+    const band=comparison.changedPaths?.some(key=>key==='/payload/config/regression/curveConfidenceLevel');
+    if(!prediction&&!band) return null;
+    const kind=prediction?'prediction':'curve-confidence';
+    const failure=guidance=>[{tabId:snapshotTabId(tab),graphId:binding.graphId,
+      reason:'unsupported-source-state-changed',paths:comparison.changedPaths,guidance}];
+    if(!options.zip||proof?.schemaVersion!==7||!group?.editableEntries.includes(entry)||group.changed
+      ||binding.prismProfile?.formatVersion!==options.document.formatVersion)
+      return failure('OLS parameter edits require unchanged canonical native observations and a complete graph baseline.');
+    const index=await archiveSourceIndex(options.zip,options.document);
+    const recipe=resolveOlsTransitionRecipe(index,entry,kind);
+    if(!recipe) return failure('These OLS settings have no qualified native parameter inverse.');
+    const verified=prediction?await Shared.prismDocument.verifyXYPredictionRecipeTransition(proof,tab.payload,tab.layout,
+      {title:tab.title,type:tab.type,uiState:tab.uiState},recipe.origin,comparison):
+      Shared.prismDocument.verifyXYCurveConfidenceRecipeTransition(proof,tab.payload,recipe.origin,comparison);
+    if(!verified) return failure('OLS report or other owner state is not verified. Recalculate, or reimport to establish the current baseline.');
+    const view=tab.dataBindings?.[0],projection=view?.projection;
+    const evidence=Shared.linkedDatasets.sourceAxes.resolveOwner(tab.payload,view,{
+      id:tab.datasetId,revision:Number.isSafeInteger(tab.linkedDatasetRevision)?tab.linkedDatasetRevision:0,
+      cells:tab.linkedSourceData,rowIds:projection?.sourceRowIds??tab.linkedSourceRows?.ids,
+      columnIds:projection?.sourceColumnIds??tab.linkedSourceColumns?.ids});
+    const reportVerified=evidence&&(prediction?
+      analysisCodec().verifyNativeLinearPredictionReport(recipe.bridge,recipe.options,verified.settings,
+        verified.view.summary.report,evidence):
+      analysisCodec().verifyNativeOlsCurveConfidenceReport(recipe.bridge,recipe.options,verified.settings,tab.payload));
+    if(!reportVerified)
+      return failure('OLS report does not match an independent computation from native observations.');
+    const changes=[];
+    if(verified.localPaths.length) changes.push({tabId:snapshotTabId(tab),graphId:binding.graphId,
+      reason:'graphitix-local-differences',paths:[],localPaths:verified.localPaths});
+    changes.push({tabId:snapshotTabId(tab),graphId:binding.graphId,analysisId:recipe.analysis.uid,
+      reason:'analysis-transition',expectedGraphBinaryHash:proof.prismGraphBinaryHash,
+      sourceDataChanged:false,request:prediction?{predictionSettings:verified.settings}:{curveConfidenceLevel:verified.settings},paths:[],
+      edits:[{path:verified.path,value:verified.settings,baseline:recipe.origin}]});
+    return changes;
+  }
+
+  function validMinorPolicyCount(value) {
+    return value === 'auto' || Shared.prismBinary.isFullMinorTickCount(value);
+  }
+
+  async function planNativeMinorDensity(entry, comparison, options, cache, axis, pathFor, touches, count) {
+    const bytes = await readGraphBaselineBytes(entry, options, cache);
+    const outer = bytes && Shared.prismBinary.parseOuter(bytes);
+    const role = axis === 'x' ? 'x' : 'primaryY';
+    const density = outer && Shared.prismBinary.extractAxisSemantics(outer)?.[role]?.minorTickDensity;
+    if (!density) return null;
+    const baseline = density.mode === 'automatic' ? 'auto' : density.subdivisions;
+    const countPath = pathFor('minorTickSubdivisions');
+    if (entry.binding.savebackProof.numericFields[countPath] !== baseline) return null;
+    const intervalPath = pathFor('tickInterval');
+    const suffix = axis.toUpperCase();
+    const dependencies = [intervalPath, ...['tickStart', 'tickOriginPolicy', 'autoRangeHint', 'notation',
+        'manualMin', 'manualMax', 'logEnabled', 'logBase'].map(pathFor),
+      '/payload/config/axis/brokenAxis', `/payload/config/axis/${axis}Min`, `/payload/config/axis/${axis}Max`,
+      `/payload/config/${axis}Min`, `/payload/config/${axis}Max`, '/payload/config/logScale', '/payload/config/logBase',
+      `/payload/config/log${suffix}`, `/payload/config/logBase${suffix}`, '/payload/config/flipAxes',
+      '/payload/config/logDisplayPolicy', `/payload/config/logPlusOne${suffix}`, '/payload/config/logPlusOne'];
+    const changedDependencies = dependencies.filter(touches);
+    const range = Shared.prismBinary.extractAxisRanges(outer)?.[role];
+    if (touches(countPath)) {
+      // X automatic density is read-qualified only; preserve its original
+      // authority without granting an unverified mode transition.
+      if (axis === 'x' && (density.mode === 'automatic' || count === 'auto')) return null;
+      if (changedDependencies.length || !comparison.numericPaths?.includes(countPath)) return null;
+      return { countEdit: { path: countPath, baseline, value: count, minorDensityAuthority: 'full' } };
+    }
+    const independentInterval = axis === 'y' && range?.tickStart === range?.min && changedDependencies.length === 1
+      && changedDependencies[0] === intervalPath && comparison.numericPaths?.includes(intervalPath);
+    if (!changedDependencies.length || independentInterval) {
+      return { intervalPath: independentInterval && density.mode === 'automatic' ? intervalPath : null };
+    }
+    return null;
+  }
+
+  function hasNativeMinorPolicyBaseline(proof, pathFor) {
+    return proof?.numericFields?.[pathFor('minorTicks')] === true
+      && validMinorPolicyCount(proof.numericFields[pathFor('minorTickSubdivisions')])
+      && proof.numericFields[pathFor('minorTickSpacing')] === 'equal'
+      && Shared.prismDocument.matchesSavebackFingerprint(proof, pathFor('minorTickExtent'), 'full');
+  }
+
+  // Verify original native policy and ordinary owner proof before admitting
+  // an unchanged policy, a count-mode command, or a dependent interval edit.
+  // Legacy numeric projections do not gain the full-edge policy authority.
+  async function collectMinorPolicyPlan(entry, comparison, options, cache) {
+    const { binding, tab } = entry;
+    const config = tab.payload?.config || {};
+    const axisConfig = config.axis || {};
+    const nested = binding.component === 'box';
+    const proof = binding.savebackProof;
+    const changed = comparison.allChangedPaths;
+    const touches = path => changed?.some(key => key === path || key.startsWith(path + '/') || path.startsWith(key + '/'));
+    const blocked = [];
+    let intervalPath = null;
+    const countEdits = [];
+    for (const axis of ['x', 'y']) {
+      const suffix = axis.toUpperCase();
+      const field = key => nested ? axisConfig[key]?.[axis] : axisConfig[key + suffix];
+      const pathFor = key => '/payload/config/axis/' + key + (nested ? '/' + axis : suffix);
+      const fixedPolicy = { minorTicks: true, minorTickSpacing: 'equal', minorTickExtent: 'full' };
+      const fixedPaths = Object.keys(fixedPolicy).map(pathFor);
+      const policyPaths = [...fixedPaths, pathFor('minorTickSubdivisions')];
+      const baselinePolicy = hasNativeMinorPolicyBaseline(proof, pathFor);
+      const active = (!nested || axis === (config.flipAxes ? 'x' : 'y'))
+        && (binding.component !== 'pie' || (config.chartType === 'stacked' && axis === 'y'));
+      const count = field('minorTickSubdivisions');
+      const requested = active && field('minorTicks') === true ? [
+        ...(count === 'auto' ? [pathFor('minorTickSubdivisions')] : []),
+        ...(field('minorTickExtent') === 'full' ? [pathFor('minorTickExtent')] : [])
+      ] : [];
+      if (!requested.length && !baselinePolicy) continue;
+      const qualifiedComponent = axis === 'x' ? ['line', 'scatter'].includes(binding.component)
+        : ['line', 'scatter', 'box'].includes(binding.component);
+      if (active && baselinePolicy && Array.isArray(changed) && qualifiedComponent
+        && validMinorPolicyCount(count)
+        && Object.entries(fixedPolicy).every(([key, value]) => field(key) === value)
+        && !fixedPaths.some(touches)) {
+        const plan = await planNativeMinorDensity(entry, comparison, options, cache, axis, pathFor, touches, count);
+        if (plan) {
+          if (plan.intervalPath) intervalPath = plan.intervalPath;
+          if (plan.countEdit) countEdits.push(plan.countEdit);
+          continue;
+        }
+      }
+      blocked.push(...(requested.length ? requested : policyPaths.filter(touches)));
+      if (!requested.length && !policyPaths.some(touches)) blocked.push(pathFor('minorTickSubdivisions'));
+    }
+    return { blocked: [...new Set(blocked)], intervalPath, countEdits };
+  }
+
+  // The ordinary baseline identifies the projection version without changing
+  // historical archive proofs. Re-derive it from the exact retained graph;
+  // do not infer native authority from a user-selected Edge reference.
+  async function planCalibratedXYTickPaint(entry, options, cache) {
+    const {binding, tab} = entry;
+    if(!['line', 'scatter'].includes(binding.component)) return null;
+    const proof = binding.savebackProof;
+    const config = tab.payload?.config?.axis || {};
+    const pathFor = field => '/payload/config/axis/' + field;
+    const baselineEdge = ['X', 'Y'].some(axis =>
+      Shared.prismDocument.matchesSavebackFingerprint(proof, pathFor('tickLengthReference' + axis), 'edge'));
+    if(!baselineEdge) return null;
+    const paths = ['X', 'Y'].flatMap(axis =>
+      ['majorTickLength', 'minorTickLengthPercent', 'minorTickStroke', 'tickLengthReference'].map(field => pathFor(field + axis)));
+    const failure = guidance => ({blocked: paths, guidance});
+    if(proof?.schemaVersion !== 7 || binding.sourceFormat !== 'prism' || options.document?.formatVersion !== '1-2-0'){
+      return failure('Physical XY tick appearance requires the calibrated native source and current owner proof.');
+    }
+    const bytes = await readGraphBaselineBytes(entry, options, cache);
+    const reader = Shared.prismBinary;
+    const native = bytes && reader.extractCalibratedXYTickPaintProfile(reader.parseOuter(bytes));
+    const expected = Shared.prismCapabilities.projectCalibratedXYTickPaint(native);
+    if(!expected || !Shared.prismDocument.matchesSavebackFingerprint(proof, pathFor('strokeWidth'), expected.strokeWidth)){
+      return failure('The physical XY stroke baseline is not verified.');
+    }
+    const capabilities = Shared.prismCapabilities;
+    const widthPath = pathFor('strokeWidth');
+    const points = capabilities.invertCalibratedXYStrokeWidth(config.strokeWidth);
+    if(points === null) return {blocked: [widthPath], guidance: 'Physical XY axis width must be exactly representable by a calibrated even-unit native stroke.'};
+    const target = { strokeUnits: (points + 1) * 6, codes: {} };
+    const translations = { [widthPath]: capabilities.strokeWidthToCssPixels(points) };
+    const coupledPaths = [];
+    for(const axis of ['x', 'y']){
+      const suffix = axis.toUpperCase();
+      const fields = Object.keys(expected[axis]);
+      if(!fields.every(field => Shared.prismDocument.matchesSavebackFingerprint(proof,
+        pathFor(field + suffix), expected[axis][field]))){
+        return failure('The physical XY tick baseline is not verified.');
+      }
+      // Length and minor percentage are one native code. An ordinary edit
+      // must specify the exact representable pair; never snap either field.
+      const code = [2, 3, 4, 5].find(candidate => {
+        const paint = capabilities.projectCalibratedXYTickPaint({strokeUnits: target.strokeUnits,
+          codes: {x: candidate, y: candidate}})[axis];
+        return fields.every(field => config[field + suffix] === paint[field]);
+      });
+      if(code === undefined) return failure('Physical tick appearance requires a representable native length and minor percentage pair.');
+      target.codes[axis] = code;
+      translations[pathFor('majorTickLength' + suffix)] = 2 * code + 2;
+      coupledPaths.push(pathFor('minorTickLengthPercent' + suffix));
+    }
+    // Independent native policy/geometry codecs still own their respective
+    // admission rules. Verify the complete physical projection on their
+    // actual final candidate instead of guessing at dependent paths.
+    return {target, translations, coupledPaths};
+  }
+
   async function collectStateChanges(bindings, options = {}) {
     const changes = [];
     const legacyAxisBaselines = new Map();
@@ -2525,10 +3136,10 @@
           || await Shared.prismDocument.sourceMatrixHash(entry.tab.linkedSourceData)!==binding.retainedSourceMatrixHash);
       if (binding.retentionOnly) {
         const retained = await Shared.prismDocument.compareRetentionProof(options.descriptor,binding,entry.tab);
-        if (!retained.valid || sourceChanged || retainedMatrixChanged) {
+        if (!retained.valid || sourceChanged || sourceGroup?.changed || retainedMatrixChanged) {
           changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
             reason:'unsupported-source-state-changed',paths:retained.changedPaths?.length
-              ? retained.changedPaths : sourceChanged || retainedMatrixChanged ? ['/payload/data'] : [],
+              ? retained.changedPaths : sourceChanged || sourceGroup?.changed || retainedMatrixChanged ? ['/payload/data'] : [],
             guidance:retained.reason==='missing-preservation-baseline'
               ? 'This retained tab has no original preservation baseline. Reimport the Prism project.'
               : 'An unsupported retained native object has changed; save as .graph to preserve its edits.'});
@@ -2538,12 +3149,110 @@
         }
         continue;
       }
+      if(binding.sourceComputation?.kind==='grouped-cell-reduction'){
+        const comparison=await Shared.prismDocument.compareSavebackProof(proof,entry.tab.payload,entry.tab.layout,
+          {title:entry.tab.title,type:entry.tab.type,uiState:entry.tab.uiState});
+        const tickCountPath='/payload/config/matrixAppearance/colorBarTickCount';
+        const supportedPaths=new Set(['/payload/config/colors/palette',
+          '/payload/config/colors/scale/min','/payload/config/colors/scale/max','/payload/config/matrixExtentPt',tickCountPath]);
+        const recipeMatches=Shared.prismDocument.matchesGroupedReductionRecipe(binding,entry.tab);
+        const sourceEffect=sourceGroup?.groupedSourceEffect;
+        const colors=entry.tab.payload.config?.colors;
+        const fixedTickCount=entry.tab.payload.config?.matrixAppearance?.colorBarTickCount;
+        const automaticRange=colors?.scale?.min==null||colors?.scale?.max==null;
+        const changedRangePaths=(comparison.changedPaths||[]).filter(path=>
+          path==='/payload/config/colors/scale/min'||path==='/payload/config/colors/scale/max');
+        if(Number.isInteger(fixedTickCount)&&changedRangePaths.length){
+          const nativeTickCount=await readGraphSeriesStyleBaseline(entry,tickCountPath,options,seriesStyleBaselineCache);
+          const min=colors?.scale?.min,max=colors?.scale?.max;
+          const fullyAutomaticRange=min==null&&max==null;
+          const fullyManualRange=Number.isFinite(min)&&Number.isFinite(max)&&min<max;
+          if(fixedTickCount!==3||!nativeTickCount.found||nativeTickCount.value!==3
+            ||(!fullyAutomaticRange&&!fullyManualRange)){
+            changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+              reason:'unsupported-source-state-changed',paths:[...changedRangePaths,tickCountPath],
+              displayPaths:['quantitative color range','color-bar tick count'],
+              guidance:'A changed range can retain fixed ticks only for the verified three-label automatic or fully manual range. Set ticks to Auto or save as .graph.'});
+            continue;
+          }
+        }
+        if(comparison.changedPaths?.includes(tickCountPath)){
+          const nativeTickCount=await readGraphSeriesStyleBaseline(entry,tickCountPath,options,seriesStyleBaselineCache);
+          if(!Number.isInteger(fixedTickCount)||!nativeTickCount.found||nativeTickCount.value!==fixedTickCount){
+            changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+              reason:'unsupported-source-state-changed',paths:[tickCountPath],
+              guidance:'A Prism copy can preserve only its existing color-bar tick count. Choose that count or save as .graph.'});
+            continue;
+          }
+        }
+        if(Number.isInteger(fixedTickCount)&&automaticRange&&(sourceEffect||!recipeMatches)){
+          changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+            reason:'unsupported-source-state-changed',paths:['/payload/config/matrixAppearance/colorBarTickCount'],
+            guidance:'This automatic grouped Heatmap range cannot be copied with a fixed color-bar tick count. Set Color bar tick count to Auto first.'});
+          continue;
+        }
+        const sourceVerified=!!sourceProof && sourceGroup.verifiedDerivedEntries.includes(entry)
+          && ((!sourceChanged&&!retainedMatrixChanged&&!sourceGroup.exclusionEffect)||!!sourceEffect);
+        let transition=null;
+        if(sourceVerified&&(!recipeMatches||sourceEffect)&&options.zip){
+          const nativeRecipe={};
+          for(const key of ['method','rowLabelMode','columnLabelMode']){
+            const path='/dataBindings/0/computed/'+key;
+            const baseline=await readGraphSeriesStyleBaseline(entry,path,options,seriesStyleBaselineCache);
+            if(baseline.found) nativeRecipe[key]=baseline.value;
+          }
+          transition=await Shared.prismDocument.verifyGroupedReductionRecipeTransition(binding,entry.tab,nativeRecipe,sourceEffect);
+        }
+        const generatedPaths=new Set(transition?['/payload/data','/payload/dataViews/views']:[]);
+        if(!sourceVerified || ((!recipeMatches||sourceEffect)&&!transition) || !comparison.allChangedPaths
+          || (!comparison.valid&&!transition)
+          || comparison.changedPaths.some(path=>!supportedPaths.has(path)&&!generatedPaths.has(path))){
+          changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+            reason:'unsupported-source-state-changed',paths:[...new Set([
+              ...(comparison.changedPaths||[]),...(!recipeMatches?['/dataBindings/0/computed']:[]),
+              ...(!sourceProof||sourceChanged||retainedMatrixChanged?['/payload/data']:[]),
+              ...(sourceGroup?.exclusionEffect?['/payload/exclusions']:[])])],
+            guidance:'Native grouped Heatmap copy requires a verified recipe, quantitative style or complete source dependency transaction.'});
+          continue;
+        }
+        if(comparison.localPaths?.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          reason:'graphitix-local-differences',paths:[],localPaths:comparison.localPaths});
+        {
+          const edits=[...(transition?.edits||[])];
+          for(const path of comparison.changedPaths.filter(path=>supportedPaths.has(path))){
+            const source=await readGraphSeriesStyleBaseline(entry,path,options,seriesStyleBaselineCache);
+            if(!source.found) throw new Error(`Prism grouped Heatmap baseline is unavailable for ${path}.`);
+            const value=Shared.prismDocument.readJsonPointer({payload:entry.tab.payload},path);
+            edits.push({path,value,baseline:source.value});
+          }
+          if(sourceEffect){
+            const shape=sourceEffect.shapeEdits.get(entry);
+            if(shape) edits.push(shape);
+            const range=sourceEffect.ranges.get(entry);
+            const domain=Shared.linkedDatasets.groupedReductionDomain(entry.tab.payload.data);
+            if(!range||!domain) throw new Error('Grouped source has no verified native reduction range.');
+            for(const [key,auto] of [['min','autoMin'],['max','autoMax']]){
+              const path='/payload/config/colors/scale/'+key;
+              if(range[auto]&&range[key]!==domain[key]&&!edits.some(edit=>edit.path===path)){
+                // Refresh the native resolved bound without changing the
+                // ordinary automatic endpoint policy.
+                edits.push({path,baseline:null,value:null});
+              }
+            }
+          }
+          if(edits.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+            reason:'decoded-fields',expectedGraphBinaryHash:proof.prismGraphBinaryHash,paths:[],
+            edits});
+        }
+        continue;
+      }
+      let geometryComparison;
       if (sourceRole === 'dependent-raw') {
         const comparison = await Shared.prismDocument.compareSavebackProof(proof,entry.tab.payload,entry.tab.layout,
           {title:entry.tab.title,type:entry.tab.type,uiState:entry.tab.uiState});
-        const verifiedSourceEdit = sourceChanged && sourceGroup?.verifiedFrequencyEntries?.includes(entry);
+        const verifiedSourceEdit = (sourceChanged||!!sourceGroup?.exclusionEffect) && sourceGroup?.verifiedFrequencyEntries?.includes(entry);
         const unchangedNative = !sourceChanged && !retainedMatrixChanged
-          && comparison.valid && !comparison.changedPaths?.length;
+          && comparison.valid && comparison.changedPaths?.every(Shared.prismDocument.isAxisLengthPath);
         let verified=verifiedSourceEdit?sourceGroup.frequencyRecipeTransitions.get(entry):null;
         if(!sourceChanged&&!retainedMatrixChanged&&sourceProof
           && options.zip&&Shared.prismDocument.isFrequencySourceCopyCandidate(binding,entry.tab.dataBindings?.[0])
@@ -2553,30 +3262,30 @@
           if(origin) verified=await Shared.prismDocument.verifyFrequencyRecipeTransition(proof,entry.tab.payload,entry.tab.layout,
             {title:entry.tab.title,type:entry.tab.type,uiState:entry.tab.uiState},origin.frequencySettings);
         }
-        if(verified){
-          if(verifiedSourceEdit) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
-            reason:'table-data',expectedGraphBinaryHash:proof.prismGraphBinaryHash,paths:[]});
-          if(verified.localPaths.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
-            reason:'graphitix-local-differences',paths:[],localPaths:verified.localPaths});
-          if(verified.edits.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
-            analysisId:binding.derivedFrequency.analysisId,
-            reason:'analysis-transition',expectedGraphBinaryHash:proof.prismGraphBinaryHash,
-            sourceDataChanged:!!verifiedSourceEdit,request:{graphId:binding.graphId,frequencySettings:verified.target,
-              domain:verified.domain,sourceDataChanged:!!verifiedSourceEdit},paths:[],edits:verified.edits});
-          continue;
-        }
-        if(!verifiedSourceEdit && !unchangedNative){
+        if(!verified && !verifiedSourceEdit && !unchangedNative){
           changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
             reason:'unsupported-source-state-changed',paths:comparison.changedPaths?.length
               ? comparison.changedPaths : sourceChanged || retainedMatrixChanged ? ['/payload/data'] : [],
             guidance:'Native frequency copy requires a verified observation or recipe transition and unchanged unsupported graph settings.'});
           continue;
         }
-        if(comparison.localPaths?.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
-          reason:'graphitix-local-differences',paths:[],localPaths:comparison.localPaths});
+        const localPaths = verified?.localPaths ?? comparison.localPaths;
+        if(localPaths?.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          reason:'graphitix-local-differences',paths:[],localPaths});
         if(verifiedSourceEdit) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
           reason:'table-data',expectedGraphBinaryHash:proof.prismGraphBinaryHash,paths:[]});
-        continue;
+        if(verified?.edits.length) changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          analysisId:binding.derivedFrequency.analysisId,
+          reason:'analysis-transition',expectedGraphBinaryHash:proof.prismGraphBinaryHash,
+          sourceDataChanged:!!verifiedSourceEdit,request:{graphId:binding.graphId,frequencySettings:verified.target,
+            domain:verified.domain,sourceDataChanged:!!verifiedSourceEdit},paths:[],edits:verified.edits});
+        // Only the graph edits remain. Use the same physical baseline,
+        // legend projection and paired-axis codec as every Cartesian owner.
+        const lengths = comparison.numericPaths.filter(Shared.prismDocument.isAxisLengthPath);
+        if(!lengths.length) continue;
+        geometryComparison = { ...comparison, changedPaths:lengths, numericPaths:lengths,
+          unrelatedPaths:comparison.unrelatedPaths.filter(Shared.prismDocument.isAxisLengthPath),
+          dataPaths:[], analysisPaths:[], localPaths:[] };
       }
       if(binding.sourceTableOnly&&(!sourceProof||computed||!Array.isArray(entry.tab.linkedSourceData))){
         changes.push({tabId:snapshotTabId(entry.tab),graphId:'',reason:'missing-baseline-proof',paths:['/payload/data']});
@@ -2591,10 +3300,75 @@
         if (sourceChanged) changes.push({tabId:snapshotTabId(entry.tab),graphId:'',reason:'table-data',paths:[]});
         continue;
       }
-      const comparison = await Shared.prismDocument.compareSavebackProof(
+      const structuralEffect = sourceGroup?.groupedSourceEffect;
+      const groupedConditionTransform = structuralEffect?.structural && structuralEffect.source === entry
+        ? structuralEffect.conditionTransform : null;
+      const comparison = geometryComparison || await Shared.prismDocument.compareSavebackProof(
         proof, entry.tab.payload, entry.tab.layout,
-        { title: entry.tab.title, type: entry.tab.type, uiState: entry.tab.uiState }
+        { title: entry.tab.title, type: entry.tab.type, uiState: entry.tab.uiState },
+        { groupedConditionTransform }
       );
+      // Automatic count and extended edge intervals are ordinary owner
+      // preferences, not yet qualified native inverse encodings. In
+      // particular, never turn an automatic count into a fixed native count.
+      const axisConfig = entry.tab.payload?.config?.axis || {};
+      const nestedMinorAxis = binding.component === 'box';
+      const originPolicyPaths = ['x','y'].flatMap(axis => {
+        const policy = nestedMinorAxis ? axisConfig.tickOriginPolicy?.[axis] : axisConfig['tickOriginPolicy'+axis.toUpperCase()];
+        return policy==null ? [] : ['/payload/config/axis/tickOriginPolicy'+(nestedMinorAxis?'/'+axis:axis.toUpperCase())];
+      });
+      if(originPolicyPaths.length){
+        changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          reason:'unsupported-source-state-changed',paths:originPolicyPaths,
+          guidance:'Automatic tick alignment requires a verified native inverse. Save as .graph to retain this ordinary graph setting.'});
+        continue;
+      }
+      const physicalTickPaint = await planCalibratedXYTickPaint(entry, options, numericBaselineCache);
+      if(physicalTickPaint?.blocked){
+        changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          reason:'unsupported-source-state-changed',paths:physicalTickPaint.blocked,guidance:physicalTickPaint.guidance});
+        continue;
+      }
+      const minorPolicy = await collectMinorPolicyPlan(entry, comparison, options, numericBaselineCache);
+      if(minorPolicy.blocked.length){
+        changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+          reason:'unsupported-source-state-changed',paths:minorPolicy.blocked,
+          guidance:'Automatic minor tick count and partial edge intervals require a verified native inverse. Save as .graph to retain these ordinary graph settings.'});
+        continue;
+      }
+      // Unlike ordinary cached automatic bounds, a verified spacing-only
+      // observation is necessary to reproduce the manually bounded native
+      // scene. A data/bound/interval edit may retire it. Do not silently
+      // discard that display difference as derived-transient at export.
+      const changedSpacingHints = (comparison.derivedPaths || []).filter(path =>
+        /^\/payload\/config\/axis\/autoRangeHint(?:Y|\/y)(?:\/|$)/.test(path));
+      if(changedSpacingHints.length){
+        const bytes = await readGraphBaselineBytes(entry, options, numericBaselineCache);
+        const outer = bytes && Shared.prismBinary.parseOuter(bytes);
+        if(outer && Shared.prismBinary.extractAxisSemantics(outer)?.primaryY?.majorTickSpacing?.mode === 'automatic'){
+          const axis = entry.tab.payload?.config?.axis;
+          const nested = binding.component === 'box';
+          const intervalPath = nested ? '/payload/config/axis/tickInterval/y' : '/payload/config/axis/tickIntervalY';
+          const interval = nested ? axis?.tickInterval?.y : axis?.tickIntervalY;
+          const start = nested ? axis?.tickStart?.y : axis?.tickStartY;
+          const hint = nested ? axis?.autoRangeHint?.y : axis?.autoRangeHintY;
+          // Retirement is a consequence of the ordinary interval command,
+          // not an independently writable native cache mutation. The codec
+          // separately verifies the original profile and lattice alignment.
+          const explicitTransition = (comparison.numericPaths || []).includes(intervalPath)
+            && Number.isFinite(interval) && interval > 0 && start === null && hint === null
+            && ['line', 'scatter', 'box', 'survival'].includes(binding.component)
+            && !(nested && entry.tab.payload.config.flipAxes);
+          if(!explicitTransition){
+            changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+              reason:'unsupported-source-state-changed',paths:changedSpacingHints,
+              guidance:'The original automatic major tick observation changed. Save as .graph until its native axis inverse is qualified.'});
+            continue;
+          }
+        }
+      }
+      const olsTransition=await collectOlsTransition(entry,options,sourceGroup,comparison);
+      if(olsTransition){changes.push(...olsTransition);continue;}
       if(binding?.component === 'line' && entry.tab.payload?.config?.uncertaintyDisplay === 'band'
         && comparison.changedPaths?.includes('/payload/config/uncertaintyDisplay')){
         changes.push({
@@ -2610,6 +3384,13 @@
       // ROC exposes a class/score projection of its original column table.
       // Its data diff is a source change only after canonical ownership and
       // cell projection have been validated by validateSourceTableOwners.
+      // The row chart projects the same checked observations as the frequency
+      // owner. Only the complete frequency transaction may write their table.
+      const verifiedRowSource = binding.component === 'hist' && sourceRole === 'raw-primary'
+        && entry.tab.payload?.config?.seriesLayout?.bars?.basis === 'rows'
+        && sourceChanged && sourceGroup.editableEntries.includes(entry)
+        && sourceGroup.verifiedFrequencyEntries.length === 1 && comparison.primaryViewUnchanged
+        && comparison.changedPaths.every(path=>path==='/payload/data'||Shared.prismDocument.isAxisLengthPath(path));
       const verifiedRocSource = binding.component === 'roc' && binding.sourceFormat === 'prism'
         && proof?.schemaVersion === 7 && sourceChanged && sourceGroup.editableEntries.includes(entry);
       const verifiedCorrelationSource=binding.component==='heatmap'&&binding.sourceFormat==='prism'
@@ -2621,10 +3402,21 @@
       // native change plan. Source invalidation can reuse it without running
       // the full ordinary correlation calculation a second time.
       if(verifiedCorrelationSource) options.verifiedCorrelationSources.add(entry);
+      const groupedSourceEffect=sourceGroup?.groupedSourceEffect;
+      const verifiedGroupedSource=groupedSourceEffect?.source===entry;
+      let scatterGroupLabelsFollowSource = false;
+      if(binding.component === 'scatter' && sourceChanged
+        && comparison.unrelatedPaths?.includes('/payload/config/groupLabels')){
+        const context = await graphSeriesStyleContext(entry, options, seriesStyleBaselineCache);
+        scatterGroupLabelsFollowSource = !!context && scatterGroupLabelsFollowXYSource(entry, context.styleOptions);
+      }
       const unrelatedPaths = (comparison.unrelatedPaths || []).filter(path =>
-        !(entry.binding.component === 'line' && entry.tab.payload?.config?.tableFormat === 'single'
+        !physicalTickPaint?.coupledPaths.includes(path)
+        && !(verifiedGroupedSource&&groupedSourceEffect.sourcePaths.includes(path))
+        && !(entry.binding.component === 'line' && entry.tab.payload?.config?.tableFormat === 'single'
           && path === '/payload/config/groupLabels')
-        && !((verifiedRocSource||verifiedCorrelationSource) && path === '/payload/data'));
+        && !(scatterGroupLabelsFollowSource && path === '/payload/config/groupLabels')
+        && !((verifiedRocSource||verifiedCorrelationSource||verifiedRowSource) && path === '/payload/data'));
       if (comparison.localPaths?.length) {
         changes.push({
           tabId: snapshotTabId(entry.tab), graphId: binding?.graphId || '',
@@ -2701,7 +3493,7 @@
         let styleEdits = [];
         if (stylePaths.length) {
           try {
-            styleEdits = await collectGraphStyleEdits(entry, stylePaths, options, seriesStyleBaselineCache);
+            styleEdits = await collectGraphStyleEdits(entry, stylePaths, options, seriesStyleBaselineCache, comparison.baselineStyleFields);
           } catch (error) {
             changes.push({
               tabId: snapshotTabId(entry.tab), graphId: binding.graphId,
@@ -2732,6 +3524,14 @@
         const offsetGapPath = '/payload/config/axisPresentation2d/offset/gapPx';
         const framePath = '/payload/config/axisPresentation2d/frameStyle';
         const presentation = entry.tab.payload?.config?.axisPresentation2d;
+        const independentScaleBarPath = '/payload/config/axisPresentation2d/scaleBars/axes';
+        if(numericPaths.includes(independentScaleBarPath) && presentation?.scaleBars?.enabled
+          && presentation.scaleBars.endCaps !== false){
+          changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
+            reason:'unsupported-source-state-changed',paths:[independentScaleBarPath],
+            guidance:'The verified independent native scale bars are uncapped.'});
+          continue;
+        }
         const minorPath = Shared.prismCapabilities.parseMinorTickPath;
         const minorAxes = new Set(numericPaths.map(minorPath).filter(Boolean).map(item=>item.axis));
         const xyGridPath = path => path === '/payload/config/showGrid'
@@ -2740,11 +3540,19 @@
         const numericEdits = numericPaths.filter(path => path !== offsetGapPath && !minorPath(path)
           && !(xyGridChanged && xyGridPath(path))).map(path => ({
             path,
-            value: nativeFontToggleValue(path, Shared.prismDocument.readJsonPointer({
+            ...(path === minorPolicy.intervalPath ? { minorDensityAuthority: 'automatic' } : {}),
+            value: nativeFontToggleValue(path, Shared.prismDocument.readSavebackNumericValue({
               payload: entry.tab.payload, layout: entry.tab.layout,
               metadata: { title: entry.tab.title, type: entry.tab.type, uiState: entry.tab.uiState }
             }, path))
           }));
+        // Translate only the verified physical projection into the existing
+        // numeric codec's historical representation before baseline checks.
+        if(physicalTickPaint){
+          for(const edit of numericEdits){
+            if(Object.hasOwn(physicalTickPaint.translations, edit.path)) edit.value = physicalTickPaint.translations[edit.path];
+          }
+        }
         if (xyGridChanged) {
           const config = entry.tab.payload.config;
           const gridAxes = config.axis?.gridAxes;
@@ -2786,7 +3594,10 @@
             reason: 'graphitix-local-differences', paths: [], localPaths: [offsetGapPath],
             guidance: 'Inactive axis gap settings remain local to the Graphitix .graph file.' });
         }
+        numericEdits.push(...minorPolicy.countEdits);
+        const fullPolicyAxes = new Set(minorPolicy.countEdits.map(edit => minorPath(edit.path).axis));
         for(const axis of minorAxes){
+          if (fullPolicyAxes.has(axis)) continue;
           const cfg = entry.tab.payload.config;
           const state = cfg.axis || {};
           const component = entry.binding.component;
@@ -2824,7 +3635,7 @@
           numericEdits.push({path:pathFor('minorTickSubdivisions'),value:legacyCount},
             {path:pathFor('minorTickSpacing'),value:spacing});
         }
-        const resized = numericEdits.some(edit => /^\/layout\/svgBox\/dataset\/cartesianAxisLength[XY]$|^\/payload\/config\/axis\/prismAxisTargetPx\/[xy]$/.test(edit.path));
+        const resized = numericEdits.some(edit => Shared.prismDocument.isAxisLengthPath(edit.path));
         // Resizing also moves a legend anchored to the plot's right reserve,
         // even if its stored drag controls have not been edited.
         if (resized && !numericEdits.some(edit => edit.path === LEGEND_PLACEMENT_PATH)) {
@@ -2834,6 +3645,9 @@
           }
         }
         for (const edit of numericEdits) {
+          // Full-edge policy has already verified the semantic owner baseline;
+          // the historical numeric reader exposes only the cached count.
+          if (edit.minorDensityAuthority === 'full') continue;
           const sourceBaseline = await readGraphNumericBaseline(entry, edit.path, options, numericBaselineCache);
           if (edit.path === LEGEND_PLACEMENT_PATH) {
             if (!sourceBaseline.found) {
@@ -2843,7 +3657,7 @@
               continue;
             }
             try {
-              edit.value = projectLegendPlacement(entry, edit.value, {resized}) ?? sourceBaseline.value;
+              edit.value = projectLegendPlacement(entry, edit.value, {resized,baseline:sourceBaseline.value}) ?? sourceBaseline.value;
             } catch (error) {
               changes.push({tabId:snapshotTabId(entry.tab),graphId:binding.graphId,
                 reason:'unsupported-source-state-changed',paths:[edit.path],guidance:error.message});
@@ -2871,17 +3685,19 @@
             tabId: snapshotTabId(entry.tab), graphId: binding.graphId,
             reason: styleEdits.length || textEdits.length ? 'decoded-fields' : 'axis-numeric',
             expectedGraphBinaryHash: proof.prismGraphBinaryHash,
-            edits: [...edits, ...styleEdits, ...textEdits], paths: []
+            edits: [...edits, ...styleEdits, ...textEdits], paths: [],
+            ...(physicalTickPaint ? { physicalTickPaint: physicalTickPaint.target } : {})
           });
         } else if (styleEdits.length || textEdits.length) {
           changes.push({
             tabId: snapshotTabId(entry.tab), graphId: binding.graphId,
             reason: 'decoded-fields',
             expectedGraphBinaryHash: proof.prismGraphBinaryHash,
-            edits: [...styleEdits, ...textEdits], paths: []
+            edits: [...styleEdits, ...textEdits], paths: [],
+            ...(physicalTickPaint ? { physicalTickPaint: physicalTickPaint.target } : {})
           });
         }
-        if (dataPaths.length || (sourceChanged&&!computed)) {
+        if (!geometryComparison && (dataPaths.length || (sourceChanged&&!computed) || verifiedGroupedSource)) {
           changes.push({
             tabId: snapshotTabId(entry.tab), graphId: binding.graphId,
             reason: 'table-data', expectedGraphBinaryHash: proof.prismGraphBinaryHash,
@@ -3000,9 +3816,327 @@
     return plan;
   }
 
+  // The ordinary transposed owner supplies the condition identities. The
+  // retained native matrix authenticates their original physical roles;
+  // unrepresented table capacity is never a computed condition.
+  async function planGroupedConditionStructure(zip,group,source,physical,originalData){
+    const {binding,tab}=source,model=Shared.linkedDatasets,doc=Shared.prismDocument;
+    const baseline=binding.sourceProjection,view=tab.dataBindings[0],projection=view.projection;
+    const rowIds=tab.linkedSourceRows?.ids,columnIds=tab.linkedSourceColumns?.ids;
+    const originalIds=baseline.sourceRowIds;
+    const series=physical.entries.filter(column=>column.role==='y');
+    const count=series.length,width=physical.columns;
+    const oldSpan=baseline.cells[0].length/count;
+    const current=tab.linkedSourceData.map(row=>row.map(normalizedTableCell));
+    const span=tab.payload.config.grouped.replicatesPerGroup;
+    if(!rowIds||!columnIds||!originalIds||!Number.isSafeInteger(oldSpan)||oldSpan<2||span<2
+      ||rowIds[0]!==originalIds[0]||current[0][0]!==group.sourceHeader[0]) return null;
+    const before={cells:originalData,rowIds:originalIds,columnIds};
+    const after={cells:current,rowIds,columnIds,revision:tab.linkedSourceRevision};
+    const sourceGroups=(matrix)=>series.map(column=>matrix[0][column.start]);
+    const sourceConditions=(matrix,span)=>matrix.slice(1,span+1).map(row=>row[0]);
+    const originPayload={type:'box',data:model.projectData(originalData,baseline),config:{tableFormat:'grouped',
+      grouped:{replicatesPerGroup:oldSpan,groups:sourceGroups(originalData),conditions:sourceConditions(originalData,oldSpan)}}};
+    const oldLayout=model.describeProjectedGroupedConditions(originPayload,{projection:baseline},before);
+    const layout=model.describeProjectedGroupedConditions(tab.payload,view,after);
+    const ownsEveryColumn=layout=>layout&&layout.groups.length===count&&layout.groups.every((g,i)=>
+      g.column===series[i].start&&g.columns.length===series[i].width);
+    if(!ownsEveryColumn(oldLayout)||!ownsEveryColumn(layout)) return null;
+    const originalIndex=new Map(originalIds.map((id,i)=>[id,i]));
+    const retained=rowIds.filter(id=>originalIndex.has(id));
+    if(!equalIds(retained,originalIds.filter(id=>rowIds.includes(id)))) return null;
+    // Reuse the ordinary structural projection without confusing a composed
+    // observation edit with the physical row splice itself.
+    const structural=model.projectGroupedConditions(originPayload,{projection:baseline},before,{...after,
+      cells:rowIds.map((id,i)=>originalData[originalIndex.get(id)]??current[i])});
+    if(!structural||!sameStyleValue(structural.binding.projection,projection)) return null;
+    const originGroups=sourceGroups(originalData),targetGroups=sourceGroups(current);
+    const originConditions=sourceConditions(originalData,oldSpan),targetConditions=sourceConditions(current,span);
+    const label=value=>typeof value==='string'&&prismSourceModel.normalizeDisplayText(value)===value;
+    if(![...originGroups,...targetGroups].every(value=>label(value)&&value.length)
+      ||![...originConditions,...targetConditions].every(label)
+      ||!equalIds(tab.payload.config.grouped.groups,targetGroups)||!equalIds(tab.payload.config.grouped.conditions,targetConditions)
+      ||current[span].every(value=>value==='')) return null;
+    // Prism retains physical capacity on deletion. Preserve the canonical
+    // occupied rows and their spare suffix, then pad only the native CSV.
+    const nativeRows=current.slice(1).map(cells=>({cells:cells.slice()}));
+    const sourceRows=rowIds.slice(1).map(id=>originalIndex.has(id)?originalIndex.get(id)-1:null);
+    while(nativeRows.length<originalData.length-1){nativeRows.push({cells:Array(width).fill('')});sourceRows.push(null);}
+    const oldRows=originalData.slice(1).map(cells=>({cells}));
+    const mask=tab.payload.exclusions;
+    if(!Array.isArray(mask?.cells)||mask.rows?.length||mask.cols?.length) return null;
+    const requested=new Set();
+    for(const cell of mask.cells){
+      if(!Array.isArray(cell)||cell.length!==2||!cell.every(Number.isSafeInteger)
+        ||cell[0]<2||cell[0]>=projection.cells.length||cell[1]<0||cell[1]>=count*span
+        ||requested.has(cell.join(':'))) return null;
+      requested.add(cell.join(':'));
+    }
+    const metadata=[],oldLogicalMask={rows:[],cols:[],cells:[]};
+    for(const column of physical.entries){
+      const name=`data/sets/${column.id}.json`;
+      const bytes=await memberBytes(zip,name),dataset=parseJson(bytes,name);
+      if(dataset.uid!==column.id) return null;
+      const g=series.indexOf(column),rows=Array.from({length:column.width},()=>[]);
+      if(g>=0){
+        if(prismSourceModel.normalizeDisplayText(dataset.title)!==originGroups[g]
+          ||originalData[0].slice(column.start,column.start+column.width).some(value=>value!==originGroups[g])
+          ||current[0].slice(column.start,column.start+column.width).some(value=>value!==targetGroups[g])) return null;
+        for(let rep=0;rep<column.width;rep++) for(let r=0;r<span;r++){
+          const value=current[r+1][column.start+rep];
+          if(value!==''&&(!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)||!Number.isFinite(Number(value)))) return null;
+          if(requested.has(`${rep+2}:${g*span+r}`)) rows[rep].push(r);
+        }
+      }
+      const plan=prismSourceModel.planGroupedReplicateStructure(dataset,column.width,{
+        before:oldRows,after:nativeRows,sourceRows,start:column.start,role:column.role,targetExclusions:rows});
+      if(!plan) return null;
+      if(g>=0){
+        if(originGroups[g]!==targetGroups[g]) plan.dataset.title=targetGroups[g];
+        plan.origin.forEach((rows,rep)=>rows.forEach(row=>{
+          if(row>=oldSpan) throw new Error('Native exclusion lies outside its occupied condition roles.');
+          oldLogicalMask.cells.push([rep+2,g*oldSpan+row]);
+        }));
+      }
+      metadata.push({name,before:bytes,dataset:plan.dataset});
+    }
+    oldLogicalMask.cells.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+    originPayload.exclusions=oldLogicalMask;
+    const proof=binding.savebackProof;
+    if(!doc.matchesSavebackFingerprint(proof,'/payload/config/grouped/replicatesPerGroup',oldSpan)
+      ||!doc.matchesSavebackFingerprint(proof,'/payload/config/grouped/groups',originGroups)
+      ||!doc.matchesSavebackFingerprint(proof,'/payload/config/grouped/conditions',originConditions)
+      ||['rows','cols','cells'].some(key=>!doc.matchesSavebackFingerprint(proof,'/payload/exclusions/'+key,oldLogicalMask[key]))) return null;
+    const key=view.groupedReductionOwnerKey;
+    const origin=model.describeGroupedReduction({...before,revision:0},originPayload,key,baseline);
+    const target=model.describeGroupedReduction(after,tab.payload,key,projection);
+    const sourcePaths=['/payload/config/grouped/replicatesPerGroup','/payload/config/grouped/groups',
+      '/payload/config/grouped/conditions','/payload/exclusions/cells'];
+    // The full imported statistics selection is an ordinary source-column
+    // selection, not another native analysis. Recognize its exact structural
+    // remap only; arbitrary analysis settings remain protected by the diff.
+    const selectedPath='/payload/config/stats/selectedColumns';
+    const originalSelection=Array.from({length:oldSpan*count},(_,index)=>index);
+    const expectedSelection=structural.transform.references(originalSelection,'box.selectedColumns',
+      col=>[col],(_col,[mapped])=>mapped).sort((a,b)=>a-b);
+    if(doc.matchesSavebackFingerprint(proof,selectedPath,originalSelection)
+      &&sameStyleValue(tab.payload.config.stats?.selectedColumns,expectedSelection)) sourcePaths.push(selectedPath);
+    return {structural:true,originalData,source,metadata,nativeRows,sourceRows,
+      conditionTransform:structural.transform,
+      sourcePaths,
+      changedDatasetIds:physical.entries.map(column=>column.id),sourceTransition:{origin,target}};
+  }
+
+  // Authenticate the original physical matrix and the complete dependency
+  // closure before admitting grouped source transactions.
+  async function qualifyGroupedSourceEffect(zip,document,index,group){
+    if(group.editableEntries.length!==1||!group.verifiedDerivedEntries.length) return null;
+    const source=group.editableEntries[0],binding=source.binding;
+    const derived=group.verifiedDerivedEntries;
+    if(binding.tableType!=='grouped'||binding.dataFormat!=='y_replicates'
+      ||group.entries.length!==derived.length+1||derived.some(entry=>
+        entry.binding.sourceComputation?.kind!=='grouped-cell-reduction'||entry.binding.retentionOnly)) return null;
+    const {tableSheet}=await sourceTableIdentity(zip,document,binding);
+    const table=tableSheet.table;
+    if(table.xDataSet||!table.rowTitlesDataSet) return null;
+    const prefix=`data/tables/${binding.tableId}/`;
+    const records=parseNativeCsvRecords(CSV_UTF8.decode(await memberBytes(zip,prefix+'data.csv',MAX_UNCOMPRESSED_BYTES)));
+    const content=parseJson(await memberBytes(zip,prefix+'content.json'),prefix+'content.json');
+    const physical=physicalPrismColumnLayout(table,Number(content.numberOfColumns));
+    const current=source.tab.linkedSourceData;
+    if(records.length!==Number(content.numberOfRows)||records.length!==group.proof.rowCount-1
+      ||physical.columns!==group.proof.width||(!group.structuralRows&&current.length!==group.proof.rowCount)
+      ||current.some(row=>row.length!==physical.columns)||records.some(row=>row.cells.length!==physical.columns)) return null;
+    const originalData=[group.sourceHeader,...records.map(row=>row.cells)];
+    if(await Shared.prismDocument.sourceMatrixHash(originalData)!==group.proof.matrixHash) return null;
+    if(group.structuralRows){
+      const effect=await planGroupedConditionStructure(zip,group,source,physical,originalData);
+      return effect&&verifyGroupedGraphClosure(zip,document,index,group,effect);
+    }
+    const after=current.slice(1).map(row=>({cells:row.map(normalizedTableCell)}));
+    const series=physical.entries.filter(column=>column.role==='y');
+    const projection=source.tab.dataBindings[0].projection;
+    const rowIds=source.tab.linkedSourceRows?.ids,columnIds=source.tab.linkedSourceColumns?.ids;
+    const span=records.length,width=physical.columns;
+    const grouped=source.tab.payload.config.grouped;
+    if(!rowIds||!columnIds||grouped.replicatesPerGroup!==span
+      ||series.length!==grouped.groups.length||projection.cells.length!==physical.yWidth+2
+      ||projection.cells.some(row=>row.length!==series.length*span)) return null;
+    const origin={groups:[],conditions:records.map(row=>row.cells[0]),mask:{rows:[],cols:[],cells:[]}};
+    const target={groups:[],conditions:after.map(row=>row.cells[0]),mask:{rows:[],cols:[],cells:[]}};
+    if(current[0][0]!==group.sourceHeader[0]) return null;
+    const changedIds=new Set(),metadata=[];
+    const mask=source.tab.payload.exclusions;
+    if(!Array.isArray(mask?.cells)||mask.rows?.length||mask.cols?.length) return null;
+    const requested=new Set();
+    for(const cell of mask.cells){
+      if(!Array.isArray(cell)||cell.length!==2||!cell.every(Number.isSafeInteger)
+        ||cell[0]<2||cell[0]>=projection.cells.length||cell[1]<0||cell[1]>=series.length*span) return null;
+      const key=cell.join(':');
+      if(requested.has(key)) return null;
+      requested.add(key);
+    }
+    const oldLogicalMask={rows:[],cols:[],cells:[]};
+    const newLogicalMask={rows:[],cols:[],cells:[]};
+    const validLabel=value=>typeof value==='string'&&value.length>0&&prismSourceModel.normalizeDisplayText(value)===value;
+    if(!origin.conditions.every(validLabel)||!target.conditions.every(validLabel)) return null;
+    if(!equalIds(origin.conditions,target.conditions)) changedIds.add(table.rowTitlesDataSet);
+    for(const [g,column] of series.entries()){
+      const name=`data/sets/${column.id}.json`;
+      const before=await memberBytes(zip,name),dataset=parseJson(before,name);
+      const oldTitle=group.sourceHeader[column.start],newTitle=current[0][column.start];
+      if(dataset.uid!==column.id||prismSourceModel.normalizeDisplayText(dataset.title)!==oldTitle
+        ||!validLabel(oldTitle)||!validLabel(newTitle)
+        ||group.sourceHeader.slice(column.start,column.start+column.width).some(value=>value!==oldTitle)
+        ||current[0].slice(column.start,column.start+column.width).some(value=>value!==newTitle)) return null;
+      origin.groups.push(oldTitle); target.groups.push(newTitle);
+      if(oldTitle!==newTitle) changedIds.add(column.id);
+      const rows=Array.from({length:column.width},()=>[]);
+      const oldRows=prismSourceModel.readGroupedReplicateExclusions(dataset,column.width,span);
+      if(!oldRows) return null;
+      for(let rep=0;rep<column.width;rep++) for(let r=0;r<span;r++){
+        const c=column.start+rep,viewRow=rep+2,viewCol=g*span+r;
+        if(projection.cells[viewRow][viewCol]!==(r+1)*width+c
+          ||projection.cells[1][viewCol]!==(r+1)*width
+          ||projection.cells[0][g*span]!==column.start) return null;
+        const a=records[r].cells[c],b=after[r].cells[c];
+        if(a!==b){
+          if(!a.trim()||!b.trim()||!Number.isFinite(Number(a))||!Number.isFinite(Number(b))) return null;
+          changedIds.add(column.id);
+        }
+        if(oldRows[rep].includes(r)) oldLogicalMask.cells.push([viewRow,viewCol]);
+        if(requested.has(`${viewRow}:${viewCol}`)){
+          if(!b.trim()||!Number.isFinite(Number(b))) return null;
+          rows[rep].push(r); newLogicalMask.cells.push([viewRow,viewCol]);
+        }
+      }
+      const plan=prismSourceModel.planGroupedReplicateExclusions(dataset,column.width,span,rows);
+      if(!plan) return null;
+      if(plan.changed){
+        changedIds.add(column.id);
+        metadata.push({name,before,dataset:plan.dataset});
+      }
+    }
+    const order=(a,b)=>a[0]-b[0]||a[1]-b[1];
+    for(const [state,logical] of [[origin,oldLogicalMask],[target,newLogicalMask]]){
+      logical.cells.sort(order);
+      state.mask.cells=logical.cells.map(([r,c])=>{
+        const index=projection.cells[r][c];
+        return [rowIds[Math.floor(index/width)],columnIds[index%width]];
+      });
+    }
+    const proof=binding.savebackProof,doc=Shared.prismDocument;
+    if(!equalIds(grouped.groups,target.groups)||!equalIds(grouped.conditions,target.conditions)
+      ||!doc.matchesSavebackFingerprint(proof,'/payload/config/grouped/groups',origin.groups)
+      ||!doc.matchesSavebackFingerprint(proof,'/payload/config/grouped/conditions',origin.conditions)
+      ||['rows','cols','cells'].some(key=>!doc.matchesSavebackFingerprint(proof,'/payload/exclusions/'+key,oldLogicalMask[key]))) return null;
+    if(!changedIds.size) return null;
+    const sourcePaths=[];
+    if(!equalIds(origin.groups,target.groups)) sourcePaths.push('/payload/config/grouped/groups');
+    if(!equalIds(origin.conditions,target.conditions)) sourcePaths.push('/payload/config/grouped/conditions');
+    if(metadata.length) sourcePaths.push('/payload/exclusions/cells');
+    const effect={originalData,source,sourcePaths,metadata,changedDatasetIds:[...changedIds],sourceTransition:{origin,target}};
+    return verifyGroupedGraphClosure(zip,document,index,group,effect);
+  }
+
+  async function verifyGroupedGraphClosure(zip,document,index,group,effect){
+    const {source,originalData,changedDatasetIds}=effect,binding=source.binding;
+    const impact=prismSourceModel.dependencyImpact(index,{datasetIds:changedDatasetIds});
+    const graphIds=group.entries.map(entry=>entry.binding.graphId);
+    if(impact.potentiallyStaleAnalysisIds.length||graphIds.some(id=>!id)
+      ||new Set(graphIds).size!==graphIds.length
+      ||!equalIds([...graphIds].sort(),[...impact.graphIds].sort())) return null;
+    const ranges=new Map(),shapeEdits=new Map();
+    const model=Shared.linkedDatasets;
+    for(const entry of group.entries){
+      const owner=entry.binding;
+      const identity=await graphIdentity(zip,document,owner,owner.graphId);
+      const bytes=await memberBytes(zip,identity.binaryName,BINARY_LIMIT);
+      if(await Shared.prismDocument.sha256(bytes)!==owner.savebackProof?.prismGraphBinaryHash) return null;
+      if(entry===source) continue;
+      const resolution=prismSourceModel.resolveGraphInputs(index,owner.graphId);
+      if(resolution.status!=='resolved'||!equalIds(resolution.sourceTableOwners,[binding.tableId])
+        ||!equalIds(resolution.orderedDatasetUids,binding.datasetIds)
+        ||!resolution.inputs.every(input=>input.role==='source'&&input.tableUid===binding.tableId)) return null;
+      const reader=Shared.prismBinary;
+      const evidence=reader.extractGraphFamilyEvidence(reader.parseOuter(bytes)).evidence;
+      const native=evidence.heatmapReduction;
+      if(!native||!evidence.heatmapPreset) return null;
+      const original=model.computePrimaryData(originalData,owner.sourceComputation);
+      const domain=model.groupedReductionDomain(original);
+      const near=(a,b)=>Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b));
+      if(!domain||original.length!==native.rows+1||original.some(row=>row.length!==native.columns+1)
+        ||(native.range.autoMin&&!near(domain.min,native.range.min))
+        ||(native.range.autoMax&&!near(domain.max,native.range.max))
+        ||!await Shared.prismDocument.verifyGroupedReductionRecipeTransition(owner,entry.tab,native,effect)) return null;
+      if(effect.structural&&effect.sourceTransition.target.conditions.length!==native.rows){
+        const shape=reader.locateGroupedHeatmapShape(reader.parseOuter(bytes));
+        const rows=effect.sourceTransition.target.conditions.length;
+        // The geometry codec verifies the final composed extent and row count.
+        // Neither intermediate dimension needs to divide the original extent.
+        if(!shape) return null;
+        shapeEdits.set(entry,{path:'/dataBindings/0/computed/conditionCount',baseline:native.rows,value:rows});
+      }
+      ranges.set(entry,native.range);
+    }
+    return {...effect,ranges,shapeEdits};
+  }
+
+  // Qualify source effects before collecting graph edits.
+  // This is a separate effect from a changed source matrix: only a complete
+  // physical mapping and independently verified owner may authorize it.
+  async function qualifyNativeFixedShapeSourceEffects(zip,document,index,groups){
+    if(document.formatVersion!=='1-2-0') return;
+    for(const group of groups.values()){
+      const groupedOwner=group.editableEntries.find(entry=>entry.binding.tableType==='grouped'&&entry.binding.dataFormat==='y_replicates');
+      if(group.changed&&groupedOwner){
+        const impact=prismSourceModel.dependencyImpact(index,{datasetIds:groupedOwner.binding.datasetIds});
+        const represented=new Set(group.entries.map(entry=>entry.binding.graphId));
+        for(const graphId of impact.graphIds){
+          if(represented.has(graphId)) continue;
+          const bytes=await memberBytes(zip,`graphs/${graphId}/data.bin`,BINARY_LIMIT);
+          const reader=Shared.prismBinary;
+          if(reader.extractGraphFamilyEvidence(reader.parseOuter(bytes)).evidence.heatmapReduction){
+            throw new Error('Changed grouped source has an unrepresented native Heatmap dependency.');
+          }
+        }
+      }
+      if(group.verifiedDerivedEntries.some(entry=>entry.binding.sourceComputation?.kind==='grouped-cell-reduction')){
+        group.groupedSourceEffect=await qualifyGroupedSourceEffect(zip,document,index,group);
+        continue;
+      }
+      if(group.changed||group.entries.length!==1||group.proof.width!==1) continue;
+      const entry=group.entries[0],binding=entry.binding;
+      if(!Shared.prismDocument.isFrequencySourceCopyCandidate(binding,entry.tab.dataBindings?.[0])) continue;
+      const table=index.tablesByUid.get(binding.tableId)?.raw;
+      if(table?.format!=='column'||table.dataFormat!=='y_single'||table.xDataSet||table.rowTitlesDataSet
+        ||table.dataSets?.length!==1||!equalIds(table.dataSets,binding.datasetIds)) continue;
+      const name='data/sets/'+table.dataSets[0]+'.json';
+      const before=await memberBytes(zip,name),dataset=parseJson(before,name);
+      if(dataset.uid!==table.dataSets[0]) continue;
+      const origin=prismSourceModel.readNativeSingleColumnExclusionRows(dataset);
+      if(!origin) continue;
+      const target=await Shared.prismDocument.verifySingleColumnExclusionOwner(entry,group,origin);
+      if(!target) continue;
+      const effect=prismSourceModel.planNativeSingleColumnExclusionEffect(dataset,target);
+      if(!effect) continue;
+      const csvName='data/tables/'+binding.tableId+'/data.csv';
+      const contentName='data/tables/'+binding.tableId+'/content.json';
+      const rows=parseNativeCsvRecords(CSV_UTF8.decode(await memberBytes(zip,csvName,MAX_UNCOMPRESSED_BYTES)));
+      const content=parseJson(await memberBytes(zip,contentName),contentName);
+      if(rows.length!==group.proof.rowCount-1||Number(content.numberOfRows)!==rows.length
+        ||Number(content.numberOfColumns)!==1||dataset.replicates[0].lastRow!==rows.length-1
+        ||rows.some((row,i)=>row.cells.length!==1||String(row.cells[0]).trim()===''
+          ||!Number.isFinite(Number(row.cells[0]))||String(row.cells[0])!==String(entry.tab.linkedSourceData[i+1]?.[0]))) continue;
+      group.exclusionEffect={effect,name,before,after:encodeUtf8(JSON.stringify(effect.dataset,null,2))};
+      group.editableEntries.push(entry);
+      group.verifiedFrequencyEntries.push(entry);
+    }
+  }
+
   async function planFrequencySourceTransaction(zip,document,group){
     const owners = group?.verifiedFrequencyEntries || [];
-    if(owners.length !== 1 || !group.changed) return null;
+    if(owners.length !== 1 || (!group.changed&&!group.exclusionEffect)) return null;
     const entry = owners[0],binding = entry.binding;
     const identity = await graphIdentity(zip,document,binding,binding.graphId);
     const plan=resolveFrequencyRecipeOrigin(identity.sourceIndex,binding);
@@ -3013,7 +4147,80 @@
     return plan;
   }
 
-  async function planModernTablePatches(zip, document, bindings, stateChanges, sourceGroups) {
+  async function planSummaryLegendRenames(zip,document,bindings,sourceGroup,sourceIndex,tableId,renames){
+    const fail = detail => { throw new Error('Entered-summary XY dataset renames require qualified native legend dependency updates (' + detail + '). Save as .graph.'); };
+    if (!sourceIndex) fail('missing native source index');
+    const impact = prismSourceModel.dependencyImpact(sourceIndex,{datasetIds:[...renames.keys()]});
+    if (!impact.graphIds.length && !impact.analysisIds.length) return [];
+    if (document.formatVersion !== '1-2-0' || impact.analysisIds.length || !sourceGroup?.proof) fail('unqualified source or analysis closure');
+    const result = [];
+    for (const graphId of impact.graphIds) {
+      const matches = bindings.filter(entry => entry.binding?.graphId === graphId);
+      if (matches.length !== 1) fail('missing or ambiguous dependent graph owner');
+      const entry = matches[0], binding = entry.binding;
+      if (!sourceGroup.editableEntries.includes(entry) || binding.tableId !== tableId
+        || !Shared.prismDocument.isSummaryWritebackBinding(binding)
+        || binding.derivedTransform || binding.sourceComputation) fail('unqualified dependent source role');
+      const identity = await graphIdentity(zip,document,binding,graphId);
+      const presentation = entry.tab.payload.config.prismDatasetPresentation;
+      const admitted = resolveBoundSummaryPlotOwners(entry,identity,sourceGroup.proof.rowCount-1);
+      if(!admitted) fail('unresolved ordinary plot owner');
+      const binary = await memberBytes(zip,identity.binaryName,BINARY_LIMIT);
+      const hash = await Shared.prismDocument.sha256(binary);
+      if (hash !== binding.savebackProof?.prismGraphBinaryHash?.toLowerCase()) fail('dependent graph baseline changed');
+      const reader = Shared.prismBinary;
+      const info = await reader.inspect(binary,data => (global.pako || globalThis.pako).inflate(data));
+      const plots = prismSourceModel.resolveGraphPlotOccurrences(sourceIndex,graphId,info);
+      if (plots.status !== 'complete') fail('unresolved native plot identities');
+      const outer = reader.parseOuter(binary);
+      const labels = reader.extractSeriesLegendLabels(outer);
+      const legendEdits = [];
+      const affected = plots.occurrences.filter(plot => renames.has(plot.datasetUid));
+      if (!affected.length) fail('unresolved affected plots');
+      for (const plot of affected) {
+        if (plot.status !== 'native-id-verified' || plot.sourceRole !== 'source'
+          || plot.upstreamSourceTables.length !== 1 || plot.upstreamSourceTables[0] !== tableId) fail('plot source lineage changed');
+        const target = {dataSetIndex:plot.dataSetIndex,plotObjectId:String(plot.plotObjectId)};
+        const records = labels.filter(label => label.dataSetIndex === target.dataSetIndex
+          && label.plotObjectId === target.plotObjectId);
+        if (records.length !== 1 || !records[0].labelIntent) fail('unqualified legend provenance');
+        const current = Array.isArray(presentation) ? presentation.filter(record =>
+          record.sourceId === plot.datasetUid && String(record.plotObjectId) === target.plotObjectId) : [];
+        if (current.length !== 1) fail('unresolved ordinary plot owner');
+        const model = Shared.datasetPresentation.legendOccurrences;
+        const key = model.key({datasetId:current[0].sourceDatasetId},current[0]);
+        if(!key) fail('unresolved ordinary occurrence identity');
+        const prefs = Object.entries(model.normalizeText(entry.tab.payload.config.legendText) || {});
+        const explicit = prefs.filter(([id]) => {
+          const token = model.parse(id);
+          return token[2] === plot.datasetUid && token[3] === target.plotObjectId;
+        });
+        if (explicit.length > 1 || (explicit.length && (explicit[0][0] !== key
+          || explicit[0][1].mode !== records[0].labelIntent))) {
+          fail('ordinary legend mode change has no qualified native inverse');
+        }
+        if (records[0].labelIntent === 'custom') {
+          if (current[0].legendLabel !== records[0].label
+            || (explicit.length && explicit[0][1].text !== records[0].label)) fail('ordinary custom legend text changed');
+          continue;
+        }
+        if (current[0].legendLabel) fail('ordinary legend override changed');
+        const layout = reader.locateSourceLegendTextLayout(outer,target);
+        if (!layout) fail('inherited text layout is unavailable');
+        const value = renames.get(plot.datasetUid);
+        if (layout.text.value !== value) legendEdits.push({...target,baseline:layout.text.value,value});
+      }
+      if (legendEdits.length) {
+        // Validate the entire physical edit set before admitting the table.
+        const patch = Shared.prismCodec.patchSourceLegendLabels(binary,legendEdits);
+        ensureOnlyPatchRanges(binary,patch.after,patch.ranges);
+        result.push({tabId:snapshotTabId(entry.tab),graphId,expectedGraphBinaryHash:hash,legendEdits});
+      }
+    }
+    return result;
+  }
+
+  async function planModernTablePatches(zip, document, bindings, stateChanges, sourceGroups, sourceIndex) {
     const tablePatches = [];
     const failures = [];
     for (const change of stateChanges.filter(item => item.reason === 'table-data')) {
@@ -3049,9 +4256,49 @@
             throw new Error(`Prism graph binary no longer matches its imported baseline (${change.graphId}).`);
           }
         }
-        const { patches: memberPatches, changedDatasetIds: changedIds } = await buildColumnTablePatches(
-          zip, entry.binding, entry.tab, identity, change.graphId
-        );
+        const exclusion=sourceGroup?.exclusionEffect;
+        const groupedEffect=sourceGroup?.groupedSourceEffect;
+        const { patches: memberPatches, changedDatasetIds: changedIds } = exclusion
+          ? {patches:[{kind:'table-data',tableId:entry.binding.tableId,graphIds:[change.graphId],
+            name:exclusion.name,before:exclusion.before,after:exclusion.after,sourceEffect:exclusion.effect.kind}],
+            changedDatasetIds:[exclusion.effect.datasetId]}
+          : await buildColumnTablePatches(zip, entry.binding, entry.tab, identity, change.graphId,
+            groupedEffect?.structural&&groupedEffect.source===entry?groupedEffect:null);
+        if(groupedEffect?.source===entry){
+          for(const effect of groupedEffect.structural?[]:groupedEffect.metadata){
+            const existing=memberPatches.find(patch=>patch.name===effect.name);
+            const target=existing?parseJson(existing.after,existing.name):effect.dataset;
+            if(existing){
+              // Fixed-shape observation replacements preserve replicate
+              // bounds. Apply the independently proven exclusion metadata
+              // to the same dataset object as any title edit.
+              if(!sameStyleValue(prismSourceModel.readReplicateMetadata(target,Number(identity.tableSheet.table.replicatesCount)),
+                prismSourceModel.readReplicateMetadata(parseJson(effect.before,effect.name),Number(identity.tableSheet.table.replicatesCount)))){
+                throw new Error('Grouped source exclusion cannot compose with changed replicate bounds.');
+              }
+              delete target.replicates;
+              delete target['replicate ranges'];
+              if(effect.dataset.replicates) target.replicates=effect.dataset.replicates;
+              else target['replicate ranges']=effect.dataset['replicate ranges'];
+              existing.after=encodeUtf8(JSON.stringify(target,null,'\t')+'\n');
+            }else memberPatches.push({kind:'table-data',tableId:entry.binding.tableId,graphIds:[change.graphId],
+              name:effect.name,before:effect.before,after:encodeUtf8(JSON.stringify(target,null,'\t')+'\n'),ranges:[]});
+          }
+          for(const id of groupedEffect.changedDatasetIds) if(!changedIds.includes(id)) changedIds.push(id);
+        }
+        // Resolve every dependent graph before admitting a source rename.
+        if(format === 'xy' && dataFormat === 'y_sd_n'){
+          const renames = new Map(memberPatches.flatMap(patch => {
+            const match = /^data\/sets\/([^/]+)\.json$/.exec(patch.name);
+            if(!match) return [];
+            const before = parseJson(patch.before,patch.name).title;
+            const after = parseJson(patch.after,patch.name).title;
+            return before !== after ? [[match[1],after]] : [];
+          }));
+          if(renames.size){
+            change.sourceLegendRenames = await planSummaryLegendRenames(zip,document,bindings,sourceGroup,sourceIndex,entry.binding.tableId,renames);
+          }
+        }
         // Physical observation attribution is independent of whether the
         // corresponding dataset's metadata actually requires a rewrite.
         const allIds = [...entry.binding.datasetIds, entry.binding.xDatasetId, entry.binding.rowTitlesDatasetId].filter(Boolean);
@@ -3141,7 +4388,21 @@
         ||dependentGraphs.includes(other.binding?.graphId)))){
       throw new Error('Edited native analysis has competing owners or an invalid graph baseline.');
     }
-    const planned=analysisCodec().planAnalysisOwnerTransition(analysis,table,index,document,change.request);
+    let planned;
+    if(change.request?.predictionSettings||Object.hasOwn(change.request||{},'curveConfidenceLevel')){
+      const prediction=!!change.request.predictionSettings;
+      const recipe=resolveOlsTransitionRecipe(index,entry,prediction?'prediction':'curve-confidence');
+      const target=prediction?change.request.predictionSettings:change.request.curveConfidenceLevel;
+      if(!recipe||recipe.analysis!==analysis||!sameStyleValue(recipe.settings,target)
+        ||change.sourceDataChanged||change.sourceDataCause)
+        throw new Error('Native OLS owner or source transition is not qualified.');
+      const binaryInfo=await Shared.prismBinary.inspect(await memberBytes(zip,identity.binaryName,BINARY_LIMIT),
+        data=>(global.pako||globalThis.pako).inflate(data));
+      const context={index,graphId:change.graphId,binaryInfo,
+        parameterCachePresent:!!zip.file('analyses/'+analysis.uid+'/parameters.dt')};
+      planned=prediction?analysisCodec().planNativeLinearPredictionCacheTransition(analysis,table,context,recipe.edit):
+        analysisCodec().planNativeOlsCurveConfidenceCacheTransition(analysis,table,context,recipe.edit);
+    }else planned=analysisCodec().planAnalysisOwnerTransition(analysis,table,index,document,change.request);
     if(!planned||(planned.sourceOnly||planned.sourceDataChanged)!==!!change.sourceDataCause) throw new Error('Native input, method, source or output transition is not qualified.');
     const transition=change.sourceDataCause?{...planned,sourceDataCause:change.sourceDataCause}:planned;
     // PCFF comparison rows are an independent dependency channel, even
@@ -3164,10 +4425,13 @@
     if(transition.graphId&&bindings.some(other=>other.binding?.graphId===transition.graphId)){
       throw new Error('The affected native result graph has an independent workspace owner.');
     }
+    if(!validTransitionParameterCachePolicy(transition,name=>!!zip.file(name)))
+      throw new Error('Native analysis parameter-cache policy is not qualified.');
     const cache=await api.inspectOwnedAnalysisCache(zip,{
       analysisId:transition.analysisId,sourceTableId:transition.sourceTableId,
       resultSchema:transition.resultSchema,resultTableIds:transition.retainedResultTableIds,
-      materializedPolicy:transition.materializedCachePolicy,removeParameterCache:true
+      materializedPolicy:transition.materializedCachePolicy,
+      removeParameterCache:transition.parameterCachePolicy!=='require-absent-binary-parameters'
     });
     // Only the independently qualified planner can admit a repeated
     // transaction from an entirely absent cache. Retain the full member
@@ -3576,6 +4840,27 @@
     return patches;
   }
 
+  // A fixed-shape terminal clear changes the occupied replicate extent,
+  // not the table dimensions or any other dataset metadata. Validate the
+  // complete metadata inverse against the original physical CSV.
+  function verifiesTerminalClearMetadata(table,patches,before,after){
+    const raw=table?.raw;
+    if(raw?.format!=='column'||raw.dataFormat!=='y_single'||raw.xDataSet||raw.rowTitlesDataSet
+      ||raw.dataSets?.length!==1||patches.length!==1) return false;
+    const id=raw.dataSets[0],patch=patches[0];
+    if(patch.name!=='data/sets/'+id+'.json') return false;
+    const origin=parseJson(patch.before,patch.name),target=parseJson(patch.after,patch.name);
+    const rep=origin?.replicates?.[0];
+    if(origin?.uid!==id||origin.replicates?.length!==1||origin['replicate ranges']!=null
+      ||rep?.valueType!=='real'||!equalIds(rep.commonAttributes,['NUMERIC'])
+      ||Object.keys(rep).some(key=>!['@class','valueType','commonAttributes','decimalsLength','significantDigitsCount','firstRow','lastRow'].includes(key))) return false;
+    const originalBounds=nativeReplicateBounds(before,0),targetBounds=nativeReplicateBounds(after,0);
+    if(rep.firstRow!==originalBounds.firstRow||rep.lastRow!==originalBounds.lastRow
+      ||targetBounds.firstRow!==originalBounds.firstRow||targetBounds.lastRow!==originalBounds.lastRow-1) return false;
+    Object.assign(rep,targetBounds);
+    return sameStyleValue(origin,target);
+  }
+
   async function planDataCacheInvalidations(zip, document, index, bindings, changes, tablePatches, analysisPatches, sourceGroups, verifiedCorrelationSources) {
     const blocked = nativeAnalysisDependencyBlocks(index, bindings, changes);
     const remaining = [], qualifiedAnalysisIds = new Set();
@@ -3592,18 +4877,29 @@
       const csv = own.find(patch => patch.name === dataMember);
       const group = sourceGroups.get(binding?.tableId);
       const verifiedOwners = new Set([...(group?.editableEntries || []),...(group?.verifiedDerivedEntries || [])]);
-      if (!change || !csv || document.formatVersion !== '1-2-0'
-        || !equalIds(csv.graphIds, change.graphIds || [block.graphId])
-        || !change.changedDatasetIds?.length
-        || own.some(patch => patch !== csv && (!/^data\/sets\/[^/]+\.json$/.test(patch.name)
-          || !sameStyleValue(parseJson(patch.before, patch.name), parseJson(patch.after, patch.name))))) {
+      const exclusion=group?.exclusionEffect;
+      const sourcePatch=csv||(!csv&&exclusion&&own.length===1?own[0]:null);
+      if (!change || !sourcePatch || document.formatVersion !== '1-2-0'
+        || !equalIds(sourcePatch.graphIds, change.graphIds || [block.graphId])
+        || !change.changedDatasetIds?.length) {
         remaining.push(block);
         continue;
       }
-      const before = parseNativeCsvRecords(CSV_UTF8.decode(csv.before)), after = parseNativeCsvRecords(CSV_UTF8.decode(csv.after));
-      const numeric = value => String(value).trim() !== '' && Number.isFinite(Number(value));
-      if (before.length !== after.length || before.some((row, i) => row.cells.length !== after[i].cells.length
-        || row.cells.some((value, j) => value !== after[i].cells[j] && (!numeric(value) || !numeric(after[i].cells[j]))))) {
+      const before=parseNativeCsvRecords(CSV_UTF8.decode(csv?csv.before:await memberBytes(zip,dataMember,MAX_UNCOMPRESSED_BYTES)));
+      const after=csv?parseNativeCsvRecords(CSV_UTF8.decode(csv.after)):before;
+      const toggle=!csv&&exclusion&&prismSourceModel.classifyNativeSingleColumnExclusionEffect(
+        parseJson(sourcePatch.before,sourcePatch.name),parseJson(sourcePatch.after,sourcePatch.name));
+      const effect=csv?prismSourceModel.classifyFixedShapeNumericSourceEdit(before,after):toggle?.kind;
+      const metadataPatches=own.filter(patch=>patch!==csv);
+      const terminalClear=effect==='terminal-numeric-clear';
+      const metadataValid=toggle?sourcePatch.name===exclusion.name&&toggle.datasetId===exclusion.effect.datasetId
+        &&sourcePatch.sourceEffect===toggle.kind
+        :terminalClear?verifiesTerminalClearMetadata(table,metadataPatches,before,after):
+        metadataPatches.every(patch=>/^data\/sets\/[^/]+\.json$/.test(patch.name)
+          &&sameStyleValue(parseJson(patch.before,patch.name),parseJson(patch.after,patch.name)));
+      // Classifying a physical effect does not authorize it for every
+      // dependent analysis. Other families retain their numeric-only gate.
+      if(!effect||!metadataValid||((terminalClear||toggle)&&!change.frequencySourcePlan)){
         remaining.push(block);
         continue;
       }
@@ -3617,9 +4913,12 @@
         // a graph-local display table or a cached result. Range-changing
         // edits need an automatic-parameter reconciliation transaction.
         const model=Shared.histFrequencyModel;
-        const original=[binding.sourceHeader,...before.map(row=>row.cells)];
-        const edited=[binding.sourceHeader,...after.map(row=>row.cells)];
-        const domainStable=model?.preservesFrequencySourceDomain(original,edited,plan);
+        const matrix=(rows,excluded=[])=>[binding.sourceHeader,...rows.map(row=>row.cells)
+          .filter((_,i)=>!excluded.includes(i))];
+        const original=matrix(before,toggle?.originRows);
+        const edited=matrix(after,toggle?.targetRows);
+        const observationCountDelta=toggle?toggle.originRows.length-toggle.targetRows.length:terminalClear?-1:0;
+        const domainStable=model?.preservesFrequencySourceDomain(original,edited,plan,{observationCountDelta});
         if(existing || independent || !domainStable || !equalIds(block.impactedAnalyses,[plan.analysisId])
           || !equalIds(change.changedDatasetIds,plan.sourceDatasetIds)){
           remaining.push(block);
@@ -3630,6 +4929,7 @@
         const ownerChange=group.frequencyRecipeTransitions.get(entry);
         const verified=ownerChange?.edits.length?ownerChange:null;
         if(verified||deferred.length){
+          if(terminalClear||toggle){remaining.push(block);continue;}
           const domain=model.describeAutoFrequencyDomain(original);
           if(!verified||deferred.length!==1||!equalIds(csv.graphIds,[block.graphId])
             ||!sameStyleValue(verified.domain,domain)
@@ -3646,7 +4946,8 @@
           }catch(error){remaining.push({...block,guidance:error.message});}
           continue;
         }
-        const cause = {analysisId:plan.analysisId,graphIds:csv.graphIds.slice(),tableId:csv.tableId,dataMember};
+        const cause={analysisId:plan.analysisId,graphIds:sourcePatch.graphIds.slice(),tableId:sourcePatch.tableId,
+          dataMember:sourcePatch.name,...(toggle?{sourceEffect:toggle.kind}:{})};
         const patches = await planOwnedMaterializedCachePatches(zip,cause,plan);
         if(!patches){ remaining.push(block); continue; }
         analysisPatches.push(...patches);
@@ -3737,6 +5038,10 @@
           const binary = await memberBytes(zip, `graphs/${block.graphId}/data.bin`, BINARY_LIMIT);
           const binaryInfo = await Shared.prismBinary.inspect(binary, data => (global.pako || globalThis.pako).inflate(data));
           graphContext = { index, graphId: block.graphId, document, binaryInfo };
+          if(analysis.analysisClass==='SIMPLE_LINEAR_REGRESSION') Object.assign(graphContext,{
+            parameterCachePresent:!!zip.file('analyses/'+id+'/parameters.dt'),
+            beforeRows:before.map(row=>row.cells),afterRows:after.map(row=>row.cells)
+          });
         }
         const ols=graphContext&&analysis?.analysisClass==='SIMPLE_LINEAR_REGRESSION'
           ? analysisCodec()?.planNativeOlsSourceCache(analysis,table,graphContext) : null;
@@ -3776,6 +5081,15 @@
         if(ols){
           if(existing.length||!group?.changed||!equalIds(csv.graphIds,[block.graphId])
             ||block.impactedAnalyses.length!==1) break;
+          if(ols.connectedConfidenceLevel){
+            const recipe=resolveOlsOwnerRecipe(index,entry,'curve-confidence');
+            const payload=entry.tab.payload;
+            if(binding.component!=='line'||binding.savebackProof?.schemaVersion!==7
+              ||!group.editableEntries.includes(entry)||recipe?.analysis.uid!==id
+              ||payload.config.regression?.curveConfidenceLevel!==ols.connectedConfidenceLevel
+              ||!analysisCodec().verifyNativeOlsCurveConfidenceReport(recipe.bridge,recipe.options,
+                ols.connectedConfidenceLevel,payload)) break;
+          }
           const cause={analysisId:id,graphIds:csv.graphIds.slice(),tableId:csv.tableId,dataMember};
           const patches=await planOwnedMaterializedCachePatches(zip,cause,ols);
           if(!patches) break;
@@ -3895,7 +5209,8 @@
 
   async function validateNativeSourceGroups(descriptor,bindings,index=null){
     const groups=await Shared.prismDocument.validateSourceTableOwners(descriptor,bindings,{
-      frequencyOriginFor:index?binding=>resolveFrequencyRecipeOrigin(index,binding):null
+      frequencyOriginFor:index?binding=>resolveFrequencyRecipeOrigin(index,binding):null,
+      allowGroupedStructural:!!index
     });
     if(bindings.some(entry=>!entry.binding?.graphId&&!entry.binding?.retentionOnly
       &&(!entry.binding?.sourceTableOnly||!groups.get(entry.binding.tableId)?.editableEntries.includes(entry)))){
@@ -3912,12 +5227,18 @@
     // Only the current planning invocation owns this evidence set. Do not
     // retain results across owner snapshots, preflight calls or workspace tabs.
     const verifiedCorrelationSources=new Set();
+    if(options.sourceFormat==='prism'&&options.collectOptions?.zip&&options.sourceIndex){
+      await qualifyNativeFixedShapeSourceEffects(options.collectOptions.zip,options.collectOptions.document,options.sourceIndex,sourceGroups);
+    }
+    if([...sourceGroups.values()].some(group=>group.structuralRows&&!group.groupedSourceEffect?.structural)){
+      throw new Error('Native grouped condition structure has no verified complete source and graph dependency transaction.');
+    }
     let stateChanges = await collectStateChanges(options.bindings || [],
       {...options.collectOptions,descriptor:options.descriptor,sourceGroups,verifiedCorrelationSources});
     stateChanges = groupCanonicalTableChanges(options.bindings || [],stateChanges,sourceGroups);
     if (options.sourceFormat === 'prism' && options.collectOptions?.zip) {
       const planned = await planModernTablePatches(options.collectOptions.zip, options.collectOptions.document,
-        options.bindings || [], stateChanges,sourceGroups);
+        options.bindings || [], stateChanges,sourceGroups,options.sourceIndex);
       tablePatches.push(...planned.tablePatches);
       stateChanges.push(...planned.failures);
     }
@@ -3994,6 +5315,7 @@
         dependencyIds: change.changedDatasetIds ?? owners.find(owner => owner.tabId === String(change.tabId || '')
           && owner.graphId === String(change.graphId || ''))?.datasetIds ?? [],
         expectedGraphBinaryHash: change.expectedGraphBinaryHash || null,
+        ...(change.sourceLegendRenames?.length ? {sourceLegendRenames:change.sourceLegendRenames} : {}),
         requested: (change.edits || []).map(edit => ({ path: edit.path, value: edit.value })),
         baseline: (change.edits || []).map(edit => ({ path: edit.path, value: edit.baseline }))
       };
@@ -4094,7 +5416,7 @@
         throw new Error('PZFX graph no longer matches its imported baseline.');
       }
       const editGroups=groupGraphEditsByWriter(change.edits);
-      const styleOptions = needsSeriesStyleOptions(editGroups)
+      const styleOptions = needsSeriesStyleOptions(editGroups,entry.binding.component)
         ? await pzfxGraphStyleOptions(transport, entry)
         : graphOwnedStyleOptions(entry, 'pzfx', entry.binding.tableType, entry.binding.dataFormat);
       const fontTable = styleOptions.fontTable || { fonts: Shared.prismBinary.templateFontDirectory(Shared.prismBinary.parseOuter(before)) };
@@ -4202,7 +5524,9 @@
     if (sourceHash !== String(descriptor.baselineHash || '').toLowerCase()) {
       return { available: false, reason: 'The selected Prism file differs from the retained source. Reload or relink the exact baseline before saving.' };
     }
-    const { zip } = await loadArchive(source);
+    // inspectSource already performed full inventory and CRC verification.
+    // Use that exact parsed archive for the entire owner transaction.
+    const { zip } = profile;
     const fontTableBefore = zip.file(FONT_TABLE_MEMBER) ? await memberBytes(zip, FONT_TABLE_MEMBER, BINARY_LIMIT) : null;
     const originalFontTable = fontTableBefore && Shared.prismBinary.parseFontTable(fontTableBefore);
     const serializerProfile = profile.profileId || prismWriteContract.profile?.id || 'prism-source-index-v1';
@@ -4274,10 +5598,12 @@
       let styleOptions;
       try {
         const editGroups = groupGraphEditsByWriter(change.edits);
-        styleOptions = needsSeriesStyleOptions(editGroups)
+        styleOptions = needsSeriesStyleOptions(editGroups,binding.component) || hasPhysicalMarkerProof(entry)
           ? await graphStyleOptions(zip, identity, entry)
           : graphOwnedStyleOptions(entry, 'prism', identity.tableSheet.table.format, identity.tableSheet.table.dataFormat);
-        patched = patchGraphFields(before, change.edits, { component: binding.component, styleOptions, fontTable });
+        patched = patchGraphFields(before, change.edits, { component: binding.component, styleOptions, fontTable,
+          physicalTickPaint: change.physicalTickPaint, formatVersion: profile.document.formatVersion,
+          legendEdits:change.legendEdits });
         if (bytesEqual(before, patched.after)) {
           throw new Error('The requested change is not representable by the Prism numeric records.');
         }
@@ -4291,10 +5617,26 @@
       patches.push({ kind: 'graph', graphId: change.graphId, graphIds: [change.graphId], name: identity.binaryName, before,
         after: patched.after, ranges: patched.ranges, points: patched.points,
         lengthChanged: patched.after.length !== before.length,
-        edits: change.edits, component: binding.component,
-        graphType: entry.tab.payload?.config?.graphType, styleOptions });
+        edits: change.edits, legendEdits:change.legendEdits, component: binding.component,
+        graphType: entry.tab.payload?.config?.graphType, styleOptions,
+        physicalTickPaint: change.physicalTickPaint, formatVersion: profile.document.formatVersion });
     }
     patches.push(...tablePatches,...analysisPatches);
+    // Prism materializes categorical positions with the frequency result.
+    // Rebuild its entire owned cache when the X pitch changes, even when
+    // the observations and recipe have not changed.
+    for(const graph of patches.filter(p=>p.kind==='graph' && p.component==='hist')){
+      const binding=bindings.find(entry=>entry.binding.graphId===graph.graphId)?.binding;
+      const analysisId=binding?.derivedFrequency?.analysisId;
+      if(!analysisId || !graph.edits.some(edit=>Shared.prismDocument.isAxisLengthPath(edit.path) && /x$/i.test(edit.path))
+        || patches.some(p=>p.kind==='analysis-result-invalidation' && p.analysisId===analysisId)) continue;
+      const origin=resolveFrequencyRecipeOrigin(await archiveSourceIndex(zip,profile.document),binding);
+      const invalidations=origin && await planOwnedMaterializedCachePatches(zip,{
+        analysisId,graphIds:[graph.graphId],tableId:binding.tableId,resizeMember:graph.name
+      },origin);
+      if(!invalidations) return {available:false,reason:'Cannot verify native frequency result ownership for resizing.'};
+      patches.push(...invalidations);
+    }
     if (Shared.projectNotes?.changed(descriptor.projectNotes, descriptor.baselineProjectNotes)) {
       if (!Shared.projectNotes.sameNativeContent(await Shared.projectNotes.readArchive(zip), descriptor.baselineProjectNotes)) {
         return { available: false, reason: 'Prism information no longer matches its imported baseline.' };
@@ -4321,11 +5663,7 @@
     // bytes stay exactly as they were in the source project.
     const sourceFiles = Object.keys(zip.files).filter(name => !zip.files[name].dir);
     const {byName:patchByName,removed}=archivePatchOperations(profile.inventory,patches);
-    const sourceContent = new Map();
-    for (const name of sourceFiles) {
-      if(removed.has(name)) continue;
-      sourceContent.set(name, patchByName.get(name)?.after || await zip.file(name).async('uint8array'));
-    }
+    const retainedNames=sourceFiles.filter(name=>!removed.has(name));
     const candidate = await buildRawCandidate(profile.inventory, patches, profile.Zip);
     const output = await loadArchive(candidate);
     if (Shared.projectNotes?.changed(descriptor.projectNotes, descriptor.baselineProjectNotes)
@@ -4333,14 +5671,19 @@
       throw new Error('Prism information failed candidate verification.');
     }
     const outputNames = Object.keys(output.zip.files).filter(name => !output.zip.files[name].dir);
-    if (outputNames.length !== sourceContent.size || [...sourceContent.keys()].some(name => !output.zip.file(name))
+    if (outputNames.length !== retainedNames.length || retainedNames.some(name => !output.zip.file(name))
       || [...removed].some(name=>output.zip.file(name))) {
       throw new Error('Prism candidate changed the source project member set.');
     }
     assertPreservedZipMetadata(profile.inventory, output.inventory, patches);
-    for (const name of sourceContent.keys()) {
+    for (const name of retainedNames) {
+      // The exact unchanged compressed record was already verified above.
+      // Independently compare every decompressed member as before, but
+      // retain only one pair at a time; reuse already parsed source members.
+      const expected=patchByName.get(name)?.after
+        || await (zipMemberCache.get(zip)?.get(name) || zip.file(name).async('uint8array'));
       const actual = await output.zip.file(name).async('uint8array');
-      if (!bytesEqual(actual, sourceContent.get(name))) {
+      if (!bytesEqual(actual, expected)) {
         throw new Error(`Prism candidate did not preserve member contents: ${name}.`);
       }
     }
@@ -4351,9 +5694,12 @@
       for(const t of transitions){
         const a=candidateIndex.analysesByUid.get(t.analysisId);
         if(!a||!equalIds(a.inputDatasetUids,t.inputDatasetUids)
-          ||(t.frequencyGraphId
-            ? !sameStyleValue(analysisCodec().planNativeFrequencyGraph(candidateIndex,t.frequencyGraphId)?.frequencySettings,t.frequencySettings)
-            : a.parameters?.content?.experimentalDesign!==t.design)
+          ||(t.olsGraphId
+            ? a.analysisClass!=='SIMPLE_LINEAR_REGRESSION'||!sameStyleValue(a.parameters,t.olsParameters)
+              ||!candidateIndex.graphsByUidOrLocator.has(t.olsGraphId)
+            : t.frequencyGraphId
+              ? !sameStyleValue(analysisCodec().planNativeFrequencyGraph(candidateIndex,t.frequencyGraphId)?.frequencySettings,t.frequencySettings)
+              : a.parameters?.content?.experimentalDesign!==t.design)
           ||!equalIds(a.resultViewUids,t.resultViewUids)
           ||t.cacheMembers.some(name=>output.zip.file(name))
           ||t.graphId&&candidateIndex.graphsByUidOrLocator.has(t.graphId)===t.removesEstimation
@@ -4425,7 +5771,7 @@
       || expectedNativeProfile !== profile.profileId) {
       throw new Error('Semantic edit native profile is unsupported or stale.');
     }
-    const { zip } = await loadArchive(source);
+    const { zip } = profile;
     const uid = String(graphUid || '');
     if (!uid || !prismSourceModel.resolveUniqueSheet(profile.graphIds, id => id === uid)) {
       throw new Error('Semantic edit graph UID is missing or ambiguous.');

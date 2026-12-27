@@ -108,5 +108,21 @@ describe('Scatter render-cache capture contract', () => {
     expect(Array.from(pointLayer.childNodes)).toEqual(pointsBefore);
     expect(plot.querySelector('#scatterSvg')).toBe(svg);
     expect(mutations).toHaveLength(0);
+
+    const geometry = window.Shared.chartStyle;
+    expect(cache.__graphitixRenderCache.xyRegressionGeometryVersion).toBe(geometry.XY_REGRESSION_GEOMETRY_VERSION);
+    expect(scatter.canRestoreRenderCache(cache,{tabId})).toBe(true);
+    const stale = {...cache,__graphitixRenderCache:{...cache.__graphitixRenderCache}};
+    delete stale.__graphitixRenderCache.xyRegressionGeometryVersion;
+    expect(scatter.canRestoreRenderCache(stale,{tabId})).toBe(true);
+    for(const role of ['trend','confidence','prediction','stats']){
+      const fragment = cache.plot.fragment.cloneNode(true);
+      const mark = document.createElementNS('http://www.w3.org/2000/svg','path');
+      mark.setAttribute('data-scatter-overlay',role);
+      fragment.querySelector('svg').appendChild(mark);
+      const withMark = {...stale,plot:{...cache.plot,fragment}};
+      expect(scatter.canRestoreRenderCache(withMark,{tabId})).toBe(role==='stats');
+      expect(scatter.canRestoreRenderCache({...withMark,__graphitixRenderCache:cache.__graphitixRenderCache},{tabId})).toBe(true);
+    }
   });
 });

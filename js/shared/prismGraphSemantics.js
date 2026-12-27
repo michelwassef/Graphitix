@@ -310,6 +310,7 @@
         majorTickInterval: Number.isFinite(range.majorTickInterval) ? range.majorTickInterval : null,
         tickStart: Number.isFinite(range.tickStart) ? range.tickStart : null };
       const origins = binaryInfo.fieldOrigins?.axes?.[axis] || {};
+      const spacing = binaryInfo.axisSemantics?.[axis]?.majorTickSpacing;
       const rangeSources = fieldOrigins(axisId, `${axis}.range`, [
         { property: 'mode', source: origins.range?.mode, expected: manual,
           decode: value => (value & 12) === 12 },
@@ -319,12 +320,35 @@
       ]);
       fields.push({ id: id('axis-range', [...scope, axis]), ownerObjectId: axisId,
         role: `${axis}.range`, nativeStoredValue: stored,
-        effectiveValue: manual === true ? plain(stored) : null,
+        effectiveValue: manual === true
+          ? (spacing ? { min: stored.min, max: stored.max } : plain(stored)) : null,
         valueMode: manual === true ? 'explicit' : manual === false ? 'automatic' : 'unresolved',
         units: 'data', coordinateSpace: 'data', provenance: rangeSources.provenance,
         authority: 'unknown',
         evidence: [evidence('native-record', id('decoded-axis-range', [...scope, axis]))],
         dependencies: [], readStatus: manual !== null && rangeSources.complete ? 'decoded' : 'partial' });
+      if(spacing){
+        const role = `${axis}.majorTickSpacing`;
+        const located = fieldOrigins(axisId, role, [
+          { property: 'mode', source: origins.majorTickSpacing?.mode, expected: spacing.mode,
+            decode: value => value === 1 ? 'explicit' : [0, 16].includes(value) ? 'automatic' : null },
+          { property: 'tickInterval', source: origins.range?.majorTickInterval, expected: stored.majorTickInterval },
+          { property: 'tickStart', source: origins.range?.tickStart, expected: stored.tickStart }
+        ]);
+        fields.push({ id: id('axis-major-tick-spacing', [...scope, axis]), ownerObjectId: axisId,
+          role, nativeStoredValue: { tickInterval: stored.majorTickInterval, tickStart: stored.tickStart },
+          effectiveValue: spacing.mode === 'explicit' && located.complete
+            ? { tickInterval: stored.majorTickInterval } : null,
+          ...(spacing.mode === 'automatic' && located.complete
+            ? { displayObservation: plain(spacing.observation) } : {}),
+          valueMode: located.complete ? spacing.mode : 'unresolved',
+          units: 'data', coordinateSpace: 'data', provenance: located.provenance,
+          authority: located.complete ? 'verified' : 'unknown',
+          evidence: [evidence('native-render', id('continuous-linear-major-spacing', [...scope, axis]),
+            'modern-primary-y-fixed-bounds')],
+          dependencies: [id('axis-range', [...scope, axis])],
+          readStatus: located.complete ? 'decoded' : 'partial' });
+      }
       const scale = binaryInfo.axisScales?.[axis];
       if(scale){
         const scales = fieldOrigins(axisId, `${axis}.scale`, [{ property: 'code',
@@ -785,6 +809,12 @@
       }
       if(field.valueMode === 'automatic' && field.effectiveValue !== null){
         failures.push('automatic-axis-hint-is-active');
+      }
+      if(field.displayObservation !== undefined && (field.role !== 'primaryY.majorTickSpacing'
+        || field.valueMode !== 'automatic' || field.authority !== 'verified'
+        || !Number.isFinite(field.displayObservation?.tickInterval)
+        || field.displayObservation.tickInterval <= 0 || field.displayObservation.tickStart !== 0)){
+        failures.push('invalid-automatic-spacing-observation');
       }
     }
     const semanticRelations = {

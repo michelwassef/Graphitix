@@ -13,7 +13,8 @@ test('empty title edits hide without erasing text and restore from graph options
     loadExample: true
   });
 
-  const svgBox = page.locator('#boxPage:not([hidden]) .svgbox').first();
+  const root = page.locator('#boxPage:not([hidden])');
+  const svgBox = root.locator('.svgbox').first();
   const title = svgBox.locator('text[data-font-role="graphTitle"]').first();
   const originalTitle = await title.textContent();
 
@@ -38,8 +39,8 @@ test('empty title edits hide without erasing text and restore from graph options
     return state?.tabs?.find(tab => tab?.id === state.activeTabId)?.userModified === true;
   })).toBe(true);
 
-  await svgBox.locator('.resizer-options-summary').click();
-  const graphToggle = svgBox.locator('.resizer-graph-title-checkbox');
+  await root.locator('.resizer-options-summary').click();
+  const graphToggle = root.locator('.resizer-graph-title-checkbox');
   await expect(graphToggle).not.toBeChecked();
   await graphToggle.check();
 
@@ -51,7 +52,7 @@ test('empty title edits hide without erasing text and restore from graph options
     visible: true
   });
 
-  await svgBox.locator('.resizer-options-summary').click();
+  await root.locator('.resizer-options-summary').click();
   const yTitle = svgBox.locator('text[data-font-role="yTitle"]').first();
   const originalYTitle = await yTitle.textContent();
   await yTitle.dblclick();
@@ -63,8 +64,8 @@ test('empty title edits hide without erasing text and restore from graph options
   await page.mouse.click(3, 3);
   await expect(axisEditor).toBeHidden();
 
-  await svgBox.locator('.resizer-options-summary').click();
-  const axesToggle = svgBox.locator('.resizer-axes-title-checkbox');
+  await root.locator('.resizer-options-summary').click();
+  const axesToggle = root.locator('.resizer-axes-title-checkbox');
   await expect(axesToggle).not.toBeChecked();
   await expect.poll(() => svgBox.locator('text[data-font-role="yTitle"]').first().evaluate(node => ({
     text: node.textContent,

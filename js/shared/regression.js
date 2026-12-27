@@ -16,35 +16,59 @@
     return Number.isInteger(physical) && physical >= 0 ? physical : row;
   };
 
-  regressionTools.readXYObservationRow = function(analysis, layout, columns, series, row){
+  regressionTools.readXYObservationRow = function(analysis, layout, columns, series, row, options={}){
     const values = analysis.data?.[row] || [];
     const label = values[layout.labelCol] ? String(values[layout.labelCol]).trim() : '';
     const sourceRow = regressionTools.resolveXYSourceRow(analysis, row);
     const missing = value => value == null || value === '';
-    const numericAt = col => missing(values[col]) ? NaN : Shared.dataTransforms.toFiniteNumber(values[col]);
-    const readColumns = indices => indices.map(col => ({ col, value: numericAt(col) }))
-      .filter(entry => Number.isFinite(entry.value));
+    const sourceExcluded=col=>analysis.isSourceCellExcluded?.(row,col)===true;
+    if(options.includeUnknowns&&typeof analysis.isSourceCellExcluded!=='function'){
+      throw new Error('Prediction requires explicit physical source exclusions.');
+    }
+    const read=indices=>Shared.summaryData.readRawXYCoordinate(values,indices,sourceExcluded);
+    const physical=cols=>cols.map(col=>analysis.toPhysicalColumn?.(col)??col);
+    const source = (datasetIndex, sourceColumns, xColumns) => Shared.summaryData.bindXYSourceRecord(
+      analysis.sourceEvidence, columns.sourceDatasets?.[datasetIndex], sourceRow, sourceColumns, xColumns);
+    const committed=indices=>analysis.sourceEvidence
+      ? indices.filter(col=>Number.isSafeInteger(analysis.sourceEvidence.columnIds[analysis.toPhysicalColumn?.(col)??col]))
+      : indices;
+    const unknowns=(x,y,datasetIndex,slotColumns)=>Shared.summaryData.rawXYUnknownTargets(x,y,{
+      ...options,sourceRow,datasetIndex,sourceColumns:cols=>physical(cols.length?cols:slotColumns)
+    }).map(target => ({...target,...source(datasetIndex,target.sourceColumns,physical(x.entries.map(entry=>entry.col)))}));
     if(!layout.grouped){
-      const x = numericAt(layout.xCol);
-      const y = numericAt(layout.yCol);
+      const xRecord=read([layout.xCol]),yRecord=read([layout.yCol]);
+      const x=xRecord.entries[0]?.value,y=yRecord.entries[0]?.value;
       const reason = missing(values[layout.xCol]) ? 'scatter:missingX'
         : !Number.isFinite(x) ? 'scatter:nonNumericX'
         : missing(values[layout.yCol]) ? 'scatter:missingY'
         : !Number.isFinite(y) ? 'scatter:nonNumericY' : null;
       return { reason, observations: reason ? [] : [{
         x, y, label, pointName: label, plotObjectId: series.plotObjectIdAt(0),
-        sourceRow, sourceColumn: analysis.toPhysicalColumn?.(layout.yCol) ?? layout.yCol
-      }] };
+        sourceRow, sourceColumn: analysis.toPhysicalColumn?.(layout.yCol) ?? layout.yCol,
+        ...source(0,physical([layout.yCol]),physical([layout.xCol]))
+      }], ...(options.includeUnknowns?{predictionTargets:unknowns(xRecord,yRecord,0,[layout.yCol])}:{}) };
     }
-    const xReplicates = readColumns(columns.x).map(entry => entry.value);
-    if(!xReplicates.length){
-      return { reason: 'scatter-grouped:missingXReplicates', observations: [] };
-    }
+    const xRecord=read(columns.x);
+    const xReplicates = xRecord.entries.map(entry=>entry.value);
+    if(!options.includeUnknowns&&!xReplicates.length) return {reason:'scatter-grouped:missingXReplicates',observations:[]};
     const x = xReplicates.reduce((sum, value) => sum + value, 0) / xReplicates.length;
-    const observations = [];
+    const observations = [], predictionTargets=[];
+    if(options.includeUnknowns){
+      // Analysis-inactive columns include empty columns. They are not
+      // excluded source roles. Inspect all committed physical roles for
+      // unknowns, even in a dataset with no included standards.
+      const predictionX=read(committed(layout.xCols||columns.x));
+      for(const group of layout.groups||columns.groups){
+        const full=group.endCol==null?group.columns
+          :Array.from({length:group.endCol-group.startCol+1},(_,i)=>group.startCol+i);
+        const roles=committed(full);
+        if(roles.length) predictionTargets.push(...unknowns(predictionX,read(roles),group.index,roles));
+      }
+    }
     for(const group of columns.groups){
-      const entries = readColumns(group.columns);
-      if(!entries.length) continue;
+      const yRecord=read(group.columns);
+      const entries=yRecord.entries;
+      if(!xReplicates.length||!entries.length) continue;
       const groupLabel = (group.label && String(group.label).trim()) || `Series ${group.index + 1}`;
       observations.push({
         seriesId: `group:${group.index}`, datasetIndex: group.index,
@@ -53,10 +77,12 @@
         x, sourceRow, xReplicates: xReplicates.slice(),
         replicates: entries.map(entry => entry.value),
         replicateIndices: entries.map(entry => entry.col - group.startCol),
-        sourceColumns: entries.map(entry => analysis.toPhysicalColumn?.(entry.col) ?? entry.col)
+        sourceColumns: physical(entries.map(entry=>entry.col)),
+        ...source(group.index,physical(entries.map(entry=>entry.col)),physical(xRecord.entries.map(entry=>entry.col)))
       });
     }
-    return { reason: observations.length ? null : 'scatter-grouped:noReplicates', observations };
+    const reason=!xReplicates.length?'scatter-grouped:missingXReplicates':observations.length?null:'scatter-grouped:noReplicates';
+    return { reason, observations, ...(options.includeUnknowns?{predictionTargets}:{}) };
   };
 
   // Exact ordered observation identity, shared by the XY result consumers.
@@ -80,13 +106,17 @@
       const slots = row.replicates.flatMap((value, i) => {
         const y = finite(value);
         return Number.isFinite(y) ? [{ y, replicateIndex: row.replicateIndices?.[i] ?? i,
-          sourceColumn: row.sourceColumns?.[i] ?? null }] : [];
+          sourceColumn: row.sourceColumns?.[i] ?? null,
+          ...(row.sourceBinding ? {sourceBinding:{...row.sourceBinding,columnIds:[row.sourceBinding.columnIds[i]]}} : {})
+        }] : [];
       });
       if(!slots.length) return [];
       if(unit === 'mean'){
         return [{ ...row, x, sourceRow, y: slots.reduce((sum, slot) => sum + slot.y, 0) / slots.length,
           replicates: slots.map(slot => slot.y), replicateIndices: slots.map(slot => slot.replicateIndex),
-          sourceColumns: slots.map(slot => slot.sourceColumn) }];
+          sourceColumns: slots.map(slot => slot.sourceColumn),
+          ...(row.sourceBinding ? {sourceBinding:{...row.sourceBinding,
+            columnIds:slots.map(slot=>slot.sourceBinding.columnIds[0])}} : {}) }];
       }
       const { replicates, replicateIndices, sourceColumns, ...metadata } = row;
       return slots.map(slot => ({ ...metadata, x, sourceRow, ...slot }));
@@ -932,6 +962,13 @@
     return matrix;
   };
 
+  // A pointwise design variance is independent of the display sampling grid.
+  const designQuadraticForm = (basis, inverse) => {
+    const product = basis.map((_, row) =>
+      inverse[row]?.reduce((sum, value, col) => sum + value * basis[col], 0));
+    return product.reduce((sum, value, i) => sum + basis[i] * value, 0);
+  };
+
   const buildIntervalSamples = ({
     xtxInv,
     coefficients,
@@ -971,10 +1008,7 @@
       const x = i === sampleCount - 1 ? maxX : (minX + step * i);
       const basis = basisBuilder ? basisBuilder(x) : coefficients.map((_, idx) => Math.pow(x, idx));
       const linearEstimate = basis.reduce((sum, coeff, idx) => sum + coeff * coefficients[idx], 0);
-      const xtxVec = basis.map((_, rowIdx) => {
-        return xtxInv[rowIdx]?.reduce((sum,val,colIdx)=>sum + (val * basis[colIdx]),0);
-      });
-      const varHat = xtxVec.reduce((sum,val,idx)=>sum + (basis[idx] * val),0);
+      const varHat = designQuadraticForm(basis, xtxInv);
       const stdErr = Number.isFinite(varHat) && varHat >= 0 ? Math.sqrt(sigmaSq * varHat) : NaN;
       const ciHalf = Number.isFinite(stdErr) ? tCritical * stdErr : NaN;
       const predStdErr = Number.isFinite(stdErr) ? Math.sqrt(stdErr*stdErr + sigmaSq) : NaN;
@@ -1307,10 +1341,1584 @@
     case 'scaled-polynomial': return evaluatePolynomial(basis.coefficients,(x-basis.center)/basis.scale);
     case 'lowess': return Shared.scatterLowessModel?.predictFromSamples(basis.samples,x)??NaN;
     case 'log-response': return !basis.logX||x>0?Math.exp(logResponsePrediction(basis,x)):NaN;
+    case 'dose-response-4pl':
+      return ['log10','raw-concentration'].includes(basis.xScale)
+        && Array.isArray(basis.coefficients) && basis.coefficients.length===4
+        && basis.coefficients.every(Number.isFinite)
+        ? evaluateDoseResponse4PL(fromDoseResponseParamVector(basis.coefficients),transformDoseResponseX(x,basis.xScale))
+        : NaN;
+    case 'dose-response-5pl':
+      return basis.xScale==='log10' && Array.isArray(basis.coefficients)
+        && basis.coefficients.length===5 && basis.coefficients.every(Number.isFinite)
+        ? evaluateDoseResponse5PL(basis.coefficients,x) : NaN;
     default: return NaN;
     }
   };
   regressionTools.predictFromBasis=predictFromBasis;
+
+  // Preserve the actual admitted design coordinates, not graph extents or
+  // raw-scale covariance reconstructed from printed coefficients. The fitted
+  // predictionBasis and metrics remain the authorities for mean and SSE/df.
+  const LINEAR_PREDICTION_VERSION = 1;
+  regressionTools.linearPredictionContractVersion = LINEAR_PREDICTION_VERSION;
+  const predictionSupport = points => points.reduce((range, point) => ({
+    minX: Math.min(range.minX, point.x), maxX: Math.max(range.maxX, point.x)
+  }), {minX: Infinity, maxX: -Infinity});
+  const validPredictionGeometry = (geometry,version) =>
+    geometry?.version===version
+    && Number.isFinite(geometry.support?.minX)&&Number.isFinite(geometry.support?.maxX)
+    && geometry.support.minX<geometry.support.maxX
+    && Number.isFinite(geometry.alpha)&&geometry.alpha>0&&geometry.alpha<1;
+  // Retain the historical linear field and byte-compatible record shape.
+  const linearPredictionGeometry = (points, designInverse, alpha) =>
+    ({version:LINEAR_PREDICTION_VERSION,support:predictionSupport(points),designInverse,alpha});
+
+  const DOSE_RESPONSE_PREDICTION_VERSION=1;
+  const doseResponsePredictionGeometry=(points,alpha)=>({
+    kind:'dose-response',version:DOSE_RESPONSE_PREDICTION_VERSION,support:predictionSupport(points),alpha
+  });
+
+  const readLinearPrediction = model => {
+    const geometry = model?.linearPredictionGeometry;
+    const basis = model?.predictionBasis;
+    if(model?.ok === false || model?.mode !== 'linear' || model.fitMethod !== 'ols'
+      || !validPredictionGeometry(geometry,LINEAR_PREDICTION_VERSION) || basis?.kind !== 'scaled-linear'
+      || !['xOrigin','xScale','xCenter','yOrigin','yScale','yCenter','slope'].every(key => Number.isFinite(basis[key]))
+      || !(basis.xScale > 0) || !(basis.yScale > 0)) return null;
+    return {basis, geometry};
+  };
+
+  const readDoseResponsePrediction=model=>{
+    const kind=model?.mode==='doseResponse4pl'?'dose-response-4pl'
+      :model?.mode==='doseResponse5pl'?'dose-response-5pl':null;
+    const basis=model?.predictionBasis,geometry=model?.predictionGeometry;
+    if(!kind||model.ok===false||model.diagnosticOnly===true||model.fitMethod!=='ols'
+      ||model.metrics?.converged!==true||geometry?.kind!=='dose-response'
+      ||!validPredictionGeometry(geometry,DOSE_RESPONSE_PREDICTION_VERSION)
+      ||basis?.kind!==kind||!Array.isArray(basis.coefficients)
+      ||basis.coefficients.length!==(kind==='dose-response-4pl'?4:5)
+      ||!basis.coefficients.every(Number.isFinite)
+      ||!Array.isArray(model.coefficients)||model.coefficients.length!==basis.coefficients.length
+      ||!model.coefficients.every((value,i)=>value===basis.coefficients[i])
+      ||!Number.isFinite(basis.coefficients[1]-basis.coefficients[0])) return null;
+    if(kind==='dose-response-4pl'){
+      if(!['log10','raw-concentration'].includes(basis.xScale)
+        ||(basis.xScale==='raw-concentration'&&geometry.support.minX<0)) return null;
+    }else if(basis.xScale!=='log10'||!(basis.coefficients[4]>0)) return null;
+    const identification=model.diagnostics?.parameterIdentification;
+    if(!['locally-identified','rank-deficient','ill-conditioned','boundary-limited'].includes(identification)) return null;
+    const estimateReason=identification!=='locally-identified'?identification
+      :model.coefficientStats?.some(row=>!row.derived&&row.estimateStatus==='representative')
+        ?'parameter-profile-incomplete':null;
+    return {basis,geometry,estimateReason};
+  };
+
+  // log(numerator / denominator), with a stable near-equality path and
+  // without overflowing or underflowing the quotient of distant plateaus.
+  const logPositiveRatio=(numerator,denominator)=>{
+    const relative=(numerator-denominator)/denominator;
+    return Number.isFinite(relative)&&relative>-1
+      ? Math.log1p(relative) : Math.log(numerator)-Math.log(denominator);
+  };
+
+  const inverseDoseResponsePoint=(basis,target)=>{
+    const [bottom,top,location,hill,asymmetry=1]=basis.coefficients;
+    const rawDose=basis.xScale==='raw-concentration';
+    if(bottom===top||hill===0){
+      const constant=predictFromBasis(basis,rawDose?0:location);
+      return {reason:target===constant?'no-unique-inverse':'outside-response-range'};
+    }
+    if(target<Math.min(bottom,top)||target>Math.max(bottom,top)) return {reason:'outside-response-range'};
+    // Zero is a genuine physical concentration, unlike either infinite
+    // endpoint on a log10 X axis.
+    if(rawDose&&target===(hill>0?bottom:top)) return {x:0};
+    if(target===bottom||target===top) return {reason:'asymptote-no-finite-inverse'};
+
+    // q=(Y-Bottom)/(Top-Bottom); log((1-q)/q) avoids loss of
+    // precision when q is close to either plateau.
+    const logOdds4=logPositiveRatio(Math.abs(top-target),Math.abs(target-bottom));
+    let shift;
+    if(asymmetry===1) shift=(logOdds4/Math.LN10)/hill;
+    else{
+      // 5PL: z=-log(q)/asymmetry, log(10^((L-x)h))=log(expm1(z)).
+      // softplus(logOdds4)=-log(q). Work in log(z) when z itself
+      // is outside the representable range; never clamp the dose.
+      const negativeLogQ=softplus(logOdds4);
+      const logZ=(negativeLogQ>0?Math.log(negativeLogQ):logOdds4)-Math.log(asymmetry);
+      const z=Math.exp(logZ);
+      if(Number.isFinite(z)){
+        const logOdds=z===0?logZ:z+Math.log(-Math.expm1(-z));
+        shift=(logOdds/Math.LN10)/hill;
+      }else{
+        shift=Math.sign(hill)*Math.exp(logZ-Math.log(Math.LN10)-Math.log(Math.abs(hill)));
+      }
+    }
+    const logX=location-shift;
+    return {x:rawDose?concentrationFromLog10(logX):logX};
+  };
+
+  // Solve the quadratic inequality A*z²+B*z+C <= 0. Infinity is explicit
+  // in the JSON-safe endpoint contract, never a non-finite numeric value.
+  const linearConfidenceSet = (a, b, c, toX) => {
+    const interval = (lower, upper) => ({
+      lower: lower === -Infinity ? '-infinity' : toX(lower),
+      upper: upper === Infinity ? '+infinity' : toX(upper)
+    });
+    const output = (kind, bounds) => {
+      const intervals = bounds.map(([lower,upper]) => interval(lower,upper));
+      return intervals.every(({lower,upper}) =>
+        (lower === '-infinity' || Number.isFinite(lower))
+        && (upper === '+infinity' || Number.isFinite(upper)))
+        ? {kind,intervals} : {kind:'unavailable',reason:'unrepresentable-confidence-bound',intervals:[]};
+    };
+    if(![a,b,c].every(Number.isFinite)) return {kind:'unavailable',reason:'nonfinite-confidence-polynomial',intervals:[]};
+    const scale = Math.max(Math.abs(a),Math.abs(b),Math.abs(c));
+    if(scale === 0) return output('all-real',[[-Infinity,Infinity]]);
+    a /= scale; b /= scale; c /= scale;
+    if(a === 0){
+      if(b === 0) return c <= 0 ? output('all-real',[[-Infinity,Infinity]]) : output('empty',[]);
+      const root = -c/b;
+      if(!Number.isFinite(root)) return {kind:'unavailable',reason:'unrepresentable-confidence-bound',intervals:[]};
+      return output('one-sided',b > 0 ? [[-Infinity,root]] : [[root,Infinity]]);
+    }
+    const discriminant = b*b - 4*a*c;
+    if(discriminant < 0) return a < 0 ? output('all-real',[[-Infinity,Infinity]]) : output('empty',[]);
+    if(discriminant === 0){
+      if(a < 0) return output('all-real',[[-Infinity,Infinity]]);
+      const root = -b/(2*a);
+      if(!Number.isFinite(root)) return {kind:'unavailable',reason:'unrepresentable-confidence-bound',intervals:[]};
+      return output('bounded',[[root,root]]);
+    }
+    // Avoid catastrophic cancellation in the small root.
+    const q = -0.5*(b + (b < 0 ? -1 : 1)*Math.sqrt(discriminant));
+    const roots = [q/a,c/q].sort((x,y)=>x-y);
+    if(!roots.every(Number.isFinite)) return {kind:'unavailable',reason:'unrepresentable-confidence-bound',intervals:[]};
+    return a > 0 ? output('bounded',[roots]) : output('disjoint',[[-Infinity,roots[0]],[roots[1],Infinity]]);
+  };
+
+  // Requests refer to the fitted response unit. A new-observation count is
+  // never inferred from standards N or the displayed error bars. Callers
+  // must establish independent new observations of that same response unit.
+  // This numerical API consumes a verified fit; owner/signature admission
+  // belongs to the existing calculation lifecycle, not this pure evaluator.
+  const unavailablePrediction=reason=>({status:'unavailable',reason,estimate:null,confidenceSet:null});
+  const readPredictionRequest=request=>{
+    const direction=request?.direction,target=request?.target,kind=request?.interval??'none';
+    if(!['forward','inverse'].includes(direction)||!Number.isFinite(target)
+      ||!['none','mean','prediction'].includes(kind)) return {error:'invalid-request'};
+    // Only absence means a single new observation. Explicit null represents
+    // an unknown count (for example an entered mean with no N).
+    const count=Object.hasOwn(request,'newObservationCount')?request.newObservationCount:1;
+    if(kind==='prediction'&&count!==null&&(!Number.isSafeInteger(count)||count<1)) return {error:'invalid-observation-count'};
+    return {direction,target,kind,count};
+  };
+  const predictionPointResult=(x,estimate,geometry,request)=>{
+    if(!Number.isFinite(x)||!Number.isFinite(estimate)) return unavailablePrediction('unrepresentable-estimate');
+    const extrapolated=x<geometry.support.minX||x>geometry.support.maxX;
+    if(extrapolated&&request.allowExtrapolation!==true) return unavailablePrediction('outside-fit-support');
+    return {status:'ok',estimate,extrapolated,confidenceSet:null,intervalStatus:'not-requested'};
+  };
+  const predictionWithoutInterval=(result,reason)=>({...result,intervalStatus:'unavailable',intervalReason:reason});
+
+  // Use the ordinary high-precision Student-t kernel. The historical
+  // jStat quantile is admitted only during exact pre-fix archive replay.
+  const predictionTQuantile=(probability,df)=>Shared.stats.studentTQuantile(probability,df);
+  const legacyPredictionTQuantile=(probability,df)=>jStatLib?.studentt?.inv(probability,df);
+  const evaluateLinearPrediction = (model, request, quantile) => {
+    const {direction,target,kind,count,error:requestError}=readPredictionRequest(request);
+    const unavailable=unavailablePrediction;
+    if(requestError) return unavailable(requestError);
+    const fit = readLinearPrediction(model);
+    if(!fit) return unavailable('unsupported-or-unverified-fit');
+    const {basis,geometry} = fit;
+    const toX = z => basis.xOrigin + basis.xScale*(basis.xCenter+z);
+    const toZ = x => (x-basis.xOrigin)/basis.xScale-basis.xCenter;
+    const delta = ((target-basis.yOrigin)/basis.yScale)-basis.yCenter;
+    if(direction === 'inverse' && basis.slope === 0) return unavailable('no-unique-inverse');
+    const x = direction === 'forward' ? target : toX(delta/basis.slope);
+    const estimate = direction === 'forward' ? predictFromBasis(basis,x) : x;
+    const result=predictionPointResult(x,estimate,geometry,request);
+    if(result.status!=='ok'||kind==='none') return result;
+    const withoutInterval=reason=>predictionWithoutInterval(result,reason);
+    if(kind === 'prediction' && count === null) return withoutInterval('unknown-observation-count');
+    const level = request.confidenceLevel ?? (1-geometry.alpha)*100;
+    if(!Number.isFinite(level) || !(level > 0 && level < 100)) return unavailable('invalid-confidence-level');
+    const df = model.metrics?.residualDf ?? model.metrics?.degreesOfFreedom;
+    const sse = model.metrics?.sse;
+    const inverse = geometry.designInverse;
+    if(model.metrics?.inferenceAvailable !== true || !Number.isSafeInteger(df) || df <= 0
+      || !Number.isFinite(sse) || !(sse > 0)
+      || !Array.isArray(inverse) || inverse.length !== 2
+      || !inverse.every(row=>Array.isArray(row)&&row.length===2&&row.every(Number.isFinite))
+      || !(inverse[0][0] > 0) || !(inverse[1][1] > 0)
+      || inverse[0][1] !== inverse[1][0]
+      || !(Math.abs(inverse[0][1])/Math.sqrt(inverse[0][0])/Math.sqrt(inverse[1][1]) < 1)){
+      return withoutInterval('inference-unavailable');
+    }
+    const critical = quantile(0.5+level/200,df);
+    const sigma = Math.sqrt(sse/df);
+    if(!Number.isFinite(critical) || !(critical > 0) || !Number.isFinite(sigma) || !(sigma > 0))
+      return withoutInterval('inference-unavailable');
+    const noise = kind === 'prediction' ? 1/count : 0;
+    let confidenceSet;
+    if(direction === 'forward'){
+      const leverage = designQuadraticForm([1,toZ(x)],inverse);
+      const half = critical*sigma*Math.sqrt(leverage+noise);
+      const lower = estimate-half, upper = estimate+half;
+      if(!(leverage >= 0) || ![lower,upper].every(Number.isFinite)) return withoutInterval('unrepresentable-confidence-bound');
+      confidenceSet = {kind:'bounded',intervals:[{lower,upper}]};
+    }else{
+      // Invert the mean or independent-new-observation interval, not the
+      // slope CI. Work in scaled X and Y coordinates, before squaring.
+      const error = critical*(sigma/basis.yScale);
+      const scale = Math.max(Math.abs(delta),Math.abs(basis.slope),Math.abs(error));
+      if(!Number.isFinite(scale) || !(scale > 0)) return withoutInterval('nonfinite-confidence-polynomial');
+      const d = delta/scale, slope = basis.slope/scale, variance = (error/scale)**2;
+      confidenceSet = linearConfidenceSet(
+        slope*slope-variance*inverse[1][1],
+        -2*(d*slope+variance*inverse[0][1]),
+        d*d-variance*(inverse[0][0]+noise),toX);
+      if(confidenceSet.kind === 'unavailable') return withoutInterval(confidenceSet.reason);
+    }
+    return {...result,intervalStatus:'available',confidenceSet,confidenceLevel:level,
+      intervalKind:kind,...(kind==='prediction'?{newObservationCount:count}:{})};
+  };
+  regressionTools.evaluateLinearPrediction=(model,request)=>evaluateLinearPrediction(model,request,predictionTQuantile);
+
+  // Display sampling is independent of the model's scientific/report domain.
+  // An explicit fitted policy uses the admitted observations' actual support,
+  // not the range of all raw observations or the interval report's lattice.
+  // Only the verified ordinary linear OLS predictor is admitted here.
+  regressionTools.sampleLinearDisplaySupport=(model,{mode,axisDomain,customDomain,sampleCount=120}={})=>{
+    const fit=readLinearPrediction(model);
+    if(!fit||!Number.isSafeInteger(sampleCount)||sampleCount<2||sampleCount>2000) return null;
+    const domain=mode==='fitted'?fit.geometry.support
+      :mode==='axis'?axisDomain:mode==='custom'?customDomain:null;
+    const minX=domain?.minX,maxX=domain?.maxX;
+    if(!Number.isFinite(minX)||!Number.isFinite(maxX)||!(minX<maxX)
+      ||!Number.isFinite(maxX-minX)) return null;
+    const alpha=model.intervals?.alpha;
+    const hasIntervals=Number.isFinite(alpha)&&alpha>0&&alpha<1;
+    const confidenceLevel=hasIntervals?(1-alpha)*100:null;
+    // All samples of this model use the same critical value. Reuse the
+    // existing evaluator, with its quantile computed at most once.
+    let critical;
+    const quantile=(probability,df)=>critical??=predictionTQuantile(probability,df);
+    const samples=[];
+    for(let i=0;i<sampleCount;i++){
+      const x=i===sampleCount-1?maxX:minX+(maxX-minX)*(i/(sampleCount-1));
+      const y=predictFromBasis(fit.basis,x);
+      const sample={x,y};
+      if(hasIntervals){
+        const request={direction:'forward',target:x,confidenceLevel,allowExtrapolation:mode!=='fitted'};
+        for(const [interval,low,high] of [['mean','ciLow','ciHigh'],['prediction','piLow','piHigh']]){
+          const result=evaluateLinearPrediction(model,{...request,interval,
+            ...(interval==='prediction'?{newObservationCount:1}:{})},quantile);
+          const bounds=result.intervalStatus==='available'&&result.confidenceSet?.kind==='bounded'
+            ?result.confidenceSet.intervals[0]:null;
+          if(bounds){sample[low]=bounds.lower;sample[high]=bounds.upper;}
+        }
+      }
+      samples.push(sample);
+    }
+    return {domain:{minX,maxX},samples};
+  };
+
+  // The actual fitted covariance is in physical coefficient coordinates.
+  // Factor the free-parameter correlation matrix, not the differently scaled
+  // raw covariance, to verify positive definiteness and compute g'Cov g
+  // without cancellation. Explicitly fixed coordinates have exact zero rows.
+  const factorDoseResponseCovariance=(covariance,size,freeCount=null)=>{
+    if(!Array.isArray(covariance)||covariance.length!==size
+      ||!covariance.every(row=>Array.isArray(row)&&row.length===size&&row.every(Number.isFinite))) return null;
+    const free=[],scales=[];
+    for(let i=0;i<size;i++){
+      const variance=covariance[i][i];
+      if(variance<0) return null;
+      if(variance===0){
+        if(covariance[i].some(value=>value!==0)||covariance.some(row=>row[i]!==0)) return null;
+      }else{free.push(i);scales.push(Math.sqrt(variance));}
+    }
+    if(freeCount!==null&&free.length!==freeCount) return null;
+    const lower=free.map(()=>Array(free.length).fill(0));
+    for(let i=0;i<free.length;i++){
+      for(let j=0;j<=i;j++){
+        const a=covariance[free[i]][free[j]]/scales[i]/scales[j];
+        const b=covariance[free[j]][free[i]]/scales[i]/scales[j];
+        if(!Number.isFinite(a)||!Number.isFinite(b)||Math.abs(a-b)>64*Number.EPSILON*Math.max(1,Math.abs(a),Math.abs(b))) return null;
+        let v=i===j?1:(a+b)/2;
+        for(let k=0;k<j;k++) v-=lower[i][k]*lower[j][k];
+        if(i===j){
+          if(!(v>0)) return null;
+          lower[i][j]=Math.sqrt(v);
+        }else lower[i][j]=v/lower[j][j];
+      }
+    }
+    const standardError=gradient=>{
+      if(!Array.isArray(gradient)||gradient.length!==size||!gradient.every(Number.isFinite)) return NaN;
+      const scaled=free.map((index,i)=>gradient[index]*scales[i]);
+      const projected=free.map((_,j)=>scaled.reduce((sum,value,i)=>sum+value*lower[i][j],0));
+      return Math.hypot(...projected);
+    };
+    return {standardError,free,scales,lower};
+  };
+
+  const readDoseResponseLocalInference=(model,fit)=>{
+    const metrics=model.metrics;
+    const {sampleSize,parameterCount,sse}=metrics;
+    if(fit.estimateReason||metrics.inferenceAvailable!==true
+      ||!Number.isSafeInteger(sampleSize)||!Number.isSafeInteger(parameterCount)||parameterCount<1
+      ||parameterCount>fit.basis.coefficients.length||!(sampleSize>parameterCount)
+      ||!Number.isFinite(sse)||!(sse>0)) return null;
+    const df=sampleSize-parameterCount;
+    if((metrics.residualDf!=null&&metrics.residualDf!==df)
+      ||(metrics.degreesOfFreedom!=null&&metrics.degreesOfFreedom!==df)
+      ||model.diagnostics?.jacobianRank!==parameterCount) return null;
+    const factor=factorDoseResponseCovariance(model.coefficientCovariance,fit.basis.coefficients.length,parameterCount);
+    const sigma=Math.sqrt(sse/df);
+    return factor&&Number.isFinite(sigma)&&sigma>0?{df,sigma,...factor}:null;
+  };
+
+  // Invert the entire local-Jacobian t band, not a local inverse
+  // derivative or a finite X grid. The fitted response fraction q is a
+  // bijective coordinate on the monotone curve, compactifying both tails.
+  // Bounds below are conservative floating-point range enclosures; a
+  // subdivision is accepted only with definite sign or monotonicity.
+  // Tangencies, unresolved endpoint equalities and nonrepresentable bounds
+  // remain explicitly unavailable rather than becoming false finite CIs.
+  const invertDoseResponseInterval=(basis,target,inference,critical,noise)=>{
+    const unavailable=reason=>({kind:'unavailable',reason,intervals:[]});
+    const unresolved=()=>unavailable('nonlinear-confidence-set-unresolved');
+    const [bottom,top,location,hill,asymmetry=1]=basis.coefficients;
+    const span=top-bottom,scale=Math.max(Math.abs(span),Math.abs(target-bottom),noise);
+    if(!(scale>0)||!Number.isFinite(scale)||hill===0||!(asymmetry>0)) return unresolved();
+    const k=1/asymmetry,s=span/scale,d=(target-bottom)/scale,invScale=1/scale;
+    const cLocation=-s*asymmetry*hill*Math.LN10,cHill=-s*asymmetry/hill,cAsym=s*k;
+    const error=critical*(noise/scale);
+    if(![k,s,d,invScale,cLocation,cHill,cAsym,error].every(Number.isFinite)||!(k>0)) return unresolved();
+    const {free,scales,lower}=inference;
+    const entire=[-Infinity,Infinity],zero=[0,0],point=value=>[value,value];
+    const valid=range=>range.every(Number.isFinite)&&range[0]<=range[1];
+    const bound=(a,b)=>{
+      if(!Number.isFinite(a)||!Number.isFinite(b)||a>b) return entire;
+      const padding=16*Number.EPSILON*Math.max(Math.abs(a),Math.abs(b))+Number.MIN_VALUE;
+      return [a-padding,b+padding];
+    };
+    const add=(a,b)=>bound(a[0]+b[0],a[1]+b[1]);
+    const mul=(a,b)=>{
+      if((a[0]===0&&a[1]===0)||(b[0]===0&&b[1]===0)) return zero;
+      const v=[a[0]*b[0],a[0]*b[1],a[1]*b[0],a[1]*b[1]];
+      return bound(Math.min(...v),Math.max(...v));
+    };
+    const times=(a,c)=>c===0?zero:mul(a,point(c));
+    const sub=(a,b)=>add(a,times(b,-1));
+    const square=a=>{
+      const lo=a[0]<=0&&a[1]>=0?0:Math.min(a[0]**2,a[1]**2);
+      const hi=Math.max(a[0]**2,a[1]**2);
+      const r=bound(lo,hi);return [Math.max(0,r[0]),r[1]];
+    };
+    const unit=r=>[Math.max(0,r[0]),Math.min(1,r[1])];
+    const log=r=>r[0]>0?bound(Math.log(r[0]),Math.log(r[1])):entire;
+    const xlogx=x=>x===0?0:x*Math.log(x);
+    const xlogxRange=r=>{
+      const a=xlogx(r[0]),b=xlogx(r[1]),m=1/Math.E;
+      return bound(r[0]<=m&&r[1]>=m?-m:Math.min(a,b),Math.max(a,b));
+    };
+    const sum=values=>values.reduce(add,zero);
+    // u is the underlying logistic fraction; q=u^a. The physical gradient
+    // uses q(1-u), q(1-u) log((1-u)/u), and q log(q)/a. x log x
+    // has a finite known extremum and limit, including at both tails.
+    const logistic=q=>{
+      const logU=q===0?-Infinity:k*Math.log(q);
+      return [Math.exp(logU),-Math.expm1(logU)];
+    };
+    const enclose=(a,b,derivative=false)=>{
+      const q=[a,b],left=logistic(a),right=logistic(b);
+      const u=unit(bound(left[0],right[0])),v=unit(bound(right[1],left[1]));
+      const p=mul(q,v),qlog=xlogxRange(q),vlog=xlogxRange(v);
+      const gradient=[times(sub(point(1),q),invScale),times(q,invScale),times(p,cLocation),
+        times(sub(mul(q,vlog),times(mul(v,qlog),k)),cHill)];
+      if(basis.coefficients.length===5) gradient.push(times(qlog,cAsym));
+      const project=g=>free.map((_,j)=>times(sum(free.map((index,i)=>
+        times(times(g[index],scales[i]),lower[i][j]))),critical));
+      const projected=project(gradient),residual=sub(point(d),times(q,s));
+      if(!valid(residual)||!projected.every(valid)) return entire;
+      if(!derivative) return sub(sub(square(residual),sum(projected.map(square))),square(point(error)));
+      if(!(a>0&&b<1&&v[0]>0)) return entire;
+      // p'=v-u/a and (log((1-u)/u))'=-1/(a*p). The product
+      // derivative is p'*log((1-u)/u)-1/a, without a singular division.
+      const pPrime=sub(v,times(u,k)),logOdds=sub(log(v),times(log(q),k));
+      const gradientPrime=[point(-invScale),point(invScale),times(pPrime,cLocation),
+        times(sub(mul(pPrime,logOdds),point(k)),cHill)];
+      if(gradient.length===5) gradientPrime.push(times(add(log(q),point(1)),cAsym));
+      const prime=project(gradientPrime);
+      if(!prime.every(valid)) return entire;
+      return sub(times(residual,-s),sum(projected.map((r,j)=>mul(r,prime[j]))));
+    };
+    const sign=r=>valid(r)?r[0]>0?1:r[1]<0?-1:0:0;
+    const at=q=>sign(enclose(q,q));
+    const first=at(0),last=at(1);
+    if(!first||!last) return unresolved();
+    const toLogX=q=>{
+      if(q===0) return hill>0?-Infinity:Infinity;
+      if(q===1) return hill>0?Infinity:-Infinity;
+      const l=k*Math.log(q),logOdds=Math.log(-Math.expm1(l))-l;
+      return location-(logOdds/Math.LN10)/hill;
+    };
+    // Retain a sign-changing bracket. A numerical equality does not prove
+    // a root; try alternative interior probes rather than discarding it.
+    const split=(a,b)=>{
+      for(const ratio of [.5,.375,.625,.25,.75]){
+        const q=a+(b-a)*ratio;
+        if(!(q>a&&q<b)) continue;
+        const value=at(q);
+        if(value) return {q,sign:value};
+      }
+      return null;
+    };
+    const refine=(a,b,leftSign)=>{
+      for(let iteration=0;iteration<160;iteration++){
+        const l=toLogX(a),r=toLogX(b);
+        if(a>0&&b<1&&Number.isFinite(l)&&Number.isFinite(r)
+          &&Math.abs(l-r)<=1e-10*Math.max(1,Math.abs(l),Math.abs(r))){
+          return {q:a+(b-a)/2,logX:l/2+r/2};
+        }
+        const middle=split(a,b);
+        if(!middle) return null;
+        if(middle.sign===leftSign) a=middle.q;else b=middle.q;
+      }
+      return null;
+    };
+    const pending=[{a:0,b:1,left:first,right:last,depth:0}],roots=[];
+    let examined=0;
+    while(pending.length){
+      if(++examined>16384) return unresolved();
+      const {a,b,left,right,depth}=pending.pop();
+      const enclosed=sign(enclose(a,b));
+      if(enclosed){
+        if(left!==enclosed||right!==enclosed) return unresolved();
+        continue;
+      }
+      if(sign(enclose(a,b,true))){
+        if(left!==right){
+          const root=refine(a,b,left);
+          if(!root) return unresolved();
+          roots.push(root);
+        }
+        continue;
+      }
+      if(depth>=100) return unresolved();
+      const middle=split(a,b);
+      if(!middle) return unresolved();
+      pending.push({a:middle.q,b,left:middle.sign,right,depth:depth+1},
+        {a,b:middle.q,left,right:middle.sign,depth:depth+1});
+    }
+    roots.sort((a,b)=>a.q-b.q);
+    const intervals=[],ends=[{q:0,logX:toLogX(0)},...roots,{q:1,logX:toLogX(1)}];
+    const raw=basis.xScale==='raw-concentration';
+    const physical=logX=>logX===-Infinity?(raw?0:'-infinity'):logX===Infinity?'+infinity'
+      :raw?concentrationFromLog10(logX):logX;
+    let state=first;
+    for(let i=0;i<ends.length-1;i++){
+      if(state<0){
+        const [l,r]=hill>0?[ends[i],ends[i+1]]:[ends[i+1],ends[i]];
+        const lowerBound=physical(l.logX),upperBound=physical(r.logX);
+        if(!(lowerBound==='-infinity'||Number.isFinite(lowerBound))
+          ||!(upperBound==='+infinity'||Number.isFinite(upperBound))
+          ||(Number.isFinite(lowerBound)&&Number.isFinite(upperBound)&&!(upperBound>lowerBound)))
+          return unavailable('unrepresentable-confidence-bound');
+        intervals.push({lower:lowerBound,upper:upperBound});
+      }
+      if(i<roots.length) state=-state;
+    }
+    if(state!==last) return unresolved();
+    if(hill<0) intervals.reverse();
+    const kind=intervals.length===0?'empty':intervals.length>1?'disjoint'
+      :!roots.length?(raw?'all-domain':'all-real')
+        :intervals[0].lower==='-infinity'||intervals[0].upper==='+infinity'?'one-sided':'bounded';
+    return {kind,intervals};
+  };
+
+  const evaluateDoseResponsePrediction=(model,request)=>{
+    const {direction,target,kind,count,error}=readPredictionRequest(request);
+    if(error) return unavailablePrediction(error);
+    const fit=readDoseResponsePrediction(model);
+    if(!fit) return unavailablePrediction('unsupported-or-unverified-fit');
+    const {basis,geometry,estimateReason}=fit;
+    let x=target;
+    if(direction==='inverse'){
+      const inverse=inverseDoseResponsePoint(basis,target);
+      if(inverse.reason) return unavailablePrediction(inverse.reason);
+      x=inverse.x;
+    }else if(basis.xScale==='raw-concentration'&&x<0) return unavailablePrediction('outside-model-domain');
+    const point=predictionPointResult(x,direction==='forward'?predictFromBasis(basis,x):x,geometry,request);
+    if(point.status!=='ok') return point;
+    const result=estimateReason?{...point,estimateStatus:'representative',estimateReason}:point;
+    if(kind==='none') return result;
+    if(kind==='prediction'&&count===null) return predictionWithoutInterval(result,'unknown-observation-count');
+    const level=request.confidenceLevel??(1-geometry.alpha)*100;
+    if(!Number.isFinite(level)||!(level>0&&level<100)) return unavailablePrediction('invalid-confidence-level');
+    const inference=readDoseResponseLocalInference(model,fit);
+    if(!inference) return predictionWithoutInterval(result,'inference-unavailable');
+    const critical=jStatLib?.studentt?.inv(0.5+level/200,inference.df);
+    const noise=kind==='prediction'?inference.sigma/Math.sqrt(count):0;
+    if(!Number.isFinite(critical)||!(critical>0))
+      return predictionWithoutInterval(result,'inference-unavailable');
+    let confidenceSet,intervalMethod;
+    if(direction==='inverse'){
+      confidenceSet=invertDoseResponseInterval(basis,target,inference,critical,noise);
+      if(confidenceSet.kind==='unavailable') return predictionWithoutInterval(result,confidenceSet.reason);
+      intervalMethod='local-jacobian-t-inversion';
+    }else{
+      const gradient=doseResponseParameterGradient(basis.coefficients,transformDoseResponseX(x,basis.xScale));
+      const half=critical*Math.hypot(inference.standardError(gradient),noise);
+      const lower=result.estimate-half,upper=result.estimate+half;
+      if(![lower,upper].every(Number.isFinite))
+        return predictionWithoutInterval(result,'unrepresentable-confidence-bound');
+      confidenceSet={kind:'bounded',intervals:[{lower,upper}]};
+      intervalMethod='local-jacobian-t';
+    }
+    return {...result,intervalStatus:'available',confidenceSet,
+      confidenceLevel:level,intervalKind:kind,intervalMethod,
+      ...(kind==='prediction'?{newObservationCount:count}:{})};
+  };
+
+  regressionTools.evaluateXYPrediction=(model,request)=>
+    ['doseResponse4pl','doseResponse5pl'].includes(model?.mode)
+      ? evaluateDoseResponsePrediction(model,request)
+      : regressionTools.evaluateLinearPrediction(model,request);
+
+  // A prediction fit key uses physical source identities, not the ordinary
+  // report's captions, positional series indices or graph presentation.
+  // The caller supplies the actual admitted observation collection and
+  // effective estimator options. Source revision is a separate witness.
+  const xyPhysicalId = id => Number.isSafeInteger(id) && id >= 0;
+  const xyUniqueIds = ids => Array.isArray(ids) && ids.length > 0
+    && ids.every(xyPhysicalId) && new Set(ids).size === ids.length;
+  const sameXYIds = (left,right) => left.length===right.length && left.every((id,i)=>id===right[i]);
+  const xyDatasetRoles = (dataset, kind) => {
+    if(!dataset || typeof dataset.sourceIdentity!=='string' || !dataset.sourceIdentity
+      || !Number.isSafeInteger(dataset.sourceRevision) || dataset.sourceRevision<0
+      || !xyUniqueIds(dataset.columnIds) || !xyUniqueIds(dataset.xColumnIds)
+      || dataset.columnIds.some(id=>dataset.xColumnIds.includes(id))) return null;
+    const ids=kind==='raw'?dataset.columnIds.slice().sort((a,b)=>a-b):dataset.columnIds;
+    return dataset.datasetId===JSON.stringify(['xy-source-dataset-v1',dataset.sourceIdentity,kind,ids])
+      ? ids : null;
+  };
+  // The reference descriptor has already been validated at the series
+  // boundary. Live observations normally share that immutable descriptor.
+  const sameXYDataset = (left,right,kind) => left===right || (!!xyDatasetRoles(left,kind)
+    && left.datasetId===right.datasetId && left.sourceIdentity===right.sourceIdentity
+    && left.sourceRevision===right.sourceRevision
+    && sameXYIds(left.columnIds,right.columnIds) && sameXYIds(left.xColumnIds,right.xColumnIds));
+  const xyPhysicalBinding = (binding,dataset,{allowMissingX=false}={}) => {
+    if(!binding || !xyPhysicalId(binding.rowId) || !xyUniqueIds(binding.columnIds)
+      || !binding.columnIds.every(id=>dataset.columnIds.includes(id))
+      || !Array.isArray(binding.xColumnIds)
+      || (!binding.xColumnIds.length ? !allowMissingX : !xyUniqueIds(binding.xColumnIds))
+      || !binding.xColumnIds.every(id=>dataset.xColumnIds.includes(id))) return null;
+    return [binding.rowId,binding.xColumnIds,binding.columnIds];
+  };
+
+  const isDoseResponseFit=mode=>['doseResponse4pl','doseResponse5pl'].includes(mode);
+  const supportsXYFitIdentityMode=mode=>mode==='linear'||isDoseResponseFit(mode);
+  const supportsOrdinaryDoseResponseFitOptions=(fitSpec,options)=>
+    (!fitSpec.globalFit||fitSpec.globalFit.enabled===false)
+    &&!['maxIterations','tolerance','lambda','weights'].some(key=>options[key]!=null)
+    &&options.skipInference!==true;
+  // Actual ordinary failed or descriptive-only nonlinear outcomes are
+  // explicit unavailable estimates. Successful results still require the
+  // exact estimator-issued fit proof; absence of a proof is never failure.
+  const estimatedXYPredictionModel=(model,mode)=>{
+    if(!model||model.ok===false) return null;
+    if(isDoseResponseFit(mode)&&model.mode===mode&&model.fitMethod==='ols'
+      &&(model.diagnosticOnly===true||model.available===false||model.metrics?.converged===false)) return null;
+    return model;
+  };
+  const readAdmittedXYFit=(model,admission)=>model?.mode===admission?.mode
+    && (admission.inputKind==='entered-summary-moments-v1')===(model.inputKind==='entered-summary-moments-v1')
+    && (isDoseResponseFit(model.mode)?readDoseResponsePrediction(model):readLinearPrediction(model));
+
+  regressionTools.buildXYFitIdentity = ({dataset,points,inputKind='raw',observationUnit,
+    mode,method,alpha,curveAlpha,range=null,estimatorIdentity=null}) => {
+    const kind=inputKind==='entered-summary-moments-v1'?'summary':inputKind==='raw'?'raw':null;
+    const roles=kind&&xyDatasetRoles(dataset,kind);
+    if(!roles || !supportsXYFitIdentityMode(mode) || method!=='ols'
+      || (mode!=='linear'&&(typeof estimatorIdentity!=='string'||!estimatorIdentity))
+      || !['individual','mean'].includes(observationUnit)
+      || !Number.isFinite(alpha) || alpha<=0 || alpha>=1
+      || !Number.isFinite(curveAlpha) || curveAlpha<=0 || curveAlpha>=1
+      || !Array.isArray(points) || !points.length) return null;
+    const min=range?.minX??null,max=range?.maxX??null;
+    if((min!==null&&!Number.isFinite(min))||(max!==null&&!Number.isFinite(max))
+      ||(min!==null&&max!==null&&min>max)) return null;
+    const rows=[],seen=new Set();
+    for(const point of points){
+      if(!point || !sameXYDataset(point.sourceDataset,dataset,kind)
+        || !Number.isFinite(point.x) || !Number.isFinite(point.y)
+        || (min!==null&&point.x<min) || (max!==null&&point.x>max)) return null;
+      const identity=xyPhysicalBinding(point.sourceBinding,dataset);
+      if(!identity) return null;
+      // A mean/summary contributes once per physical row. Individual
+      // responses contribute once per row and response slot, regardless of
+      // whether a conflicting caller supplied different X-role metadata.
+      const key=JSON.stringify(kind==='summary'||observationUnit==='mean'
+        ? [identity[0]] : [identity[0],identity[2][0]]);
+      if(seen.has(key)) return null;
+      seen.add(key);
+      if(kind==='summary'){
+        const moments=point.moments;
+        if(!moments || moments.mean!==point.y || !sameXYIds(identity[2],roles)
+          || (observationUnit==='individual'&&(!Number.isSafeInteger(moments.n)||moments.n<1
+            ||!Number.isFinite(moments.M2)||moments.M2<0||(moments.n===1&&moments.M2!==0)))) return null;
+        rows.push([...identity,point.x,point.y,...(observationUnit==='individual'?[moments.n,moments.M2]:[])]);
+      }else{
+        if(observationUnit==='individual'&&identity[2].length!==1) return null;
+        rows.push([...identity,point.x,point.y]);
+      }
+    }
+    // Retain the exact established linear signature for existing archives.
+    const version=mode==='linear'?['xy-linear-fit-v1',LINEAR_PREDICTION_VERSION]
+      :['xy-dose-response-fit-v1',DOSE_RESPONSE_PREDICTION_VERSION];
+    const fitSignature=JSON.stringify([...version,
+      regressionTools.resultContractVersion(mode),dataset.datasetId,dataset.xColumnIds,
+      inputKind,observationUnit,mode,method,alpha,curveAlpha,min,max,
+      ...(mode==='linear'?[]:[estimatorIdentity]),rows]);
+    return {datasetId:dataset.datasetId,sourceIdentity:dataset.sourceIdentity,
+      sourceRevision:dataset.sourceRevision,fitSignature};
+  };
+
+  // Bind the numerical proof at the estimator's actual admission boundary.
+  // The fit identity is scientific; the runtime reuse key also accounts for
+  // returned presentation/domain metadata and range-filtering warnings.
+  function prepareXYFit(points, {inputKind='raw',observationUnit,mode,method,
+    alpha,curveAlpha,fitSpec,domain,totalCount,estimatorOptions={},migrated=false}){
+    if(!supportsXYFitIdentityMode(mode)||method!=='ols'||!['individual','mean'].includes(observationUnit)) return null;
+    let estimatorIdentity=null;
+    if(isDoseResponseFit(mode)){
+      // The independent ordinary OLS fit owns this cache. Shared-parameter
+      // or explicitly tuned optimizers need their own scientific admission
+      // contract, not an alias of the ordinary fit.
+      if(!supportsOrdinaryDoseResponseFitOptions(fitSpec.raw,estimatorOptions)) return null;
+      estimatorIdentity=encodeXYFitData({spec:fitSpec.raw,xScale:fitSpec.xScale});
+    }
+    const identity=regressionTools.buildXYFitIdentity({dataset:points[0]?.sourceDataset,
+      points,inputKind,observationUnit,mode,method,alpha,curveAlpha,estimatorIdentity,range:{
+        minX:Number.isFinite(fitSpec.range?.minX)?fitSpec.range.minX:null,
+        maxX:Number.isFinite(fitSpec.range?.maxX)?fitSpec.range.maxX:null
+      }});
+    const key=mode==='linear'?JSON.stringify([domain,totalCount,fitSpec.raw])
+      :JSON.stringify([domain,totalCount,estimatorIdentity,migrated===true]);
+    return identity ? {identity,key,points,mode,inputKind} : null;
+  }
+
+  // This is a bounded, owner-local estimator cache, not a result scheduler.
+  // Only verified fitted numerical results are retained. The stored model
+  // is never handed out directly, and no closure over a previous owner or
+  // observation matrix survives in its canonical snapshot.
+  function copyXYFitData(value){
+    if(Array.isArray(value)) return value.map(copyXYFitData);
+    if(value!==null&&typeof value==='object'){
+      return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,copyXYFitData(item)]));
+    }
+    if(typeof value==='function') throw new TypeError('Unexpected function in XY fit data.');
+    return value;
+  }
+
+  const xyFitCacheStores=new WeakMap();
+  const xyFitCacheCapacity=32;
+
+  function createXYFitCache(seed){
+    const entries=new Map(seed);
+    let hits=0,misses=0,revision=0;
+    function store(admission,data){
+      const id=admission.identity.datasetId;
+      entries.delete(id);
+      entries.set(id,{key:admission.key,fitSignature:admission.identity.fitSignature,model:copyXYFitData(data)});
+      while(entries.size>xyFitCacheCapacity) entries.delete(entries.keys().next().value);
+      revision++;
+    }
+    const matches=(admission,entry)=>!!admission&&!!entry&&entry.key===admission.key
+      &&entry.fitSignature===admission.identity.fitSignature;
+    const cache=Object.freeze({
+      lookup(admission){
+        if(!admission) return null;
+        const id=admission.identity.datasetId;
+        const entry=entries.get(id);
+        if(!matches(admission,entry)||!readAdmittedXYFit(entry.model,admission)){misses++;return null;}
+        hits++;
+        entries.delete(id);entries.set(id,entry);
+        const model=copyXYFitData(entry.model);
+        model.xyFitIdentity={...admission.identity};
+        const basis=copyXYFitData(model.predictionBasis);
+        model.predict=x=>predictFromBasis(basis,x);
+        // Only raw linear predictions have the established exact sequence
+        // reconstruction contract. Preserve the actual nonlinear estimator
+        // vector (4PL can order its observations by concentration).
+        if(model.mode==='linear'&&admission.inputKind==='raw') model.predictions=admission.points.map(p=>model.predict(p.x));
+        return model;
+      },
+      remember(admission,model){
+        if(!admission||!readAdmittedXYFit(model,admission)) return;
+        const {predict:_predict,xyFitIdentity:_identity,...data}=model;
+        if(model.mode==='linear'&&admission.inputKind==='raw') delete data.predictions;
+        store(admission,data);
+      },
+      // Live worker transport only. This is not an archive admission API:
+      // call only with a result produced by the trusted current worker job.
+      exportLiveTransfer(admission){
+        const entry=admission&&entries.get(admission.identity.datasetId);
+        return matches(admission,entry)?{key:entry.key,identity:{...admission.identity},
+          model:copyXYFitData(entry.model)}:null;
+      },
+      acceptLiveTransfer(admission,transfer){
+        if(!admission||!transfer||transfer.key!==admission.key
+          ||transfer.identity?.datasetId!==admission.identity.datasetId
+          ||transfer.identity.sourceIdentity!==admission.identity.sourceIdentity
+          ||transfer.identity.sourceRevision!==admission.identity.sourceRevision
+          ||transfer.identity.fitSignature!==admission.identity.fitSignature
+          ||admission.inputKind!=='raw'||!readAdmittedXYFit(transfer.model,admission)) return false;
+        store(admission,transfer.model);
+        return true;
+      },
+      revision:()=>revision,
+      stats:()=>({hits,misses,size:entries.size}),
+      preparePublication(){
+        // Numerical entries are privately owned, immutable snapshots. Share
+        // them with a calculation-local working cache, not with another owner.
+        const baseline=new Map(entries);
+        const working=createXYFitCache(baseline);
+        let consumed=false;
+        return Object.freeze({
+          cache:working,
+          isCurrent:()=>!consumed,
+          install(){
+            if(consumed) return false;
+            consumed=true;
+            const staged=xyFitCacheSnapshots.get(working)();
+            for(const [id,entry] of staged){
+              if(baseline.get(id)===entry) continue;
+              entries.delete(id);entries.set(id,entry);revision++;
+            }
+            while(entries.size>xyFitCacheCapacity) entries.delete(entries.keys().next().value);
+            const counters=working.stats();
+            hits+=counters.hits;misses+=counters.misses;
+            return true;
+          }
+        });
+      }
+    });
+    xyFitCacheStores.set(cache,store);
+    xyFitCacheSnapshots.set(cache,()=>new Map(entries));
+    return cache;
+  }
+  const xyFitCacheSnapshots=new WeakMap();
+  regressionTools.createXYFitCache = () => createXYFitCache();
+
+  regressionTools.ownerXYFitCache = owner => {
+    if(!owner?.tabId||!owner.cache) return null;
+    return owner.cache.xyFit ||= regressionTools.createXYFitCache();
+  };
+
+  const ownerFitPublications=new WeakMap();
+  regressionTools.prepareOwnerXYFitPublication = owner => {
+    const base=regressionTools.ownerXYFitCache(owner);
+    if(!base) return null;
+    const prepared=base.preparePublication();
+    const publication=Object.freeze({
+      cache:prepared.cache,
+      isCurrent:()=>owner.cache.xyFit===base&&prepared.isCurrent(),
+      install(){
+        return publication.isCurrent()&&prepared.install();
+      }
+    });
+    ownerFitPublications.set(publication,owner);
+    return publication;
+  };
+  regressionTools.getOwnerXYFitPublicationCache = (owner,publication) =>
+    publication==null ? owner?.cache?.xyFit
+      : ownerFitPublications.get(publication)===owner&&publication.isCurrent()?publication.cache:null;
+
+  function completeXYFit(model,admission,cache){
+    if(admission&&readAdmittedXYFit(model,admission)){
+      model.xyFitIdentity={...admission.identity};
+      cache?.remember(admission,model);
+    }
+    return model;
+  }
+
+  // One pure request/result contract for ordinary XY regression consumers.
+  // Owners supply already admitted fit signatures, source revision witnesses
+  // and exact dataset identities. This layer neither fits nor resolves tabs.
+  const XY_PREDICTION_REPORT_VERSION = 1;
+  regressionTools.xyPredictionReportVersion = XY_PREDICTION_REPORT_VERSION;
+  const validPredictionId = id => (typeof id==='string' && id.length>0 && id.trim()===id)
+    || (Number.isSafeInteger(id) && id>=0);
+  const predictionIntervals = ['none','mean','prediction'];
+  const predictionDirections = ['forward','inverse'];
+  const predictionRecord = value => value && typeof value==='object' && !Array.isArray(value);
+  const validPredictionCount = value => value===null || (Number.isSafeInteger(value)&&value>0);
+  const predictionBoolean = (source,key) => {
+    if(!Object.hasOwn(source,key)) return false;
+    if(typeof source[key]!=='boolean') throw new TypeError('Invalid prediction setting: '+key);
+    return source[key];
+  };
+
+  regressionTools.normalizeXYPredictionSettings = value => {
+    const source = value===undefined ? {} : value;
+    if(!predictionRecord(source) || (Object.hasOwn(source,'version')&&source.version!==XY_PREDICTION_REPORT_VERSION))
+      throw new TypeError('Unsupported XY prediction settings.');
+    const interval = key => {
+      const kind=Object.hasOwn(source,key)?source[key]:'none';
+      if(!predictionIntervals.includes(kind)) throw new TypeError('Invalid prediction interval: '+key);
+      return kind;
+    };
+    // Omit inherited overrides from the canonical settings and signature.
+    // Historical archives therefore retain their exact prediction identity.
+    const unknownInterval = key => {
+      if(!Object.hasOwn(source,key)||source[key]===null) return null;
+      return interval(key);
+    };
+    const unknownForwardInterval=unknownInterval('unknownForwardInterval');
+    const unknownInverseInterval=unknownInterval('unknownInverseInterval');
+    const datasetIds=Object.hasOwn(source,'datasetIds')?source.datasetIds:null;
+    if(datasetIds!==null&&(!Array.isArray(datasetIds)||!datasetIds.every(validPredictionId)
+      ||new Set(datasetIds).size!==datasetIds.length)) throw new TypeError('Invalid prediction dataset selection.');
+    const targets=Object.hasOwn(source,'targets')?source.targets:[];
+    if(!Array.isArray(targets)) throw new TypeError('Invalid prediction targets.');
+    const ids=new Set();
+    const normalizedTargets=targets.map(target=>{
+      if(!predictionRecord(target)||!validPredictionId(target.id)||ids.has(target.id)
+        ||!predictionDirections.includes(target.direction)||!Number.isFinite(target.target))
+        throw new TypeError('Invalid or duplicate prediction target.');
+      ids.add(target.id);
+      const count=Object.hasOwn(target,'newObservationCount')?target.newObservationCount:1;
+      if(!validPredictionCount(count)) throw new TypeError('Invalid prediction observation count.');
+      return {id:target.id,direction:target.direction,target:target.target,newObservationCount:count};
+    });
+    const level=Object.hasOwn(source,'confidenceLevel')?source.confidenceLevel:null;
+    if(level!==null&&(!Number.isFinite(level)||!(level>0&&level<100))) throw new TypeError('Invalid prediction confidence level.');
+    return {version:XY_PREDICTION_REPORT_VERSION,enabled:predictionBoolean(source,'enabled'),
+      includeUnknowns:predictionBoolean(source,'includeUnknowns'),datasetIds:datasetIds===null?null:datasetIds.slice(),
+      targets:normalizedTargets,forwardInterval:interval('forwardInterval'),inverseInterval:interval('inverseInterval'),
+      confidenceLevel:level,allowExtrapolation:predictionBoolean(source,'allowExtrapolation'),
+      ...(unknownForwardInterval===null?{}:{unknownForwardInterval}),
+      ...(unknownInverseInterval===null?{}:{unknownInverseInterval})};
+  };
+
+  // Preferences belong to one graph owner. Normalize at hydration and copy
+  // nested requests so duplicate/sibling owners never share mutable settings.
+  regressionTools.normalizeXYPredictionPreferences = source => ({
+    predictionSettings:regressionTools.normalizeXYPredictionSettings(source?.predictionSettings),
+    predictionExpanded:source?.predictionExpanded===true,
+    predictionShowIdentities:source?.predictionShowIdentities===true
+  });
+
+  // A disclosure is presentation state. Request settings only affect the
+  // report unless they change admission of unknown samples to the analysis.
+  regressionTools.classifyXYPredictionPreferenceChange = (previous,next) => {
+    const before=regressionTools.normalizeXYPredictionPreferences(previous);
+    const after=regressionTools.normalizeXYPredictionPreferences(next);
+    if(JSON.stringify(before)===JSON.stringify(after)) return 'none';
+    const a=before.predictionSettings,b=after.predictionSettings;
+    if(JSON.stringify(a)===JSON.stringify(b)) return 'presentation';
+    return (a.enabled&&a.includeUnknowns)!==(b.enabled&&b.includeUnknowns)?'scientific':'report';
+  };
+
+  // Canonical XY mutation domains. These are payload semantics, not widget
+  // names or caller-supplied exemptions. Unknown fields remain scientific.
+  // In particular log policy, source identities, grouping, thresholds,
+  // observation settings, inference and forecast remain in the fit dependency.
+  const xyAppearanceFields = Object.freeze([
+    'title','xLabel','yLabel','zLabel','axisLabelInference','axisLabelModes','rotation',
+    'dotSize','dotSizeOverrideEnabled','dotSizeOverrideRaw','markerSizePolicy',
+    'fill','border','borderWidth','alpha','markerFillAlpha','markerOutlineAlpha',
+    'globalShape','groupShapes','labelColors','labelShapes','labelStyles','seriesStyles',
+    'overlayStyles','colorScheme','colorSchemeUserOverride','textColor','backgroundColor',
+    'colorMode','densityPalette','legendLabel','legendLayout','legendMembership','legendText',
+    'showLegend','legendUserOverride','legendAutoHidden','fontSize','fontStyles','labelPositions',
+    'showGrid','gridStyle','showFrame','axisPresentation2d','equalAxes','equalScaleAxes',
+    'axesVarianceScaled','includeZeroX','includeZeroY','xMin','xMax','yMin','yMax',
+    'originMode','originX','originY','logBaseX','logBaseY','displayMode','errorBarWidth',
+    'uncertaintyDisplay','uncertaintyMetric','uncertaintyBandTransparency','summaryDisplay',
+    'showErrorBars','showGroupedReplicatePoints','showSignificantLabels','selectedRows','notes','advisorState',
+    'showTrendLine','showLine','showIntervals','showConfidenceIntervals','showPredictionIntervals',
+    'showCI','showPI','showPlotStats','showDiagnostics'
+  ]);
+  const xyAxisAppearanceFields = Object.freeze([
+    'strokeWidth','color','prismAxisTargetPx','cartesianFrameLayout','gridAxes',
+    'manualMinX','manualMaxX','manualMinY','manualMaxY','tickIntervalX','tickIntervalY',
+    'tickStartX','tickStartY','autoRangeHintX','autoRangeHintY','majorTickLengthX','majorTickLengthY',
+    'xLabelAngle','minorTicksX','minorTicksY','minorTickSubdivisionsX','minorTickSubdivisionsY',
+    'minorTickSpacingX','minorTickSpacingY','notationX','notationY','equationLines','additionalTicks','brokenAxis',
+    ...['X','Y'].flatMap(axis=>['minorTickExtent','minorTickLengthPercent','minorTickStroke',
+      'tickLengthReference','tickOriginPolicy'].map(key=>key+axis))
+  ]);
+  const xyPredictionPreferenceFields=['predictionSettings','predictionExpanded','predictionShowIdentities'];
+  regressionTools.selectXYAxisAppearance = axis => Object.fromEntries(
+    xyAxisAppearanceFields.filter(key=>Object.hasOwn(axis||{},key)).map(key=>[key,axis[key]]));
+  function withoutFields(record, fields){
+    const result={...record};
+    fields.forEach(key=>delete result[key]);
+    return result;
+  }
+  function replaceNonempty(record,key,value){
+    if(Object.keys(value).length) record[key]=value;
+    else delete record[key];
+  }
+  function xyFitDependency(component,payload){
+    const result=withoutFields(payload,['style']);
+    const config=withoutFields(payload.config,xyAppearanceFields);
+    replaceNonempty(config,'axis',withoutFields(config.axis,xyAxisAppearanceFields));
+    const section=component==='line'?'regression':'stats';
+    const preferences=regressionTools.normalizeXYPredictionPreferences(config[section]);
+    replaceNonempty(config,section,withoutFields(config[section],xyPredictionPreferenceFields));
+    const stats=withoutFields(config.stats,['showCI','showPI','showDiagnostics','advisor']);
+    replaceNonempty(stats,'statsOptions',withoutFields(stats.statsOptions,
+      ['showIntervals','showConfidenceIntervals','showPredictionIntervals','showPlotStats','showDiagnostics']));
+    replaceNonempty(config,'stats',stats);
+    result.config=config;
+    const meta=withoutFields(result.meta,['graphSizing']);
+    replaceNonempty(meta,'statsReporting',withoutFields(meta.statsReporting,['pValueScientific','figureSummaryEnabled']));
+    replaceNonempty(result,'meta',meta);
+    return {payload:result,unknownAdmission:preferences.predictionSettings.enabled&&preferences.predictionSettings.includeUnknowns};
+  }
+
+  // A report transition can retire or stale only its own computed view. Use
+  // actual source lineage, not display selection or the presence of a title.
+  function isXYReportView(view,component){
+    return view.kind==='derived'&&view.transformSpec?.runtimeOnly===true
+      &&view.transformSpec?.presentationOnly===true&&view.replayable!==true
+      &&view.computationKey===component+':predictions'&&view.transformSpec.type==='xy-predictions';
+  }
+  function xyReportSource(payload,component){
+    const graph=payload.dataViews;
+    if(!graph) return {source:'raw',views:[]};
+    const persistence=Shared.dataViewPersistence;
+    const selected=persistence?.resolveSavedAnalysisSource(payload);
+    const raw=persistence?.findRawView(graph);
+    if(!selected||!raw) return null;
+    return {source:selected.viewId,data:selected.data,exclusions:selected.exclusions,filters:selected.filters,
+      graph:withoutFields(graph,['views','activeViewId']),views:graph.views.filter(view=>!isXYReportView(view,component))};
+  }
+
+  // Only selection of an already accepted terminal result or its exact
+  // invalidation/retirement can preserve the fit dependency. New numerical
+  // output must pass the separate guarded publication transaction.
+  regressionTools.isXYReportViewTransition = (component,previous,next,impact) => {
+    const equal=Shared.undoManager.presentation.sameFields;
+    const oldGraph=previous.dataViews,newGraph=next.dataViews;
+    if(equal(oldGraph,newGraph)&&previous.activeDataViewId===next.activeDataViewId) return true;
+    if(!oldGraph||!newGraph) return false;
+    const sourceBefore=xyReportSource(previous,component),sourceAfter=xyReportSource(next,component);
+    if(!sourceBefore||!sourceAfter||!equal(sourceBefore,sourceAfter)) return false;
+    const oldOutputs=oldGraph.views.filter(view=>isXYReportView(view,component));
+    const newOutputs=newGraph.views.filter(view=>isXYReportView(view,component));
+    if(equal(oldOutputs,newOutputs)) return true;
+    if(impact!=='report') return false;
+    const section=component==='line'?'regression':'stats';
+    const enabled=regressionTools.normalizeXYPredictionPreferences(next.config?.[section]).predictionSettings.enabled;
+    return enabled?equal(newOutputs,oldOutputs.map(view=>({...view,sourceDataStale:true,replayProof:null})))
+      :newOutputs.length===0;
+  };
+
+  regressionTools.classifyXYOwnerMutation = (component,previous,next) => {
+    if(!['line','scatter'].includes(component)||previous?.type!==component||next?.type!==component) return 'scientific';
+    const equal=Shared.undoManager?.presentation?.sameFields;
+    if(!equal) return 'scientific';
+    if(equal(previous,next)) return 'none';
+    const section=component==='line'?'regression':'stats';
+    const preferenceImpact=regressionTools.classifyXYPredictionPreferenceChange(previous.config?.[section],next.config?.[section]);
+    const before=xyFitDependency(component,previous),after=xyFitDependency(component,next);
+    if(!equal(previous.dataViews,next.dataViews)||previous.activeDataViewId!==next.activeDataViewId){
+      if(!regressionTools.isXYReportViewTransition(component,previous,next,preferenceImpact)) return 'scientific';
+      delete before.payload.dataViews; delete after.payload.dataViews;
+      delete before.payload.activeDataViewId; delete after.payload.activeDataViewId;
+    }
+    if(!equal(before,after)) return 'scientific';
+    return preferenceImpact==='report'?'report':'presentation';
+  };
+
+  // Preserve the established payload shape for owners without this feature.
+  // Disabled but configured requests are still preferences and must survive.
+  regressionTools.serializeXYPredictionPreferences = source => {
+    const preferences=regressionTools.normalizeXYPredictionPreferences(source);
+    const defaults=regressionTools.normalizeXYPredictionSettings();
+    return {
+      ...(JSON.stringify(preferences.predictionSettings)===JSON.stringify(defaults)
+        ?{}:{predictionSettings:preferences.predictionSettings}),
+      ...(preferences.predictionExpanded?{predictionExpanded:true}:{}),
+      ...(preferences.predictionShowIdentities?{predictionShowIdentities:true}:{})
+    };
+  };
+
+  // The shared XY scientific fields have one normalization contract.
+  // Component adapters retain their historical observation-unit defaults and
+  // estimator availability; they do not supply a second confidence policy.
+  regressionTools.normalizeXYCommonAnalysisSettings = (source={},componentKey) => {
+    const observationKey=componentKey==='line'?'regressionObservationUnit':'observationUnit';
+    const defaultUnit=componentKey==='line'?'mean':'individual';
+    const unit=source[observationKey];
+    return {
+      [observationKey]:['individual','mean'].includes(unit)?unit:defaultUnit,
+      summaryObservationUnit:source.summaryObservationUnit==='mean'?'mean':'individual',
+      parameterConfidenceMethod:regressionTools.normalizeParameterConfidencePreference(source.parameterConfidenceMethod),
+      comparisonIntent:regressionTools.normalizeXYComparisonIntent(source.comparisonIntent),
+      ...regressionTools.normalizeXYPredictionPreferences(source),
+      confidenceLevel:regressionTools.normalizeCurveConfidenceLevel(source.confidenceLevel)??95,
+      curveConfidenceLevel:regressionTools.normalizeCurveConfidenceLevel(source.curveConfidenceLevel)
+    };
+  };
+
+  // Ordinary overlay visibility is an appearance endpoint, not a fit setting.
+  // Retain the established component payload vocabulary for older archives.
+  const xyOverlayKeys = Object.freeze({
+    line: Object.freeze(['showTrendLine','showIntervals','showPredictionIntervals','showPlotStats']),
+    scatter: Object.freeze(['showLine','showCI','showPI','showPlotStats'])
+  });
+  const pickOwn = (source,keys) => Object.fromEntries(keys.filter(key=>Object.hasOwn(source||{},key)).map(key=>[key,source[key]]));
+  regressionTools.xyOverlay = Object.freeze({
+    keys: component => xyOverlayKeys[component],
+    read(component,source){
+      return Object.fromEntries(xyOverlayKeys[component].map(key=>[key,source?.[key]===true]));
+    },
+    edit(component,source,key,value){
+      const keys=xyOverlayKeys[component];
+      if(!keys.includes(key)||typeof value!=='boolean') return null;
+      const next={...this.read(component,source),[key]:value};
+      if(!next[keys[0]]){
+        if(value&&(key===keys[1]||key===keys[2])) return null;
+        next[keys[1]]=false;
+        next[keys[2]]=false;
+      }
+      return next;
+    },
+    serialize(component,state){
+      if(component==='scatter') return {...state,stats:{showCI:state.showCI,showPI:state.showPI}};
+      const options={showIntervals:state.showIntervals||state.showPredictionIntervals,
+        showConfidenceIntervals:state.showIntervals,showPredictionIntervals:state.showPredictionIntervals,
+        showPlotStats:state.showPlotStats};
+      return {showTrendLine:state.showTrendLine,...options,stats:{statsOptions:options}};
+    },
+    select(component,config){
+      if(component==='scatter') return {...pickOwn(config,xyOverlayKeys.scatter),stats:pickOwn(config.stats,['showCI','showPI'])};
+      const options=['showIntervals','showConfidenceIntervals','showPredictionIntervals','showPlotStats'];
+      return {...pickOwn(config,['showTrendLine',...options]),stats:{statsOptions:pickOwn(config.stats?.statsOptions,options)}};
+    }
+  });
+
+  const normalizePredictionSourceTarget = (target,dataset,kind) => {
+    if(!predictionRecord(target)||!predictionDirections.includes(target.direction)||!Number.isFinite(target.target)
+      ||!validPredictionCount(target.newObservationCount)||!sameXYDataset(target.sourceDataset,dataset,kind))
+      throw new TypeError('Invalid table prediction target source.');
+    const binding=xyPhysicalBinding(target.sourceBinding,dataset,{allowMissingX:target.direction==='inverse'});
+    if(!binding) throw new TypeError('Invalid table prediction target binding.');
+    const [rowId,xColumnIds,columnIds]=binding;
+    // The absent predictor role is still part of the target identity. A
+    // missing X value cannot make the source X column disappear.
+    return {identity:{kind:'table',rowId,xColumnIds:xColumnIds.length?xColumnIds.slice():dataset.xColumnIds.slice(),
+      columnIds:columnIds.slice(),direction:target.direction},direction:target.direction,
+      target:target.target,newObservationCount:target.newObservationCount};
+  };
+
+  const predictionSeriesById = series => {
+    if(!Array.isArray(series)) throw new TypeError('Prediction requires an identified dataset collection.');
+    const byId=new Map();
+    for(const entry of series){
+      if(!predictionRecord(entry)||!validPredictionId(entry.datasetId)||byId.has(entry.datasetId))
+        throw new TypeError('Invalid or ambiguous prediction dataset identity.');
+      byId.set(entry.datasetId,entry);
+    }
+    return byId;
+  };
+
+  regressionTools.planXYPredictionReport = ({settings,series,fitSignature,sourceIdentity,sourceRevision,modelMode}) => {
+    const options=regressionTools.normalizeXYPredictionSettings(settings);
+    if(!options.enabled) return null;
+    if(typeof fitSignature!=='string'||!fitSignature.length||!validPredictionId(sourceIdentity)
+      ||!Number.isSafeInteger(sourceRevision)||sourceRevision<0) throw new TypeError('Prediction requires a signed fit and source revision.');
+    if(modelMode!==undefined&&!isDoseResponseFit(modelMode)) throw new TypeError('Invalid prediction model profile.');
+    const byId=predictionSeriesById(series);
+    for(const entry of byId.values()){
+      if(entry.model&&((modelMode!==undefined&&entry.model.mode!==modelMode)
+        ||(isDoseResponseFit(entry.model.mode)&&modelMode!==entry.model.mode)))
+        throw new TypeError('Prediction model differs from its report profile.');
+      const dataset=entry.sourceDataset;
+      const kind=xyDatasetRoles(dataset,'raw')?'raw':xyDatasetRoles(dataset,'summary')?'summary':null;
+      if(!kind || dataset.datasetId!==entry.datasetId || dataset.sourceIdentity!==sourceIdentity
+        || dataset.sourceRevision!==sourceRevision) throw new TypeError('Prediction requires current physical dataset evidence.');
+    }
+    const selected=options.datasetIds===null?[...byId.keys()]:options.datasetIds;
+    const missingDatasetIds=selected.filter(id=>!byId.has(id));
+    const requests=[];
+    const append=(datasetId,identity,target)=>{
+      const forward=target.direction==='forward';
+      const inherited=forward?options.forwardInterval:options.inverseInterval;
+      const override=forward?options.unknownForwardInterval:options.unknownInverseInterval;
+      requests.push({datasetId,identity,direction:target.direction,target:target.target,
+        newObservationCount:target.newObservationCount,
+        interval:identity.kind==='table'?(override??inherited):inherited,
+        confidenceLevel:options.confidenceLevel,allowExtrapolation:options.allowExtrapolation});
+    };
+    for(const id of selected){
+      for(const target of options.targets) append(id,{kind:'explicit',id:target.id},target);
+      const entry=byId.get(id);
+      if(!options.includeUnknowns||!entry) continue;
+      if(!Array.isArray(entry.predictionTargets)) throw new TypeError('Missing opted-in table prediction targets.');
+      const seen=new Set();
+      for(const record of entry.predictionTargets){
+        const dataset=entry.sourceDataset;
+        const kind=xyDatasetRoles(dataset,'raw')?'raw':'summary';
+        const target=normalizePredictionSourceTarget(record,dataset,kind);
+        const identity=target.identity;
+        const key=JSON.stringify(identity);
+        if(seen.has(key)) throw new TypeError('Duplicate table prediction target identity.');
+        seen.add(key);
+        append(id,identity,target);
+      }
+    }
+    // Revision is a separate publication witness: a target-only edit can
+    // change the source revision without changing the admitted fit identity.
+    // Labels and graph/view presentation are never part of these requests.
+    const signature=JSON.stringify([XY_PREDICTION_REPORT_VERSION,modelMode===undefined?LINEAR_PREDICTION_VERSION:DOSE_RESPONSE_PREDICTION_VERSION,
+      sourceIdentity,fitSignature,options,selected,missingDatasetIds,requests,...(modelMode===undefined?[]:[modelMode])]);
+    return {version:XY_PREDICTION_REPORT_VERSION,fitSignature,sourceIdentity,sourceRevision,
+      ...(modelMode===undefined?{}:{modelMode}),signature,missingDatasetIds,requests};
+  };
+
+  const buildXYPredictionReport = (input, linearQuantile) => {
+    const plan=regressionTools.planXYPredictionReport(input);
+    if(!plan) return null;
+    const byId=predictionSeriesById(input.series);
+    const outcomes=plan.requests.map(request=>{
+      const entry=byId.get(request.datasetId);
+      const result=!entry?{status:'unavailable',reason:'dataset-unavailable',estimate:null,confidenceSet:null}
+        : ['doseResponse4pl','doseResponse5pl'].includes(entry.model?.mode)
+          ? evaluateDoseResponsePrediction(entry.model,request)
+          : evaluateLinearPrediction(entry.model,request,linearQuantile);
+      return {datasetId:request.datasetId,identity:request.identity,direction:request.direction,
+        target:request.target,interval:request.interval,newObservationCount:request.newObservationCount,
+        requestedConfidenceLevel:request.confidenceLevel,...result};
+    });
+    const complete=outcomes.filter(row=>row.status==='ok'&&row.estimateStatus!=='representative'&&row.intervalStatus!=='unavailable').length;
+    const status=!outcomes.length ? (plan.missingDatasetIds.length?'unavailable':'empty')
+      : complete===outcomes.length&&!plan.missingDatasetIds.length?'ok'
+        : outcomes.some(row=>row.status==='ok')?'partial':'unavailable';
+    return {version:plan.version,fitSignature:plan.fitSignature,sourceIdentity:plan.sourceIdentity,
+      sourceRevision:plan.sourceRevision,...(plan.modelMode===undefined?{}:{modelMode:plan.modelMode}),
+      signature:plan.signature,status,missingDatasetIds:plan.missingDatasetIds,outcomes};
+  };
+
+  regressionTools.buildXYPredictionReport=input=>buildXYPredictionReport(input,predictionTQuantile);
+
+  regressionTools.supportsLiveXYPredictionFit = ({mode,method='ols',fitSpec={},...options}) =>
+    supportsXYFitIdentityMode(mode)&&method==='ols'&&(!fitSpec.globalFit||fitSpec.globalFit.enabled===false)
+    &&(!isDoseResponseFit(mode)||supportsOrdinaryDoseResponseFitOptions(fitSpec,options));
+  regressionTools.xyPredictionEligibilityReason='Predictions require a two-dimensional independent ordinary least-squares linear, 4PL or 5PL fit to the original input table.';
+
+  // Resolve the scientific role policy once, before projecting observations
+  // or unknown samples. Draw, explicit calculation and replay must agree;
+  // an inactive preference must not alter an incompatible fit's inputs.
+  regressionTools.isLiveXYPredictionEligible = ({rawSource,eligible=true,...fitOptions}) =>
+    eligible&&rawSource===true&&regressionTools.supportsLiveXYPredictionFit(fitOptions);
+
+  regressionTools.resolveLiveXYPredictionSettings = ({settings,...eligibility}) => {
+    if(!settings?.enabled||!regressionTools.isLiveXYPredictionEligible(eligibility)) return undefined;
+    return regressionTools.normalizeXYPredictionSettings(settings);
+  };
+
+  // Join actual ordinary fit outcomes to report datasets by physical
+  // identity, never position or display label. Unknown-only datasets need
+  // not have an ordinary fit outcome.
+  regressionTools.bindXYPredictionFitOutcomes = (series,outcomes,inputKind='raw') => {
+    const kind=inputKind==='raw'?'raw':inputKind==='entered-summary-moments-v1'?'summary':null;
+    if(!kind||!Array.isArray(series)||!Array.isArray(outcomes))
+      throw new TypeError('Invalid prediction fit outcome collection.');
+    const byId=new Map();
+    for(const entry of series){
+      const dataset=entry.sourceDataset;
+      if(!xyDatasetRoles(dataset,kind)||byId.has(dataset.datasetId)||!Array.isArray(entry.points))
+        throw new TypeError('Invalid or ambiguous prediction dataset identity.');
+      byId.set(dataset.datasetId,entry);
+    }
+    const fitted=new Map();
+    for(const outcome of outcomes){
+      const dataset=outcome?.sourceDataset;
+      const entry=byId.get(dataset?.datasetId);
+      if(!entry||!sameXYDataset(dataset,entry.sourceDataset,kind)
+        ||fitted.has(dataset.datasetId)||!Object.hasOwn(outcome,'model'))
+        throw new TypeError('Invalid or ambiguous ordinary fit outcome identity.');
+      fitted.set(dataset.datasetId,outcome.model);
+    }
+    return series.map(entry=>{
+      const id=entry.sourceDataset.datasetId;
+      if(!fitted.has(id)&&entry.points.length)
+        throw new TypeError('Missing ordinary fit outcome for an observed dataset.');
+      return {...entry,model:fitted.has(id)?fitted.get(id):null};
+    });
+  };
+
+  // The same admission planner authorizes both a live estimator result and
+  // a report-only lookup. A cache miss is not evidence of an unavailable fit.
+  function planXYPredictionSeriesFit(entry,inputKind,observationUnit,fitOptions){
+    const options={...fitOptions,observationUnit,invalidRows:entry.invalidRows};
+    if(inputKind==='entered-summary-moments-v1'){
+      return regressionTools.planSummaryXYFit(entry.points,{
+        ...options,fitSpec:{...options.fitSpec,observationUnit}
+      });
+    }
+    return regressionTools.planRawXYFit(entry.points,options);
+  }
+
+  regressionTools.readCachedXYPredictionFitOutcomes = ({series,inputKind='raw',
+    observationUnit,fitOptions,cache}) => {
+    if(!cache||!fitOptions||!regressionTools.supportsLiveXYPredictionFit(fitOptions)
+      ||!['raw','entered-summary-moments-v1'].includes(inputKind)
+      ||!['individual','mean'].includes(observationUnit)||!Array.isArray(series)||!series.length) return null;
+    const outcomes=[];
+    for(const entry of series){
+      if(!entry.sourceDataset||!Array.isArray(entry.points)) return null;
+      if(!entry.points.length){
+        // No standards: this dataset can have targets, but no ordinary fit.
+        outcomes.push({sourceDataset:entry.sourceDataset,model:null});
+        continue;
+      }
+      const admission=planXYPredictionSeriesFit(entry,inputKind,observationUnit,fitOptions);
+      const model=admission&&cache.lookup(admission);
+      if(!model) return null;
+      outcomes.push({sourceDataset:entry.sourceDataset,model});
+    }
+    return outcomes;
+  };
+
+  // The fit cache is plain numerical data apart from its reconstructed
+  // predictor. Preserve unavailable metrics and signed zero across JSON
+  // rather than coercing NaN/Infinity to null in an otherwise valid fit.
+  const archiveScalarTag='$graphitixXYFitScalar';
+  const encodeXYFitData=model=>JSON.stringify(model,(_key,value)=>{
+    if(value&&typeof value==='object'&&Object.hasOwn(value,archiveScalarTag)){
+      throw new TypeError('Reserved scalar tag in XY fit model.');
+    }
+    const token=value===undefined?'undefined':typeof value==='number'
+      ? Number.isNaN(value)?'nan':value===Infinity?'positive-infinity'
+        :value===-Infinity?'negative-infinity':Object.is(value,-0)?'negative-zero':null
+      :null;
+    return token===null?value:{[archiveScalarTag]:token};
+  });
+  const decodeXYFitValue=value=>{
+    if(!value||typeof value!=='object') return value;
+    if(Object.hasOwn(value,archiveScalarTag)){
+      if(Object.keys(value).length!==1) throw new TypeError('Invalid XY fit scalar.');
+      switch(value[archiveScalarTag]){
+        case 'undefined':return undefined;
+        case 'nan':return NaN;
+        case 'positive-infinity':return Infinity;
+        case 'negative-infinity':return -Infinity;
+        case 'negative-zero':return -0;
+        default:throw new TypeError('Unknown XY fit scalar.');
+      }
+    }
+    return Array.isArray(value)?value.map(decodeXYFitValue)
+      :Object.fromEntries(Object.entries(value).map(([key,item])=>[key,decodeXYFitValue(item)]));
+  };
+
+  // Capture the existing estimator cache, not a second fit or a summary
+  // reconstructed from rounded coefficients. The report's physical fit
+  // identity is checked again by the ordinary admission planner on restore.
+  regressionTools.captureXYPredictionArchiveFits=({series,inputKind='raw',observationUnit,fitOptions,cache})=>{
+    if(!xyFitCacheStores.has(cache)||!Array.isArray(series)) return null;
+    const entries=[];
+    for(const entry of series){
+      const admission=planXYPredictionSeriesFit(entry,inputKind,observationUnit,fitOptions);
+      const estimated=estimatedXYPredictionModel(entry.model,fitOptions.mode);
+      const transfer=estimated?cache.exportLiveTransfer(admission):null;
+      if(estimated&&!transfer) return null;
+      entries.push({datasetId:entry.sourceDataset.datasetId,identity:admission?.identity??null,
+        key:admission?.key??null,model:transfer?encodeXYFitData(transfer.model):null});
+    }
+    return {version:1,entries};
+  };
+
+  // Decode and stage exact physical fit identities without mutating any
+  // owner cache. Scientific output verification belongs to the caller.
+  // This private transaction is not an independent archive admission API.
+  function stageXYArchiveFits({archiveFits,series,inputKind,observationUnit,fitOptions}){
+    if(archiveFits?.version!==1||!Array.isArray(archiveFits.entries)||!Array.isArray(series)
+      ||archiveFits.entries.length!==series.length) return null;
+    const entries=new Map(archiveFits.entries.map(entry=>[entry?.datasetId,entry]));
+    if(entries.size!==series.length) return null;
+    const pending=[],bound=[];
+    try{
+      for(const entry of series){
+        const saved=entries.get(entry.sourceDataset?.datasetId);
+        if(!saved||!Object.hasOwn(saved,'model')) return null;
+        const admission=planXYPredictionSeriesFit(entry,inputKind,observationUnit,fitOptions);
+        if(JSON.stringify(saved.identity)!==JSON.stringify(admission?.identity??null)
+          ||saved.key!==(admission?.key??null)) return null;
+        let model=null;
+        if(saved.model!==null){
+          if(!admission||typeof saved.model!=='string') return null;
+          const data=decodeXYFitValue(JSON.parse(saved.model));
+          if(!readAdmittedXYFit(data,admission)) return null;
+          model={...data,xyFitIdentity:{...admission.identity}};
+          pending.push({admission,data});
+        }
+        bound.push({...entry,model});
+      }
+      return {bound,adopt(cache){
+        const store=xyFitCacheStores.get(cache);
+        if(!store) return false;
+        for(const {admission,data} of pending) store(admission,data);
+        return true;
+      }};
+    }catch(error){
+      if(error instanceof TypeError||error instanceof SyntaxError) return null;
+      throw error;
+    }
+  }
+
+  // No archive data enters the owner cache until all scientific signatures
+  // and the regenerated report agree. The caller also checks the materialized
+  // projection and archive integrity receipt before adopting this transaction.
+  regressionTools.prepareXYPredictionArchiveRestore=({archiveFits,report,settings,series,sourceEvidence,
+    inputKind='raw',observationUnit,fitOptions})=>{
+    const staged=stageXYArchiveFits({archiveFits,series,inputKind,observationUnit,fitOptions});
+    if(!staged) return null;
+    try{
+      const input=regressionTools.prepareLiveXYPredictionInput({settings,series:staged.bound,sourceEvidence,
+        inputKind,observationUnit,fitOptions});
+      if(!input||!regressionTools.verifyXYPredictionReport(report,input)) return null;
+      return Object.freeze({input,adopt:staged.adopt});
+    }catch(error){
+      if(error instanceof TypeError||error instanceof SyntaxError) return null;
+      throw error;
+    }
+  };
+
+  // Stage ordinary fits against the already admitted scientific result,
+  // independently of optional Predictions views. Only complete linear OLS
+  // collections are qualified; no partial cache adoption is allowed.
+  function stageOrdinaryXYArchive({archiveFits,series,summaries,inputKind='raw',observationUnit,fitOptions,projectSummary=regressionTools.createSummary}){
+    if(fitOptions?.mode!=='linear'||fitOptions.method!=='ols'||!Array.isArray(series)||!series.length
+      ||series.length>xyFitCacheCapacity||!Array.isArray(summaries)||summaries.length!==series.length) return null;
+    const byId=new Map(summaries.map(summary=>[summary?.xyFitIdentity?.datasetId,summary]));
+    if(byId.has(undefined)||byId.size!==series.length
+      ||new Set(series.map(entry=>entry.sourceDataset?.datasetId)).size!==series.length) return null;
+    const staged=stageXYArchiveFits({archiveFits,series,inputKind,observationUnit,fitOptions});
+    if(!staged) return null;
+    for(const entry of staged.bound){
+      const summary=byId.get(entry.sourceDataset?.datasetId);
+      if(!entry.model||!summary||JSON.stringify(projectSummary(entry.model))!==JSON.stringify(summary)) return null;
+    }
+    return staged;
+  }
+
+  regressionTools.captureOrdinaryXYFitArchive=({series,summaries,fitContextSignature,inputKind='raw',observationUnit,fitOptions,cache,projectSummary})=>{
+    if(fitOptions?.mode!=='linear'||fitOptions.method!=='ols'||!Array.isArray(series)||!Array.isArray(summaries)
+      ||!series.length||series.length!==summaries.length||!series.every(entry=>entry.sourceDataset)) return null;
+    const byId=new Map(summaries.map(summary=>[summary?.xyFitIdentity?.datasetId,summary]));
+    if(byId.has(undefined)||byId.size!==series.length) return null;
+    const bound=series.map(entry=>({...entry,model:byId.get(entry.sourceDataset.datasetId)}));
+    if(bound.some(entry=>!entry.model)) return null;
+    const archiveFits=regressionTools.captureXYPredictionArchiveFits({series:bound,inputKind,observationUnit,fitOptions,cache});
+    if(!stageOrdinaryXYArchive({archiveFits,series,summaries,inputKind,observationUnit,fitOptions,projectSummary})) return null;
+    return Shared.dataViewPersistence.createOrdinaryXYFitArchiveReceipt({archiveFits,fitContextSignature,summaries});
+  };
+
+  regressionTools.prepareOrdinaryXYFitArchiveRestore=({receipt,series,summaries,fitContextSignature,inputKind='raw',observationUnit,fitOptions,projectSummary})=>{
+    if(!Shared.dataViewPersistence.verifyOrdinaryXYFitArchiveReceipt({receipt,fitContextSignature,summaries})) return null;
+    const staged=stageOrdinaryXYArchive({archiveFits:receipt.archiveFits,series,summaries,inputKind,observationUnit,fitOptions,projectSummary});
+    return staged?Object.freeze({adopt:staged.adopt}):null;
+  };
+
+  // Admission is memoized only for this exact cache, receipt and current
+  // physical fit inputs. A receipt digest alone is not a cache-liveness proof.
+  const ordinaryXYArchiveAdmissions=new WeakMap();
+  regressionTools.admitOrdinaryXYFitArchive=({cache,receipt,...input})=>{
+    if(!xyFitCacheStores.has(cache)||!receipt||receipt.fitContextSignature!==input.fitContextSignature
+      ||!Array.isArray(input.series)||!input.series.length||input.series.length>xyFitCacheCapacity
+      ||!Array.isArray(input.summaries)) return false;
+    const admissions=input.series.map(entry=>planXYPredictionSeriesFit(entry,input.inputKind||'raw',
+      input.observationUnit,input.fitOptions));
+    if(admissions.some(admission=>!admission)) return false;
+    const signature=JSON.stringify([admissions.map(({key,identity})=>[key,identity]),input.summaries]);
+    const prior=ordinaryXYArchiveAdmissions.get(cache);
+    if(prior?.receipt===receipt&&prior.digest===receipt.digest
+      &&prior.revision===cache.revision()&&prior.signature===signature) return true;
+    const staged=regressionTools.prepareOrdinaryXYFitArchiveRestore({...input,receipt});
+    if(!staged||!staged.adopt(cache)) return false;
+    ordinaryXYArchiveAdmissions.set(cache,{receipt,digest:receipt.digest,revision:cache.revision(),signature});
+    return true;
+  };
+
+  // Assemble a report only from the actual current owner source and live
+  // estimator outcomes. The caller must pass each dataset's ordinary
+  // outcome, including an explicit null/failed fit. No positional or label
+  // lookup is allowed. This is not a saved numerical model admission path.
+  regressionTools.prepareLiveXYPredictionInput = ({settings,series,sourceEvidence,inputKind='raw',
+    observationUnit,fitOptions}) => {
+    const normalized=regressionTools.normalizeXYPredictionSettings(settings);
+    if(!normalized.enabled) return null;
+    if(!fitOptions||!regressionTools.supportsLiveXYPredictionFit(fitOptions)
+      ||!['raw','entered-summary-moments-v1'].includes(inputKind)
+      ||!['individual','mean'].includes(observationUnit)){
+      throw new TypeError('Prediction requires an eligible independent ordinary OLS fit.');
+    }
+    const sourceIdentity=sourceEvidence?.sourceIdentity,sourceRevision=sourceEvidence?.sourceRevision;
+    if(typeof sourceIdentity!=='string'||!sourceIdentity||!Number.isSafeInteger(sourceRevision)||sourceRevision<0
+      ||!Array.isArray(series)||!series.length) throw new TypeError('Prediction requires an identified current source.');
+    const kind=inputKind==='raw'?'raw':'summary';
+    const identities=[];
+    const bound=series.map(entry=>{
+      const dataset=entry.sourceDataset;
+      if(!xyDatasetRoles(dataset,kind)||dataset.sourceIdentity!==sourceIdentity||dataset.sourceRevision!==sourceRevision
+        ||!Array.isArray(entry.points)||!Object.hasOwn(entry,'model')){
+        throw new TypeError('Prediction requires current physical datasets and explicit ordinary fit outcomes.');
+      }
+      const admission=planXYPredictionSeriesFit(entry,inputKind,observationUnit,fitOptions);
+      const identity=admission?.identity;
+      let model=estimatedXYPredictionModel(entry.model,fitOptions.mode);
+      if(model){
+        const proof=model.xyFitIdentity;
+        if(!identity||identity.datasetId!==dataset.datasetId||proof?.datasetId!==identity.datasetId
+          ||proof.sourceIdentity!==sourceIdentity||proof.fitSignature!==identity.fitSignature
+          ||!Number.isSafeInteger(proof.sourceRevision)||proof.sourceRevision<0||proof.sourceRevision>sourceRevision
+          ||!readAdmittedXYFit(model,admission)){
+          throw new Error('Unverified or stale ordinary prediction fit.');
+        }
+        // A new unknown value changes the source revision, not the fit.
+        // Rebind only after exact estimator-input proof.
+        if(proof.sourceRevision!==sourceRevision) model={...model,xyFitIdentity:{...identity}};
+      }else model=null;
+      identities.push([dataset.datasetId,identity?.fitSignature??null,model?'estimated':'unavailable']);
+      return {datasetId:dataset.datasetId,sourceDataset:dataset,model,
+        ...(normalized.includeUnknowns?{predictionTargets:entry.predictionTargets}:{})};
+    });
+    predictionSeriesById(bound);
+    identities.sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:0);
+    const nonlinear=isDoseResponseFit(fitOptions.mode);
+    const input={settings:normalized,series:bound,
+      ...(nonlinear?{modelMode:fitOptions.mode}:{}),
+      fitSignature:JSON.stringify(nonlinear
+        ?['owner-dose-response-prediction-fit-v1',fitOptions.mode,regressionTools.resultContractVersion(fitOptions.mode),identities]
+        :['owner-linear-prediction-fit-v1',identities]),sourceIdentity,sourceRevision};
+    // Validate every physical target before any evaluation/publication.
+    regressionTools.planXYPredictionReport(input);
+    return input;
+  };
+
+  // Collect raw report inputs by actual scientific dataset identity. A
+  // dataset with unknowns but no standards remains visible as a candidate;
+  // missing physical proof is an explicit refusal, not an ordinal fallback.
+  regressionTools.collectRawXYPredictionSeries = ({datasets,points,targets=[]}) => {
+    if(!Array.isArray(datasets)||!Array.isArray(points)||!Array.isArray(targets)){
+      throw new TypeError('Invalid raw XY prediction projection.');
+    }
+    const series=datasets.filter(entry=>entry.sourceDataset).map(entry=>({
+      ...entry,datasetId:entry.sourceDataset.datasetId,points:[],predictionTargets:[]
+    }));
+    const byId=predictionSeriesById(series);
+    for(const [records,key] of [[points,'points'],[targets,'predictionTargets']]){
+      for(const record of records){
+        const entry=byId.get(record?.sourceDataset?.datasetId);
+        if(!entry||!sameXYDataset(entry.sourceDataset,record.sourceDataset,'raw')||!record.sourceBinding){
+          throw new Error('Raw prediction source lacks a verified physical observation or target.');
+        }
+        entry[key].push(record);
+      }
+    }
+    return series;
+  };
+
+  // Archive admission is not a schema/version assertion. The caller must
+  // first verify the owning fit and canonical source; this then verifies
+  // all report semantics, including actual numerical outcomes.
+  regressionTools.verifyXYPredictionReport = (report,input) => {
+    // Invalid/stale source identity is an admission refusal, not a
+    // calculation error. Reject it before invoking the strict planner.
+    if(!report || report.sourceIdentity!==input?.sourceIdentity
+      || report.sourceRevision!==input?.sourceRevision
+      || report.fitSignature!==input?.fitSignature) return false;
+    const expected=regressionTools.buildXYPredictionReport(input);
+    if(!expected) return false;
+    const saved=JSON.stringify(report);
+    if(saved===JSON.stringify(expected)) return true;
+    // Existing linear reports retain their exact materialized results and
+    // admitted fits. No numerical tolerance or partial-field comparison:
+    // replay precisely the historical quantile, and only for this format.
+    return report.modelMode===undefined
+      && saved===JSON.stringify(buildXYPredictionReport(input,legacyPredictionTQuantile));
+  };
+
+  // Pure projection for the report and materialized view. The canonical
+  // outcome remains the only source of numbers and confidence set topology.
+  regressionTools.projectXYPredictionRows = report => {
+    if(!report||report.version!==XY_PREDICTION_REPORT_VERSION||!Array.isArray(report.outcomes)) return [];
+    return report.outcomes.map(row=>{
+      const intervals=row.confidenceSet?.intervals;
+      const bound=value=>value==='-infinity'?'-∞':value==='+infinity'?'+∞':String(value);
+      const confidenceSet=intervals ? intervals.length
+        ? intervals.map(({lower,upper})=>`${lower==='-infinity'?'(':'['}${bound(lower)}, ${bound(upper)}${upper==='+infinity'?')':']'}`).join(' ∪ ')
+        : '∅' : '';
+      return {datasetId:row.datasetId,identity:row.identity,direction:row.direction,target:row.target,
+        estimate:row.estimate,interval:row.interval,confidenceLevel:row.confidenceLevel??null,
+        newObservationCount:row.interval==='prediction'?row.newObservationCount:null,
+        lower:row.confidenceSet?.kind==='bounded'?intervals[0].lower:null,
+        upper:row.confidenceSet?.kind==='bounded'?intervals[0].upper:null,
+        confidenceSet,extrapolated:row.extrapolated===true,status:row.estimateStatus??row.status,
+        intervalStatus:row.intervalStatus??'unavailable',
+        requestedConfidenceLevel:row.requestedConfidenceLevel,
+        reason:row.reason??row.intervalReason??null,
+        ...(isDoseResponseFit(report.modelMode)?{intervalMethod:row.intervalMethod??null,
+          estimateReason:row.estimateReason??null}:{})};
+    });
+  };
+
+  // A single tabular projection for the report and the terminal DataView.
+  // Labels are presentation only: retain physical dataset and request
+  // identities even for duplicate labels, duplicate values or missing fits.
+  const predictionPrimaryColumns=Object.freeze({
+    'Dataset':130,'Direction':76,'Known value':94,'Estimate':94,'Estimate status':120,
+    'Reason':220,'Lower bound':100,'Upper bound':100,'Interval':130,'Interval status':120
+  });
+  const predictionTechnicalColumns=Object.freeze(['Dataset identity','Target identity']);
+  regressionTools.predictionColumnPresentation = (headers, {includeTechnical=true} = {}) => {
+    // Historical matrices keep their archive order and digest. The read-only
+    // projection can still present them in the current result-first order.
+    const primary=Object.keys(predictionPrimaryColumns);
+    const order=[...primary,...headers.filter(name=>!primary.includes(name)&&!predictionTechnicalColumns.includes(name)),
+      ...(includeTechnical ? predictionTechnicalColumns : [])];
+    return order.filter(name=>headers.includes(name)).map(name=>({
+      index:headers.indexOf(name),width:predictionPrimaryColumns[name]||
+        (predictionTechnicalColumns.includes(name)?220:145)
+    }));
+  };
+  regressionTools.projectXYPredictionMatrix = (report, series = [], {legacyOrder=false} = {}) => {
+    const labels=new Map(series.map(entry=>[entry.datasetId,entry.label??entry.name??'']));
+    const header=['Dataset','Dataset identity','Target identity','Direction','Known value',
+      'Estimate','Interval','Requested confidence (%)','Confidence (%)','Sample count',
+      'Lower bound','Upper bound','Confidence set','Extrapolated','Estimate status',
+      'Interval status','Reason'];
+    const nonlinear=isDoseResponseFit(report?.modelMode);
+    if(nonlinear) header.push('Interval method','Estimate qualification');
+    const matrix = [header,...regressionTools.projectXYPredictionRows(report).map(row=>[
+      labels.get(row.datasetId)||String(row.datasetId),String(row.datasetId),
+      JSON.stringify(row.identity),row.direction,row.target,row.estimate,row.interval,
+      row.requestedConfidenceLevel,row.confidenceLevel,row.newObservationCount,
+      row.lower,row.upper,row.confidenceSet,row.extrapolated?'Yes':'No',row.status,
+      row.intervalStatus,row.reason,
+      ...(nonlinear?[row.intervalMethod==='local-jacobian-t'?'Local Jacobian / t approximation'
+        :row.intervalMethod==='local-jacobian-t-inversion'?'Inverted local Jacobian / t band':null,
+        row.estimateReason]:[])
+    ])];
+    // Keep every identity and diagnostic in the terminal table and its
+    // exports, but lead with the scientific result rather than JSON keys.
+    // Legacy ordering is read only when admitting an existing archive.
+    if(legacyOrder) return matrix;
+    const order = regressionTools.predictionColumnPresentation(header).map(column=>column.index);
+    return matrix.map(row=>order.map(index=>row[index]));
+  };
+
   // The null and fitted sums of squares must use the same response scale.
   const gaussianModelTest = (nullSse, residualSse, df1, df2, responseScale='Y') => {
     const test=computeGroupedExtraSumSquaresF(nullSse,df1+df2,residualSse,df2);
@@ -1318,7 +2926,7 @@
       modelDf2:test.df2,modelTestScale:responseScale} : {};
   };
 
-  const computeLinearModel = ({points, alpha, domain, method='ols', mode='linear'}) => {
+  const computeLinearModel = ({points, alpha, curveAlpha=alpha, domain, method='ols', mode='linear'}) => {
     const throughOrigin = mode === 'linearThroughOrigin';
     const n = points.length, k = throughOrigin ? 1 : 2;
     if(n < Math.max(2,k)) return null;
@@ -1414,12 +3022,15 @@
     }):null;
     const intervals=method==='ols'&&inferenceAvailable?buildIntervalSamples({
       xtxInv:fit.inverse,coefficients:throughOrigin?[fit.slope*yScale]:[centerY,fit.slope*yScale],
-      residualMoments,domain,alpha,basisBuilder:x=>throughOrigin?[basis(x)]:[1,basis(x)]
+      residualMoments,domain,alpha:curveAlpha,basisBuilder:x=>throughOrigin?[basis(x)]:[1,basis(x)]
     }):null;
     const summary={intercept,slope,equation:throughOrigin?'y = '+formatEquationNumber(slope)+'x':formatLinearEquation(intercept,slope),
       parameters:throughOrigin?{Slope:slope,Intercept:0}:{Intercept:intercept,Slope:slope},
       primaryParameter:{label:'Slope',value:slope}};
     return {mode,fitMethod:method,coefficients,predict,predictionBasis,predictions,domain,summary,coefficientStats,coefficientCovariance,warnings,
+      ...(mode==='linear'&&method==='ols'?{
+        linearPredictionGeometry:linearPredictionGeometry(points,inferenceAvailable?fit.inverse:null,alpha)
+      }:{}),
       metrics:{sampleSize:n,predictors:1,parameterCount:k,residualDf:df,degreesOfFreedom:df,
         sse,weightedSSE,syx:method==='ols'&&df>0?Math.sqrt(sse/df):NaN,
         sst,r2,r2Kind:throughOrigin?'uncentered':null,
@@ -1428,7 +3039,7 @@
         rmse:Math.sqrt(sse/n),mae:residuals.reduce((sum,value)=>sum+Math.abs(value),0)/n,
         inferenceAvailable,aic:NaN,aicc:NaN,bic:NaN},
       residuals:summarizeResiduals(residuals),
-      intervals:intervals?.summary?{...intervals,alpha,confidenceLevel:(1-alpha)*100}:null,
+      intervals:intervals?.summary?{...intervals,alpha:curveAlpha,confidenceLevel:(1-curveAlpha)*100}:null,
       derived:{xIntercept:slope!==0?-intercept/slope:NaN}};
   };
 
@@ -1457,7 +3068,7 @@
     return transform;
   };
 
-  const computePolynomialModel = ({ points, degree, alpha, domain, xVals, yVals, sst }) => {
+  const computePolynomialModel = ({ points, degree, alpha, curveAlpha=alpha, domain, xVals, yVals, sst }) => {
     try{
       const center = xVals.reduce((sum, value) => sum + value, 0) / Math.max(xVals.length, 1);
       const scale = Math.max(...xVals.map(value => Math.abs(value - center)), 0);
@@ -1506,7 +3117,7 @@
         coefficients: normalizedCoefficients,
         residuals,
         domain,
-        alpha,
+        alpha:curveAlpha,
         sampleCount: 160,
         basisBuilder: x => {
           const normalizedX = normalizeX(x);
@@ -1561,7 +3172,7 @@
         coefficientStats,
         coefficientCovariance,
         intervals: intervalInfo.summary ? {
-          alpha,
+          alpha:curveAlpha,
           tCritical: intervalInfo.tCritical,
           degreesOfFreedom: intervalInfo.degreesOfFreedom,
           samples: intervalInfo.samples,
@@ -1573,14 +3184,6 @@
       console.error('Polynomial regression failure', err);
       return null;
     }
-  };
-
-  const safePow10 = (exponent) => {
-    if(!Number.isFinite(exponent)){
-      return NaN;
-    }
-    const bounded = Math.max(-308, Math.min(308, exponent));
-    return Math.pow(10, bounded);
   };
 
   // Unlike the stabilized sigmoid evaluator, an actual concentration or its
@@ -1733,19 +3336,42 @@
 
   // Analytic derivatives in physical bottom/top/log-concentration/hill
   // coordinates; exact zero concentration has its limiting derivative.
-  const doseResponseGradient=(params,x)=>{
-    const span=params.top-params.bottom;
-    if(x===-Infinity){
-      if(params.hillSlope===0) return [NaN,NaN,NaN,NaN];
-      return params.hillSlope>0?[1,0,0,0]:[0,1,0,0];
+  // Derivatives in the estimator's physical parameter coordinates.
+  // Compute both sigmoid tails without 1-q cancellation or exponent clipping.
+  // Location is LogIC50 for 4PL, LogLocation for asymmetric 5PL.
+  const doseResponseParameterGradient=(coefficients,logX)=>{
+    const [bottom,top,location,hill,asymmetry=1]=coefficients;
+    const span=top-bottom, size=coefficients.length;
+    const unavailable=()=>Array(size).fill(NaN);
+    if(!Number.isFinite(span)||!(asymmetry>0)) return unavailable();
+    if(logX===-Infinity){
+      if(hill===0) return unavailable();
+      return hill>0?[1,0,0,0]:[0,1,0,0];
     }
-    const q=1/(1+safePow10((params.logIC50-x)*params.hillSlope));
-    const common=-span*Math.LN10*q*(1-q);
-    return [1-q,q,common*params.hillSlope,common*(params.logIC50-x)];
+    const delta=location-logX;
+    if(!Number.isFinite(delta)) return unavailable();
+    const z=hill===0?0:delta*hill*Math.LN10;
+    const logDenominator=softplus(z);
+    const logQ=-asymmetry*logDenominator;
+    const q=Math.exp(logQ);
+    // Multiply by the derivative coordinate in log magnitude, preserving
+    // representable tails even when q or its complement alone underflows.
+    const logCommon=Math.log(Math.abs(span))+Math.log(asymmetry)+logQ
+      -softplus(-z)+Math.log(Math.LN10);
+    const derivative=value=>value===0||span===0?0
+      :-Math.sign(span)*Math.sign(value)*Math.exp(logCommon+Math.log(Math.abs(value)));
+    const g=[-Math.expm1(logQ),q,derivative(hill),derivative(delta)];
+    if(size===5){
+      const asymDerivative=span===0||logDenominator===0||logDenominator===Infinity?0
+        :-Math.sign(span)*Math.exp(Math.log(Math.abs(span))+logQ+Math.log(logDenominator));
+      g.push(asymDerivative);
+    }
+    return g;
   };
 
   const buildDoseResponseIntervals = ({ params, covariance, sigmaSq, tCritical, domain, includeZero = false, sampleCount = 200 }) => {
-    if(!covariance || !Number.isFinite(sigmaSq) || !Number.isFinite(tCritical)){
+    const standardError=factorDoseResponseCovariance(covariance,4)?.standardError;
+    if(!standardError || !Number.isFinite(sigmaSq) || sigmaSq<0 || !Number.isFinite(tCritical)){
       return { samples: [], summary: null };
     }
     const minX = Number.isFinite(domain?.minX) ? domain.minX : NaN;
@@ -1768,20 +3394,10 @@
       if(!Number.isFinite(y)){
         continue;
       }
-      const gradient=doseResponseGradient(params,x);
-      let meanVariance = 0;
-      for(let i = 0; i < gradient.length; i++){
-        const row = covariance[i] || [];
-        for(let j = 0; j < gradient.length; j++){
-          const covValue = row[j];
-          if(Number.isFinite(covValue)){
-            meanVariance += gradient[i] * covValue * gradient[j];
-          }
-        }
-      }
-      const meanSe = meanVariance >= 0 ? Math.sqrt(meanVariance) : NaN;
+      const gradient=doseResponseParameterGradient([params.bottom,params.top,params.logIC50,params.hillSlope],x);
+      const meanSe=standardError(gradient);
       const ciHalf = Number.isFinite(meanSe) ? tCritical * meanSe : NaN;
-      const predictionSe = Number.isFinite(meanVariance) ? Math.sqrt(Math.max(meanVariance + sigmaSq, 0)) : NaN;
+      const predictionSe = Math.hypot(meanSe,Math.sqrt(sigmaSq));
       const piHalf = Number.isFinite(predictionSe) ? tCritical * predictionSe : NaN;
       const ciLow = Number.isFinite(ciHalf) ? y - ciHalf : NaN;
       const ciHigh = Number.isFinite(ciHalf) ? y + ciHalf : NaN;
@@ -1923,6 +3539,10 @@
     const profileEligible=profileRequested&&String(method).toLowerCase()==='ols';
     const refinementVerified=bestFit.converged;
     const params=fromDoseResponseParamVector(bestFit.params);
+    const coefficients=[params.bottom,params.top,params.logIC50,params.hillSlope];
+    // Physical optimizer coordinates and actual input scale are the exact
+    // predictor, not the derived IC50 or graph sampling coordinates.
+    const predictionBasis={kind:'dose-response-4pl',xScale:normalizedXScale,coefficients};
     const predictions = Array.isArray(bestFit.predictions) ? bestFit.predictions : sortedByX.map(pt => evaluateDoseResponse4PL(params, pt.x));
     const residuals = predictions.map((prediction, idx) => sortedByX[idx].y - prediction);
     const observationCount = sortedFrequencySample?.n ?? sortedByX.length;
@@ -2079,7 +3699,9 @@
     });
     return {
       mode: 'doseResponse4pl',
-      coefficients: [params.bottom, params.top, params.logIC50, params.hillSlope],
+      coefficients,
+      predictionBasis,
+      predictionGeometry:doseResponsePredictionGeometry(points,alpha),
       metrics: {
         sampleSize: observationCount,
         parameterCount, degreesOfFreedom, converged:bestFit.converged===true,
@@ -2100,7 +3722,7 @@
       residuals: sortedFrequencySample ? summarizeFrequencyResiduals(sortedByX, predictions, observationCount)
         : summarizeResiduals(residuals),
       predictions: sortedFrequencySample ? modelPoints.map(point => evaluateDoseResponse4PL(params, point.x)) : predictions,
-      predict: (x) => evaluateDoseResponse4PL(params, transformDoseResponseX(x, normalizedXScale)),
+      predict: x => predictFromBasis(predictionBasis,x),
       xScale: normalizedXScale,
       diagnostics:{inferenceAvailable:!!covarianceInfo.covariance,
         inferenceReason:inference?.reason||null, parameterIdentification:inference?.parameterIdentification||'not-assessed',
@@ -4023,10 +5645,13 @@
     };
   };
 
-  const buildNonlinearIntervals = ({ params, predictFromParams, covariance, sigmaSq, tCritical, domain, parameterScales, sampleCount = 180 }) => {
+  const buildNonlinearIntervals = ({ params, predictFromParams, covariance, sigmaSq, tCritical, domain, parameterScales,
+    parameterGradient, sampleCount = 180 }) => {
     if(!covariance || !Number.isFinite(sigmaSq) || !Number.isFinite(tCritical) || !domain){
       return null;
     }
+    const standardError=parameterGradient?factorDoseResponseCovariance(covariance,params.length)?.standardError:null;
+    if(parameterGradient&&!standardError) return null;
     const minX = Number.isFinite(domain.minX) ? domain.minX : NaN;
     const maxX = Number.isFinite(domain.maxX) ? domain.maxX : NaN;
     if(!Number.isFinite(minX) || !Number.isFinite(maxX) || minX === maxX){
@@ -4044,21 +5669,19 @@
       if(!Number.isFinite(y)){
         continue;
       }
-      const scales=parameterScales||params.map(()=>1);
-      const gradient=computeJacobianNumeric({points:[{x}],params:params.map((value,j)=>value/scales[j]),
-        predictFromParams:(vector,xValue)=>predictFromParams(vector.map((value,j)=>value*scales[j]),xValue)})[0]
-        .map((value,j)=>value/scales[j]);
-      let meanVariance = 0;
-      for(let r = 0; r < gradient.length; r++){
-        for(let c = 0; c < gradient.length; c++){
-          const cov = covariance[r]?.[c];
-          if(Number.isFinite(cov)){
-            meanVariance += gradient[r] * cov * gradient[c];
-          }
-        }
+      let meanSe,predSe;
+      if(parameterGradient){
+        meanSe=standardError(parameterGradient(params,x));
+        predSe=Math.hypot(meanSe,Math.sqrt(sigmaSq));
+      }else{
+        const scales=parameterScales||params.map(()=>1);
+        const gradient=computeJacobianNumeric({points:[{x}],params:params.map((value,j)=>value/scales[j]),
+          predictFromParams:(vector,xValue)=>predictFromParams(vector.map((value,j)=>value*scales[j]),xValue)})[0]
+          .map((value,j)=>value/scales[j]);
+        const meanVariance=designQuadraticForm(gradient,covariance);
+        meanSe=meanVariance>=0?Math.sqrt(meanVariance):NaN;
+        predSe=Number.isFinite(meanVariance)?Math.sqrt(Math.max(meanVariance+sigmaSq,0)):NaN;
       }
-      const meanSe = meanVariance >= 0 ? Math.sqrt(meanVariance) : NaN;
-      const predSe = Number.isFinite(meanVariance) ? Math.sqrt(Math.max(meanVariance + sigmaSq, 0)) : NaN;
       const ciHalf = Number.isFinite(meanSe) ? tCritical * meanSe : NaN;
       const piHalf = Number.isFinite(predSe) ? tCritical * predSe : NaN;
       const ciLow = Number.isFinite(ciHalf) ? y - ciHalf : NaN;
@@ -4255,6 +5878,27 @@
     && model.metrics?.inferenceAvailable!==false
     && model.metrics?.converged!==false
     && model.metrics?.likelihood?.available===true;
+  // Independent curve coverage is an ordinary OLS setting, shared by
+  // raw observations and sufficient-statistic fits. A blank owner preference
+  // retains the historical coupled coefficient/curve confidence level.
+  regressionTools.supportsIndependentCurveConfidence = (mode,method='ols') =>
+    String(method).toLowerCase()==='ols'
+    && ['linear','linearThroughOrigin','quadratic','cubic'].includes(resolveModelId(mode));
+  regressionTools.normalizeCurveConfidenceLevel = value => {
+    if(value==null||value==='') return null;
+    const level=Shared.numericMoments.observation(value);
+    return Number.isFinite(level)&&level>=1&&level<=99.9?level:null;
+  };
+  regressionTools.curveConfidenceFitSpec = (mode,method,preference) => {
+    const level=regressionTools.normalizeCurveConfidenceLevel(preference);
+    return level!==null&&regressionTools.supportsIndependentCurveConfidence(mode,method)
+      ? {curveConfidenceLevel:level}: {};
+  };
+  const validCurveConfidenceSpec = (mode,method,spec) => spec.curveConfidenceLevel==null
+    || (typeof spec.curveConfidenceLevel==='number'
+      && regressionTools.normalizeCurveConfidenceLevel(spec.curveConfidenceLevel)!==null
+      && regressionTools.supportsIndependentCurveConfidence(mode,method));
+
   const normalizeFitSpec = (options = {}) => {
     const source = options?.fitSpec && typeof options.fitSpec === 'object'
       ? options.fitSpec
@@ -4283,6 +5927,7 @@
       raw: source,
       alpha,
       confidenceLevel,
+      curveAlpha:source.curveConfidenceLevel==null?null:1-source.curveConfidenceLevel/100,
       range,
       xScale: normalizeDoseResponseXScale(source.xScale || options.xScale)
     };
@@ -4312,6 +5957,9 @@
     spec = spec || {};
     const mode = resolveModelId(requestedMode);
     const fail = message => ({ ok: false, message });
+    if(!validCurveConfidenceSpec(mode,options.method??'ols',spec)){
+      return fail('Independent curve confidence requires ordinary linear or polynomial least squares and a level between 1 and 99.9.');
+    }
     const custom = ['deming','orthogonal','lowess'].includes(mode);
     if(custom){
       // Legacy Scatter advanced settings used either JSON object. Normalize
@@ -4806,7 +6454,7 @@
       covariance: coefficientInfo.covariance,
       sigmaSq: coefficientInfo.sigmaSq,
       tCritical: coefficientInfo.tCritical,
-      domain,parameterScales:fit.parameterScales
+      domain,parameterScales:fit.parameterScales,parameterGradient:spec.parameterGradient
     });
     const sse=frequencySample?fit.sse:fit.residuals.reduce((sum,value)=>sum+value*value,0);
     const r2=sst>0&&Number.isFinite(sst)&&Number.isFinite(sse)?1-sse/sst:NaN;
@@ -5318,14 +6966,17 @@
     return model;
   };
 
+  const evaluateDoseResponse5PL = ([bottom,top,location,hill,asymmetry],x)=>
+    bottom+(top-bottom)*sigmoidFraction(Math.LN10*(location-x)*hill,asymmetry);
+
   const computeDoseResponse5PLModel = ({ points, alpha, domain, method, options, frequencySample }) => {
     const spec = {
       mode: 'doseResponse5pl',
       paramLabels: FIVE_PL_PARAMETER_NAMES,
       initialCandidates:(list,frequency)=>sigmoidInitialCandidates('doseResponse5pl',list,frequency),
       bounds:()=>sigmoidModelBounds('doseResponse5pl'),
-      predict:([bottom,top,location,hill,asymmetry],x)=>
-        bottom+(top-bottom)*sigmoidFraction(Math.LN10*(location-x)*hill,asymmetry),
+      predict:evaluateDoseResponse5PL,
+      parameterGradient:doseResponseParameterGradient,
       summary: (params) => ({
         intercept: params[0], slope: params[3],
         equation: 'y = Bottom + (Top − Bottom) exp(−Asymmetry ln[1 + exp(ln(10) × (LogLocation − x) × HillSlope)])',
@@ -5334,6 +6985,12 @@
     };
     const model = buildNonlinearModel({ points, domain, alpha, method, options, spec, frequencySample });
     if(!model) return null;
+    // The fitted location remains the optimizer's LogLocation. The derived
+    // half-response concentration must never substitute for this coordinate.
+    const predictionBasis={kind:'dose-response-5pl',xScale:'log10',coefficients:model.coefficients};
+    model.predictionBasis=predictionBasis;
+    model.predictionGeometry=doseResponsePredictionGeometry(points,alpha);
+    model.predict=x=>predictFromBasis(predictionBasis,x);
     return append5PLHalfResponse(model, options?.fitSpec?.parameterConfidenceMethod === 'profile-likelihood');
   };
 
@@ -5372,41 +7029,60 @@
     };
   }
 
+  // A single raw admission path serves the estimator and trusted live
+  // worker cache transfer. No caller may independently guess a fit key.
+  function prepareRawRegressionInput(points, options){
+    const allPoints = Array.isArray(points) ? points.filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) : [];
+    const requestedModel = options.modelId || options.mode || 'linear';
+    const mode = resolveModelId(requestedModel);
+    const prepared = regressionTools.validateFitSpec(mode, options.fitSpec, options);
+    if(!prepared.ok) return null;
+    options = { ...options, fitSpec: prepared.value };
+    const fitSpec = normalizeFitSpec(options);
+    if(['doseResponse3pl','doseResponse5pl'].includes(mode)&&fitSpec.xScale!=='log10') return null;
+    const alpha = Number.isFinite(fitSpec.alpha)
+      ? fitSpec.alpha
+      : (Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1 ? options.alpha : 0.05);
+    const curveAlpha=fitSpec.curveAlpha??alpha;
+    const method = typeof options.method === 'string' ? options.method.toLowerCase() : 'ols';
+    const hasRangeFilter = !!(fitSpec.range
+      && (Number.isFinite(fitSpec.range.minX) || Number.isFinite(fitSpec.range.maxX)));
+    const filteredPoints = hasRangeFilter
+      ? allPoints.filter(point=>pointInFitRange(point,fitSpec.range))
+      : allPoints;
+    const cleanPoints = filteredPoints;
+    if(['bindingCompetitive','enzymeKineticsInhibition','bindingSaturation','enzymeKineticsSubstrate'].includes(mode)
+      &&cleanPoints.some(point=>point.x<0)) return null;
+    const domain = allPoints.reduce((acc, pt) => {
+      if(!acc){
+        return { minX: pt.x, maxX: pt.x };
+      }
+      return {
+        minX: Math.min(acc.minX, pt.x),
+        maxX: Math.max(acc.maxX, pt.x)
+      };
+    }, null);
+    return {options,allPoints,mode,prepared,fitSpec,alpha,curveAlpha,method,hasRangeFilter,cleanPoints,domain};
+  }
+
+  regressionTools.planRawXYFit = (points, options = {}) => {
+    const input=prepareRawRegressionInput(points,options);
+    if(!input||!supportsXYFitIdentityMode(input.mode)||input.method!=='ols'||input.cleanPoints.length<2
+      ||!jStatLib||(input.hasRangeFilter&&input.fitSpec.range.minX>input.fitSpec.range.maxX)) return null;
+    return prepareXYFit(input.cleanPoints,{...input,observationUnit:options.observationUnit,
+      totalCount:input.allPoints.length,estimatorOptions:input.options,migrated:input.prepared?.migrated});
+  };
+
   if(!regressionTools.fitRegression){
     regressionTools.fitRegression = function fitRegression(points, options = {}){
-      const allPoints = Array.isArray(points) ? points.filter(pt => pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) : [];
-      const requestedModel = options.modelId || options.mode || 'linear';
-      const mode = resolveModelId(requestedModel);
-      const isForecast = regressionTools.isForecastModel(mode);
-      const modelInfo = MODEL_INDEX[mode] || null;
-      const prepared = regressionTools.validateFitSpec(mode, options.fitSpec, options);
-      if(!prepared.ok) return null;
-      options = { ...options, fitSpec: prepared.value };
-      const fitSpec = normalizeFitSpec(options);
-      if(['doseResponse3pl','doseResponse5pl'].includes(mode)&&fitSpec.xScale!=='log10') return null;
-      const alpha = Number.isFinite(fitSpec.alpha)
-        ? fitSpec.alpha
-        : (Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1 ? options.alpha : 0.05);
-      const method = typeof options.method === 'string' ? options.method.toLowerCase() : 'ols';
-      const hasRangeFilter = !!(fitSpec.range
-        && (Number.isFinite(fitSpec.range.minX) || Number.isFinite(fitSpec.range.maxX)));
-      const filteredPoints = hasRangeFilter
-        ? allPoints.filter(point=>pointInFitRange(point,fitSpec.range))
-        : allPoints;
-      const filteredSampleSize = filteredPoints.length;
-      const cleanPoints = filteredPoints;
-      const sampleSize = cleanPoints.length;
-      if(['bindingCompetitive','enzymeKineticsInhibition','bindingSaturation','enzymeKineticsSubstrate'].includes(mode)
-        &&cleanPoints.some(point=>point.x<0)) return null;
-      const domain = allPoints.reduce((acc, pt) => {
-        if(!acc){
-          return { minX: pt.x, maxX: pt.x };
-        }
-        return {
-          minX: Math.min(acc.minX, pt.x),
-          maxX: Math.max(acc.maxX, pt.x)
-        };
-      }, null);
+      const input=prepareRawRegressionInput(points,options);
+      if(!input) return null;
+      const {allPoints,mode,prepared,fitSpec,alpha,curveAlpha,method,hasRangeFilter,cleanPoints,domain}=input;
+      options=input.options;
+      const isForecast=regressionTools.isForecastModel(mode);
+      const modelInfo=MODEL_INDEX[mode]||null;
+      const filteredSampleSize=cleanPoints.length;
+      const sampleSize=cleanPoints.length;
       console.debug('Debug:', debugNs, 'fit input', { mode, sampleSize, method });
       const unavailableForecast = reason => ({ ok: false, mode, fitMethod: method,
         failureReason: reason, warnings: [reason], coefficients: [], metrics: { sampleSize },
@@ -5432,6 +7108,11 @@
       const allowedNonlinear=Array.isArray(modelInfo?.boundedParameters);
       if(method!=='ols' && !(linearLike&&['huber','wls','wls_x','wls_x2','wls_y','wls_y2'].includes(method))
         && !(allowedNonlinear&&['huber','wls'].includes(method))) return null;
+      const fitAdmission=prepareXYFit(cleanPoints,{observationUnit:options.observationUnit,
+        mode,method,alpha,curveAlpha,fitSpec,domain,totalCount:allPoints.length,
+        estimatorOptions:options,migrated:prepared?.migrated});
+      const reusable=options.xyFitCache?.lookup(fitAdmission);
+      if(reusable) return reusable;
       const xVals = cleanPoints.map(pt => pt.x);
       const yVals = cleanPoints.map(pt => pt.y);
       const sst=Shared.numericMoments.collect(yVals).M2;
@@ -5452,7 +7133,7 @@
       }else if(!model && mode === 'holtWinters'){
         model = computeHoltWintersModel({ timeAxis, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, forecast: forecastOptions });
       }else if(!model && mode === 'linearThroughOrigin'){
-        model = computeLinearThroughOriginModel({ points: cleanPoints, xVals, yVals, alpha, method, domain });
+        model = computeLinearThroughOriginModel({ points: cleanPoints, xVals, yVals, alpha, curveAlpha, method, domain });
       }else if(!model && mode === 'logistic'){
         const preferDoseResponse = options.preferDoseResponse === true;
         if(preferDoseResponse && !isLikelyBinaryResponse(cleanPoints)){
@@ -5475,7 +7156,7 @@
         model = computeDoseResponse5PLModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, method, options });
       }else if(!model && (mode === 'quadratic' || mode === 'cubic')){
         const degree = mode === 'quadratic' ? 2 : 3;
-        model = computePolynomialModel({ points: cleanPoints, degree, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, xVals, yVals, sst });
+        model = computePolynomialModel({ points: cleanPoints, degree, alpha, curveAlpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) }, xVals, yVals, sst });
       }else if(!model && mode === 'exponential'){
         model = computeExponentialModel({ points: cleanPoints, alpha, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
       }else if(!model && mode === 'onePhaseAssociation'){
@@ -5499,7 +7180,7 @@
       }else if(!model && mode === 'spline'){
         model = computeSplineModel({ points: cleanPoints, domain: domain || { minX: Math.min(...xVals), maxX: Math.max(...xVals) } });
       }else if(mode==='linear'){
-        model=computeLinearModel({points:cleanPoints,xVals,yVals,sst,alpha,method,domain});
+        model=computeLinearModel({points:cleanPoints,xVals,yVals,sst,alpha,curveAlpha,method,domain});
       }
       if(isForecast && (!model || !model.forecast?.points?.length
         || model.forecast.points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y)))){
@@ -5534,7 +7215,7 @@
         }
         appendModelWarning(model, reason);
       }
-      model.fitSpec = fitSpec.raw;
+      model.fitSpec = fitSpec.curveAlpha===null?fitSpec.raw:{...fitSpec.raw,alpha};
       if(prepared?.migrated) appendModelWarning(model, 'Legacy 5PL location-based settings were migrated to LogLocation without changing their meaning.');
       if(hasRangeFilter && filteredSampleSize<allPoints.length){
         appendModelWarning(model,'Fit range filtering applied ('+filteredSampleSize+' retained of '+allPoints.length+').');
@@ -5559,7 +7240,7 @@
         intervalsSummary: model.intervals?.summary || null,
         warnings: model.warnings || []
       });
-      return model;
+      return completeXYFit(model,fitAdmission,options.xyFitCache);
     };
   }
 
@@ -5693,8 +7374,8 @@
     if(id === 'lowess') return 'lowess-authoritative-fit-v6';
     if(id === 'deming' || id === 'orthogonal') return 'errors-in-variables-jackknife-v2';
     if(id === 'linear' || id === 'linearThroughOrigin') return 'linear-centered-authoritative-v3';
-    if(id === 'doseResponse5pl') return '5pl-sigmoid-domain-v11';
-    if(['doseResponse4pl', 'logistic'].includes(id)) return '4pl-active-set-v11';
+    if(id === 'doseResponse5pl') return '5pl-sigmoid-domain-v12';
+    if(['doseResponse4pl', 'logistic'].includes(id)) return '4pl-active-set-v12';
     if(id === 'doseResponse3pl') return '3pl-sigmoid-domain-v12';
     if(regressionTools.isSummaryNonlinearRegression(id)) return 'nonlinear-admitted-optimizer-v9';
     // Raw advanced options previously could be ignored by non-bounded fits.
@@ -5812,7 +7493,7 @@
     return null;
   };
 
-  regressionTools.fitSummaryRegression = function fitSummaryRegression(points, options = {}){
+  function prepareSummaryRegressionInput(points, options){
     const mode = options.modelId || options.mode || 'linear';
     const method = options.method || 'ols';
     let admittedMetrics=null;
@@ -5826,6 +7507,7 @@
     }
     if(!Array.isArray(points) || !points.length) return fail('Enter independent means at known X values.');
     const fitSpec = normalizeFitSpec(options);
+    if(!validCurveConfidenceSpec(mode,method,fitSpec.raw)) return fail('Independent curve confidence requires ordinary linear or polynomial least squares and a level between 1 and 99.9.');
     const profileRequested = fitSpec.raw.parameterConfidenceMethod === 'profile-likelihood';
     if(profileRequested && !regressionTools.supportsSummaryProfileLikelihood(mode)) return fail('Profile confidence limits are not supported for this summary regression model.');
     const unsupported = ['constraints','bounds','fixedParameters','globalFit','groupedGlobalFit',
@@ -5884,6 +7566,24 @@
     const yMean = weightedMean(yVals);
     const withinSS = selected.reduce((sum, point) => sum + point.moments.M2, 0);
     const alpha = fitSpec.alpha ?? (Number.isFinite(options.alpha) && options.alpha > 0 && options.alpha < 1 ? options.alpha : 0.05);
+    const curveAlpha=fitSpec.curveAlpha??alpha;
+    const fitAdmission=prepareXYFit(selected.map(point=>({...point,y:point.moments.mean})),{
+      inputKind:SUMMARY_INPUT_KIND,observationUnit,mode,method,alpha,curveAlpha,fitSpec,
+      domain,totalCount:selected.length,estimatorOptions:options});
+    return {ok:true,fail,mode,method,fitSpec,profileRequested,selected,methods,n,distinctX,degree,throughOrigin,nonlinear,coefficientCount,parameterCount,xVals,yVals,frequencies,domain,weightedMean,yMean,withinSS,alpha,curveAlpha,observationUnit,fitAdmission};
+  }
+
+  regressionTools.planSummaryXYFit = (points, options = {}) => {
+    const input=prepareSummaryRegressionInput(points,options);
+    return input.ok ? input.fitAdmission : null;
+  };
+
+  regressionTools.fitSummaryRegression = function fitSummaryRegression(points, options = {}){
+    const input=prepareSummaryRegressionInput(points,options);
+    if(!input.ok) return input;
+    const {fail,mode,method,fitSpec,profileRequested,selected,methods,n,distinctX,degree,throughOrigin,nonlinear,coefficientCount,parameterCount,xVals,yVals,frequencies,domain,weightedMean,yMean,withinSS,alpha,curveAlpha,observationUnit,fitAdmission}=input;
+    const reusable=options.xyFitCache?.lookup(fitAdmission);
+    if(reusable) return reusable;
     if(nonlinear){
       // Within-cell variation can make total SS positive even when every
       // mean is identical. It does not identify a nonlinear curve shape.
@@ -5914,7 +7614,7 @@
       if(regressionTools.summaryRegressionUsesLogConcentration(mode, fitSpec.xScale)) appendModelWarning(model, 'X values are log10 concentrations, not raw concentrations.');
       applyGaussianLikelihood(model);
       addRegressionStabilityWarnings(model);
-      return model;
+      return completeXYFit(model,fitAdmission,options.xyFitCache);
     }
     const center = throughOrigin ? 0 : weightedMean(xVals);
     const scale = xVals.reduce((max, x) => Math.max(max, Math.abs(x - center)), 0);
@@ -5930,7 +7630,12 @@
     const covarianceBase = transformCovariance(solved.xtxInv, transform);
     if(!hasFiniteMatrix(transformed) || !hasFiniteMatrix(covarianceBase)) return fail('Regression coefficients cannot be represented at the original X scale.');
     const coefficients = transformed.map(row => row[0]);
-    const predict = x => basis(x).reduce((sum, value, index) => sum + value * solved.coefficients[index], 0);
+    // A summary linear fit must transport the same serializable evaluation
+    // basis as the raw fit; a live closure alone cannot serve cold predictions.
+    const predictionBasis = mode==='linear' ? {kind:'scaled-linear',xOrigin:center,xScale:scale,
+      xCenter:0,yOrigin:0,yScale:1,yCenter:solved.coefficients[0],slope:solved.coefficients[1]} : null;
+    const predict = predictionBasis ? x => predictFromBasis(predictionBasis,x)
+      : x => basis(x).reduce((sum, value, index) => sum + value * solved.coefficients[index], 0);
     const predictions = xVals.map(predict);
     let sse = 0, sst = 0;
     // Pool the pure-error moments at repeated X using the parallel variance
@@ -5959,7 +7664,7 @@
     const termLabels = throughOrigin ? ['Slope'] : coefficients.map((_, i) => i === 0 ? 'Intercept' : i === 1 && degree === 1 ? 'Slope' : formatPolynomialPowerLabel(i));
     const coefficientStats = buildCoefficientStats({ coefficients, xtxInv: covarianceBase, residualMoments, alpha, termLabels, degreesOfFreedom });
     const coefficientCovariance = buildCoefficientCovariance({ xtxInv: covarianceBase, residualMoments, coefficientCount: parameterCount });
-    const intervalInfo = buildIntervalSamples({ xtxInv: solved.xtxInv, coefficients: solved.coefficients, residualMoments, domain, alpha, basisBuilder: basis, sampleCount: degree === 1 ? 120 : 160 });
+    const intervalInfo = buildIntervalSamples({ xtxInv: solved.xtxInv, coefficients: solved.coefficients, residualMoments, domain, alpha:curveAlpha, basisBuilder: basis, sampleCount: degree === 1 ? 120 : 160 });
     if(coefficientStats.length !== parameterCount || !coefficientStats.every(row => Number.isFinite(row.standardError) && Number.isFinite(row.ciLow) && Number.isFinite(row.ciHigh))
       || !hasFiniteMatrix(coefficientCovariance) || !intervalInfo.summary || !intervalInfo.samples.every(row => [row.y, row.ciLow, row.ciHigh, row.piLow, row.piHigh].every(Number.isFinite))){
       return fail('Regression uncertainty could not be calculated.');
@@ -5985,7 +7690,8 @@
     if(![ssPureError, ssLackOfFit, modelF, modelP, residuals.mean, residuals.sd].every(Number.isFinite)) return fail('Regression diagnostics cannot be represented.');
     const model = {
       ok: true, inputKind: SUMMARY_INPUT_KIND, mode, fitMethod: 'ols', coefficients, predictions, predict, domain,
-      fitSpec: {...fitSpec.raw,observationUnit}, coefficientStats, coefficientCovariance,
+      ...(predictionBasis?{predictionBasis,linearPredictionGeometry:linearPredictionGeometry(selected,solved.xtxInv,alpha)}:{}),
+      fitSpec: {...fitSpec.raw,observationUnit,...(fitSpec.curveAlpha===null?{}:{alpha})}, coefficientStats, coefficientCovariance,
       metrics: { sampleSize: n, summaryPointCount: selected.length, distinctXCount: distinctX, predictors: predictorCount,
         sse, sst, r2, ...(throughOrigin ? { r2Kind: 'uncentered' } : {}),
         adjR2: 1 - (1 - r2) * ((throughOrigin ? n : n - 1) / degreesOfFreedom),
@@ -5996,7 +7702,7 @@
       diagnostics: { lackOfFit: { available: Number.isFinite(lofP), hasReplicates: dfPureError>0, ssPureError, ssLackOfFit,
         dfPureError, dfLackOfFit, fStatistic: lofF, pValue: lofP },
         runsTest: { available: false, message: 'Individual residual order is not available.' } },
-      intervals: { alpha, tCritical: intervalInfo.tCritical, degreesOfFreedom, samples: intervalInfo.samples, summary: intervalInfo.summary },
+      intervals: { alpha:curveAlpha, tCritical: intervalInfo.tCritical, degreesOfFreedom, samples: intervalInfo.samples, summary: intervalInfo.summary },
       summary: { intercept, slope, parameters, primaryParameter,
         equation: throughOrigin ? `y = ${formatEquationNumber(slope)}x` : degree === 1 ? formatLinearEquation(intercept, slope) : formatPolynomialEquation(coefficients),
         numericalBasis: { kind: 'centered-scaled-polynomial', center, scale, conditionNumber: solved.conditionNumber } },
@@ -6004,7 +7710,7 @@
     };
     applyGaussianLikelihood(model);
     addRegressionStabilityWarnings(model);
-    return model;
+    return completeXYFit(model,fitAdmission,options.xyFitCache);
   };
 
   const cloneRegressionPlainObject = (value) => {
@@ -6344,7 +8050,15 @@
       xIntercept = -intercept / slope;
       const covariance = Array.isArray(regressionModel?.coefficientCovariance)
         ? regressionModel.coefficientCovariance : null;
-      const tCritical = Number(regressionModel?.intervals?.tCritical);
+      // X-intercept is a parameter-derived interval, not a curve band.
+      // Legacy coupled models retain their original interval critical value.
+      const independent=regressionModel?.fitSpec?.curveConfidenceLevel!=null;
+      const parameterAlpha=regressionModel?.fitSpec?.alpha;
+      const df=regressionModel?.metrics?.residualDf ?? regressionModel?.metrics?.degreesOfFreedom;
+      const tCritical=independent
+        ? (Number.isFinite(parameterAlpha)&&parameterAlpha>0&&parameterAlpha<1&&df>0
+          ? jStatLib?.studentt?.inv(1-parameterAlpha/2,df):NaN)
+        : Number(regressionModel?.intervals?.tCritical);
       if(covariance && Number.isFinite(tCritical) && covariance.length >= 2){
         const varIntercept = Number(covariance?.[0]?.[0]);
         const varSlope = Number(covariance?.[1]?.[1]);
@@ -6798,6 +8512,9 @@
         ...(model.fitOutcome ? {fitOutcome:{...model.fitOutcome}} : {}),
         fitMethod: model.fitMethod || 'ols',
         ...(model.predictionBasis?{predictionBasis:model.predictionBasis}:{}),
+        ...(model.linearPredictionGeometry?{linearPredictionGeometry:model.linearPredictionGeometry}:{}),
+        ...(model.predictionGeometry?{predictionGeometry:model.predictionGeometry}:{}),
+        ...(model.xyFitIdentity?{xyFitIdentity:{...model.xyFitIdentity}}:{}),
         ...(model.residualContract?{residualContract:model.residualContract}:{}),
         ...(model.inputKind === SUMMARY_INPUT_KIND ? { inputKind: SUMMARY_INPUT_KIND } : {}),
         coefficients: Array.isArray(model.coefficients) ? model.coefficients.map(ensureFiniteNumber) : [],
@@ -6974,6 +8691,7 @@
         } : null,
         fitSpec: model.fitSpec && typeof model.fitSpec === 'object' ? {
           confidenceLevel: ensureFiniteNumber(model.fitSpec.confidenceLevel),
+          ...(model.fitSpec.curveConfidenceLevel==null?{}:{curveConfidenceLevel:model.fitSpec.curveConfidenceLevel}),
           parameterConfidenceMethod: model.fitSpec.parameterConfidenceMethod === 'profile-likelihood'
             ? 'profile-likelihood' : 'wald',
           alpha: ensureFiniteNumber(model.fitSpec.alpha),

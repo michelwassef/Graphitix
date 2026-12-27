@@ -35,6 +35,17 @@ describe('Shared p-value format tab isolation', () => {
     return panel;
   }
 
+  function mountPanelInTab(panel, tabId) {
+    let root = document.querySelector(`[data-workspace-tab-id="${tabId}"]`);
+    if (!root) {
+      root = document.createElement('div');
+      root.dataset.workspaceTabId = tabId;
+      document.body.appendChild(root);
+    }
+    root.appendChild(panel);
+    return panel;
+  }
+
   function applyTab(tab, component = 'scatter') {
     setActiveTab(tab.id, component);
     window.Shared.workspaceTabs.applySharedPayloadState(tab, component, tab.payload, null, {
@@ -84,11 +95,13 @@ describe('Shared p-value format tab isolation', () => {
     const panel = createReusedPanel('scatterStatsResults');
 
     applyTab(tabs[0]);
+    mountPanelInTab(panel, 'tab-a');
     reporting.enhancePanelNow(panel, 'unit-tab-a');
     const staleDecimalModel = reporting.capturePanelModel(panel);
     expect(reporting.getPValueFormatScientific({ target: panel, tabId: 'tab-a' })).toBe(false);
 
     applyTab(tabs[1]);
+    mountPanelInTab(panel, 'tab-b');
     reporting.enhancePanelNow(panel, 'unit-tab-b');
     reporting.setPValueFormatScientific(true, {
       target: panel,
@@ -104,12 +117,14 @@ describe('Shared p-value format tab isolation', () => {
     expect(panel.querySelector('.stats-pvalue-format-select')?.value).toBe('scientific');
 
     applyTab(tabs[0]);
+    mountPanelInTab(panel, 'tab-a');
     reporting.restorePanelModel(panel, staleDecimalModel);
     reporting.enhancePanelNow(panel, 'unit-tab-a-return');
     expect(reporting.getPValueFormatScientific({ target: panel, tabId: 'tab-a' })).toBe(false);
     expect(panel.querySelector('.stats-pvalue-format-select')?.value).toBe('decimal');
 
     applyTab(tabs[1]);
+    mountPanelInTab(panel, 'tab-b');
     reporting.restorePanelModel(panel, staleDecimalModel);
     reporting.enhancePanelNow(panel, 'unit-tab-b-return');
     expect(reporting.getPValueFormatScientific({ target: panel, tabId: 'tab-b' })).toBe(true);
@@ -134,6 +149,25 @@ describe('Shared p-value format tab isolation', () => {
     expect(tabs[0].payload.meta?.statsReporting?.pValueScientific).toBe(true);
     reporting.enhancePanelNow(panel, 'unit-dropdown-scientific');
     expect(panel.querySelector('.stats-pvalue-format-select')?.value).toBe('scientific');
+  });
+
+  test.each(PANEL_CASES)('%s report projection does not author an unset reporting preference', (component, panelId) => {
+    tabs[0].type = component;
+    tabs[0].payload.type = component;
+    const reporting = window.Shared.statsReporting;
+    const panel = createReusedPanel(panelId);
+    applyTab(tabs[0], component);
+    const calculated = reporting.buildPanelModel([{
+      type: 'element', tag: 'div', children: [{ type: 'text', text: 'Result' }]
+    }], null, { tabId: tabs[0].id });
+    expect(calculated.resultsModel.pValueScientific).toBe(false);
+    expect(reporting.captureTabState(tabs[0])).toBeNull();
+    reporting.restorePanelModel(panel, calculated);
+    expect(reporting.getPValueFormatScientific({ tabId: tabs[0].id })).toBe(false);
+    expect(reporting.captureTabState(tabs[0])).toBeNull();
+    window.Shared.workspaceTabs.captureSharedPayloadState(tabs[0], component, tabs[0].payload, null);
+    expect(tabs[0].payload.meta?.statsReporting).toBeUndefined();
+    expect(updateTabPayload).not.toHaveBeenCalled();
   });
 
   test('shared payload capture and reopen preserve independent formats', () => {
@@ -161,7 +195,7 @@ describe('Shared p-value format tab isolation', () => {
     expect(reporting.getPValueFormatScientific({ tabId: reopenedB.id })).toBe(true);
   });
 
-  test.each(PANEL_CASES)('%s resolves a reused %s panel from its current owner', (component, panelId) => {
+  test.each(PANEL_CASES)('%s resolves a reused %s panel from its recorded or mounted owner', (component, panelId) => {
     tabs[0].type = component;
     tabs[1].type = component;
     tabs[1].payload.type = component;
@@ -174,9 +208,29 @@ describe('Shared p-value format tab isolation', () => {
     applyTab(tabs[1], component);
     reporting.setPValueFormatScientific(true, { target: panel, tabId: 'tab-b', source: `${component}-b` });
 
+    // A detached panel keeps the owner recorded by its last projection while a sibling tab is active.
     setActiveTab('tab-a', component);
-    expect(reporting.getPValueFormatScientific({ target: panel })).toBe(false);
-    setActiveTab('tab-b', component);
     expect(reporting.getPValueFormatScientific({ target: panel })).toBe(true);
+    expect(reporting.getPValueFormatScientific({ target: panel, tabId: 'tab-a' })).toBe(false);
+
+    // A mounted panel takes its owner from the containing tab root, not from the active tab or component mirror.
+    mountPanelInTab(panel, 'tab-a');
+    setActiveTab('tab-b', component);
+    expect(reporting.getPValueFormatScientific({ target: panel })).toBe(false);
+    mountPanelInTab(panel, 'tab-b');
+    setActiveTab('tab-a', component);
+    expect(reporting.getPValueFormatScientific({ target: panel })).toBe(true);
+  });
+
+  test('disposing a tab releases its p-value notation state', () => {
+    const reporting = window.Shared.statsReporting;
+    reporting.setPValueFormatScientific(true, { tabId: 'tab-a', source: 'unit-dispose' });
+    expect(reporting.getPValueFormatScientific({ tabId: 'tab-a' })).toBe(true);
+    expect(reporting.hasPValueFormatScientific({ tabId: 'tab-a' })).toBe(true);
+
+    window.Shared.workspaceTabs.disposeTab(tabs[0], { reason: 'unit-dispose' });
+
+    expect(reporting.hasPValueFormatScientific({ tabId: 'tab-a' })).toBe(false);
+    expect(reporting.getPValueFormatScientific({ tabId: 'tab-a' })).toBe(false);
   });
 });

@@ -2,6 +2,9 @@
   'use strict';
 
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.quantitativeRamp && typeof require === 'function'){
+    Shared.quantitativeRamp = require('../quantitativeRamp.js');
+  }
   const namespace = Shared.themeCatalog = Shared.themeCatalog || {};
 
   const DEFAULT_SCHEME_ID = 'normal';
@@ -18,7 +21,9 @@
     Object.freeze({ id: 'jama', label: 'JAMA-inspired', group: 'editorial', colors: Object.freeze(['#374e55', '#df8f44', '#00a1d5', '#b24745', '#79af97', '#6a6599', '#80796b']) }),
     Object.freeze({ id: 'npg', label: 'NPG-inspired', group: 'editorial', colors: Object.freeze(['#e64b35', '#4dbbd5', '#00a087', '#3c5488', '#f39b7f', '#8491b4', '#91d1c2', '#dc0000', '#7e6148', '#b09c85']) })
   ]);
-  const SURFACE_SCHEME_OPTION_IDS = Object.freeze(['surface-viridis', 'surface-plasma', 'surface-magma', 'surface-turbo', 'surface-bluered', 'surface-grayscale', 'dark']);
+  const FULL_PERCEPTUAL_IDS = Object.freeze(['viridis-256', 'plasma-256', 'magma-256', 'inferno-256']);
+  const SURFACE_SCHEME_OPTION_IDS = Object.freeze(['surface-viridis', 'surface-plasma', 'surface-magma', 'surface-turbo', 'surface-bluered', 'surface-grayscale',
+    ...FULL_PERCEPTUAL_IDS.map(id => 'surface-' + id), 'dark']);
   // Historical preset values must not depend on mutable component defaults.
   const DEFAULT_CLASSIC_CATEGORICAL = Object.freeze([
     '#0000ff', '#ff0000', '#00aa00', '#ff8c00', '#800080',
@@ -137,6 +142,15 @@
     ])
   });
 
+  function surfaceScheme(id, label, middle, high = -1){
+    const samples = Object.freeze(Shared.quantitativeRamp.getPresetRamp(id).stops.map(stop => stop.color));
+    return Object.freeze({
+      id: 'surface-' + id, label, categorical: samples, sequential: samples,
+      diverging: Object.freeze({ negative: samples[0], zero: samples[middle], positive: samples.at(high) }),
+      tokens: SURFACE_LIGHT_TOKENS, densityPalette: id, surfaceRamp: id
+    });
+  }
+
   // Existing IDs retain their exact definitions for archive compatibility.
   const LEGACY_SCHEMES = Object.freeze({
     scientific: Object.freeze({
@@ -200,66 +214,13 @@
       densityPalette: 'inferno',
       surfaceRamp: 'magma'
     }),
-    'surface-viridis': Object.freeze({
-      id: 'surface-viridis',
-      label: 'Viridis',
-      categorical: Object.freeze(['#440154', '#3b528b', '#21908d', '#5dc863', '#fde725']),
-      sequential: Object.freeze(['#440154', '#3b528b', '#21908d', '#5dc863', '#fde725']),
-      diverging: Object.freeze({ negative: '#440154', zero: '#21908d', positive: '#fde725' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'viridis',
-      surfaceRamp: 'viridis'
-    }),
-    'surface-plasma': Object.freeze({
-      id: 'surface-plasma',
-      label: 'Plasma',
-      categorical: Object.freeze(['#0d0887', '#6a00a8', '#b12a90', '#e16462', '#fca636', '#f0f921']),
-      sequential: Object.freeze(['#0d0887', '#6a00a8', '#b12a90', '#e16462', '#fca636', '#f0f921']),
-      diverging: Object.freeze({ negative: '#0d0887', zero: '#b12a90', positive: '#f0f921' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'plasma',
-      surfaceRamp: 'plasma'
-    }),
-    'surface-magma': Object.freeze({
-      id: 'surface-magma',
-      label: 'Magma',
-      categorical: Object.freeze(['#0c081b', '#2a115b', '#5c1f78', '#933d6c', '#c75b54', '#f48834', '#fbf671']),
-      sequential: Object.freeze(['#0c081b', '#2a115b', '#5c1f78', '#933d6c', '#c75b54', '#f48834', '#fbf671']),
-      diverging: Object.freeze({ negative: '#0c081b', zero: '#5c1f78', positive: '#fbf671' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'magma',
-      surfaceRamp: 'magma'
-    }),
-    'surface-turbo': Object.freeze({
-      id: 'surface-turbo',
-      label: 'Turbo',
-      categorical: Object.freeze(['#30123b', '#4145ab', '#2f9df4', '#43ecb0', '#fde54c', '#f45f2a', '#821529']),
-      sequential: Object.freeze(['#30123b', '#4145ab', '#2f9df4', '#43ecb0', '#fde54c', '#f45f2a', '#821529']),
-      diverging: Object.freeze({ negative: '#30123b', zero: '#43ecb0', positive: '#f45f2a' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'turbo',
-      surfaceRamp: 'turbo'
-    }),
-    'surface-bluered': Object.freeze({
-      id: 'surface-bluered',
-      label: 'Blue-Red',
-      categorical: Object.freeze(['#1f77b4', '#6baed6', '#c7e9ff', '#fee0d2', '#fcbba1', '#ef3b2c']),
-      sequential: Object.freeze(['#1f77b4', '#6baed6', '#c7e9ff', '#fee0d2', '#fcbba1', '#ef3b2c']),
-      diverging: Object.freeze({ negative: '#1f77b4', zero: '#c7e9ff', positive: '#ef3b2c' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'bluered',
-      surfaceRamp: 'bluered'
-    }),
-    'surface-grayscale': Object.freeze({
-      id: 'surface-grayscale',
-      label: 'Grayscale',
-      categorical: Object.freeze(['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0', '#ffffff']),
-      sequential: Object.freeze(['#000000', '#2e2e2e', '#525252', '#737373', '#969696', '#bdbdbd', '#e0e0e0', '#ffffff']),
-      diverging: Object.freeze({ negative: '#000000', zero: '#737373', positive: '#ffffff' }),
-      tokens: SURFACE_LIGHT_TOKENS,
-      densityPalette: 'grayscale',
-      surfaceRamp: 'grayscale'
-    })
+    'surface-viridis': surfaceScheme('viridis', 'Viridis', 2),
+    'surface-plasma': surfaceScheme('plasma', 'Plasma', 2),
+    'surface-magma': surfaceScheme('magma', 'Magma', 2),
+    // Historical theme metadata uses the penultimate Turbo sample.
+    'surface-turbo': surfaceScheme('turbo', 'Turbo', 3, -2),
+    'surface-bluered': surfaceScheme('bluered', 'Blue-Red', 2),
+    'surface-grayscale': surfaceScheme('grayscale', 'Grayscale', 3)
   });
 
   // Paired appearances are explicit catalog entries, not runtime HSL transforms.
@@ -275,6 +236,10 @@
         categorical: Object.freeze(['#0072b2', '#d55e00', '#009e73', '#cc79a7', '#e69f00', '#56b4e9', '#000000', '#f0e442'])
       })
     };
+    for (const id of FULL_PERCEPTUAL_IDS) {
+      const name = id.slice(0, -4);
+      schemes['surface-' + id] = surfaceScheme(id, name[0].toUpperCase() + name.slice(1) + ' (256 stops)', 128);
+    }
     // Only categorical definitions are new; quantitative scales remain independent.
     ADDITIONAL_CATEGORICAL_PALETTES.forEach(({ id, label, group, colors }) => {
       schemes[id] = Object.freeze({

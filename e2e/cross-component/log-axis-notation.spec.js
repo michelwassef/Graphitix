@@ -1,6 +1,6 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
-const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 for (const type of ['box', 'scatter', 'line']) {
@@ -48,7 +48,7 @@ for (const type of ['box', 'scatter', 'line']) {
 }
 
 for(const type of ['box', 'scatter', 'line']) {
-  test(`${type} imports native logarithm numbering and restores it from archive`, async ({ page }) => {
+  test(`${type} imports native logarithm numbering and restores it from archive`, async ({ page }, testInfo) => {
     const { makeAxisNumberingFixture } = require('../../test-support/prismAxisNumberingFixture');
     const { waitForOwnerReady } = require('../../test-support/readiness');
     test.setTimeout(90_000);
@@ -57,7 +57,19 @@ for(const type of ['box', 'scatter', 'line']) {
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
     await page.locator('#welcomeGraphFileInput').setInputFiles({ name: 'synthetic-logarithm-numbering.prism',
       mimeType: 'application/octet-stream', buffer: await makeAxisNumberingFixture(type) });
-    await waitForOwnerReady(page, { type, requireMountedRoot: true, requirePublished: true, requireIdle: true });
+    await page.waitForFunction(() => Main.session.workspaceState.tabs.some(t => t.prismBinding));
+    await page.waitForFunction(() => !Main.session.workspaceState.prismImportOperation?.active);
+    await waitForDocumentOpenComplete(page);
+    const graphId = type === 'box' ? '7092CC33-3024-4C80-A6A5-A3C702137AC3' : '6F17C452-2A15-4927-A826-2FA3DABF89EB';
+    const activateNativeGraph = async () => {
+      const topology = await page.evaluate(() => Main.session.workspaceState.tabs.map(t => ({id:t.id,type:t.type,title:t.title,binding:t.prismBinding})));
+      await testInfo.attach('native-owner-topology', {body:JSON.stringify(topology,null,2),contentType:'application/json'});
+      await expect.poll(() => page.evaluate(({type, graphId}) => window.Main.session.workspaceState.tabs.filter(tab => tab.type === type && String(tab.prismBinding?.graphId).toUpperCase() === graphId).length, {type, graphId})).toBe(1);
+      const id = await page.evaluate(({type, graphId}) => window.Main.session.workspaceState.tabs.find(tab => tab.type === type && String(tab.prismBinding?.graphId).toUpperCase() === graphId).id, {type, graphId});
+      await page.evaluate(id => window.Main.tabs.activateTab(id), id);
+      await waitForOwnerReady(page, { type, expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true });
+    };
+    await activateNativeGraph();
     const ticks = page.locator(`#${type}Plot svg [data-font-role="yTick"]`);
     await expect(ticks.first()).toBeVisible();
     const before = await ticks.allTextContents();
@@ -73,7 +85,7 @@ for(const type of ['box', 'scatter', 'line']) {
       const file = new File([blob], 'logarithm-numbering.graph', { type: 'application/zip' });
       await window.Main.sessionActions.loadWorkspaceFile(context, file, { fileName: file.name });
     }, type);
-    await waitForOwnerReady(page, { type, requireMountedRoot: true, requirePublished: true, requireIdle: true });
+    await activateNativeGraph();
     expect(await ticks.allTextContents()).toEqual(before);
     if(type === 'box') {
       for(const family of ['bar', 'notched', 'violin', 'strip']) {

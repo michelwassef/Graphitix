@@ -39,6 +39,7 @@
   let documentStorageQueue = Promise.resolve();
   let documentStateChangeHandler = null;
   let rotationGestureHandler = null;
+  let ownerInteractionSettledHandler = null;
   let recoveryTimerRevision = 0;
   let recoveryPendingSince = 0;
   let recoveryInFlightRevision = 0;
@@ -56,6 +57,8 @@
   let canonicalJournalDocumentId = null;
   let previewChangesUnsubscribe = null;
   let lastRecoveryPerformance = null;
+  let recoverySnapshotActiveRequest = null;
+  let recoverySnapshotPendingRequest = null;
   let autosaveInFlightRevision = 0;
   let lastAutosaveNoTargetRevision = 0;
   let savedMessageTimer = null;
@@ -85,19 +88,26 @@
     const inFlight = revision > 0
       ? recoveryInFlightRevision === revision
       : recoveryInFlightRevision < 0;
-    return !inFlight;
+    const pending = recoverySnapshotPendingRequest;
+    const queued = pending
+      && pending.state === state
+      && pending.workspaceState === state.workspaceState
+      && pending.scope === recoveryScope
+      && pending.documentGeneration === state.workspaceState.documentGeneration
+      && pending.revision === revision;
+    return !inFlight && !queued;
   }
 
-  function hasActiveRotationGesture() {
+  function getAutomaticSnapshotBlocker(kind = 'recovery') {
     try {
-      return window.Shared?.plot3d?.hasActiveRotationGesture?.() === true;
+      return Main.snapshotPolicy.getAutomaticSnapshotBlocker(kind);
     } catch (err) {
-      debug('recovery.rotationProbeFailed', { message: err?.message || String(err) });
-      return false;
+      debug('snapshot.interactionProbeFailed', { message: err?.message || String(err) });
+      return null;
     }
   }
 
-  function deferRecoveryForActiveRotation(reason = 'active-rotation-gesture') {
+  function deferRecoveryForInteraction(reason) {
     // Preserve the pending checkpoint even when a recovery build is currently
     // unwinding. An interaction may end before the in-flight guard is released;
     // retaining this marker lets the finally path resume immediately instead of
@@ -109,7 +119,7 @@
       recoveryPendingSince = Date.now();
     }
     clearRecoveryTimer();
-    debug('recovery.deferredForRotation', {
+    debug('recovery.deferredForInteraction', {
       reason,
       revision: getSessionRevision(),
       pendingSince: recoveryPendingSince
@@ -864,7 +874,8 @@
       const dataset = datasets.get(tab.datasetId);
       const projected = dataset && tab.dataBindings?.[0]
         ? window.Shared.linkedDatasets.projectBinding(tab.payload, tab.dataBindings[0], {
-          cells: dataset.data, rowIds: dataset.rows.ids, columnIds: dataset.columns.ids, schema: dataset.schema
+          cells: dataset.data, rowIds: dataset.rows.ids, columnIds: dataset.columns.ids, schema: dataset.schema,
+          revision: dataset.revision
         })
         : { payload: tab.payload, binding: tab.dataBindings?.[0] };
       const snapshot = { payload: projected.payload,
@@ -890,6 +901,7 @@
       dataBindings: restoreProjection(tab).bindings,
       linkedSourceData: tab.datasetId ? datasets.get(tab.datasetId).data : null,
       linkedSourceRows: tab.datasetId ? datasets.get(tab.datasetId).rows : null,
+      linkedSourceRevision: tab.datasetId ? datasets.get(tab.datasetId).revision : null,
       linkedSourceColumns: tab.datasetId ? datasets.get(tab.datasetId).columns : null,
       linkedSourceSchema: tab.datasetId ? datasets.get(tab.datasetId).schema : null,
       payload: restorePayload(tab),
@@ -1102,7 +1114,71 @@
     };
   }
 
-  async function writeRecoverySnapshot(reason = 'recovery') {
+  function createRecoverySnapshotRequest(reason) {
+    return {
+      reason,
+      state,
+      workspaceState: state?.workspaceState,
+      scope: recoveryScope,
+      documentGeneration: state?.workspaceState?.documentGeneration,
+      revision: getSessionRevision()
+    };
+  }
+
+  function sameRecoverySnapshotRequest(left, right) {
+    return left?.state === right?.state
+      && left?.workspaceState === right?.workspaceState
+      && left?.scope === right?.scope
+      && left?.documentGeneration === right?.documentGeneration
+      && left?.revision === right?.revision;
+  }
+
+  function startRecoverySnapshotRequest(request) {
+    recoverySnapshotActiveRequest = request;
+    const run = writeRecoverySnapshotOnce(request.reason, request);
+    return run.finally(() => {
+      if (recoverySnapshotActiveRequest !== request) return;
+      recoverySnapshotActiveRequest = null;
+      const pending = recoverySnapshotPendingRequest;
+      recoverySnapshotPendingRequest = null;
+      if (!pending) return;
+      startRecoverySnapshotRequest(pending).then(pending.resolve, pending.reject);
+    });
+  }
+
+  function writeRecoverySnapshot(reason = 'recovery') {
+    const request = createRecoverySnapshotRequest(reason);
+    const active = recoverySnapshotActiveRequest;
+    if (!active) {
+      return startRecoverySnapshotRequest(request);
+    }
+    if (sameRecoverySnapshotRequest(active, request)) {
+      return Promise.resolve({ status: 'skipped', reason: 'in-flight', revision: request.revision });
+    }
+    const pending = recoverySnapshotPendingRequest;
+    if (sameRecoverySnapshotRequest(pending, request)) {
+      return Promise.resolve({ status: 'skipped', reason: 'in-flight', revision: request.revision });
+    }
+    if (pending) {
+      pending.resolve({
+        status: 'skipped',
+        reason: 'superseded',
+        revision: pending.revision,
+        currentRevision: request.revision
+      });
+    }
+    return new Promise((resolve, reject) => {
+      recoverySnapshotPendingRequest = { ...request, resolve, reject };
+    });
+  }
+
+  async function writeRecoverySnapshotOnce(reason = 'recovery', request = null) {
+    if (request && (request.state !== state
+      || request.workspaceState !== state?.workspaceState
+      || request.scope !== recoveryScope
+      || request.documentGeneration !== state?.workspaceState?.documentGeneration)) {
+      return { status: 'skipped', reason: 'stale-owner', revision: request.revision };
+    }
     if (state?.restoringRecovery) {
       return { status: 'skipped', reason: 'restore-in-progress' };
     }
@@ -1112,10 +1188,19 @@
     if (recoveryClearInFlightCount > 0) {
       return { status: 'skipped', reason: 'recovery-clear-in-progress' };
     }
-    const revision = getSessionRevision();
-    if (hasActiveRotationGesture()) {
-      deferRecoveryForActiveRotation(reason);
-      return { status: 'deferred', reason: 'active-rotation-gesture', revision };
+    const revision = request ? request.revision : getSessionRevision();
+    if (request && revision !== getSessionRevision()) {
+      return {
+        status: 'skipped',
+        reason: 'stale-revision',
+        revision,
+        currentRevision: getSessionRevision()
+      };
+    }
+    const blocker = getAutomaticSnapshotBlocker();
+    if (blocker) {
+      deferRecoveryForInteraction(reason);
+      return { status: 'deferred', reason: blocker, revision };
     }
     if (revision > 0 && lastRecoverySavedRevision >= revision) {
       debug('recovery.write.skippedCurrent', { reason, revision });
@@ -1201,13 +1286,13 @@
     } catch (err) {
       if (err?.code === 'GRAPHITIX_RECOVERY_INTERACTION_ACTIVE') {
         interactionDeferred = true;
-        deferRecoveryForActiveRotation(`${reason}:${err.stage || 'checkpoint'}`);
+        deferRecoveryForInteraction(`${reason}:${err.stage || 'checkpoint'}`);
         debug('recovery.write.deferredDuringCheckpoint', {
           reason,
           stage: err.stage || null,
           revision
         });
-        return { status: 'deferred', reason: 'active-rotation-gesture', revision };
+        return { status: 'deferred', reason: err.reason || 'active-rotation-gesture', revision };
       }
       if (err?.code === 'GRAPHITIX_SNAPSHOT_NOT_READY') {
         snapshotReadinessDeferred = true;
@@ -1230,7 +1315,7 @@
       if (recoveryInFlightRevision === inFlightToken) {
         recoveryInFlightRevision = 0;
       }
-      if (interactionDeferred && !hasActiveRotationGesture() && hasRecoverySnapshotDue()) {
+      if (interactionDeferred && !getAutomaticSnapshotBlocker() && hasRecoverySnapshotDue()) {
         scheduleRecoverySnapshot(`${reason}-interaction-settled`);
       } else if (snapshotReadinessDeferred && hasRecoverySnapshotDue()) {
         scheduleRecoverySnapshot(`${reason}-snapshot-ready-retry`);
@@ -1256,8 +1341,8 @@
       });
       return;
     }
-    if (hasActiveRotationGesture()) {
-      deferRecoveryForActiveRotation(reason);
+    if (getAutomaticSnapshotBlocker()) {
+      deferRecoveryForInteraction(reason);
       return;
     }
     const now = Date.now();
@@ -1277,8 +1362,8 @@
         debug('recovery.timer.skippedCurrent', { reason, scheduledRevision: timerRevision, lastRecoverySavedRevision });
         return;
       }
-      if (hasActiveRotationGesture()) {
-        deferRecoveryForActiveRotation(reason);
+      if (getAutomaticSnapshotBlocker()) {
+        deferRecoveryForInteraction(reason);
         return;
       }
       recoveryPendingSince = 0;
@@ -1763,6 +1848,8 @@
     if (!state.workspaceState?.sessionUserDirty) {
       return { status: 'skipped', reason: 'clean' };
     }
+    const blocker = getAutomaticSnapshotBlocker('autosave');
+    if (blocker) return { status: 'deferred', reason: blocker };
     const revision = getSessionRevision();
     if (revision > 0 && autosaveInFlightRevision === revision) {
       return { status: 'skipped', reason: 'in-flight', revision };
@@ -1897,6 +1984,12 @@
       scheduleRecoverySnapshot(`${detail.componentKey || 'plot3d'}-rotation-settled`);
     };
     window.addEventListener('graphitix:plot3d-rotation-gesture', rotationGestureHandler);
+    ownerInteractionSettledHandler = () => {
+      if (!getAutomaticSnapshotBlocker() && hasRecoverySnapshotDue()) {
+        scheduleRecoverySnapshot('owner-interaction-settled');
+      }
+    };
+    window.addEventListener('graphitix:owner-interaction-settled', ownerInteractionSettledHandler);
     recoveryInterval = window.setInterval(() => {
       if (!hasRecoverySnapshotDue()) {
         return;
@@ -1904,8 +1997,8 @@
       if (recoveryTimer) {
         return;
       }
-      if (hasActiveRotationGesture()) {
-        deferRecoveryForActiveRotation('recovery-interval');
+      if (getAutomaticSnapshotBlocker()) {
+        deferRecoveryForInteraction('recovery-interval');
         return;
       }
       if (recoveryPendingSince) {
@@ -1985,6 +2078,7 @@
     if (autosaveInterval) window.clearInterval(autosaveInterval);
     if (documentStateChangeHandler) window.removeEventListener('graphitix:document-state-change', documentStateChangeHandler);
     if (rotationGestureHandler) window.removeEventListener('graphitix:plot3d-rotation-gesture', rotationGestureHandler);
+    if (ownerInteractionSettledHandler) window.removeEventListener('graphitix:owner-interaction-settled', ownerInteractionSettledHandler);
     previewChangesUnsubscribe?.();
     previewChangesUnsubscribe = null;
     recoveryDocumentIdentity = null;
@@ -2005,6 +2099,7 @@
     autosaveInterval = null;
     documentStateChangeHandler = null;
     rotationGestureHandler = null;
+    ownerInteractionSettledHandler = null;
     state = null;
   };
 })();

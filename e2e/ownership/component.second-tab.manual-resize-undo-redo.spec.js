@@ -60,6 +60,19 @@ async function readSvgBoxSize(page, pageId) {
   }, pageId);
 }
 
+async function readOwnerFrame(page, tabId) {
+  return page.evaluate(id => {
+    const tab = Main.session.workspaceState.tabs.find(entry => entry.id === id);
+    const dataset = tab.layoutState.svgBox.dataset;
+    return {
+      frame: { width: dataset.graphWidthPx, height: dataset.graphHeightPx, view: tab.layoutState.graphView },
+      revision: tab.userRevision,
+      payloadSignature: tab.payloadSignature,
+      history: Shared.undoManager.getTabHistoryInfo(id)
+    };
+  }, tabId);
+}
+
 test('manual graph resize undo/redo works on second same-type tab', async ({ page }) => {
   test.setTimeout(240_000);
   const issues = registerIssueCollectors(page);
@@ -89,13 +102,18 @@ test('manual graph resize undo/redo works on second same-type tab', async ({ pag
       }, secondId);
 
       const before = await readSvgBoxSize(page, component.pageId);
+      const beforeOwner = await readOwnerFrame(page, secondId);
       await dragResizeHandle(page, component);
       const after = await readSvgBoxSize(page, component.pageId);
+      const afterOwner = await readOwnerFrame(page, secondId);
+      expect(afterOwner.frame).not.toEqual(beforeOwner.frame);
+      expect(afterOwner.revision).toBe(beforeOwner.revision + 1);
+      expect(afterOwner.history.stackLength).toBe(beforeOwner.history.stackLength + 1);
 
-      const undoStatus = await page.evaluate((tabId) => {
+      const undoStatus = await page.evaluate(async (tabId) => {
         const manager = window.Shared?.undoManager;
         const canUndo = !!manager?.canUndo?.({ tabId });
-        const undoApplied = !!manager?.undo?.({ tabId });
+        const undoApplied = await manager?.undo?.({ tabId });
         const canRedo = !!manager?.canRedo?.({ tabId });
         return { canUndo, undoApplied, canRedo };
       }, secondId);
@@ -105,9 +123,10 @@ test('manual graph resize undo/redo works on second same-type tab', async ({ pag
         requireIdle: true
       });
       const undone = await readSvgBoxSize(page, component.pageId);
-      const redoStatus = await page.evaluate((tabId) => {
+      expect((await readOwnerFrame(page, secondId)).frame).toEqual(beforeOwner.frame);
+      const redoStatus = await page.evaluate(async (tabId) => {
         const manager = window.Shared?.undoManager;
-        const redoApplied = !!manager?.redo?.({ tabId });
+        const redoApplied = await manager?.redo?.({ tabId });
         return { redoApplied };
       }, secondId);
       await waitForComponentOwnerReady(page, component, {
@@ -116,6 +135,7 @@ test('manual graph resize undo/redo works on second same-type tab', async ({ pag
         requireIdle: true
       });
       const redone = await readSvgBoxSize(page, component.pageId);
+      expect((await readOwnerFrame(page, secondId)).frame).toEqual(afterOwner.frame);
 
       expect(undoStatus.canUndo, `${component.type}: second-tab resize should create undo entry`).toBeTruthy();
       expect(undoStatus.undoApplied, `${component.type}: second-tab resize undo should apply`).toBeTruthy();
@@ -124,6 +144,22 @@ test('manual graph resize undo/redo works on second same-type tab', async ({ pag
       expect(Math.abs(after.height - before.height), `${component.type}: resize should change height`).toBeGreaterThan(8);
       expect(Math.abs(undone.height - before.height), `${component.type}: undo should restore original height`).toBeLessThanOrEqual(4);
       expect(Math.abs(redone.height - after.height), `${component.type}: redo should restore resized height`).toBeLessThanOrEqual(4);
+
+      // Replaying the same command while a sibling is mounted must update only
+      // the addressed owner's durable layout, not the current component DOM.
+      await activateTabById(page, firstId, component);
+      const siblingBefore = await readOwnerFrame(page, firstId);
+      const siblingSize = await readSvgBoxSize(page, component.pageId);
+      expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), secondId)).toBe(true);
+      expect((await readOwnerFrame(page, secondId)).frame).toEqual(beforeOwner.frame);
+      expect(await readOwnerFrame(page, firstId)).toEqual(siblingBefore);
+      expect(await readSvgBoxSize(page, component.pageId)).toEqual(siblingSize);
+      expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), secondId)).toBe(true);
+      expect((await readOwnerFrame(page, secondId)).frame).toEqual(afterOwner.frame);
+      expect(await readOwnerFrame(page, firstId)).toEqual(siblingBefore);
+      expect(await readSvgBoxSize(page, component.pageId)).toEqual(siblingSize);
+      await activateTabById(page, secondId, component);
+      expect(await readSvgBoxSize(page, component.pageId)).toEqual(redone);
     });
   }
 

@@ -135,7 +135,12 @@
       if(!trimGridPadding) feed(`row-size:${row.length}:`);
       for(let col = 0; col < (trimGridPadding ? cols : row.length); col += 1){
         const value = col < row.length ? row[col] : null;
-        const encoded = JSON.stringify(value === undefined || (trimGridPadding && value === '') ? null : value);
+        // JSON's finite-number and boolean encodings are their ordinary
+        // string representations. Avoid a JSON serializer call per numeric
+        // observation without changing the persisted v1 checksum format.
+        const encoded = typeof value === 'number' && Number.isFinite(value) ? String(value)
+          : typeof value === 'boolean' ? String(value)
+          : JSON.stringify(value === undefined || (trimGridPadding && value === '') ? null : value);
         if(typeof encoded !== 'string') return null;
         feed(`${encoded.length}:`);
         feed(encoded);
@@ -219,6 +224,58 @@
     /DataViewsManager$/.test(key) ? table[key] : null).find(manager =>
       manager && typeof manager.serialize === 'function') || null;
   hotNS.getAttachedDataViewsManager = attachedDataViewsManager;
+  // Resolve the current linked Raw matrix without treating allocated blank
+  // cells as source geometry. Explicit Raw captures can use this even while
+  // a derived view is selected; grid reads must check that selection first.
+  hotNS.resolveLinkedRawPayloadMatrix = function resolveLinkedRawPayloadMatrix(table, matrix){
+    const owner = resolveTabById(table?.__workspaceTabId);
+    if(!owner?.datasetId || hotNS.getOwnedTable(owner) !== table || owner.linkedDatasetProjectionPending) return null;
+    const binding = owner.dataBindings?.[0];
+    const record = global.Main?.session?.linkedDatasetStore?.get(owner.datasetId);
+    if(!record || binding?.role !== 'primary' || binding.datasetId !== record.id
+      || binding.computed || Shared.linkedDatasets.isSummaryProjection(binding.projection)
+      || owner.linkedDatasetRevision !== record.revision) return null;
+    const persistence = Shared.dataViewPersistence;
+    const primary = binding.projection
+      ? Shared.linkedDatasets.projectData(record.cells, binding.projection) : record.cells;
+    if(!persistence?.sameRawValues(primary, matrix)) return null;
+    return persistence.sameRawMatrix(owner.payload?.data, primary)
+      ? owner.payload.data : Shared.linkedDatasets.copyMatrix(primary);
+  };
+
+  // The committed Raw source owns its extent even for components whose
+  // independent tables do not yet need persistent physical axis IDs.
+  hotNS.resolveCommittedRawPayloadMatrix = function resolveCommittedRawPayloadMatrix(table, matrix){
+    const owner = resolveTabById(table?.__workspaceTabId);
+    if(!owner || hotNS.getOwnedTable(owner) !== table) return null;
+    if(owner.datasetId) return hotNS.resolveLinkedRawPayloadMatrix(table, matrix);
+    return Shared.dataViewPersistence?.sameRawValues(owner.payload?.data, matrix)
+      ? owner.payload.data : null;
+  };
+
+  // Uncommitted data remains the responsibility of the table transaction.
+  hotNS.readDataViewsInputMatrix = function readDataViewsInputMatrix(table, fallback){
+    const typed=table?.getSummarySourcePayload?.();
+    const matrix=typed?.matrix||table?.getSourceData?.()||table?.getData?.()||[];
+    const owner=resolveTabById(table?.__workspaceTabId);
+    const manager=attachedDataViewsManager(table);
+    // The source store and the independent axis transaction are the same
+    // scientific authority. Editor capacity is not source geometry. For a
+    // direct linked owner, the store already contains the accepted edit
+    // even before the enclosing grid transaction publishes its payload.
+    if(owner&&hotNS.getOwnedTable(owner)===table
+      &&(!manager||manager.getAnalysisViewId()==='raw')
+      &&(!typed||JSON.stringify(owner.payload?.config?.inputData)===JSON.stringify(typed.schema))){
+      const persistence=Shared.dataViewPersistence;
+      if(owner.datasetId && !typed && !table.__dataViewsReadOnly){
+        const canonical = hotNS.resolveLinkedRawPayloadMatrix(table, matrix);
+        if(canonical) return canonical;
+      }else if(!owner.datasetId && persistence.sameRawValues(owner.payload?.data,matrix)){
+        return owner.payload.data;
+      }
+    }
+    return typed?matrix:typeof fallback==='function'?fallback(matrix):matrix;
+  };
   // DataViews is an owner-local source graph, not merely a grid decoration.
   // Never publish a detached manager or resolve through the active tab.
   hotNS.markOwnedDataViewsMutation = function markOwnedDataViewsMutation(table, manager, reason){
@@ -242,7 +299,7 @@
       const current=attachedDataViewsManager(hotNS.getOwnedTable(owner));
       return current?.applyTransformHistory?.(command,direction)===true?true:history.BLOCKED;
     };
-    return history.record({tabId:owner.id,label:command.creating?'Transform data':'Remove transformed data view',
+    return history.record({tabId:owner.id,sourceHistory:true,label:command.creating?'Transform data':'Remove transformed data view',
       undo:()=>apply('undo'),redo:()=>apply('redo')});
   };
 
@@ -259,7 +316,7 @@
       const { datasets, ...interpretation } = schema;
       return JSON.stringify(interpretation);
     }
-    return 'raw:' + (attachedDataViewsManager(table)?.getActiveViewId?.() || 'raw');
+    return 'raw:' + (attachedDataViewsManager(table)?.getAnalysisViewId?.() || 'raw');
   };
   const tableHistoryTarget = table => {
     const owner = resolveTabById(table.__workspaceTabId);
@@ -280,10 +337,11 @@
     const replay = direction => {
       const table = resolveHistoryEditor(target);
       const execute = table && tableHistoryExecutors.get(table);
-      if(!execute) return manager.BLOCKED;
+      if(!execute || (command.policy?.delta
+        && !global.Main.session.canReplaySourcePolicy(target.owner, command.policy.delta, direction))) return manager.BLOCKED;
       return execute(command, direction) === false ? manager.BLOCKED : true;
     };
-    return manager.record({ ...metadata, undo: () => replay('undo'), redo: () => replay('redo') });
+    return manager.record({ ...metadata, sourceHistory: true, undo: () => replay('undo'), redo: () => replay('redo') });
   }
 
   // The owner payload selects the grid's interpretation at construction time.
@@ -291,12 +349,16 @@
   hotNS.resolveOwnerSummaryTableOptions = function resolveOwnerSummaryTableOptions(type, tabId){
     const tab = resolveTabById(tabId);
     if(!tab || tab.payload?.config?.inputData === undefined) return null;
-    if(tab.type !== type || (tab.datasetId && !Shared.linkedDatasets?.isSummaryProjection?.(tab.dataBindings?.[0]?.projection)) || !Shared.summaryData.supportsSummaryLayout(type,
-      Shared.summaryData.createSourceReader(tab.payload.config.inputData).schema)){
+    const schema = Shared.summaryData.createSourceReader(tab.payload.config.inputData).schema;
+    if(tab.type !== type || (tab.datasetId && !Shared.linkedDatasets?.isSummaryProjection?.(tab.dataBindings?.[0]?.projection)) || !Shared.summaryData.supportsSummaryLayout(type,schema)){
       throw new Error('Unsupported summary table owner.');
     }
     const source = Shared.summaryData.withSourcePayload(tab.payload, tab.payload.config.inputData, tab.payload.data);
-    return { data: source.data, summarySource: source.config.inputData, lockSummaryStructure: true };
+    const allowSummaryGroupReorder = !!tab.datasetId && ['line','scatter'].includes(type)
+      && Shared.linkedDatasets.isSummaryProjection(tab.dataBindings?.[0]?.projection)
+      && schema.layout === 'xy';
+    return { data: source.data, summarySource: source.config.inputData, lockSummaryStructure: true,
+      allowSummaryGroupReorder };
   };
 
   hotNS.validateOwnerSourcePayload = function validateOwnerSourcePayload(instance, payload, type){
@@ -786,6 +848,12 @@
       return false;
     }
     ownerProjectionTransactions.delete(transaction.tabId);
+    const load = transaction.pendingLoad;
+    delete transaction.pendingLoad;
+    if(meta.accepted && load?.target && resolveHistoryEditor(load.target) === transaction.hotInstance){
+      recordSourceHistory(Shared.undoManager, { tabId: transaction.tabId, scope: load.scope, label: load.label },
+        load.target, load.command);
+    }
     const endedAt = global.performance?.now?.() ?? Date.now();
     lastOwnerProjectionTransactions.set(transaction.tabId, {
       token: transaction.token,
@@ -938,7 +1006,7 @@
       if(typeof manager.updateActiveData === 'function' && typeof hotInstance.getData === 'function'){
         // The enclosing HOT transaction commits this source and its descendants.
         // Do not schedule a second user checkpoint for the same edit.
-        manager.updateActiveData(hotInstance.getData() || []);
+        manager.updateActiveData(meta.sourceMatrix ?? hotNS.readDataViewsInputMatrix(hotInstance));
       }
       const updateExclusions = manager.updateActiveExclusions || manager.updateSharedExclusions;
       if (typeof updateExclusions === 'function') {
@@ -953,7 +1021,8 @@
           : hotInstance.exportFilters?.();
         manager.updateActiveFilters(filters || null);
       }
-      if (typeof manager.getViewCount === 'function' && manager.getViewCount() <= 1) {
+      if (typeof manager.getViewCount === 'function' && manager.getViewCount() <= 1
+        && manager.getView?.('raw')?.readOnly !== true) {
         return { checked: true, payload: null };
       }
       const payload = manager.serialize({ includeData: true }) || null;
@@ -971,7 +1040,7 @@
     const dataViewsPayload = dataViewsCapture.payload;
     const includeDataViews = !!(dataViewsPayload
       && Array.isArray(dataViewsPayload.views)
-      && dataViewsPayload.views.length > 1);
+      && (dataViewsPayload.views.length > 1 || dataViewsPayload.views.some(view=>view.id==='raw' && view.readOnly===true)));
     if(!includeDataViews){
       delete nextPayload.dataViews;
       delete nextPayload.activeDataViewId;
@@ -1081,6 +1150,242 @@
     });
   };
 
+  // Source geometry and identities belong to the same committed owner.
+  // Never publish them from a detached editor or an active derived view.
+  const independentRawOwner = (tab, table) => {
+    if (!tab || tab.datasetId || !table || hotNS.getOwnedTable(tab) !== table
+      || table.__dataViewsReadOnly) return false;
+    const manager = attachedDataViewsManager(table);
+    return (manager ? manager.getAnalysisViewId() : (tab.payload?.activeDataViewId || 'raw')) === 'raw';
+  };
+  const independentSourceOwner = (tab, table) => independentRawOwner(tab,table)
+    && Shared.linkedDatasets?.sourceAxes?.supportsIndependent(tab.type,tab.payload);
+
+  // Resolve the registered owner, never the active tab or grid positions.
+  // Linked computed primary views may prove their source mapping; unrelated
+  // derived views and detached or not-yet-committed editors may not.
+  const readTableSourceEvidence = (table, matrix, schema = null) => {
+    const owner = resolveTabById(table?.__workspaceTabId);
+    const axes = Shared.linkedDatasets?.sourceAxes;
+    if (!axes?.supportsIndependent(owner?.type, owner?.payload)
+      || hotNS.getOwnedTable(owner) !== table || !owner.payload
+      || isOwnerProjectionMutationActive(getOwnerProjectionTransaction(owner), table)) return null;
+    const manager = attachedDataViewsManager(table);
+    if ((manager ? manager.getAnalysisViewId() : (owner.payload.activeDataViewId || 'raw')) !== 'raw') return null;
+    const binding = owner.datasetId ? owner.dataBindings?.[0] : null;
+    const record = owner.datasetId ? global.Main.session.linkedDatasetStore?.get(owner.datasetId) : null;
+    if (owner.datasetId && (!binding || !record)) return null;
+    if (table.__dataViewsReadOnly && !binding?.computed) return null;
+    if (schema) {
+      const declared = owner.payload.config?.inputData;
+      if (!declared || JSON.stringify(Shared.summaryData.createSourceReader(declared).schema)
+        !== JSON.stringify(schema)) return null;
+    }
+    return axes.resolveProjection(owner.payload, matrix, binding, record);
+  };
+
+  const sourceMutationForTable = (tab, meta) => {
+    if (!independentSourceOwner(tab, meta.hotInstance)) return null;
+    if (meta.sourceAxesRestore) return { kind: 'restore', ...meta.sourceAxesRestore };
+    if (meta.replaceSource === true) return { kind: 'replace' };
+    return { kind: 'edit', structure: meta.sourceStructure };
+  };
+
+  const captureSourceHistoryGeometry = table => {
+    const owner = resolveTabById(table?.__workspaceTabId);
+    if (!Array.isArray(owner?.payload?.data)) return null;
+    // A raw source can own exact row widths without XY axis identities.
+    // Editor capacity is independent of the matrix accepted by the owner.
+    if (!independentSourceOwner(owner, table)) {
+      if (!independentRawOwner(owner,table) || table.getSummarySourceSchema?.()) return null;
+      return { rowLengths: owner.payload.data.map(row => row.length) };
+    }
+    const axes = Shared.linkedDatasets.sourceAxes;
+    return Object.freeze({
+      axes: axes.readIndependent(owner.payload) || Object.freeze({ version: 1, ...axes.normalize(owner.payload.data) }),
+      rowLengths: Object.freeze(owner.payload.data.map(row=>row.length))
+    });
+  };
+
+  // The direct publisher and component-adapter fallback have the same
+  // source-cell semantics. Only addressed rows are copied and extended.
+  const patchCanonicalSourceCells = (matrix, changes) => {
+    const data = Array.isArray(matrix) ? matrix.slice() : [];
+    const clonedRows = new Set();
+    for(const {row, col, value} of changes){
+      while(data.length <= row) data.push([]);
+      if(!clonedRows.has(row)){
+        data[row] = Array.isArray(data[row]) ? data[row].slice() : [];
+        clonedRows.add(row);
+      }
+      while(data[row].length <= col) data[row].push('');
+      data[row][col] = value;
+    }
+    return data;
+  };
+
+  // Source and editor extents are independent. Retain the accepted sparse
+  // source transition, including actual cell types and changed physical axes.
+  const captureCanonicalCellHistory = (before, after, changes, range, includeGeometry = false) => {
+    if(!Array.isArray(before?.data) || !Array.isArray(after?.data)) return null;
+    const rows = new Map();
+    if(range){
+      // Rectangular clipboard history retains row slices, not one object per
+      // cell. The same replay validator handles both forms of the receipt.
+      const {startRow,startCol,rowCount,columnCount} = range;
+      for(let row=startRow; row<startRow+rowCount; row++){
+        const oldRow = before.data[row] || [], newRow = after.data[row] || [];
+        rows.set(row,{row,before:oldRow.length,after:newRow.length,
+          range:{startCol,before:oldRow.slice(startCol,startCol+columnCount),
+            after:newRow.slice(startCol,startCol+columnCount)}});
+      }
+    }else for(const {row,col} of changes){
+      let entry = rows.get(row);
+      if(!entry){
+        entry = {row,before:before.data[row]?.length || 0,
+          after:after.data[row]?.length || 0,cells:new Map()};
+        rows.set(row,entry);
+      }
+      entry.cells.set(col,{col,before:before.data[row]?.[col],after:after.data[row]?.[col]});
+    }
+    if(includeGeometry){
+      for(let row=0; row<Math.max(before.data.length,after.data.length); row++){
+        const previous = before.data[row]?.length || 0, next = after.data[row]?.length || 0;
+        if(previous !== next && !rows.has(row)) rows.set(row,{row,before:previous,after:next,cells:new Map()});
+      }
+    }
+    const axesApi = Shared.linkedDatasets?.sourceAxes;
+    const afterAxes = after.sourceAxes;
+    const beforeAxes = before.sourceAxes || (afterAxes && axesApi
+      ? {version:1,...axesApi.normalize(before.data),sourceId:afterAxes.sourceId,revision:afterAxes.revision}
+      : null);
+    const axesChanged = beforeAxes && afterAxes && (
+      Shared.linkedDatasets.sourceAxisChanged(beforeAxes,afterAxes,'row')
+      || Shared.linkedDatasets.sourceAxisChanged(beforeAxes,afterAxes,'column'));
+    return {beforeCount:before.data.length,afterCount:after.data.length,rows,
+      ...(axesChanged ? {beforeAxes,afterAxes} : {})};
+  };
+  const sameCanonicalCell = (left,right) => Object.is(left,right)
+    || (left !== null && right !== null && typeof left === 'object' && typeof right === 'object'
+      && JSON.stringify(left) === JSON.stringify(right));
+  const historyCellCount = range => Math.max(range.before.length,range.after.length);
+  function* canonicalHistoryCells(entry){
+    if(entry.cells){ yield* entry.cells.values(); return; }
+    const range = entry.range;
+    for(let i=0; i<historyCellCount(range); i++){
+      yield {col:range.startCol+i,before:range.before[i],after:range.after[i]};
+    }
+  }
+  const canonicalHistoryHasCell = (entry,col) => entry.cells ? entry.cells.has(col)
+    : col >= entry.range.startCol && col < entry.range.startCol+historyCellCount(entry.range);
+  const prepareCanonicalCellReplay = (payload, receipt, direction) => {
+    if(!receipt || !Array.isArray(payload?.data)) return null;
+    const undo = direction === 'undo';
+    const from = undo ? 'after' : 'before';
+    const to = undo ? 'before' : 'after';
+    const data = payload.data;
+    const expectedCount = undo ? receipt.afterCount : receipt.beforeCount;
+    const count = undo ? receipt.beforeCount : receipt.afterCount;
+    if(data.length !== expectedCount) return null;
+    const expectedAxes = undo ? receipt.afterAxes : receipt.beforeAxes;
+    const axes = undo ? receipt.beforeAxes : receipt.afterAxes;
+    if(expectedAxes && (!payload.sourceAxes || payload.sourceAxes.sourceId !== expectedAxes.sourceId
+      || Shared.linkedDatasets.sourceAxisChanged(payload.sourceAxes,expectedAxes,'row')
+      || Shared.linkedDatasets.sourceAxisChanged(payload.sourceAxes,expectedAxes,'column'))) return null;
+    // Refuse conflicting endpoints before any live editor mutation.
+    const next = data.slice(0,count);
+    while(next.length < count) next.push([]);
+    for(const entry of receipt.rows.values()){
+      const current = data[entry.row] || [];
+      if(current.length !== entry[from]) return null;
+      for(const cell of canonicalHistoryCells(entry)){
+        if(!sameCanonicalCell(current[cell.col],cell[from])) return null;
+      }
+      for(let col=entry[to]; col<current.length; col++){
+        if(!canonicalHistoryHasCell(entry,col) && current[col] !== '') return null;
+      }
+      if(entry.row >= count) continue;
+      const row = current.slice(0,entry[to]);
+      while(row.length < entry[to]) row.push('');
+      for(const cell of canonicalHistoryCells(entry)){
+        if(cell.col < entry[to]) row[cell.col] = cell[to];
+      }
+      next[entry.row] = row;
+    }
+    for(let row=count; row<data.length; row++){
+      if(!receipt.rows.has(row) && data[row].some(value=>value !== '')) return null;
+    }
+    return {matrix:next,axes};
+  };
+  const mergeCanonicalCellHistory = (first,second) => {
+    if(!first || !second) return null;
+    const rows = new Map(first.rows);
+    for(const [row,entry] of second.rows){
+      const prior = rows.get(row);
+      if(!prior){ rows.set(row,entry); continue; }
+      const cells = new Map(prior.cells);
+      for(const [col,cell] of entry.cells){
+        const previous = cells.get(col);
+        cells.set(col,previous ? {...previous,after:cell.after} : cell);
+      }
+      rows.set(row,{row,before:prior.before,after:entry.after,cells});
+    }
+    return {beforeCount:first.beforeCount,afterCount:second.afterCount,rows,
+      beforeAxes:first.beforeAxes || second.beforeAxes,afterAxes:second.afterAxes || first.afterAxes};
+  };
+  const composeEditorExtents = (first,second) => {
+    if(!first || !second) return first || second || null;
+    const rows = new Map(first.rows.map(entry=>[entry.row,entry]));
+    for(const entry of second.rows){
+      const previous = rows.get(entry.row);
+      rows.set(entry.row,previous ? {row:entry.row,before:previous.before,after:entry.after} : entry);
+    }
+    return {before:first.before,after:second.after,rows:[...rows.values()].filter(entry=>entry.before!==entry.after)};
+  };
+
+  const prepareLinkedEditorPublication = (owner, table, editor, payload, meta = {}) => {
+    if(!editor?.isCurrent()) return null;
+    const manager = attachedDataViewsManager(table);
+    const fields = {data:payload.data,exclusions:payload.exclusions || null,filters:payload.filters || null};
+    if(meta.sourceProjection && payload.dataViews){
+      const raw=payload.dataViews.views.find(view=>view.id==='raw');
+      if(raw?.readOnly===true) fields.title=raw.title;
+    }
+    const views = manager && (meta.sourceProjection
+      ? manager.prepareLinkedPrimaryUpdate(fields,{invalidateDescendants:meta.computationChanged===true})
+      : manager.prepareActiveSourceUpdate(fields));
+    if(manager && (!views || !views.isCurrent())) return null;
+    const graph = views?.serialize({includeData:true});
+    const analysisId = graph && Shared.dataViewPersistence.resolveAnalysisViewId(graph.views,graph.activeViewId);
+    const analysis = analysisId && graph.views.find(view=>view.id===analysisId);
+    const editorPayload = analysis && analysis.id !== 'raw' ? {...payload,data:analysis.data} : payload;
+    if(!editor.admitLinkedSource(editorPayload,meta.sourceProjection || meta.restoreMetadata)) return null;
+    return {
+      payload:views ? mergeCapturedDataViewsIntoPayload(payload,{checked:true,payload:graph}) : payload,
+      isCurrent:()=>editor.isCurrent() && (!views || views.isCurrent()),
+      installViews(){
+        return !views || views.publish({deferNotifications:true});
+      },
+      publish(){
+        if(getOwnerProjectionTransaction(owner)) interruptOwnerProjectionTransactionForUserMutation(owner, {
+          reason:meta.reason,source:meta.source || null
+        });
+        if(meta.affectsAnalysis !== false) releaseOwnerTabRestoreSuppression(owner,meta.reason);
+        withTablePayloadSyncSuppressed(table,()=>{
+          editor.publish();
+          if(meta.restoreMetadata){
+            table.applyExclusions?.(analysis?.exclusions ?? payload.exclusions,{silent:true,source:'linked-dataset-history'});
+            table.applyFilters?.(analysis?.filters ?? payload.filters,{schedule:false,reason:'linked-dataset-history'});
+            if(meta.tableUi) hotNS.applyHotUiState(table,meta.tableUi,{tabId:owner.id,reason:'linked-dataset-history'});
+          }
+        });
+      },
+      notify(){
+        withTablePayloadSyncSuppressed(table,()=>views?.notify());
+      }
+    };
+  };
+
   const syncOwnerTabPayloadDataChanges = (changes, reason, meta = {}) => {
     if(meta.hotInstance?.__destroyed === true) return false;
     const normalizedChanges = Array.isArray(changes)
@@ -1119,6 +1424,10 @@
       && !hotNS.isOwnerProjectionTransactionCurrent(suppliedOwnerProjectionTransaction)){
       return false;
     }
+    const preparedEditor = meta.preparedEditor;
+    if(preparedEditor && (hotNS.getOwnedTable(tab) !== meta.hotInstance
+      || !preparedEditor.isCurrent())) return false;
+    if(tab.datasetId && !preparedEditor && session.isLinkedTableSource?.(meta.hotInstance)) return false;
     const ownerProjectionTransaction = getOwnerProjectionTransaction(tab);
     if(ownerProjectionTransaction){
       if(isOwnerProjectionMutationActive(ownerProjectionTransaction, meta.hotInstance || null)
@@ -1128,14 +1437,14 @@
       // The visible table is a projection, but a live user mutation is canonical.
       // It supersedes the still-pending import/projection transaction so the edit is
       // committed immediately and its graph draw is not deferred behind stale work.
-      interruptOwnerProjectionTransactionForUserMutation(tab, {
+      if(!preparedEditor) interruptOwnerProjectionTransactionForUserMutation(tab, {
         reason: effectiveReason,
         source: meta.source || null
       });
     }
     // Only graph-relevant edits release restore suppression. Title-only edits in
     // data-empty columns remain durable table changes without invalidating the plot.
-    if(meta.affectsAnalysis !== false){
+    if(!preparedEditor && meta.affectsAnalysis !== false){
       releaseOwnerTabRestoreSuppression(tab, effectiveReason);
     }
     if (typeof session?.updateTabPayload !== 'function') {
@@ -1144,49 +1453,100 @@
         affectsPayload: true
       });
     }
-    if(meta.hotInstance?.getSummarySourceSchema?.()){
+    if(preparedEditor && tab.datasetId){
+      const result = session.commitLinkedSourceMutation(meta.hotInstance, {
+        changes:normalizedChanges, source:meta.source, matrix:preparedEditor.matrix,
+        clipboardCut:meta.policy?.clipboardCut,
+        prepareOrigin:(payload,context)=>prepareLinkedEditorPublication(tab,meta.hotInstance,preparedEditor,payload,{
+          reason:effectiveReason,source:meta.source,affectsAnalysis:meta.affectsAnalysis,...context
+        })
+      });
+      if(result?.clipboardCut && meta.policy) meta.policy.linkedCut = result.clipboardCut;
+      return result === true || result?.changed === true;
+    }
+    if(!preparedEditor && meta.hotInstance?.getSummarySourceSchema?.()){
       return syncOwnerTabPayloadFullData(meta.hotInstance.getSourceData(), effectiveReason, { ...meta, summaryChanges: normalizedChanges });
     }
-    const linkedMutation = session.commitLinkedSourceMutation?.(meta.hotInstance, { changes: normalizedChanges, source: meta.source });
-    if(linkedMutation?.blocked) return false;
-    if(linkedMutation?.reprojected){
-      return syncOwnerTabPayloadFullData(meta.hotInstance.getSourceData(), effectiveReason,
-        { ...meta, linkedSourceCommitted: true });
-    }
     const component = resolveComponentForTab(tab);
-    const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null);
+    const previousPayload = tab.payload;
+    const replay = meta.policy?.cellReplay;
+    const rawOwner = independentRawOwner(tab,meta.hotInstance)
+      && tableHistorySchema(meta.hotInstance) === 'raw:raw';
+    const captureHistory = (rawOwner || preparedEditor?.typed) && meta.policy && !meta.policy.direction
+      && meta.policy.captureCellHistory !== false;
+    const dataViewsCapture = preparedEditor ? null : captureAttachedDataViewsPayload(meta.hotInstance || null,
+      replay ? {sourceMatrix:replay.matrix} : {});
+    let preparedViews = null;
+    const finishPayload = payload => {
+      if(replay) payload.data = replay.matrix;
+      if(preparedEditor){
+        const manager = attachedDataViewsManager(meta.hotInstance);
+        if(!manager) return payload;
+        const matrix = preparedEditor.typed ? payload.data : replay?.matrix ?? (rawOwner
+          && Shared.dataViewPersistence.sameRawValues(payload.data, preparedEditor.matrix)
+          ? payload.data : preparedEditor.matrix);
+        preparedViews = manager.prepareActiveSourceUpdate({
+          data: matrix, exclusions: meta.hotInstance.exportExclusions?.() || null,
+          filters: meta.hotInstance.exportFilters?.() || null
+        });
+        if(!preparedViews || !preparedViews.isCurrent()) throw new Error('Cannot prepare current Raw DataViews source.');
+        return mergeCapturedDataViewsIntoPayload(payload, {checked:true,payload:preparedViews.serialize({includeData:true})});
+      }
+      return mergeCapturedDataViewsIntoPayload(payload,dataViewsCapture);
+    };
+    const installAcceptedOwner = preparedEditor ? () => {
+      preparedViews?.publish({deferNotifications:true});
+    } : undefined;
+    const projectAcceptedOwner = preparedEditor ? () => {
+      if(ownerProjectionTransaction) interruptOwnerProjectionTransactionForUserMutation(tab, {
+        reason: effectiveReason, source: meta.source || null
+      });
+      if(meta.affectsAnalysis !== false) releaseOwnerTabRestoreSuppression(tab, effectiveReason);
+      preparedEditor.publish();
+    } : undefined;
+    const sourceMutation = sourceMutationForTable(tab,replay?.axes
+      ? {...meta,sourceAxesRestore:{axes:replay.axes}} : meta);
+    const captureAccepted = changed => {
+      if(changed && captureHistory){
+        meta.policy.cellHistory = captureCanonicalCellHistory(previousPayload,tab.payload,normalizedChanges,
+          meta.policy.compactRange,preparedEditor?.typed);
+        if(!meta.policy.compactRange) meta.policy.editorExtent = preparedEditor?.captureExtent() || null;
+      }
+      if(changed) preparedViews?.notify();
+      return changed;
+    };
+    if(preparedEditor?.typed){
+      let candidate;
+      try {
+        const {schema,matrix} = preparedEditor.summarySource(replay?.matrix.length);
+        if(replay && !Shared.dataViewPersistence.sameRawMatrix(replay.matrix,matrix)) return false;
+        candidate = finishPayload(Shared.summaryData.withEditorSourcePayload(previousPayload,schema,matrix));
+      }catch(error){ console.error('Shared.hot typed source preparation failed',error); return false; }
+      return captureAccepted(session.commitTabPayload(tab,candidate,{
+        reason:effectiveReason,origin:'user',renderEquivalent:meta.affectsAnalysis === false,
+        statsSourceChanged:meta.affectsAnalysis !== false,sourceMutation,installAcceptedOwner,projectAcceptedOwner,
+        tableSource:{table:meta.hotInstance,source:meta.source,policy:meta.policy}
+      }));
+    }
     if (typeof component?.applyTablePayloadChanges !== 'function' && typeof session?.commitTabPayload === 'function') {
       const currentPayload = tab.payload && typeof tab.payload === 'object'
         ? tab.payload
         : createPayloadForTab(tab);
       const nextPayload = {
         ...(currentPayload || {}),
-        data: Array.isArray(currentPayload?.data) ? currentPayload.data.slice() : []
+        data: patchCanonicalSourceCells(currentPayload?.data, normalizedChanges)
       };
-      const clonedRows = new Set();
-      normalizedChanges.forEach(change => {
-        while (nextPayload.data.length <= change.row) {
-          nextPayload.data.push([]);
-        }
-        if (!clonedRows.has(change.row)) {
-          nextPayload.data[change.row] = Array.isArray(nextPayload.data[change.row])
-            ? nextPayload.data[change.row].slice()
-            : [];
-          clonedRows.add(change.row);
-        }
-        const row = nextPayload.data[change.row];
-        while (row.length <= change.col) {
-          row.push('');
-        }
-        row[change.col] = change.value;
-      });
-      mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
-      return session.commitTabPayload(tab, nextPayload, {
+      let candidate;
+      try { candidate = finishPayload(nextPayload); }
+      catch(error){ console.error('Shared.hot source preparation failed', error); return false; }
+      return captureAccepted(session.commitTabPayload(tab, candidate, {
         reason: effectiveReason,
         origin: 'user',
         renderEquivalent: meta.affectsAnalysis === false,
-        statsSourceChanged: meta.affectsAnalysis !== false
-      });
+        statsSourceChanged: meta.affectsAnalysis !== false,
+        sourceMutation, installAcceptedOwner, projectAcceptedOwner,
+        tableSource: { table: meta.hotInstance, source: meta.source, policy: meta.policy }
+      }));
     }
     const updated = session.updateTabPayload(tab, draft => {
       const nextPayload = draft && typeof draft === 'object'
@@ -1201,9 +1561,10 @@
             source: meta.source || null
           });
           if (result && typeof result === 'object') {
-            return mergeCapturedDataViewsIntoPayload(result, dataViewsCapture);
+            return finishPayload(result);
           }
         } catch (err) {
+          if(preparedEditor) throw err;
           console.error('Shared.hot component table payload hook failed', {
             tabId: tab.id || null,
             type: tab.type || null,
@@ -1212,37 +1573,18 @@
           });
         }
       }
-      if (!Array.isArray(nextPayload.data)) {
-        nextPayload.data = [];
-      }
-      let maxCol = 0;
-      normalizedChanges.forEach(change => {
-        maxCol = Math.max(maxCol, change.col);
-      });
-      normalizedChanges.forEach(change => {
-        while (nextPayload.data.length <= change.row) {
-          nextPayload.data.push([]);
-        }
-        let row = Array.isArray(nextPayload.data[change.row])
-          ? nextPayload.data[change.row]
-          : [];
-        if (nextPayload.data[change.row] !== row) {
-          nextPayload.data[change.row] = row;
-        }
-        while (row.length <= maxCol) {
-          row.push('');
-        }
-        row[change.col] = change.value;
-      });
-      mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
-      return nextPayload;
+      nextPayload.data = patchCanonicalSourceCells(nextPayload.data, normalizedChanges);
+      return finishPayload(nextPayload);
     }, {
       reason: effectiveReason,
       origin: 'user',
       renderEquivalent: meta.affectsAnalysis === false,
-        statsSourceChanged: meta.affectsAnalysis !== false
+      statsSourceChanged: meta.affectsAnalysis !== false,
+      sourceMutation, installAcceptedOwner, projectAcceptedOwner,
+      tableSource: { table: meta.hotInstance, source: meta.source, policy: meta.policy }
     });
     if (!updated) {
+      if(preparedEditor) return false;
       if (payloadDataMatchesChanges(tab.payload, normalizedChanges)) {
         return markTabUserModifiedForOwner(tab, effectiveReason, {
           source: meta.source || null,
@@ -1254,7 +1596,7 @@
         affectsPayload: true
       });
     }
-    return true;
+    return captureAccepted(true);
   };
 
   const syncOwnerTabPayloadFullData = (matrix, reason, meta = {}) => {
@@ -1266,6 +1608,7 @@
     if(!tab?.type || typeof session?.commitTabPayload !== 'function'){
       return false;
     }
+    if(tab.datasetId && session.isLinkedTableSource?.(meta.hotInstance)) return false;
     const suppliedOwnerProjectionTransaction = getSuppliedOwnerProjectionTransaction(meta);
     if(suppliedOwnerProjectionTransaction
       && !hotNS.isOwnerProjectionTransactionCurrent(suppliedOwnerProjectionTransaction)){
@@ -1288,19 +1631,30 @@
     }
     const component = resolveComponentForTab(tab);
     const summarySchema = meta.hotInstance?.getSummarySourceSchema?.();
-    const linkedMutation = !meta.linkedSourceCommitted
-      ? session.commitLinkedSourceMutation?.(meta.hotInstance, meta.summaryChanges
-        ? { changes: meta.summaryChanges, source: meta.source }
-        : { replace: true, source: meta.source, structure: meta.sourceStructure }) : null;
-    if(linkedMutation?.blocked) return false;
+    const projection = isMatchingOwnerProjectionCommit(ownerProjectionTransaction, meta)
+      ? ownerProjectionTransaction : null;
+    const pendingLoad = projection?.pendingLoad;
+    const replacementSource = meta.replacementSource || pendingLoad?.replacementSource;
+    const restoreGeometry = meta.sourceAxesRestore;
     const currentPayload = tab.payload && typeof tab.payload === 'object'
       ? tab.payload
       : createPayloadForTab(tab);
-    const sourceMatrix = linkedMutation?.reprojected ? meta.hotInstance.getSourceData() : matrix;
     let nextPayload = summarySchema
       ? Shared.summaryData.withEditorSourcePayload(currentPayload,
         summarySchema, meta.hotInstance.getSummarySourcePayload().matrix)
-      : { ...(currentPayload || {}), data: sourceMatrix.map(row => Array.isArray(row) ? row.slice() : []) };
+      : { ...(currentPayload || {}), data: matrix.map(row => Array.isArray(row) ? row.slice() : []) };
+    const ordinaryStructure = !summarySchema && meta.sourceStructure
+      && independentRawOwner(tab,meta.hotInstance) && !independentSourceOwner(tab,meta.hotInstance);
+    if(!summarySchema && independentRawOwner(tab,meta.hotInstance) && Array.isArray(currentPayload?.data)){
+      const geometry = Shared.linkedDatasets.sourceGeometry;
+      if(restoreGeometry?.rowLengths){
+        nextPayload.data = geometry.projectHistory(nextPayload.data, restoreGeometry.rowLengths);
+      }else if(Array.isArray(replacementSource)){
+        nextPayload.data = geometry.projectCapture(replacementSource, nextPayload.data);
+      }else if(ordinaryStructure){
+        nextPayload.data = geometry.projectStructure(currentPayload.data, nextPayload.data, meta.sourceStructure);
+      }
+    }
     if(!summarySchema && typeof component?.applyTablePayloadData === 'function'){
       const applied = component.applyTablePayloadData(nextPayload, nextPayload.data, {
         tab,
@@ -1312,10 +1666,10 @@
         nextPayload = applied;
       }
     }
-    if(!summarySchema){
-      const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null);
-      mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
-    }
+    const dataViewsCapture = captureAttachedDataViewsPayload(meta.hotInstance || null,
+      !summarySchema && (restoreGeometry?.rowLengths || replacementSource || ordinaryStructure)
+        ? {sourceMatrix:nextPayload.data} : {});
+    mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);
     const liveExclusions = meta.hotInstance?.exportExclusions?.();
     if(liveExclusions && typeof liveExclusions === 'object'){
       nextPayload.exclusions = liveExclusions;
@@ -1334,8 +1688,14 @@
     const changed = session.commitTabPayload(tab, nextPayload, {
       reason: effectiveReason,
       origin: 'user',
-      statsSourceChanged: meta.affectsAnalysis !== false
+      statsSourceChanged: meta.affectsAnalysis !== false,
+      sourceMutation: sourceMutationForTable(tab, pendingLoad ? { ...meta, replaceSource: true } : meta),
+      tableSource: { table: meta.hotInstance, source: meta.source, policy: pendingLoad?.command.policy || meta.policy }
     });
+    if(pendingLoad && changed && !tab.datasetId && ownerProjectionTransaction.hotInstance === meta.hotInstance){
+      pendingLoad.target = tableHistoryTarget(meta.hotInstance);
+      pendingLoad.command.axesAfter = captureSourceHistoryGeometry(meta.hotInstance);
+    }
     if(uiChanged && !changed){
       markTabUserModifiedForOwner(tab, effectiveReason, {
         affectsPayload: false, source: meta.source, captureCanonical: false
@@ -1371,6 +1731,38 @@
         return row === null || col === null ? null : `${row}:${col}`;
       }).filter(Boolean))).map(key => key.split(':').map(Number)).sort((a, b) => (a[0] - b[0]) || (a[1] - b[1]))
     };
+  };
+
+  // A raw exclusion edit changes scientific input even without a matrix
+  // edit. Prepare the owner-local DataViews endpoint before the controller
+  // changes its mask. Non-Raw views retain their existing view-local path.
+  const admitRawOwnerExclusions = (hotInstance, exclusions, install, scope, source) => {
+    if(isSessionPayloadSyncSuppressedSource(source) || isSessionPayloadSyncSuppressedInstance({hotInstance})) return null;
+    const reason = 'table-exclusions-' + scope;
+    const {session,tab} = resolveTableOwnerSessionAndTab({hotInstance,reason,source});
+    if(!tab || !session?.commitTabPayload) return null;
+    const manager = attachedDataViewsManager(hotInstance);
+    if(manager?.getAnalysisViewId?.() !== 'raw' || !manager.prepareActiveSourceUpdate || getOwnerProjectionTransaction(tab)){
+      return session.hasGroupedReductionDependents?.(tab) ? false : null;
+    }
+    const normalized = normalizeOwnerExclusionState(exclusions);
+    const views = manager.prepareActiveSourceUpdate({exclusions:normalized});
+    if(!views?.isCurrent()) return false;
+    const graph = views.serialize({includeData:true});
+    const candidate = mergeCapturedDataViewsIntoPayload({...tab.payload,exclusions:normalized},
+      {checked:true,payload:graph});
+    const accepted = session.commitTabPayload(tab,candidate,{
+      reason,origin:'user',statsSourceChanged:true,scientificSettings:true,
+      installAcceptedOwner(){
+        views.publish({deferNotifications:true});
+        install();
+      }
+    });
+    if(accepted){
+      releaseOwnerTabRestoreSuppression(tab,reason);
+      withTablePayloadSyncSuppressed(hotInstance,()=>views.notify());
+    }
+    return accepted;
   };
 
   const syncOwnerTabPayloadExclusions = (hotInstance, exclusions, reason, meta = {}) => {
@@ -2075,7 +2467,7 @@
     return { row: Number(parts[0]), col: Number(parts[1]) };
   };
 
-  function createExclusionController(instanceAccessor, debugLabel, scheduleChange){
+  function createExclusionController(instanceAccessor, debugLabel, scheduleChange, admitChange){
     const rows = new Set();
     const cols = new Set();
     const cells = new Set();
@@ -2113,7 +2505,7 @@
       return Number.isInteger(value) && value >= 0 ? value : null;
     };
 
-    const exportCells = ()=>Array.from(cells).map(key=>{
+    const exportCells = (source = cells)=>Array.from(source).map(key=>{
       const { row, col } = parseCellKey(key);
       return [row, col];
     }).filter(pair=>pair.every(num=>Number.isInteger(num) && num >= 0));
@@ -2137,7 +2529,7 @@
       return changed;
     };
 
-    const updateCellsBulk = (pairs, exclude)=>{
+    const updateCellsBulk = (pairs, exclude, target = cells)=>{
       let changed = false;
       pairs.forEach(pair=>{
         if(!pair){
@@ -2150,11 +2542,11 @@
         }
         const key = cellKey(row, col);
         if(exclude){
-          if(!cells.has(key)){
-            cells.add(key);
+          if(!target.has(key)){
+            target.add(key);
             changed = true;
           }
-        }else if(cells.delete(key)){
+        }else if(target.delete(key)){
           changed = true;
         }
       });
@@ -2322,30 +2714,35 @@
       return changed;
     };
 
+    const publishMask = (nextRows,nextCols,nextCells,scope,detail={},silent=false) => {
+      const next = {rows:[...nextRows],cols:[...nextCols],cells:exportCells(nextCells)};
+      const install = () => {
+        rows.clear(); nextRows.forEach(value=>rows.add(value));
+        cols.clear(); nextCols.forEach(value=>cols.add(value));
+        cells.clear(); nextCells.forEach(value=>cells.add(value));
+      };
+      const admitted = silent ? null : admitChange?.(next,install,scope,detail.source || null);
+      if(admitted === false) return false;
+      if(admitted == null) install();
+      render();
+      if(!silent) schedule(scope,{...detail,admitted:admitted===true});
+      return true;
+    };
     const controller = {
       markRows(indices, exclude){
-        const changed = updateSetBulk(rows, indices, exclude);
-        if(changed){
-          hotDebug('Debug: hot exclusion rows updated', { debugLabel, exclude, rows: Array.from(rows) });
-          render();
-          schedule(EXCLUSION_SCOPES.ROW, { exclude, indices: Array.from(indices || []) });
-        }
+        const next = new Set(rows);
+        return !updateSetBulk(next,indices,exclude) || publishMask(next,new Set(cols),new Set(cells),
+          EXCLUSION_SCOPES.ROW,{exclude,indices:Array.from(indices || [])});
       },
       markColumns(indices, exclude){
-        const changed = updateSetBulk(cols, indices, exclude);
-        if(changed){
-          hotDebug('Debug: hot exclusion columns updated', { debugLabel, exclude, cols: Array.from(cols) });
-          render();
-          schedule(EXCLUSION_SCOPES.COLUMN, { exclude, indices: Array.from(indices || []) });
-        }
+        const next = new Set(cols);
+        return !updateSetBulk(next,indices,exclude) || publishMask(new Set(rows),next,new Set(cells),
+          EXCLUSION_SCOPES.COLUMN,{exclude,indices:Array.from(indices || [])});
       },
       markCells(pairs, exclude){
-        const changed = updateCellsBulk(pairs, exclude);
-        if(changed){
-          hotDebug('Debug: hot exclusion cells updated', { debugLabel, exclude, cells: exportCells() });
-          render();
-          schedule(EXCLUSION_SCOPES.CELL, { exclude, pairs: exportCells() });
-        }
+        const next = new Set(cells);
+        return !updateCellsBulk(pairs,exclude,next) || publishMask(new Set(rows),new Set(cols),next,
+          EXCLUSION_SCOPES.CELL,{exclude,pairs:exportCells(next)});
       },
       isRowExcluded(physicalRow){
         const idx = normalizeIndex(physicalRow);
@@ -2376,16 +2773,7 @@
       },
       clearAll(silent){
         const had = rows.size || cols.size || cells.size;
-        if(had){
-          rows.clear();
-          cols.clear();
-          cells.clear();
-          hotDebug('Debug: hot exclusion cleared', { debugLabel });
-          render();
-          if(!silent){
-            schedule('clear', {});
-          }
-        }
+        return !had || publishMask(new Set(),new Set(),new Set(),'clear',{},silent);
       },
       exportState(){
         return {
@@ -2395,20 +2783,11 @@
         };
       },
       importState(payload, options = {}){
-        const nextRows = Array.isArray(payload?.rows) ? payload.rows : [];
-        const nextCols = Array.isArray(payload?.cols) ? payload.cols : [];
-        const nextCells = Array.isArray(payload?.cells) ? payload.cells : [];
-        rows.clear();
-        cols.clear();
-        cells.clear();
-        updateSetBulk(rows, nextRows, true);
-        updateSetBulk(cols, nextCols, true);
-        updateCellsBulk(nextCells.map(pair=>({ row: pair?.row ?? pair?.[0], col: pair?.col ?? pair?.[1] })), true);
-        hotDebug('Debug: hot exclusion imported', { debugLabel, rows: Array.from(rows), cols: Array.from(cols), cells: exportCells() });
-        render();
-        if(options.silent !== true){
-          schedule('import', { source: options.source || null });
-        }
+        const nextRows = new Set(),nextCols = new Set(),nextCells = new Set();
+        updateSetBulk(nextRows,Array.isArray(payload?.rows)?payload.rows:[],true);
+        updateSetBulk(nextCols,Array.isArray(payload?.cols)?payload.cols:[],true);
+        updateCellsBulk(Array.isArray(payload?.cells)?payload.cells:[],true,nextCells);
+        return publishMask(nextRows,nextCols,nextCells,'import',{source:options.source || null},options.silent===true);
       },
       shiftRowsForInsert(index, amount){
         const changedRows = shiftSetForInsert(rows, index, amount);
@@ -2543,6 +2922,7 @@
     }
     let entry = pool.byTab[tabId];
     if(entry && entry.container){
+      const needsResume = pool.currentTabId !== tabId || entry.container.parentNode !== wrapper;
       stampTableOwner(entry.instance, { tabId, type, container: entry.container, wrapper });
       if(entry.container.parentNode !== wrapper){
         // detach from previous parent before reattaching
@@ -2552,11 +2932,15 @@
         wrapper.appendChild(entry.container);
       }
       pool.currentTabId = tabId;
-      if(entry.instance && !entry.creating){
+      // Repeated owner lookups (including graph-only draws) are not table
+      // activations. Repainting an already mounted grid discards its DOM work.
+      if(needsResume && entry.instance && !entry.creating){
         const resume = entry.instance.resumeRender || entry.instance.render;
         if(typeof resume === 'function'){
           const schedule = global.requestAnimationFrame || global.setTimeout;
           schedule(() => {
+            if(pool.currentTabId !== tabId || pool.byTab[tabId] !== entry
+              || entry.container.parentNode !== wrapper){ return; }
             try{
               resume.call(entry.instance);
             }catch(err){
@@ -2856,8 +3240,10 @@
     const summarySource = overrides?.summarySource;
     let declaredSummarySchema = summarySource === undefined ? null : Shared.summaryData.createSourceReader(summarySource).schema;
     let summaryEditor = null;
+    let declaredSummaryRows = null;
     if(declaredSummarySchema){
       const canonical = Shared.summaryData.sourceMatrix(declaredSummarySchema, overrides.data);
+      declaredSummaryRows = canonical.length;
       const capacity = Shared.summaryData.editorCapacity(declaredSummarySchema, canonical,
         Math.max(MIN_INPUT_COLS, dimensions?.cols || 0));
       const matrix = capacity.matrix;
@@ -3081,6 +3467,8 @@
     // The owner projects the same logical groups used by headers and drag
     // handles. Raw tables retain their existing physical-column behavior.
     let atomicColumnMoves = hotOptions.atomicColumnMoves === true;
+    const isSummaryColumnOrderLocked = () => overrides?.lockSummaryStructure === true
+      && !(overrides?.allowSummaryGroupReorder === true && atomicColumnMoves);
     const acceptsSourceCell = (row, col, value) => !summaryEditor || summaryEditor.validateCell(row, col, value).status !== 'invalid';
     const headerWidthManager = { invalidateColumns: noop, reset: noop }; // placeholder for compat
     const detectedEnterpriseModules = global.agGrid?.ModuleRegistry?.registeredModules || [];
@@ -3158,7 +3546,7 @@
       ? freezeDetachedCell(cloneCellObject(value))
       : value;
     const sharedLoadRows = new WeakSet();
-    const ensureMutableRowAt = (matrix, rowIndex, minCols = 0)=>{
+    const claimMutableRowAt = (matrix, rowIndex)=>{
       if(!Array.isArray(matrix)){
         return null;
       }
@@ -3179,6 +3567,11 @@
       }else if(matrix[r] !== row){
         matrix[r] = row;
       }
+      return row;
+    };
+    const ensureMutableRowAt = (matrix, rowIndex, minCols = 0)=>{
+      const row = claimMutableRowAt(matrix, rowIndex);
+      if(!row) return null;
       const targetCols = Math.max(0, Number(minCols) || 0);
       if(row.length < targetCols){
         row.length = targetCols;
@@ -3210,6 +3603,178 @@
         stampMatrixSignature(matrix, 'ensureDims:capacity');
       }
       return matrix;
+    };
+    // Ordinary cell writes need editor coordinates, not a rectangular
+    // source. Capacity allocation never fills untouched source columns.
+    const ensureCellEditCapacity = (matrix, targetRows, targetCols)=>{
+      const previousRows = matrix.length;
+      const previousCols = colCount;
+      while(matrix.length < targetRows) matrix.push([]);
+      colCount = Math.max(colCount, minimumInputColumns, targetCols);
+      if(matrix.length !== previousRows || colCount !== previousCols){
+        invalidatePublicMatrixSnapshot();
+        stampMatrixSignature(matrix, 'cell-edit:capacity');
+      }
+    };
+    const readEditableCell = (matrix, row, col)=>{
+      const value = matrix[row]?.[col];
+      return value === undefined ? '' : value;
+    };
+    const writeSourceCell = (matrix, rowIndex, col, value)=>{
+      const row = claimMutableRowAt(matrix, rowIndex);
+      const rowLengthBefore = row.length;
+      while(row.length <= col) row.push('');
+      row[col] = ownCell(value);
+      return {rowLengthBefore, rowLengthAfter:row.length};
+    };
+    // Prepare ordinary independent source edits on private addressed rows. The
+    // owner commit is the only authority that may publish editor geometry.
+    const createCellProjection = (source,{sourceProjection=false}={})=>{
+      const owner = resolveTabById(instance.__workspaceTabId);
+      if(!owner || !Array.isArray(owner.payload?.data)
+        || (owner.datasetId && ((!sourceProjection && !global.Main?.session?.isLinkedTableSource?.(instance))
+          || global.Main.session.getActiveTab() !== owner || owner.linkedDatasetProjectionPending))
+        || hotNS.getOwnedTable(owner) !== instance
+        || (!sourceProjection && ((attachedDataViewsManager(instance)?.getAnalysisViewId?.() || 'raw') !== 'raw'
+          || instance.__dataViewsReadOnly))
+        || isSessionPayloadSyncSuppressedSource(source)
+        || isSessionPayloadSyncSuppressedInstance({hotInstance:instance})) return null;
+      const original = dataHandle.current;
+      const originalCols = colCount;
+      const originalRowSetting = rowCount;
+      const previousPayload = owner.payload;
+      const originalSummary = summaryEditor;
+      const originalDeclared = declaredSummarySchema;
+      const originalSourceRows = declaredSummaryRows;
+      let matrix = original.slice();
+      const touched = new Set();
+      let nextCols = originalCols;
+      let nextRowSetting = originalRowSetting;
+      let nextSummary = originalSummary;
+      let nextDeclared = originalDeclared;
+      let nextSourceRows = originalSourceRows;
+      let linkedReprojection = false;
+      let published = false;
+      const privateRow = row=>{
+        if(!touched.has(row)){
+          while(matrix.length <= row) matrix.push([]);
+          matrix[row] = (matrix[row] || []).slice();
+          touched.add(row);
+        }
+        return matrix[row];
+      };
+      return {
+        typed:!!originalSummary,
+        get matrix(){ return matrix; },
+        get cols(){ return nextCols; },
+        get rowSetting(){ return nextRowSetting; },
+        isCurrent:()=>!published && resolveTabById(owner.id) === owner
+          && owner.payload === previousPayload && dataHandle.current === original && colCount === originalCols
+          && rowCount === originalRowSetting && summaryEditor === originalSummary
+          && declaredSummarySchema === originalDeclared && declaredSummaryRows === originalSourceRows,
+        ensureCapacity(rows, cols){
+          if(nextSummary && cols > nextCols){
+            const capacity = Shared.summaryData.editorCapacity(nextSummary.schema,matrix,cols,Math.max(matrix.length,rows));
+            matrix.length = capacity.matrix.length;
+            for(let row=0; row<matrix.length; row++) matrix[row] = capacity.matrix[row];
+            nextCols = matrix[0].length;
+            nextRowSetting = capacity.matrix.length;
+            nextSummary = Shared.summaryData.createEditorModel(capacity.schema,matrix);
+            touched.clear();
+            return;
+          }
+          while(matrix.length < rows) matrix.push([]);
+          if(nextSummary) nextRowSetting = Math.max(nextRowSetting,matrix.length);
+          nextCols = Math.max(nextCols, minimumInputColumns, cols);
+        },
+        acceptsCell(row,col,value){ return !nextSummary || nextSummary.validateCell(row,col,value).status !== 'invalid'; },
+        summarySource(sourceRows=nextSourceRows){
+          const source = Shared.summaryData.projectEditorSource(originalDeclared,matrix,{minimumRows:sourceRows});
+          nextSourceRows = source.matrix.length;
+          return source;
+        },
+        write(row,col,value){
+          privateRow(row);
+          return writeSourceCell(matrix,row,col,value);
+        },
+        resizeRow(row,length){ privateRow(row).length = length; },
+        replace(next,rows,cols){
+          matrix = next;
+          nextRowSetting = rows;
+          nextCols = cols;
+          if(nextSummary && cols !== nextSummary.colHeaders.length){
+            const capacity = Shared.summaryData.editorCapacity(originalDeclared,next,cols,rows);
+            nextSummary = Shared.summaryData.createEditorModel(capacity.schema,capacity.matrix);
+          }
+          touched.clear();
+        },
+        admitLinkedSource(payload,forceProjection=false){
+          const canonical = payload.data;
+          const schema = payload.config?.inputData;
+          if(!Array.isArray(canonical) || !!schema !== !!originalSummary) return false;
+          if(originalSummary){
+            const reader = Shared.summaryData.createSourceReader(schema);
+            Shared.summaryData.sourceMatrix(reader.schema,canonical,{fixedRows:canonical.length});
+            if(reader.schema.layout !== originalDeclared.layout || reader.schema.orientation !== originalDeclared.orientation) return false;
+            nextDeclared = reader.schema;
+            nextSourceRows = canonical.length;
+            if(forceProjection || JSON.stringify(nextDeclared) !== JSON.stringify(originalDeclared)
+              || !Shared.dataViewPersistence.sameRawValues(matrix,canonical)){
+              const capacity = Shared.summaryData.editorCapacity(nextDeclared,canonical,nextCols,Math.max(nextRowSetting,matrix.length));
+              matrix = capacity.matrix;
+              nextCols = matrix[0].length;
+              nextRowSetting = matrix.length;
+              nextSummary = Shared.summaryData.createEditorModel(capacity.schema,matrix);
+              linkedReprojection = true;
+            }
+          }else if(forceProjection || !Shared.dataViewPersistence.sameRawValues(matrix,canonical)){
+            const rows = Math.max(matrix.length,canonical.length);
+            matrix = Array.from({length:rows},(_,row)=>(canonical[row] || []).slice());
+            nextCols = canonical.reduce((width,row)=>Math.max(width,row.length),nextCols);
+            nextRowSetting = Math.max(nextRowSetting,rows);
+            linkedReprojection = true;
+          }
+          return true;
+        },
+        captureHistory(range){ return captureCanonicalCellHistory({data:original},{data:matrix},[],range,!!originalSummary); },
+        captureExtent(){
+          if(original.length === matrix.length && originalCols === nextCols && originalRowSetting === nextRowSetting) return null;
+          const rows = [];
+          for(let row=0; row<Math.max(original.length,matrix.length); row++){
+            const before = original[row]?.length || 0, after = matrix[row]?.length || 0;
+            if(before !== after) rows.push({row,before,after});
+          }
+          return {
+            before:{dataRows:original.length,cols:originalCols,rowSetting:originalRowSetting},
+            after:{dataRows:matrix.length,cols:nextCols,rowSetting:nextRowSetting}, rows
+          };
+        },
+        publish(){
+          published = true;
+          data = dataHandle.current = matrix;
+          colCount = nextCols;
+          rowCount = nextRowSetting;
+          declaredSummarySchema = nextDeclared;
+          declaredSummaryRows = nextSourceRows;
+          if(nextSummary !== originalSummary) setSummaryEditor(nextSummary.schema,matrix);
+          if(linkedReprojection){
+            markDataRevision('linked-source-accepted');
+            syncFormulaModelActivityFromMatrix('linked-source-accepted');
+            colHeaders = resolveColHeaders(colCount);
+            syncRowData(instance.gridApi);
+            rebuildColumns(instance.gridApi);
+          }else this.afterPublish?.();
+        }
+      };
+    };
+    const prepareCellProjection = source => pasteTransaction ? pasteTransaction.preparedEditor
+      : createCellProjection(source);
+    const requiresLinkedCellPreparation = source => global.Main?.session?.isLinkedTableSource?.(instance)
+      && !isSessionPayloadSyncSuppressedSource(source)
+      && !isSessionPayloadSyncSuppressedInstance({hotInstance:instance});
+    const refuseCellMutation = ()=>{
+      if(pasteTransaction) pasteTransaction.refused = true;
+      return false;
     };
     const adoptMatrixForLoad = (matrix, targetRows, targetCols)=>{
       const source = Array.isArray(matrix) ? matrix : [];
@@ -3592,21 +4157,6 @@
         return false;
       }
     };
-    const resolveFormulaRawValue = (physicalRow, physicalCol, fallbackValue)=>{
-      if(!formulaEvaluationState.enabled || !formulaEvaluationState.active){
-        return fallbackValue;
-      }
-      const row = Number(physicalRow);
-      const col = Number(physicalCol);
-      if(!Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0){
-        return fallbackValue;
-      }
-      const model = ensureFormulaModelCurrent('resolve-raw');
-      if(!model){
-        return fallbackValue;
-      }
-      return model.getRawAt(row, col);
-    };
     const resolveFormulaDisplayValue = (physicalRow, physicalCol, fallbackValue)=>{
       if(!formulaEvaluationState.enabled){
         return fallbackValue;
@@ -3657,14 +4207,14 @@
 
     const exclusionController = createExclusionController(()=>instance, debugLabel, (scope, detail = {})=>{
       const normalizedScope = scope || 'change';
-      syncOwnerTabPayloadExclusions(instance, exclusionController.exportState(), `table-exclusions-${normalizedScope}`, {
+      if(!detail.admitted) syncOwnerTabPayloadExclusions(instance, exclusionController.exportState(), `table-exclusions-${normalizedScope}`, {
         source: detail.source || null,
         scope: normalizedScope
       });
       if(detail.syncOnly !== true){
         triggerSchedule('exclusion-change', { ...detail, scope: normalizedScope });
       }
-    });
+    },(next,install,scope,source)=>admitRawOwnerExclusions(instance,next,install,scope,source));
     const FILTER_STATE_EVENT = 'hot:filter-state-changed';
     let activeColumnFilters = new Map();
     let compiledColumnFilters = new Map();
@@ -6494,6 +7044,28 @@
       return normalized;
     };
 
+    // Cell edits only extend addressed rows. The sparse geometry receipt is
+    // independent of cell-value coalescing (e.g. cut followed by paste).
+    const mergeCellHistoryGeometry = (before, after)=>{
+      const byRow = new Map();
+      for(const entry of [...before,...after]){
+        const previous = byRow.get(entry.row);
+        byRow.set(entry.row, previous
+          ? {row:entry.row,before:Math.min(previous.before,entry.before),after:Math.max(previous.after,entry.after)}
+          : entry);
+      }
+      return Array.from(byRow.values());
+    };
+    const captureCellHistoryGeometry = changes=>{
+      const extensions = [];
+      for(const change of changes){
+        if(Number.isInteger(change.rowLengthBefore) && Number.isInteger(change.rowLengthAfter)
+          && change.rowLengthAfter > change.rowLengthBefore){
+          extensions.push({row:change.row,before:change.rowLengthBefore,after:change.rowLengthAfter});
+        }
+      }
+      return mergeCellHistoryGeometry([],extensions);
+    };
     const composePhysicalChanges = (changeGroups)=>{
       const composed = new Map();
       const groups = Array.isArray(changeGroups) ? changeGroups : [changeGroups];
@@ -6530,14 +7102,14 @@
     };
 
     const captureLockedMutationChanges = changes => {
-      if(!Array.isArray(lockedMutationChangeCapture)) return;
-      for(const change of changes) lockedMutationChangeCapture.push({...change});
+      if(!lockedMutationChangeCapture) return;
+      for(const change of changes) lockedMutationChangeCapture.changes.push({...change});
     };
 
-    const captureLockedMutationChangesDuring = (fn)=>{
+    const captureLockedMutationChangesDuring = (fn, policy = {})=>{
       const previousCapture = lockedMutationChangeCapture;
       const captured = [];
-      lockedMutationChangeCapture = captured;
+      lockedMutationChangeCapture = { changes: captured, policy };
       try{
         if(typeof fn === 'function'){
           fn();
@@ -6644,8 +7216,32 @@
       };
     };
 
-    const applyPhysicalChanges = (physicalChanges, direction, changeSource)=>{
-      const matrix = dataHandle.current;
+    // Independent typed editor capacity can grow without a source revision.
+    // Rebase the recorded editor extent over that spare capacity only after the
+    // exact current source and the canonical history receipt have been proved.
+    const rebaseTypedEditorExtent = (editor, from, to, policy)=>{
+      const spareRows = editor?.matrix.length - from.dataRows;
+      if(!editor?.typed || !policy?.cellReplay || colCount < from.cols || spareRows < 0
+        || rowCount - from.rowSetting !== spareRows
+        || editor.matrix.slice(from.dataRows).some(row=>row.some(value=>value !== '' && value != null))
+        || editor.matrix.some(row=>row.slice(from.cols).some(value=>value !== ''))) return false;
+      const owner = resolveTabById(instance.__workspaceTabId);
+      const source = editor.summarySource();
+      if(JSON.stringify(source.schema) !== JSON.stringify(owner.payload.config.inputData)
+        || !Shared.dataViewPersistence.sameRawMatrix(source.matrix,owner.payload.data)) return false;
+      const width = to.cols + colCount - from.cols;
+      const rows = to.dataRows + spareRows;
+      const capacity = Shared.summaryData.editorCapacity(declaredSummarySchema,policy.cellReplay.matrix,width,rows);
+      if(capacity.matrix.length !== rows || capacity.matrix[0]?.length !== width) return false;
+      editor.replace(capacity.matrix,to.rowSetting+spareRows,width);
+      return true;
+    };
+
+    const applyPhysicalChanges = (physicalChanges, direction, changeSource, policy, geometry)=>{
+      const source = changeSource || `UndoRedo.${direction}`;
+      const preparedEditor = prepareCellProjection(source);
+      if(!preparedEditor && requiresLinkedCellPreparation(source)) return refuseCellMutation();
+      const matrix = preparedEditor?.matrix || dataHandle.current;
       const list = Array.isArray(physicalChanges) ? physicalChanges : [];
       if(!list.length){
         return;
@@ -6664,9 +7260,29 @@
       if(maxRow < 0 || maxCol < 0){
         return;
       }
+      const undo = direction === 'undo';
+      const sourceWidth = undo ? 'after' : 'before';
+      const targetWidth = undo ? 'before' : 'after';
+      const extent = policy?.editorExtent;
+      let rebased = false;
+      if(extent){
+        const from = extent[sourceWidth];
+        if(!preparedEditor) return false;
+        if(matrix.length !== from.dataRows || colCount !== from.cols || rowCount !== from.rowSetting){
+          rebased = rebaseTypedEditorExtent(preparedEditor,from,extent[targetWidth],policy);
+          if(!rebased) return false;
+        }
+        geometry = extent.rows;
+      }
+      // Refuse conflicting row geometry before touching cells. A recorded
+      // extension may only remove the source cells it actually materialized.
+      if(!rebased && geometry.some(entry => (matrix[entry.row]?.length || 0) !== entry[sourceWidth])) return false;
       const prevRows = matrix.length;
       const prevCols = colCount;
-      ensureDims(matrix, Math.max(maxRow + 1, rowCount), Math.max(maxCol + 1, colCount));
+      if(preparedEditor){
+        if(!rebased) preparedEditor.ensureCapacity(Math.max(maxRow + 1, rowCount), maxCol + 1);
+      }
+      else ensureCellEditCapacity(matrix, Math.max(maxRow + 1, rowCount), maxCol + 1);
       const payloadChanges = [];
       const validChanges = [];
       for(let i = 0; i < list.length; i++){
@@ -6680,56 +7296,74 @@
           continue;
         }
         const value = direction === 'undo' ? change.prev : change.next;
-        matrix[row][col] = ownCell(value);
+        if(preparedEditor){
+          if(!rebased) preparedEditor.write(row,col,value);
+        }
+        else writeSourceCell(matrix, row, col, value);
         payloadChanges.push({ row, col, value });
         validChanges.push(change);
       }
       if(!validChanges.length){
         return;
       }
-      dataHandle.current = matrix;
-      markDataRevision(`history-${direction}`);
-      let formulaSynchronized = false;
-      if(formulaEvaluationState.enabled){
-        const model = ensureFormulaModelCurrent('apply-physical-changes');
-        if(model){
-          try{
-            for(let i = 0; i < list.length; i += 1){
-              const change = list[i];
-              if(!change){
-                continue;
+      for(const entry of rebased ? [] : geometry){
+        if(preparedEditor) preparedEditor.resizeRow(entry.row,entry[targetWidth]);
+        else claimMutableRowAt(matrix,entry.row).length = entry[targetWidth];
+      }
+      if(extent && !rebased){
+        const target = extent[targetWidth];
+        preparedEditor.replace(matrix.slice(0,target.dataRows),target.rowSetting,target.cols);
+      }
+      const publish = ()=>{
+        if(!preparedEditor) dataHandle.current = matrix;
+        markDataRevision(`history-${direction}`);
+        let formulaSynchronized = false;
+        if(formulaEvaluationState.enabled){
+          const model = ensureFormulaModelCurrent('apply-physical-changes');
+          if(model){
+            try{
+              for(let i = 0; i < list.length; i += 1){
+                const change = list[i];
+                if(!change){
+                  continue;
+                }
+                const row = Number(change.row);
+                const col = Number(change.col);
+                if(!Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0){
+                  continue;
+                }
+                model.setCellRaw(row, col, direction === 'undo' ? change.prev : change.next);
               }
-              const row = Number(change.row);
-              const col = Number(change.col);
-              if(!Number.isInteger(row) || row < 0 || !Number.isInteger(col) || col < 0){
-                continue;
-              }
-              model.setCellRaw(row, col, direction === 'undo' ? change.prev : change.next);
+              formulaEvaluationState.dirty = false;
+              formulaSynchronized = true;
+            }catch(err){
+              formulaSynchronized = false;
             }
-            formulaEvaluationState.dirty = false;
-            formulaSynchronized = true;
-          }catch(err){
-            formulaSynchronized = false;
+          }
+          if(!formulaSynchronized){
+            markFormulaModelDirty('apply-physical-changes');
           }
         }
-        if(!formulaSynchronized){
-          markFormulaModelDirty('apply-physical-changes');
+        if(dataHandle.current.length !== prevRows){
+          syncRowData(instance.gridApi);
         }
-      }
-      if(matrix.length !== prevRows){
-        syncRowData(instance.gridApi);
-      }
-      if(colCount !== prevCols){
-        colHeaders = resolveColHeaders(colCount);
-        rebuildColumns(instance.gridApi);
-      }
-      const source = changeSource || `UndoRedo.${direction}`;
-      refreshColumnFiltersForDataMutation(`history-${direction}`);
-      syncOwnerTabPayloadDataChanges(payloadChanges, `table-history-${direction}`, {
+        if(colCount !== prevCols){
+          colHeaders = resolveColHeaders(colCount);
+          rebuildColumns(instance.gridApi);
+        }
+      };
+      if(preparedEditor) preparedEditor.afterPublish = publish;
+      else publish();
+      if(!preparedEditor) refreshColumnFiltersForDataMutation(`history-${direction}`);
+      const accepted = syncOwnerTabPayloadDataChanges(payloadChanges, `table-history-${direction}`, {
+        policy,
         source,
         hotInstance: instance,
-        affectsAnalysis: validChanges.some(change => physicalChangeAffectsAnalysis(change, direction))
+        affectsAnalysis: validChanges.some(change => physicalChangeAffectsAnalysis(change, direction)),
+        preparedEditor
       });
+      if(preparedEditor && !accepted) return false;
+      if(preparedEditor) refreshColumnFiltersForDataMutation(`history-${direction}`);
       // Undo/redo is a data mutation, not merely a grid repaint. Components
       // (including DataViews) observe the same afterChange contract as edits.
       // Resolve visual rows once; filtering may hide a physical row, but its
@@ -6772,60 +7406,103 @@
     // object per changed cell makes both recording and undo unnecessarily
     // expensive, and the cell-only form cannot restore rows created by the
     // paste. Keep a compact before/after rectangle plus the exact dimensions.
-    const applyCompactPasteHistory = (patch, direction, changeSource)=>{
+    const applyCompactPasteHistory = (patch, direction, changeSource, policy)=>{
       if(!patch || !Array.isArray(dataHandle.current)){
         return false;
       }
-      const matrix = dataHandle.current;
+      const currentMatrix = dataHandle.current;
+      const undo = direction === 'undo';
       const targetRows = direction === 'undo' ? patch.previousDataRows : patch.nextDataRows;
       const targetCols = direction === 'undo' ? patch.previousColCount : patch.nextColCount;
       const targetRowSetting = direction === 'undo' ? patch.previousRowSetting : patch.nextRowSetting;
       const targetValues = direction === 'undo' ? patch.oldRows : patch.newRows;
       if(!Number.isInteger(targetRows) || targetRows < 0
         || !Number.isInteger(targetCols) || targetCols < minimumInputColumns
-        || !Array.isArray(targetValues)){
+        || (!patch.editorHistory && !Array.isArray(targetValues))){
         return false;
       }
-
-      const previousDataRows = matrix.length;
-      const previousColCount = colCount;
-      matrix.length = targetRows;
-      for(let rowIndex = 0; rowIndex < targetRows; rowIndex += 1){
-        const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
-        if(row && row.length > targetCols){
-          row.length = targetCols;
+      const physicalChanges = [];
+      if(patch.editorHistory){
+        for(const entry of patch.editorHistory.rows.values()){
+          for(const cell of canonicalHistoryCells(entry)){
+            if(!sameCanonicalCell(cell.before,cell.after)) physicalChanges.push({row:entry.row,col:cell.col,
+              prev:cell.before,next:cell.after});
+          }
         }
-      }
-      for(let rowOffset = 0; rowOffset < targetValues.length; rowOffset += 1){
-        const rowIndex = patch.startRow + rowOffset;
-        if(rowIndex < 0 || rowIndex >= targetRows){
-          continue;
-        }
-        const values = Array.isArray(targetValues[rowOffset]) ? targetValues[rowOffset] : [];
-        const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
-        for(let colOffset = 0; colOffset < values.length; colOffset += 1){
-          const colIndex = patch.startCol + colOffset;
-          if(colIndex >= 0 && colIndex < targetCols){
-            row[colIndex] = ownCell(values[colOffset]);
+      }else{
+        const oldRows = patch.oldRows, newRows = patch.newRows;
+        for(let r=0; r<Math.max(oldRows.length,newRows.length); r++){
+          const before = oldRows[r] || [], after = newRows[r] || [];
+          for(let c=0; c<Math.max(before.length,after.length); c++){
+            if(!valuesMatchForChange(before[c],after[c])) physicalChanges.push({row:patch.startRow+r,col:patch.startCol+c,
+              prev:before[c],next:after[c]});
           }
         }
       }
-
-      data = matrix;
-      dataHandle.current = matrix;
-      rowCount = targetRowSetting;
-      colCount = targetCols;
-      markDataRevision(`paste-history-${direction}`);
-      if(formulaEvaluationState.enabled){
-        markFormulaModelDirty(`paste-history-${direction}`);
+      const preparedEditor = patch.editorHistory ? createCellProjection(changeSource) : null;
+      let matrix = currentMatrix;
+      if(patch.editorHistory){
+        if(!preparedEditor || !policy.cellReplay) return false;
+        const expectedRows = undo ? patch.editorHistory.afterCount : patch.editorHistory.beforeCount;
+        const from = {dataRows:expectedRows,cols:undo?patch.nextColCount:patch.previousColCount,
+          rowSetting:undo?patch.nextRowSetting:patch.previousRowSetting};
+        if(preparedEditor.typed && (colCount !== from.cols || currentMatrix.length !== from.dataRows || rowCount !== from.rowSetting)){
+          if(!rebaseTypedEditorExtent(preparedEditor,from,
+            {dataRows:targetRows,cols:targetCols,rowSetting:targetRowSetting},policy)) return false;
+          matrix = preparedEditor.matrix;
+        }else{
+          // Navigation may have allocated additional empty rows since the
+          // command. They are spare editor capacity, never new source cells.
+          if(currentMatrix.slice(expectedRows).some(row=>row.some(value=>value !== '' && value != null))) return false;
+          const replay = prepareCanonicalCellReplay({data:currentMatrix.slice(0,expectedRows)},patch.editorHistory,direction);
+          if(!replay) return false;
+          matrix = replay.matrix;
+          preparedEditor.replace(matrix,targetRowSetting,targetCols);
+        }
       }
-      colHeaders = resolveColHeaders(colCount);
-      if(matrix.length !== previousDataRows){
-        syncRowData(instance.gridApi);
+      const previousDataRows = currentMatrix.length;
+      const previousColCount = colCount;
+      if(!preparedEditor){
+        matrix.length = targetRows;
+        for(let rowIndex = 0; rowIndex < targetRows; rowIndex += 1){
+          const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
+          if(row && row.length > targetCols){
+            row.length = targetCols;
+          }
+        }
+        for(let rowOffset = 0; rowOffset < targetValues.length; rowOffset += 1){
+          const rowIndex = patch.startRow + rowOffset;
+          if(rowIndex < 0 || rowIndex >= targetRows){
+            continue;
+          }
+          const values = Array.isArray(targetValues[rowOffset]) ? targetValues[rowOffset] : [];
+          const row = ensureMutableRowAt(matrix, rowIndex, targetCols);
+          for(let colOffset = 0; colOffset < values.length; colOffset += 1){
+            const colIndex = patch.startCol + colOffset;
+            if(colIndex >= 0 && colIndex < targetCols){
+              row[colIndex] = ownCell(values[colOffset]);
+            }
+          }
+        }
+        data = dataHandle.current = matrix;
+        rowCount = targetRowSetting;
+        colCount = targetCols;
       }
-      if(colCount !== previousColCount){
-        rebuildColumns(instance.gridApi);
-      }
+      const publish = ()=>{
+        markDataRevision(`paste-history-${direction}`);
+        if(formulaEvaluationState.enabled) markFormulaModelDirty(`paste-history-${direction}`);
+        colHeaders = resolveColHeaders(colCount);
+        if(matrix.length !== previousDataRows) syncRowData(instance.gridApi);
+        if(colCount !== previousColCount) rebuildColumns(instance.gridApi);
+      };
+      if(preparedEditor){
+        preparedEditor.afterPublish = publish;
+        const accepted = syncOwnerTabPayloadDataChanges(physicalChanges.map(change=>({row:change.row,col:change.col,
+          value:undo?change.prev:change.next})),`table-paste-history-${direction}`,{
+          policy,source:changeSource,hotInstance:instance,affectsAnalysis:true,preparedEditor
+        });
+        if(!accepted) return false;
+      }else publish();
 
       const savedSelection = direction === 'undo'
         ? patch.selectionBefore
@@ -6853,33 +7530,13 @@
         });
       }
 
-      const physicalChanges = [];
-      const oldRows = Array.isArray(patch.oldRows) ? patch.oldRows : [];
-      const newRows = Array.isArray(patch.newRows) ? patch.newRows : [];
-      const changeRows = Math.max(oldRows.length, newRows.length);
-      for(let rowOffset = 0; rowOffset < changeRows; rowOffset += 1){
-        const oldValues = Array.isArray(oldRows[rowOffset]) ? oldRows[rowOffset] : [];
-        const newValues = Array.isArray(newRows[rowOffset]) ? newRows[rowOffset] : [];
-        const changeCols = Math.max(oldValues.length, newValues.length);
-        for(let colOffset = 0; colOffset < changeCols; colOffset += 1){
-          const prev = oldValues[colOffset];
-          const next = newValues[colOffset];
-          if(valuesMatchForChange(prev, next)){
-            continue;
-          }
-          physicalChanges.push({
-            row: patch.startRow + rowOffset,
-            col: patch.startCol + colOffset,
-            prev,
-            next
-          });
-        }
-      }
       refreshColumnFiltersForDataMutation(`paste-history-${direction}`);
-      syncOwnerTabPayloadFullData(matrix, `table-paste-history-${direction}`, {
+      if(!preparedEditor) syncOwnerTabPayloadFullData(matrix, `table-paste-history-${direction}`, {
+        policy,
         source: changeSource || `UndoRedo.${direction}.paste`,
         hotInstance: instance,
-        affectsAnalysis: true
+        affectsAnalysis: true,
+        sourceAxesRestore: direction === 'undo' ? patch.axesBefore : patch.axesAfter
       });
       triggerSchedule('afterChange', {
         source: changeSource || `UndoRedo.${direction}.paste`,
@@ -6911,11 +7568,11 @@
       return true;
     };
 
-    const applyRecordedUndoStep = (step, direction)=>{
+    const applyRecordedUndoStep = (step, direction, policy)=>{
       if(!step) return false;
       invalidatePendingClipboardMove(`${direction}:${step.label}`, pending => pending?.step === step);
       const changes = composePhysicalChanges([step.changes]);
-      if(changes.length) applyPhysicalChanges(changes, direction, `UndoRedo.${direction}`);
+      if(changes.length && applyPhysicalChanges(changes, direction, `UndoRedo.${direction}`, policy,step.editorGeometry) === false) return false;
       return changes.length > 0 || step.clipboardMoveMerged === true;
     };
 
@@ -6929,30 +7586,32 @@
       const step = {
         id: ++undoStepSeq,
         label: label || `table:${debugLabel}:change`,
-        changes: safeChanges
+        changes: safeChanges,
+        editorGeometry:captureCellHistoryGeometry(physicalChanges)
       };
       if(options.pendingClipboardMove === true){
         step.pendingClipboardMove = true;
       }
-      return recordEditorCommand(step.label, { kind: 'cells', step }) ? step : null;
+      return recordEditorCommand(step.label, { kind: 'cells', step, policy: options.policy }) ? step : null;
     };
 
-    const registerPendingClipboardMove = (clipboardText, sourceChanges)=>{
+    const registerPendingClipboardMove = (clipboardText, sourceChanges, policy)=>{
       const safeSourceChanges = composePhysicalChanges([sourceChanges]);
       if(!safeSourceChanges.length || !clipboardText){
         hotNS.__pendingClipboardMove = null;
         return null;
       }
-      const step = pushUndoStep(`table:${debugLabel}:cut`, safeSourceChanges, {
+      const linkedCut = policy.linkedCut;
+      const step = linkedCut ? null : pushUndoStep(`table:${debugLabel}:cut`, sourceChanges, {
         preservePendingClipboardMove: true,
-        pendingClipboardMove: true
+        pendingClipboardMove: true, policy
       });
-      if(!step){
+      if(!step && !linkedCut){
         hotNS.__pendingClipboardMove = null;
         return null;
       }
       const pending = {
-        step,
+        step, policy, linkedCut,
         clipboardText,
         sourceChanges: safeSourceChanges,
         sourceInstance: instance,
@@ -6964,7 +7623,7 @@
 
     const getPendingClipboardMoveForPaste = (clipboardText)=>{
       const pending = hotNS.__pendingClipboardMove;
-      if(!pending || !pending.step || pending.step.pendingClipboardMove !== true){
+      if(!pending || (!pending.linkedCut && pending.step?.pendingClipboardMove !== true)){
         return null;
       }
       // A move within one source is one history entry. Cross-owner cut and
@@ -6976,12 +7635,17 @@
     };
 
     const upgradePendingClipboardMoveForPaste = (pending, pastePhysicalChanges)=>{
+      if(pending?.linkedCut && pending.sourceInstance === instance){
+        hotNS.__pendingClipboardMove = null;
+        return true;
+      }
       if(!pending?.step || pending.sourceInstance !== instance) return false;
       const step = pending.step;
       step.label = `table:${pending.sourceDebugLabel}:move`;
       step.pendingClipboardMove = false;
       step.clipboardMoveMerged = true;
       step.changes = composePhysicalChanges([pending.sourceChanges, pastePhysicalChanges]);
+      step.editorGeometry = mergeCellHistoryGeometry(step.editorGeometry,captureCellHistoryGeometry(pastePhysicalChanges));
       hotNS.__pendingClipboardMove = null;
       return true;
     };
@@ -7011,7 +7675,7 @@
       return list;
     };
 
-    const recordUndoFromPhysicalChanges = (changeLabel, physical, source)=>{
+    const recordUndoFromPhysicalChanges = (changeLabel, physical, source, policy)=>{
       if(undoLockDepth > 0){
         return;
       }
@@ -7024,7 +7688,7 @@
       if(!physical.length){
         return;
       }
-      pushUndoStep(`table:${debugLabel}:${changeLabel || (source || 'change')}`, physical);
+      pushUndoStep(`table:${debugLabel}:${changeLabel || (source || 'change')}`, physical, { policy });
     };
 
     const recordEditorCommand = (label, command) => !instance.__destroyed && recordSourceHistory(undoManager,
@@ -7032,14 +7696,15 @@
 
     // Source-specific state belongs to the same undo entry as its table mutation.
     const captureTableSourceState = () => hotOptions.captureSourceStructureState?.() ?? null;
-    const recordSpliceHistory = (axis, at, count, inserting, before, after, removed, headers, sourceBefore) => {
+    const recordSpliceHistory = (axis, at, count, inserting, before, after, removed, headers, sourceBefore, axesBefore, policy) => {
       if(global.Main?.session?.isLinkedTableSource?.(instance)) return false;
       const label = `table:${debugLabel}:${inserting ? 'insert' : 'delete'}-${axis === 'row' ? 'rows' : 'cols'}`;
-      return recordEditorCommand(label, { kind: 'splice', axis, at, count, inserting,
-        before, after, removed, headers, sourceBefore, sourceAfter: axis === 'column' ? captureTableSourceState() : null });
+      return recordEditorCommand(label, { kind: 'splice', policy, axis, at, count, inserting,
+        before, after, removed, headers, sourceBefore, sourceAfter: axis === 'column' ? captureTableSourceState() : null,
+        axesBefore, axesAfter: captureSourceHistoryGeometry(instance) });
     };
 
-    const applySpliceHistory = (command, direction) => {
+    const applySpliceHistory = (command, direction, policy) => {
       const {axis, at, count, inserting, removed, headers} = command;
       const undo = direction === 'undo';
       const insert = undo ? !inserting : inserting;
@@ -7078,25 +7743,28 @@
       if(!applied) return false;
       refreshColumnFiltersForDataMutation('history-splice-restore');
       syncOwnerTabPayloadFullData(dataHandle.current, 'table-history-splice', {
-        source, hotInstance: instance, affectsAnalysis: true, captureTableUi: true
+        policy,
+        source, hotInstance: instance, affectsAnalysis: true, captureTableUi: true,
+        sourceAxesRestore: undo ? command.axesBefore : command.axesAfter
       });
       triggerSchedule('afterChange',{source});
       renderAg(instance.gridApi);
       return true;
     };
 
-    const recordCompactPasteHistory = (patch, label)=>{
+    const recordCompactPasteHistory = (patch, label, policy)=>{
       if(!patch || !Number.isInteger(patch.changedCells) || patch.changedCells <= 0 || undoLockDepth > 0){
         return false;
       }
       invalidatePendingClipboardMove(label || 'compact-paste-history');
       const historyLabel = label || `table:${debugLabel}:paste`;
       if(global.Main?.session?.isLinkedTableSource?.(instance)) return false;
-      return recordEditorCommand(historyLabel, { kind: 'compact-paste', patch });
+      return recordEditorCommand(historyLabel, { kind: 'compact-paste', policy,
+        patch: { ...patch, axesAfter: captureSourceHistoryGeometry(instance) } });
     };
 
     const readRestoringEditorColumnCapacity = ()=>{
-      if(summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance)) return null;
+      if(summaryEditor) return null;
       const tabId = hotNS.resolveTableTabId({ hotInstance: instance, allowMissingOwner: true });
       const tab = resolveTabById(tabId);
       if(!tab?.type) return null;
@@ -7123,6 +7791,7 @@
     const _applyLoadDataMatrix = (nextData, options = {})=>{
       if(summaryEditor){
         const canonical = Shared.summaryData.projectEditorSource(declaredSummarySchema,nextData);
+        declaredSummaryRows = canonical.matrix.length;
         const capacity = Shared.summaryData.editorCapacity(canonical.schema,canonical.matrix,
           Math.max(colCount,MIN_INPUT_COLS), rowCount);
         setSummaryEditor(capacity.schema, capacity.matrix);
@@ -7184,8 +7853,9 @@
       }
       // Apply the saved ordinary editor extent before mounting columns or
       // invoking component header hooks. Spare columns are not source cells.
-      // Explicit forced dimensions, typed summary capacity and linked source
-      // structure retain their existing authorities.
+      // Explicit forced dimensions and typed summary capacity retain their
+      // own authorities. Linked source geometry is independent of this
+      // owner-local editor extent, just as for independent Raw sources.
       if(incoming && options.structureOperation === 'hydrate' && !hasForcedCols){
         const savedColumns = readRestoringEditorColumnCapacity();
         const sourceColumns = getMatrixShape(incoming).cols;
@@ -7265,16 +7935,17 @@
     // Full-table edits and their undo/redo snapshots must publish through the
     // same owner-aware path as individual cell edits. Never infer ownership from
     // the currently visible table: history can target an inactive tab.
-    const publishLoadDataMutation = (source, reason, linkedSourceCommitted)=>
+    const publishLoadDataMutation = (source, reason, sourceAxesRestore, policy, replacementSource)=>
       syncOwnerTabPayloadFullData(dataHandle.current, reason, {
         hotInstance: instance,
         source,
         affectsAnalysis: true,
-        linkedSourceCommitted
+        policy, replaceSource: !sourceAxesRestore,
+        sourceAxesRestore, replacementSource
       });
 
-    const completeLoadDataMutation = (source, reason, schedule = true, linkedSourceCommitted = false)=>{
-      const published = publishLoadDataMutation(source, reason, linkedSourceCommitted);
+    const completeLoadDataMutation = (source, reason, schedule = true, sourceAxesRestore = null, policy, replacementSource)=>{
+      const published = publishLoadDataMutation(source, reason, sourceAxesRestore, policy, replacementSource);
       if(schedule && scheduleOnLoadData){
         triggerSchedule('afterLoadData', { source });
       }
@@ -7640,7 +8311,7 @@
 
     const writeClipboardSelection = async (snapshotOverride, mode)=>{
       const cut = mode === 'cut';
-      if(cut && (summaryEditor || instance.__dataViewsReadOnly === true)) return false;
+      if(cut && instance.__dataViewsReadOnly === true) return false;
       const snapshot = snapshotOverride || resolveClipboardSelectionSnapshot();
       if(snapshot.text == null || !snapshot.ranges.length) return false;
       const owner = captureClipboardOwner(instance, container);
@@ -7664,10 +8335,11 @@
         // Capture at the actual physical mutation, not by resolving the same
         // visual addresses again after a filter refresh or a change hook.
         let accepted;
+        const policy = {};
         const cutPhysicalChanges = withUndoLock('clipboard-cut-clear', ()=>
-          captureLockedMutationChangesDuring(()=>{ accepted=instance.setDataAtCell(changes,'cut'); }));
+          captureLockedMutationChangesDuring(()=>{ accepted=instance.setDataAtCell(changes,'cut'); }, policy));
         if(accepted === false) return false;
-        registerPendingClipboardMove(normalizedClipboard, cutPhysicalChanges);
+        registerPendingClipboardMove(normalizedClipboard, cutPhysicalChanges, policy);
       }
       if(isCurrentClipboardSelectionMapping(mapping)){
         setClipboardOutlineState({mode,ranges:snapshot.ranges,clipboardText:normalizedClipboard},mode);
@@ -8652,6 +9324,16 @@
       return `${core}${')'.repeat(depth)}${trailingWhitespace}`;
     };
 
+    // Both the global dirty listener and generic control history must leave
+    // transient cell drafts to the accepted source transaction. Vendor editor
+    // GUIs can contain controls; undo's marker belongs on the input itself.
+    const markCellEditDraft = gui=>{
+      if(!gui) return;
+      gui.setAttribute('data-session-ignore-dirty', '1');
+      const controls = 'input,textarea,select';
+      if(gui.matches(controls)) gui.setAttribute('data-undo-ignore', '1');
+      for(const control of gui.querySelectorAll(controls)) control.setAttribute('data-undo-ignore', '1');
+    };
     const SharedFormulaCellEditor = function SharedFormulaCellEditor() {};
     SharedFormulaCellEditor.prototype.init = function init(params){
       const doc = container?.ownerDocument || document;
@@ -8664,6 +9346,7 @@
       input.id = assistInputId;
       input.type = 'text';
       input.className = 'ag-input-field-input ag-text-field-input';
+      markCellEditDraft(input);
       input.spellcheck = false;
       input.autocapitalize = 'off';
       input.autocomplete = 'off';
@@ -9523,7 +10206,9 @@
       return normalized;
     };
 
-    const isColumnPermutationAllowed = permutation => (!overrides?.lockSummaryStructure
+    const hasUnboundLegendTypography = () => Shared.datasetPresentation?.legendOccurrences?.hasUnboundXYFonts(
+      resolveTabById(instance.__workspaceTabId)?.payload);
+    const isColumnPermutationAllowed = permutation => ((!isSummaryColumnOrderLocked() && !hasUnboundLegendTypography())
       || permutation.every((oldIndex, newIndex) => oldIndex === newIndex)) && hotNS.isColumnPermutationAllowed(
       permutation, colCount, atomicColumnMoves ? resolveColumnGroups() : null);
 
@@ -9545,6 +10230,19 @@
       return null;
     };
 
+    const normalizeSpreadsheetEditValue = value=>{
+      if(typeof value !== 'string'){
+        return value;
+      }
+      const text = value.trim();
+      if(!/^[+-]?\d+$/.test(text)){
+        return value;
+      }
+      const sign = text.startsWith('-') || text.startsWith('+') ? text.charAt(0) : '';
+      const digits = sign ? text.slice(1) : text;
+      const normalizedDigits = digits.replace(/^0+(?=\d)/, '');
+      return sign === '-' ? `-${normalizedDigits || '0'}` : (normalizedDigits || '0');
+    };
     const buildColumnDefs = ()=>{
       const appendClassResult = (classes, classSource, params)=>{
         let result = classSource;
@@ -9590,19 +10288,6 @@
         const digits = sign ? text.slice(1) : text;
         const normalizedDigits = digits.replace(/^0+(?=\d)/, '');
         return `${sign}${normalizedDigits || '0'}`;
-      };
-      const normalizeSpreadsheetEditValue = value=>{
-        if(typeof value !== 'string'){
-          return value;
-        }
-        const text = value.trim();
-        if(!/^[+-]?\d+$/.test(text)){
-          return value;
-        }
-        const sign = text.startsWith('-') || text.startsWith('+') ? text.charAt(0) : '';
-        const digits = sign ? text.slice(1) : text;
-        const normalizedDigits = digits.replace(/^0+(?=\d)/, '');
-        return sign === '-' ? `-${normalizedDigits || '0'}` : (normalizedDigits || '0');
       };
       const resolveSpreadsheetAlignmentClass = params=>{
         const physicalRow = Number(params?.data?.__rowIndex ?? params?.node?.data?.__rowIndex ?? params?.node?.rowIndex);
@@ -9660,7 +10345,7 @@
 
           const handle = doc.createElement('span');
           handle.className = 'hot-col-drag-handle';
-          if(overrides?.lockSummaryStructure || (atomicColumnMoves && !columnGroup) || (groupedColumn && !groupAnchor)){
+          if(isSummaryColumnOrderLocked() || (atomicColumnMoves && !columnGroup) || (groupedColumn && !groupAnchor)){
             handle.classList.add('hot-col-drag-handle--hidden');
             handle.setAttribute('aria-hidden', 'true');
           }else{
@@ -9951,8 +10636,8 @@
                   if(!Number.isInteger(physicalRow) || physicalRow < 0){
                     wrote = false;
                   }else{
-                    ensureDims(matrix, Math.max(physicalRow + 1, rowCount), Math.max(formulaColIndex + 1, colCount));
-                    matrix[physicalRow][formulaColIndex] = ownCell(params?.newValue);
+                    ensureCellEditCapacity(matrix, Math.max(physicalRow + 1, rowCount), formulaColIndex + 1);
+                    writeSourceCell(matrix, physicalRow, formulaColIndex, params?.newValue);
                     dataHandle.current = matrix;
                     markDataRevision('formula:value-setter');
                     wrote = true;
@@ -10606,7 +11291,10 @@
       return true;
     };
 
-    const shouldGrowRows = ()=>{
+    const hasActiveGridCellEditor = ()=>!!instance?.gridApi?.getEditingCells?.()?.length;
+
+    const shouldGrowRows = reason=>{
+      if(hasActiveGridCellEditor() || pasteRenderSuppressed || undoLockDepth > 0) return false;
       if((summaryEditor && (['column','grouped'].includes(summaryEditor.schema.layout)
         || Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))))
         || instance?.__dataViewsReadOnly === true) return false;
@@ -10624,7 +11312,7 @@
       }
       let nearScroll = false;
       const viewport = resolveViewport();
-      if(viewport){
+      if(viewport && reason !== 'focus' && reason !== 'selection'){
         const remaining = viewport.scrollHeight - (viewport.scrollTop + viewport.clientHeight);
         nearScroll = remaining <= autoGrowthConfig.rowThresholdPx;
       }
@@ -10650,7 +11338,8 @@
     const canAutoGrowColumns = ()=>!autoGrowthState.preserveRestoredColumns
       && readRestoringEditorColumnCapacity() === null;
 
-    const shouldGrowCols = ()=>{
+    const shouldGrowCols = reason=>{
+      if(hasActiveGridCellEditor() || pasteRenderSuppressed || undoLockDepth > 0) return false;
       if(!canAutoGrowColumns() || instance?.__dataViewsReadOnly === true) return false;
       if(!autoGrowthConfig.enabled){
         return false;
@@ -10670,7 +11359,10 @@
       }
       let nearScroll = false;
       const viewport = resolveHorizontalGrowthViewport();
-      if(viewport && viewport.clientWidth > 0){
+      // Focus/selection can be projected by the grid without any viewport
+      // navigation (including when starting or stopping cell editing).
+      // Only a selection approaching the physical edge demands capacity here.
+      if(viewport && viewport.clientWidth > 0 && reason !== 'focus' && reason !== 'selection'){
         const bufferSize = autoGrowthConfig.colBufferSize;
         let bufferWidth = bufferSize * fixedDataColWidth;
         const columns = instance.gridApi?.getDisplayedCenterColumns?.();
@@ -10686,7 +11378,7 @@
     };
 
     const maybeGrowRows = (reason)=>{
-      if(!shouldGrowRows()){
+      if(!shouldGrowRows(reason)){
         return;
       }
       const pasteTrace = getPasteTrace(instance);
@@ -10717,7 +11409,7 @@
     };
 
     const maybeGrowCols = (reason)=>{
-      if(!shouldGrowCols()){
+      if(!shouldGrowCols(reason)){
         return false;
       }
       const pasteTrace = getPasteTrace(instance);
@@ -10790,18 +11482,18 @@
       });
     };
 
-    // Vendor callbacks do not distinguish a restored selection/scroll
-    // position from a user's navigation. Release the saved extent only at
-    // the real input boundary, and only for the editor receiving that input.
+    // Only navigation releases restored horizontal capacity. Source editing
+    // keystrokes and paste are not navigation: a refused source edit must
+    // not grow the editor through a subsequent vendor focus callback.
     const resumeColumnGrowthOnInput = event =>{
       if(!event.isTrusted || !autoGrowthState.preserveRestoredColumns
-        || readRestoringEditorColumnCapacity() !== null) return;
+        || readRestoringEditorColumnCapacity() !== null || hasActiveGridCellEditor()) return;
       const ownerTabId = hotNS.resolveTableTabId({ hotInstance: instance, container, allowMissingOwner: true });
       if(ownerTabId && ownerTabId !== normalizeOwnerTabId(resolveActiveTabId())) return;
       autoGrowthState.preserveRestoredColumns = false;
       scheduleColumnGrowthCheck('user-input');
     };
-    const columnGrowthInputEvents = ['pointerdown', 'keydown', 'wheel', 'paste'];
+    const columnGrowthInputEvents = ['pointerdown', 'keydown', 'wheel'];
     for(const eventName of columnGrowthInputEvents){
       container.addEventListener(eventName, resumeColumnGrowthOnInput, { capture: true, passive: true });
     }
@@ -10836,9 +11528,10 @@
 
     const applyExclusionChange = (label, fn)=>{
       const prev = captureExclusionState();
-      fn();
+      if(fn() === false) return false;
       const next = captureExclusionState();
       recordExclusionUndo(label, prev, next);
+      return true;
     };
     const captureFilterState = ()=>cloneFilterState(exportActiveFilterState());
     const applyCapturedFilterState = (state, reason, options = {})=>{
@@ -10884,7 +11577,9 @@
           colsBefore: colCount
         });
       }
-      interruptOwnerProjectionTransactionForUserMutation({
+      const preparedEditor = createCellProjection(normalizedSource);
+      const refused = !preparedEditor && requiresLinkedCellPreparation(normalizedSource);
+      if(!preparedEditor && !refused) interruptOwnerProjectionTransactionForUserMutation({
         tabId: instance?.__workspaceTabId || instance?.__graphitixTabId || resolveUndoTabId()
       }, {
         reason: 'table-paste-start',
@@ -10892,6 +11587,8 @@
       });
       pasteTransaction = {
         source: normalizedSource,
+        preparedEditor,
+        refused: !!refused,
         visualChanges: [],
         physicalChanges: [],
         affectsAnalysis: false,
@@ -10902,15 +11599,8 @@
       return pasteTransaction;
     };
 
-    const ensurePasteTransaction = (source = 'paste')=>{
-      if(!pasteTransaction){
-        beginPasteTransaction(source);
-      }
-      return pasteTransaction;
-    };
-
-    const appendPasteChanges = (visualChanges, physicalChanges, source = 'paste')=>{
-      const transaction = ensurePasteTransaction(source);
+    const appendPasteChanges = (visualChanges, physicalChanges)=>{
+      const transaction = pasteTransaction;
       const visual = Array.isArray(visualChanges) ? visualChanges : [];
       const physical = Array.isArray(physicalChanges) ? physicalChanges : [];
       visual.forEach(change=>{
@@ -10938,7 +11628,9 @@
           row: physicalRow,
           col: physicalCol,
           prev: change.prev,
-          next: change.next
+          next: change.next,
+          rowLengthBefore:change.rowLengthBefore,
+          rowLengthAfter:change.rowLengthAfter
         });
       });
       return transaction;
@@ -10968,17 +11660,6 @@
       const previousColCount = colCount;
       const targetRows = Math.max(previousDataRows, rowCount, dataRows);
       const targetCols = Math.max(minimumInputColumns, previousColCount, dataCols);
-      const hasExistingDataOutsidePaste = dataHandle.current.some((sourceRow, rowIndex)=>{
-        if(rowIndex >= dataRows || !Array.isArray(sourceRow)){
-          return false;
-        }
-        for(let colIndex = dataCols; colIndex < sourceRow.length; colIndex += 1){
-          if(String(sourceRow[colIndex] ?? '').trim() !== ''){
-            return true;
-          }
-        }
-        return false;
-      });
       const oldRows = block.map((row, rowIndex)=>{
         const sourceRow = dataHandle.current[rowIndex] || [];
         return row.map((_, colIndex)=>sourceRow[colIndex] ?? '');
@@ -11001,6 +11682,7 @@
 
       transaction.bulkReplace = true;
       transaction.compactPatch = {
+        axesBefore: captureSourceHistoryGeometry(instance),
         startRow: 0,
         startCol: 0,
         oldRows,
@@ -11015,6 +11697,26 @@
         selectionAfter: transaction.compactSelectionAfter || null,
         changedCells
       };
+      if(transaction.preparedEditor){
+        // A clipboard rectangle is an edit, not a source replacement. Keep
+        // the bulk fast path without materializing untouched spare cells.
+        const editor = transaction.preparedEditor;
+        editor.ensureCapacity(targetRows,targetCols);
+        for(const {row,col,value} of transaction.payloadChanges) editor.write(row,col,value);
+        editor.replace(editor.matrix,targetRows,targetCols);
+        return true;
+      }
+      const hasExistingDataOutsidePaste = dataHandle.current.some((sourceRow, rowIndex)=>{
+        if(rowIndex >= dataRows || !Array.isArray(sourceRow)){
+          return false;
+        }
+        for(let colIndex = dataCols; colIndex < sourceRow.length; colIndex += 1){
+          if(String(sourceRow[colIndex] ?? '').trim() !== ''){
+            return true;
+          }
+        }
+        return false;
+      });
       const canUseSharedImportPath = typeof Shared.tableImport?.processRows === 'function'
         && !hasExistingDataOutsidePaste
         && block.every(row => row.some(cell => String(cell ?? '').trim() !== ''));
@@ -11060,13 +11762,27 @@
       return true;
     };
 
-    const completePasteTransaction = (event = null)=>{
+    const completePasteTransaction = (event = null, move = null)=>{
       const transaction = pasteTransaction;
       pasteTransaction = null;
       if(!transaction){
         return [];
       }
       const pasteTrace = getPasteTrace(instance);
+      if(transaction.refused){
+        if(pasteTrace) finishPasteTrace(pasteTrace,'trace-aborted',{reason:'source-cell-refused'});
+        return false;
+      }
+      const preparedEditor = transaction.preparedEditor;
+      const patch = transaction.compactPatch;
+      const policy = {captureCellHistory:!patch || !!preparedEditor,clipboardCut:move?.linkedCut};
+      if(preparedEditor && patch){
+        policy.compactRange = {startRow:patch.startRow,startCol:patch.startCol,
+          rowCount:patch.newRows.length,columnCount:patch.newRows[0].length};
+        patch.nextDataRows = preparedEditor.matrix.length;
+        patch.nextColCount = preparedEditor.cols;
+        patch.nextRowSetting = preparedEditor.rowSetting;
+      }
       const changes = transaction.visualChanges;
       const physicalChanges = transaction.compactPatch && !transaction.bulkReplace
         ? buildPhysicalChangeListFromVisualChanges(changes)
@@ -11074,6 +11790,20 @@
       const changedCellCount = physicalChanges.length
         || Number(transaction.compactPatch?.changedCells)
         || 0;
+      if(preparedEditor){
+        const previousRows = dataHandle.current.length, previousCols = colCount;
+        preparedEditor.afterPublish = ()=>{
+          markDataRevision('paste');
+          if(transaction.bulkReplace) markFormulaModelDirty('paste');
+          else syncFormulaModelForVisualChanges(changes,'paste');
+          if(data.length !== previousRows) syncAppendedRowData(instance.gridApi,previousRows);
+          if(colCount !== previousCols){
+            colHeaders = resolveColHeaders(colCount);
+            rebuildColumns(instance.gridApi);
+          }
+        };
+      }
+      let accepted;
       if(transaction.bulkReplace){
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'payload-sync-start', {
@@ -11082,10 +11812,10 @@
             mode: 'bulk-replace'
           });
         }
-        syncActiveTabPayloadDataChanges(transaction.payloadChanges || [], 'table-paste', {
-          source: transaction.source,
+        accepted = syncActiveTabPayloadDataChanges(transaction.payloadChanges || [], 'table-paste', {
+          source: transaction.source, policy,
           hotInstance: instance,
-          affectsAnalysis: true
+          affectsAnalysis: true, preparedEditor
         });
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'payload-sync-end', {
@@ -11101,14 +11831,14 @@
             mode: transaction.compactPatch ? 'compact-paste' : 'changed-cells'
           });
         }
-        syncActiveTabPayloadDataChanges(physicalChanges.map(change=>({
+        accepted = syncActiveTabPayloadDataChanges(physicalChanges.map(change=>({
           row: change.row,
           col: change.col,
           value: change.next
         })), 'table-paste', {
-          source: transaction.source,
+          source: transaction.source, policy,
           hotInstance: instance,
-          affectsAnalysis: transaction.affectsAnalysis
+          affectsAnalysis: transaction.affectsAnalysis, preparedEditor
         });
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'payload-sync-end', {
@@ -11117,7 +11847,24 @@
           });
         }
       }
-      if(undoLockDepth === 0 && changedCellCount > 0){
+      if(preparedEditor && changedCellCount && !accepted){
+        if(pasteTrace) finishPasteTrace(pasteTrace,'trace-aborted',{reason:'source-publication-refused'});
+        return false;
+      }
+      if(preparedEditor && accepted && patch){
+        patch.editorHistory = preparedEditor.captureHistory(policy.compactRange);
+        // Both actual endpoints are in the compact owner/editor receipts.
+        // Do not keep a second copy of the provisional input rectangle.
+        delete patch.oldRows;
+        delete patch.newRows;
+      }
+      if(move){
+        move.policy.cellHistory = mergeCanonicalCellHistory(move.policy.cellHistory,policy.cellHistory);
+        move.policy.editorExtent = composeEditorExtents(move.policy.editorExtent,policy.editorExtent);
+        if(policy.delta){
+          move.policy.delta = { before: move.policy.delta?.before || policy.delta.before, after: policy.delta.after };
+        }
+      }else if(undoLockDepth === 0 && changedCellCount > 0){
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'undo-record-start', {
             changedCells: changedCellCount
@@ -11125,9 +11872,9 @@
         }
         if(transaction.compactPatch){
           transaction.compactPatch.changedCells = changedCellCount;
-          recordCompactPasteHistory(transaction.compactPatch, `table:${debugLabel}:paste`);
+          recordCompactPasteHistory(transaction.compactPatch, `table:${debugLabel}:paste`, policy);
         }else{
-          pushUndoStep(`table:${debugLabel}:paste`, physicalChanges);
+          pushUndoStep(`table:${debugLabel}:paste`, physicalChanges, { policy });
         }
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'undo-record-end', {
@@ -11135,6 +11882,7 @@
           });
         }
       }
+      if(preparedEditor && accepted && transaction.bulkReplace) refreshColumnFiltersForDataMutation('ag-paste');
       if(changes.length && !transaction.bulkReplace){
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'filter-refresh-start', {
@@ -12177,7 +12925,7 @@
         let formulaSettingsChanged = false;
         const hasIncomingData = Object.prototype.hasOwnProperty.call(opts, 'data') && Array.isArray(opts.data);
         if(summaryEditor){
-          if(hasIncomingData) Shared.summaryData.projectEditorSource(declaredSummarySchema, opts.data);
+          const incoming = hasIncomingData ? Shared.summaryData.projectEditorSource(declaredSummarySchema, opts.data) : null;
           const fixed = {
             atomicColumnMoves: true, columnGroups: summaryEditor.columnGroups,
             nestedHeaders: summaryEditor.projectHeaders(dataHandle.current), colHeaders: summaryEditor.colHeaders,
@@ -12193,6 +12941,7 @@
               || Number.isFinite(opts.minCols) && opts.minCols !== summaryEditor.colHeaders.length)){
             throw new Error('Summary source structure requires an owner transaction.');
           }
+          if(incoming) declaredSummaryRows = incoming.matrix.length;
         }
         const existingExclusions = hasIncomingData && preserveExclusionsOnLoad ? exclusionController.exportState() : null;
         if(summaryEditor?.rowLabels && hasIncomingData) opts = { ...opts, data: Shared.summaryData.projectEditorSource(declaredSummarySchema,opts.data).matrix };
@@ -12382,6 +13131,21 @@
       countSourceRows(){ return dataHandle.current.length; },
       countSourceCols(){ return colCount; },
       getSourceData(){ return getPublicMatrix(); },
+      prepareLinkedSourcePublication(payload,meta={}){
+        const owner = resolveTabById(instance.__workspaceTabId);
+        const editor = createCellProjection('linked-source-command',{sourceProjection:true});
+        if(!owner?.datasetId || !editor) return null;
+        const receipt = prepareLinkedEditorPublication(owner,instance,editor,payload,{
+          ...meta,sourceProjection:true,restoreMetadata:true
+        });
+        if(!receipt) return null;
+        return {...receipt,notify(){
+          receipt.notify();
+          fireHook('afterLoadData',{source:'linked-dataset-history',structureOperation:'view-projection',rowCount,columnCount:colCount});
+          triggerSchedule('afterLoadData',{source:'linked-dataset-history'});
+          renderAg(instance.gridApi);
+        }};
+      },
       hasEnteredInput(){
         const matrix = instance.getSummarySourcePayload()?.matrix || getPublicMatrix();
         // Header labels describe the layout, not observations. All physical
@@ -12403,15 +13167,15 @@
         const binding = global.Main?.session?.getLinkedSourceProjection?.(instance);
         const fixed = Shared.linkedDatasets?.isSummaryProjection?.(binding) ? binding.cells.length : null;
         if(summaryProjectionCache?.matrix !== matrix || summaryProjectionCache?.declared !== declaredSummarySchema
-          || summaryProjectionCache?.fixed !== fixed){
-          const source = fixed === null ? Shared.summaryData.projectEditorSource(declaredSummarySchema,matrix)
+          || summaryProjectionCache?.fixed !== fixed || summaryProjectionCache?.rows !== declaredSummaryRows){
+          const source = fixed === null ? Shared.summaryData.projectEditorSource(declaredSummarySchema,matrix,{minimumRows:declaredSummaryRows})
             : { schema: declaredSummarySchema, matrix: Shared.summaryData.sourceMatrix(declaredSummarySchema, matrix, { fixedRows: fixed }) };
-          summaryProjectionCache = { matrix, declared:declaredSummarySchema, fixed, source };
+          summaryProjectionCache = { matrix, declared:declaredSummarySchema, fixed, rows:declaredSummaryRows, source };
         }
         return summaryProjectionCache.source;
       },
       getEditorColumnCapacity(){
-        return summaryEditor || global.Main?.session?.isLinkedTableSource?.(instance) ? null : colCount;
+        return summaryEditor ? null : colCount;
       },
       getSummaryCapacity(){ return summaryEditor ? {cols:colCount, rows:rowCount, declaredDatasets:declaredSummarySchema.datasets} : null; },
       restoreSummaryCapacity(capacity){
@@ -12458,9 +13222,12 @@
         const rowOrder = reader.rowOriented ? [reader.headerRows] : Array.from({length: getVisualRowCount()}, (_, row) => toPhysicalRowIndex(row))
           .filter(row => Number.isInteger(row) && row >= reader.headerRows && row < matrix.length);
         const xFormat = reader.xColumn === undefined ? null : getTableDurationColumns(instance)?.[reader.xColumn];
-        // Positional IDs are owner-local. Fixed linked projections retain this
-        // geometry; schema-changing edits require a coordinated remapping.
-        return { schema, matrix, rowOrder,
+        // Keep legacy coordinate fields for existing summary consumers. The
+        // separately verified source evidence is the scientific identity, and
+        // may be unavailable for an ambiguous or uncommitted projection.
+        const sourceEvidence = ['xy','xy-labelled'].includes(reader.schema.layout)
+          ? readTableSourceEvidence(instance, matrix, schema) : null;
+        return { schema, matrix, rowOrder, ...(sourceEvidence ? { sourceEvidence } : {}),
           rowIds: matrix.map((_row, index) => index),
           columnIds: matrix[0].map((_value, index) => index),
           isExcluded: (row, col) => exclusionController.isRowExcluded(row)
@@ -12602,6 +13369,7 @@
         return values;
       },
       setDataAtCell(rowOrChanges, colOrSource, value, source){
+        const policy = lockedMutationChangeCapture?.policy || {};
         if(instance.__dataViewsReadOnly === true) return false;
         data = dataHandle.current;
         const projection = global.Main?.session?.getLinkedSourceProjection?.(instance);
@@ -12635,8 +13403,8 @@
               continue;
             }
             const requested = entry.length >= 4 ? entry[3] : entry[2];
-            if(!acceptsProjectedEdit(physicalRow, physicalCol, requested) || !acceptsSourceCell(physicalRow, physicalCol, requested)) return false;
-            const row = data[physicalRow];
+            if(!acceptsProjectedEdit(physicalRow, physicalCol, requested) || !acceptsSourceCell(physicalRow, physicalCol, requested)) return refuseCellMutation();
+            const row = (pasteTransaction?.preparedEditor?.matrix || data)[physicalRow];
             const previous = entry.length >= 4 ? entry[2] : row?.[physicalCol];
             if(physicalRow >= rowCount || physicalCol >= colCount
               || !Array.isArray(row) || physicalCol >= row.length || previous !== requested){
@@ -12652,7 +13420,11 @@
           }
           const prevRows = data.length;
           const prevCols = colCount;
-          ensureDims(data, Math.max(maxPhysicalRow + 1, rowCount), Math.max(maxPhysicalCol + 1, colCount));
+          const preparedEditor = prepareCellProjection(changeSource);
+          if(!preparedEditor && requiresLinkedCellPreparation(changeSource)) return refuseCellMutation();
+          const matrix = preparedEditor?.matrix || data;
+          if(preparedEditor) preparedEditor.ensureCapacity(Math.max(maxPhysicalRow + 1, rowCount), maxPhysicalCol + 1);
+          else ensureCellEditCapacity(matrix, Math.max(maxPhysicalRow + 1, rowCount), maxPhysicalCol + 1);
           const changesForHook = [];
           const payloadChanges = [];
           const physicalChanges = [];
@@ -12672,42 +13444,50 @@
               continue;
             }
             const hasOldAndNew = entry.length >= 4;
-            const prev = hasOldAndNew ? entry[2] : data[physicalRow][physicalCol];
+            const prev = hasOldAndNew ? entry[2] : readEditableCell(matrix, physicalRow, physicalCol);
             const next = hasOldAndNew ? entry[3] : entry[2];
             if(prev === next){
               continue;
             }
-            data[physicalRow][physicalCol] = ownCell(next);
+            const geometry = preparedEditor ? preparedEditor.write(physicalRow,physicalCol,next)
+              : writeSourceCell(matrix, physicalRow, physicalCol, next);
             changesForHook.push([r, c, prev, next]);
             payloadChanges.push({ row: physicalRow, col: physicalCol, value: next });
-            physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next });
+            physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next, ...geometry });
           }
           if(!changesForHook.length){
             return;
           }
-          dataHandle.current = data;
-          markDataRevision('setDataAtCell:batch');
-          syncFormulaModelForVisualChanges(changesForHook, 'set-data-at-cell:batch');
-          if(data.length !== prevRows){
-            syncRowData(instance.gridApi);
-          }
-          if(colCount !== prevCols){
-            colHeaders = resolveColHeaders(colCount);
-            rebuildColumns(instance.gridApi);
-          }
-          captureLockedMutationChanges(physicalChanges);
-          const isPasteMutation = pasteTransaction !== null || changeSource === 'paste';
+          const publish = ()=>{
+            dataHandle.current = data;
+            markDataRevision('setDataAtCell:batch');
+            syncFormulaModelForVisualChanges(changesForHook, 'set-data-at-cell:batch');
+            if(data.length !== prevRows) syncRowData(instance.gridApi);
+            if(colCount !== prevCols){
+              colHeaders = resolveColHeaders(colCount);
+              rebuildColumns(instance.gridApi);
+            }
+          };
+          if(preparedEditor) preparedEditor.afterPublish = publish;
+          else publish();
+          if(!preparedEditor) captureLockedMutationChanges(physicalChanges);
+          const isPasteMutation = pasteTransaction !== null;
           if(isPasteMutation){
-            appendPasteChanges(changesForHook, physicalChanges, changeSource);
+            appendPasteChanges(changesForHook, physicalChanges);
           }else{
-            refreshColumnFiltersForDataMutation('set-data-at-cell:batch');
-            recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource);
+            if(!preparedEditor) refreshColumnFiltersForDataMutation('set-data-at-cell:batch');
             const affectsAnalysis = changesForHook.some(visualChangeAffectsAnalysis);
-            syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
-              source: changeSource,
+            const accepted = syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
+              source: changeSource, policy,
               hotInstance: instance,
-              affectsAnalysis
+              affectsAnalysis, preparedEditor
             });
+            if(preparedEditor && !accepted) return false;
+            if(preparedEditor){
+              captureLockedMutationChanges(physicalChanges);
+              refreshColumnFiltersForDataMutation('set-data-at-cell:batch');
+            }
+            recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource, policy);
             fireHook('afterChange', changesForHook, changeSource);
             triggerSchedule('afterChange', { source: changeSource, changes: changesForHook });
           }
@@ -12725,43 +13505,56 @@
         if(!Number.isInteger(physicalRow) || !Number.isInteger(physicalCol) || physicalRow < 0 || physicalCol < 0){
           return;
         }
-        if(!acceptsProjectedEdit(physicalRow, physicalCol, value) || !acceptsSourceCell(physicalRow, physicalCol, value)) return false;
-        const sourceRow = data[physicalRow];
+        if(!acceptsProjectedEdit(physicalRow, physicalCol, value) || !acceptsSourceCell(physicalRow, physicalCol, value)) return refuseCellMutation();
+        const currentMatrix = pasteTransaction?.preparedEditor?.matrix || data;
+        const sourceRow = currentMatrix[physicalRow];
         if(physicalRow < rowCount && physicalCol < colCount
           && Array.isArray(sourceRow) && physicalCol < sourceRow.length
           && sourceRow[physicalCol] === value) return;
+        const prev = readEditableCell(currentMatrix, physicalRow, physicalCol);
+        if(prev === value) return;
+        const prevRows = data.length;
         const prevCols = colCount;
-        ensureDims(data, Math.max(physicalRow + 1, rowCount), Math.max(physicalCol + 1, colCount));
-        const prev = data[physicalRow][physicalCol];
-        if(prev === value){
-          return;
-        }
-        data[physicalRow][physicalCol] = ownCell(value);
-        dataHandle.current = data;
-        markDataRevision('setDataAtCell:single');
-        const synchronized = setFormulaModelRawCell(physicalRow, physicalCol, value, 'set-data-at-cell:single');
-        if(formulaEvaluationState.enabled && !synchronized){
-          markFormulaModelDirty('set-data-at-cell:single');
-        }
-        if(colCount !== prevCols){
-          colHeaders = resolveColHeaders(colCount);
-          rebuildColumns(instance.gridApi);
-        }
+        const preparedEditor = prepareCellProjection(changeSource);
+        if(!preparedEditor && requiresLinkedCellPreparation(changeSource)) return refuseCellMutation();
+        const matrix = preparedEditor?.matrix || data;
+        if(preparedEditor) preparedEditor.ensureCapacity(Math.max(physicalRow + 1, rowCount), physicalCol + 1);
+        else ensureCellEditCapacity(matrix, Math.max(physicalRow + 1, rowCount), physicalCol + 1);
+        const geometry = preparedEditor ? preparedEditor.write(physicalRow,physicalCol,value)
+          : writeSourceCell(matrix, physicalRow, physicalCol, value);
+        const publish = ()=>{
+          dataHandle.current = data;
+          markDataRevision('setDataAtCell:single');
+          const synchronized = setFormulaModelRawCell(physicalRow, physicalCol, value, 'set-data-at-cell:single');
+          if(formulaEvaluationState.enabled && !synchronized) markFormulaModelDirty('set-data-at-cell:single');
+          if(data.length !== prevRows) syncRowData(instance.gridApi);
+          if(colCount !== prevCols){
+            colHeaders = resolveColHeaders(colCount);
+            rebuildColumns(instance.gridApi);
+          }
+        };
+        if(preparedEditor) preparedEditor.afterPublish = publish;
+        else publish();
         const visualChanges = [[r, c, prev, value]];
-        const physicalChanges = [{ row: physicalRow, col: physicalCol, prev, next: value }];
-        captureLockedMutationChanges(physicalChanges);
-        const isPasteMutation = pasteTransaction !== null || changeSource === 'paste';
+        const physicalChanges = [{ row: physicalRow, col: physicalCol, prev, next: value, ...geometry }];
+        if(!preparedEditor) captureLockedMutationChanges(physicalChanges);
+        const isPasteMutation = pasteTransaction !== null;
         if(isPasteMutation){
-          appendPasteChanges(visualChanges, physicalChanges, changeSource);
+          appendPasteChanges(visualChanges, physicalChanges);
         }else{
-          refreshColumnFiltersForDataMutation('set-data-at-cell:single');
-          recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource);
+          if(!preparedEditor) refreshColumnFiltersForDataMutation('set-data-at-cell:single');
           const affectsAnalysis = visualChanges.some(visualChangeAffectsAnalysis);
-          syncActiveTabPayloadDataChanges([{ row: physicalRow, col: physicalCol, value }], 'table-data-change', {
-            source: changeSource,
+          const accepted = syncActiveTabPayloadDataChanges([{ row: physicalRow, col: physicalCol, value }], 'table-data-change', {
+            source: changeSource, policy,
             hotInstance: instance,
-            affectsAnalysis
+            affectsAnalysis, preparedEditor
           });
+          if(preparedEditor && !accepted) return false;
+          if(preparedEditor){
+            captureLockedMutationChanges(physicalChanges);
+            refreshColumnFiltersForDataMutation('set-data-at-cell:single');
+          }
+          recordUndoFromPhysicalChanges(changeSource, physicalChanges, changeSource, policy);
           fireHook('afterChange', visualChanges, changeSource);
           triggerSchedule('afterChange', { source: changeSource, changes: visualChanges });
         }
@@ -12791,28 +13584,38 @@
           }
         }
 
+        const projection = getOwnerProjectionTransaction(instance);
+        const provisional = isOwnerProjectionMutationActive(projection, instance);
+        const policy = {};
         const sourceStateBefore = shouldRecordUndo ? captureTableSourceState() : null;
-        // recordUndo is an explicit user replacement. Internal hydration,
-        // imports and derived view projections normally call loadData without it.
-        const publishReplacement = options.recordUndo && !options.skipUndo && !isUndoSource
+        const axesBefore = shouldRecordUndo ? captureSourceHistoryGeometry(instance) : null;
+        // A direct load into the registered Raw editor replaces its source,
+        // whether or not the caller requests a history entry. Named legacy
+        // operations retain their existing admission until explicitly migrated.
+        const owner = resolveTabById(instance.__workspaceTabId);
+        const directReplacement = options.source === 'loadData'
+          && options.structureOperation === 'replace'
+          && hotNS.getOwnedTable(owner) === instance && !instance.__dataViewsReadOnly
+          && (attachedDataViewsManager(instance)?.getAnalysisViewId() || owner.payload?.activeDataViewId || 'raw') === 'raw';
+        const userReplacement = (directReplacement || (options.recordUndo && !options.skipUndo)) && !isUndoSource
           && !isSessionPayloadSyncSuppressedSource(options.source)
           && !isSessionPayloadSyncSuppressedInstance({ hotInstance: instance });
-        if(publishReplacement && Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))) {
+        const publishReplacement = userReplacement && !provisional;
+        if(userReplacement && Shared.linkedDatasets?.isSummaryProjection?.(global.Main?.session?.getLinkedSourceProjection?.(instance))) {
           return false; // Fixed native summary owners accept cell edits, not whole-table replacement.
         }
         const deferScheduleUntilCommitted = publishReplacement && !options.suppressSchedule;
         const linkedSession = global.Main?.session;
-        const linkedSourceCommitted = publishReplacement && linkedSession?.isLinkedTableSource?.(instance);
-        const linkedMutation = linkedSourceCommitted
-          ? linkedSession.commitLinkedSourceMutation(instance, { replace: true, source: options.source,
-            matrix: Array.isArray(nextData) ? nextData : [] }) : null;
-        if(linkedMutation?.blocked) return false;
+        const linkedReplacement = userReplacement && linkedSession?.isLinkedTableSource?.(instance);
+        if(linkedReplacement){
+          if(provisional || !Array.isArray(nextData)) return false;
+          const result = linkedSession.commitLinkedSourceMutation(instance, { replace: true, source: options.source, matrix: nextData });
+          return !!result && !result.blocked;
+        }
         // An explicit replacement begins a new editor interaction; unlike
         // hydration it is not constrained by a previously saved extent.
         if(publishReplacement) autoGrowthState.preserveRestoredColumns = false;
-        // A structural transaction has already projected the canonical data
-        // and remapped table metadata. Do not overwrite it with the candidate.
-        if(!linkedMutation?.reprojected) applyLoadDataMatrix(nextData, {
+        applyLoadDataMatrix(nextData, {
           source: options.source,
           structureOperation: options.structureOperation,
           forceRowCount: options.forceRowCount,
@@ -12823,12 +13626,12 @@
         // DataView. Restore the computed/read-only contract from its owner view;
         // otherwise a reopened derived table becomes editable until first switch.
         const viewManager = attachedDataViewsManager(instance);
-        const restoredActiveView = viewManager?.getActiveView?.();
-        if(restoredActiveView){
-          instance.__dataViewsReadOnly = restoredActiveView.kind === 'derived' || restoredActiveView.readOnly === true;
+        const restoredSourceView = viewManager?.getAnalysisView?.();
+        if(restoredSourceView){
+          instance.__dataViewsReadOnly = restoredSourceView.kind === 'derived' || restoredSourceView.readOnly === true;
         }
         if(publishReplacement){
-          completeLoadDataMutation(options.source, 'table-data-replace', deferScheduleUntilCommitted, linkedSourceCommitted);
+          completeLoadDataMutation(options.source, 'table-data-replace', deferScheduleUntilCommitted, null, policy, nextData);
         }
 
         if(!shouldRecordUndo || !beforeSnapshot || beforeSnapshot.kind !== 'full'){
@@ -12848,7 +13651,9 @@
           }
           return;
         }
-        if(areLoadDataSnapshotsEqual(beforeSnapshot, afterSnapshot)
+        const axesAfter = captureSourceHistoryGeometry(instance);
+        if(!policy.delta && areLoadDataSnapshotsEqual(beforeSnapshot, afterSnapshot)
+          && JSON.stringify(axesBefore) === JSON.stringify(axesAfter)
           && JSON.stringify(sourceStateBefore) === JSON.stringify(captureTableSourceState())){
           if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
             hotDebug('Debug: Shared.hot loadData undo skipped (no changes)', {
@@ -12859,10 +13664,17 @@
           return;
         }
 
-        recordEditorCommand(options.undoLabel || `table:${debugLabel}:${options.source || 'loadData'}`, {
-          kind: 'load', before: beforeSnapshot, after: afterSnapshot,
-          sourceBefore: sourceStateBefore, sourceAfter: captureTableSourceState()
-        });
+        const label = options.undoLabel || `table:${debugLabel}:${options.source || 'loadData'}`;
+        const command = {
+          kind: 'load', policy, before: beforeSnapshot, after: afterSnapshot,
+          sourceBefore: sourceStateBefore, sourceAfter: captureTableSourceState(), axesBefore, axesAfter
+        };
+        if(provisional){
+          projection.pendingLoad = { label, command, scope: undoScope,
+            replacementSource: Array.isArray(nextData) ? cloneMatrix(nextData) : null };
+        }else{
+          recordEditorCommand(label, command);
+        }
 
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
           hotDebug('Debug: Shared.hot loadData undo recorded', {
@@ -12877,16 +13689,23 @@
         if(!Number.isInteger(at) || !Number.isInteger(count) || count <= 0 || at < 0
           || (inserting ? at > colCount : at+count > colCount) || summaryEditor || instance.__dataViewsReadOnly) return false;
         const sourceBefore = captureTableSourceState();
+        const axesBefore = captureSourceHistoryGeometry(instance);
         const before = exclusionController.exportState();
         const headers = !inserting && Array.isArray(colHeadersSetting) ? colHeadersSetting.slice(at,at+count) : null;
         const removed = inserting ? null : dataHandle.current.map(row =>
           Array.from({length:count},(_,offset)=>row?.[at+offset] ?? ''));
-        if(instance.alter(inserting ? 'insert_col_left' : 'remove_col',at,count,'header-menu') === false) return false;
-        recordSpliceHistory('column',at,count,inserting,before,exclusionController.exportState(),removed,headers,sourceBefore);
+        const policy = {};
+        if(instance.alter(inserting ? 'insert_col_left' : 'remove_col',at,count,'header-menu', policy) === false) return false;
+        recordSpliceHistory('column',at,count,inserting,before,exclusionController.exportState(),removed,headers,sourceBefore,axesBefore,policy);
         return true;
       },
-      alter(action, index, amount, source){
+      alter(action, index, amount, source, policy){
         if(instance.__dataViewsReadOnly === true) return false;
+        if(/^(insert_col(?:_right|_left|_start|_end)?|remove_col)$/.test(action)
+          && !isAutomaticCapacityGrowth(source) && hasUnboundLegendTypography()){
+          global.alert?.('Column editing requires occurrence-bound legend typography. Reset legacy individual legend styles before changing the dataset layout.');
+          return false;
+        }
         const linkedSession = global.Main?.session;
         if(summaryEditor && !linkedSession?.canAlterLinkedSummaryRows?.(instance)) return false;
         if(linkedSession?.getLinkedSourceProjection?.(instance)){
@@ -12926,7 +13745,7 @@
           refreshColumnFiltersForDataMutation('alter:insert-row');
           if(!isAutomaticCapacityGrowth(changeSource)){
             fireHook('afterCreateRow', insertAt, safeAmount, changeSource);
-            syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-insert', {
+            syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-insert', { policy,
               sourceStructure: { axis: 'row', kind: 'splice', beforeSize: previousRowCount, index: insertAt, remove: 0, insert: safeAmount },
               source: changeSource,
               hotInstance: instance,
@@ -12945,7 +13764,7 @@
           syncRowData(instance.gridApi);
           refreshColumnFiltersForDataMutation('alter:remove-row');
           fireHook('afterRemoveRow', at, safeAmount, Array.isArray(removed) ? removed.map((_, idx)=>at + idx) : null, changeSource);
-          syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-remove', {
+          syncOwnerTabPayloadFullData(dataHandle.current, 'table-row-remove', { policy,
             sourceStructure: { axis: 'row', kind: 'splice', beforeSize: previousRowCount, index: Math.min(at, previousRowCount), remove: removed.length, insert: 0 },
             source: changeSource,
             hotInstance: instance,
@@ -12994,7 +13813,7 @@
           renderAg(instance.gridApi);
           if(!capacityOnly){
             fireHook('afterCreateCol', insertAt, safeAmount, changeSource);
-            syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-insert', {
+            syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-insert', { policy,
               sourceStructure: { axis: 'column', kind: 'splice', beforeSize: previousColumnCount, index: insertAt, remove: 0, insert: safeAmount },
               source: changeSource,
               hotInstance: instance,
@@ -13028,7 +13847,7 @@
           refreshColumnFiltersForDataMutation('alter:remove-col');
           renderAg(instance.gridApi);
           fireHook('afterRemoveCol', at, safeAmount, removedCols, changeSource);
-          syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-remove', {
+          syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-remove', { policy,
             sourceStructure: { axis: 'column', kind: 'splice', beforeSize: previousColumnCount, index: Math.min(at, previousColumnCount), remove: Math.min(safeAmount, Math.max(0, previousColumnCount - at)), insert: 0 },
             source: changeSource,
             hotInstance: instance,
@@ -13072,18 +13891,26 @@
           const acceptsProjectedEdit = Shared.linkedDatasets.createProjectionEditValidator(projection,
             (row, col) => global.Main.session.canEditLinkedSourceCell(instance, row, col));
           if(physicalRows.some((row, r) => row !== null && physicalCols.some((col, c) => col !== null
-            && !acceptsProjectedEdit(row, col, block[r]?.[c])))) return false;
+            && !acceptsProjectedEdit(row, col, block[r]?.[c])))) return refuseCellMutation();
         }
+        const sourceLabel = typeof source === 'string' ? source : 'populateFromArray';
+        const preparedEditor = prepareCellProjection(sourceLabel);
+        if(!preparedEditor && requiresLinkedCellPreparation(sourceLabel)) return refuseCellMutation();
+        const previousRowCount = data.length;
+        const previousColCount = colCount;
         if(summaryEditor){
           const lastColumn = Math.max(...physicalCols.filter(Number.isInteger));
-          if(!projection && lastColumn >= colCount) growSummaryColumns(lastColumn + 1);
+          if(!projection && lastColumn >= colCount){
+            if(preparedEditor) preparedEditor.ensureCapacity(data.length,lastColumn+1);
+            else growSummaryColumns(lastColumn + 1);
+          }
           if(physicalRows.some((row, r) => row === null || physicalCols.some((col, c) => col === null
-            || !acceptsSourceCell(row, col, block[r]?.[c])))) return false;
+            || !(preparedEditor ? preparedEditor.acceptsCell(row,col,block[r]?.[c])
+              : acceptsSourceCell(row, col, block[r]?.[c]))))) return refuseCellMutation();
         }
         const maxPhysicalRow = physicalRows.reduce((acc, value)=>value == null ? acc : Math.max(acc, value), -1);
         const maxPhysicalCol = physicalCols.reduce((acc, value)=>value == null ? acc : Math.max(acc, value), -1);
-        const previousRowCount = data.length;
-        const previousColCount = colCount;
+        const matrix = preparedEditor?.matrix || data;
         const compactHistoryEligible = pasteTransaction?.compactHistoryEligible === true
           && dataRows > 0
           && dataCols > 0
@@ -13092,6 +13919,7 @@
           && physicalCols.every((col, index)=>col === sc + index);
         if(compactHistoryEligible){
           pasteTransaction.compactPatch = {
+            axesBefore: captureSourceHistoryGeometry(instance),
             startRow: sr,
             startCol: sc,
             oldRows: block.map((row, rowOffset)=>{
@@ -13111,15 +13939,8 @@
           };
         }
         if(maxPhysicalRow >= 0 && maxPhysicalCol >= 0){
-          if(maxPhysicalRow >= data.length || maxPhysicalCol >= colCount){
-            ensureDims(data, Math.max(maxPhysicalRow + 1, rowCount), Math.max(maxPhysicalCol + 1, colCount));
-          }else{
-            physicalRows.forEach(row=>{
-              if(row !== null){
-                ensureMutableRowAt(data, row, colCount);
-              }
-            });
-          }
+          if(preparedEditor) preparedEditor.ensureCapacity(Math.max(maxPhysicalRow + 1, rowCount), maxPhysicalCol + 1);
+          else ensureCellEditCapacity(matrix, Math.max(maxPhysicalRow + 1, rowCount), maxPhysicalCol + 1);
         }
         if(pasteTransaction?.compactPatch){
           pasteTransaction.compactPatch.nextDataRows = data.length;
@@ -13140,30 +13961,31 @@
             if(physicalCol == null){
               continue;
             }
-            const prev = data[physicalRow][physicalCol];
+            const prev = readEditableCell(matrix, physicalRow, physicalCol);
             const next = block[r][c];
             if(prev === next){
               continue;
             }
-            data[physicalRow][physicalCol] = ownCell(next);
+            const geometry = preparedEditor ? preparedEditor.write(physicalRow,physicalCol,next)
+              : writeSourceCell(matrix, physicalRow, physicalCol, next);
             changes.push([targetRow, targetCol, prev, next]);
             if(!pasteTransaction?.compactPatch){
-              physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next });
+              physicalChanges.push({ row: physicalRow, col: physicalCol, prev, next, ...geometry });
             }
           }
         }
-        dataHandle.current = data;
-        if(changes.length){
-          markDataRevision('populateFromArray');
-        }
-        syncFormulaModelForVisualChanges(changes, 'populate-from-array');
-        if(data.length !== previousRowCount){
-          syncAppendedRowData(instance.gridApi, previousRowCount);
-        }
-        if(colCount !== previousColCount){
-          colHeaders = resolveColHeaders(colCount);
-          rebuildColumns(instance.gridApi);
-        }
+        const publish = ()=>{
+          dataHandle.current = data;
+          if(changes.length) markDataRevision('populateFromArray');
+          syncFormulaModelForVisualChanges(changes, 'populate-from-array');
+          if(data.length !== previousRowCount) syncAppendedRowData(instance.gridApi, previousRowCount);
+          if(colCount !== previousColCount){
+            colHeaders = resolveColHeaders(colCount);
+            rebuildColumns(instance.gridApi);
+          }
+        };
+        if(preparedEditor) preparedEditor.afterPublish = publish;
+        else publish();
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'matrix-write-end', {
             changedCells: changes.length,
@@ -13173,21 +13995,23 @@
             colsAfter: colCount
           });
         }
-        const sourceLabel = typeof source === 'string' ? source : 'populateFromArray';
-        const isPasteMutation = pasteTransaction !== null || sourceLabel === 'paste';
+        const isPasteMutation = pasteTransaction !== null;
         if(changes.length){
-          captureLockedMutationChanges(physicalChanges);
+          if(!preparedEditor) captureLockedMutationChanges(physicalChanges);
           if(isPasteMutation){
-            appendPasteChanges(changes, physicalChanges, sourceLabel);
+            appendPasteChanges(changes, physicalChanges);
           }else{
             const payloadChanges = physicalChanges.map(({row,col,next})=>({row,col,value:next}));
             const affectsAnalysis = changes.some(visualChangeAffectsAnalysis);
-            syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
-              source: sourceLabel,
+            const policy = {};
+            const accepted = syncActiveTabPayloadDataChanges(payloadChanges, 'table-data-change', {
+              source: sourceLabel, policy,
               hotInstance: instance,
-              affectsAnalysis
+              affectsAnalysis, preparedEditor
             });
-            recordUndoFromPhysicalChanges(sourceLabel, physicalChanges, sourceLabel);
+            if(preparedEditor && !accepted) return false;
+            if(preparedEditor) captureLockedMutationChanges(physicalChanges);
+            recordUndoFromPhysicalChanges(sourceLabel, physicalChanges, sourceLabel, policy);
             refreshColumnFiltersForDataMutation('populate-from-array');
             fireHook('afterChange', changes, sourceLabel);
           }
@@ -13262,26 +14086,34 @@
       }
     };
     tableHistoryExecutors.set(instance, (command, direction) => {
+      const policy = { direction, delta: command.policy?.delta, editorExtent: command.policy?.editorExtent };
+      if((command.kind === 'cells' || command.kind === 'compact-paste') && command.policy?.cellHistory){
+        const owner = resolveTabById(instance.__workspaceTabId);
+        policy.cellReplay = prepareCanonicalCellReplay(owner?.payload,command.policy.cellHistory,direction);
+        if(!policy.cellReplay) return false;
+      }
       const state = direction === 'undo' ? command.before : command.after;
       return withUndoLock(direction, () => {
         switch(command.kind){
-          case 'cells': return applyRecordedUndoStep(command.step, direction);
-          case 'compact-paste': return applyCompactPasteHistory(command.patch, direction, `UndoRedo.${direction}.paste`);
-          case 'exclusions': exclusionController.importState(state); return true;
+          case 'cells': return applyRecordedUndoStep(command.step, direction, policy);
+          case 'compact-paste': return applyCompactPasteHistory(command.patch, direction, `UndoRedo.${direction}.paste`, policy);
+          case 'exclusions': return exclusionController.importState(state);
           case 'filters': applyCapturedFilterState(state, `UndoRedo.${direction}.filter`, { schedule: true }); return true;
-          case 'splice': return applySpliceHistory(command,direction);
+          case 'splice': return applySpliceHistory(command,direction, policy);
           case 'permutation': {
             if(!applyColumnPermutation(state,{reason:`${direction}:reorder-columns`,skipSelection:true})) return false;
             const onReplay = direction === 'undo' ? command.onUndo : command.onRedo;
             onReplay?.(state.slice());
             hotOptions.restoreSourceStructureState?.(direction === 'undo' ? command.sourceBefore : command.sourceAfter);
-            publishColumnPermutation(`${direction}:reorder-columns`,state,command.updatePayload);
+            publishColumnPermutation(`${direction}:reorder-columns`,state,command.updatePayload,
+              direction === 'undo' ? command.axesBefore : command.axesAfter, policy);
             return true;
           }
           case 'load':
             if(!applyLoadDataUndoSnapshot(state, `UndoRedo.${direction}.loadData`)) return false;
             hotOptions.restoreSourceStructureState?.(direction === 'undo' ? command.sourceBefore : command.sourceAfter);
-            completeLoadDataMutation(`UndoRedo.${direction}.loadData`, `table-history-${direction}`);
+            completeLoadDataMutation(`UndoRedo.${direction}.loadData`, `table-history-${direction}`, true,
+              direction === 'undo' ? command.axesBefore : command.axesAfter, policy);
             return true;
           default: throw new Error('Unsupported table history command.');
         }
@@ -14190,7 +15022,7 @@
     const hasVisualRowTransforms = ()=>compiledColumnFilters.size > 0 || hasActiveSorts();
 
     const getMoveColumnState = (colIdx)=>{
-      if(overrides?.lockSummaryStructure) return { canMoveLeft: false, canMoveRight: false };
+      if(isSummaryColumnOrderLocked()) return { canMoveLeft: false, canMoveRight: false };
       if(atomicColumnMoves){
         const groups = resolveColumnGroups();
         const index = groups.findIndex(group => colIdx >= group.startCol && colIdx <= group.endCol);
@@ -14455,7 +15287,6 @@
     };
 
     const linkedSummaryAxisMenuItems = col => {
-      if(!summaryEditor) return [];
       const session = global.Main?.session, items = [];
       for(const axis of ['condition','dataset']){
         if(!session?.canAlterLinkedSummaryAxis?.(instance,col,axis)) continue;
@@ -14588,9 +15419,7 @@
           label: `Exclude column${pluralSuffix} from analysis`,
           disabled: !canExclude,
           action: ()=>{
-            applyExclusionChange(`table:${debugLabel}:exclude-col`, ()=>{
-              exclusionController.markColumns(selectedCols, true);
-            });
+            return applyExclusionChange(`table:${debugLabel}:exclude-col`, ()=>exclusionController.markColumns(selectedCols, true));
           }
         }
       ];
@@ -14600,9 +15429,7 @@
           label: `Include column${pluralSuffix} in analysis`,
           disabled: false,
           action: ()=>{
-            applyExclusionChange(`table:${debugLabel}:include-col`, ()=>{
-              exclusionController.markColumns(selectedCols, false);
-            });
+            return applyExclusionChange(`table:${debugLabel}:include-col`, ()=>exclusionController.markColumns(selectedCols, false));
           }
         });
       }
@@ -14612,7 +15439,7 @@
     };
 
     const startColumnHandleDrag = (colIds)=>{
-      if(overrides?.lockSummaryStructure) return;
+      if(isSummaryColumnOrderLocked()) return;
       const list = Array.isArray(colIds) ? colIds.filter(id => typeof id === 'string' && id.startsWith('c')) : [];
       if(!list.length){
         return;
@@ -15061,11 +15888,11 @@
       return true;
     };
 
-    const publishColumnPermutation = (source, permutation, updatePayload) => {
+    const publishColumnPermutation = (source, permutation, updatePayload, sourceAxesRestore, policy) => {
       syncOwnerTabPayloadFullData(dataHandle.current, 'table-column-reorder', {
         source, hotInstance: instance, affectsAnalysis: true, captureTableUi: true,
         sourceStructure: { axis: 'column', kind: 'permutation', beforeSize: permutation.length, oldByNew: permutation },
-        updatePayload
+        policy, sourceAxesRestore, updatePayload
       });
       triggerSchedule('afterColumnMove', { source });
     };
@@ -15140,6 +15967,7 @@
       }
 
       const sourceStateBefore = captureTableSourceState();
+      const axesBefore = captureSourceHistoryGeometry(instance);
       const applied = applyColumnPermutation(permutationOldByNew, { reason: reason || 'columnOrderCommit', movedColIds });
       if(!applied){
         if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -15152,11 +15980,13 @@
         return false;
       }
       transactionOptions.onApplied?.(permutationOldByNew.slice());
-      publishColumnPermutation(reason || 'column-order',permutationOldByNew,transactionOptions.updatePayload);
+      const policy = {};
+      publishColumnPermutation(reason || 'column-order',permutationOldByNew,transactionOptions.updatePayload, null, policy);
 
       const undoLabel = `table:${debugLabel}:reorder-columns`;
-      recordEditorCommand(undoLabel, { kind: 'permutation', before: inverse, after: permutationOldByNew,
+      recordEditorCommand(undoLabel, { kind: 'permutation', policy, before: inverse, after: permutationOldByNew,
         sourceBefore: sourceStateBefore, sourceAfter: captureTableSourceState(),
+        axesBefore, axesAfter: captureSourceHistoryGeometry(instance),
         updatePayload: transactionOptions.updatePayload, onUndo: transactionOptions.onUndo, onRedo: transactionOptions.onRedo });
       if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
         hotDebug('Debug: Shared.hot reorder undo record created', {
@@ -15221,9 +16051,6 @@
       ? virtualizationState.suppressColumnVirtualisation
       : undefined;
     let syncFormulaReferenceOutlines = ()=>{};
-    const formulaEditRawSnapshots = new Map();
-    let formulaEditRawSnapshotSeq = 0;
-    const buildFormulaEditSnapshotKey = (physicalRow, physicalCol)=>`${physicalRow}:${physicalCol}`;
     const resolveEventFormulaCellContext = (event)=>{
       const colId = event?.column?.getColId?.() ?? event?.colId ?? '';
       const col = typeof colId === 'string' && colId.startsWith('c') ? Number(colId.slice(1)) : null;
@@ -15329,6 +16156,7 @@
     };
 
     const gridOptions = {
+      readOnlyEdit: true,
       rowData: getBodyRowData(),
       pinnedTopRowData: usePinnedRows ? getPinnedTopRowData() : null,
       rowHeight: DEFAULT_GRID_ROW_HEIGHT,
@@ -15601,106 +16429,25 @@
             scheduleFormulaReferenceOverlayRender(isFinalResizeEvent ? 'column-resize-finished' : 'column-resize-live');
           }
         },
-      onCellValueChanged(event){
+      onCellEditRequest(event){
         if(instance.__dataViewsReadOnly === true) return;
         const context = resolveEventFormulaCellContext(event);
-        const visualRow = context?.visualRow ?? (resolveVisualRowIndex(event) ?? 0);
-        const colIndex = context?.col ?? (() => {
-          const colId = event?.column?.getColId?.() ?? event?.colId;
-          return typeof colId === 'string' && colId.startsWith('c') ? Number(colId.slice(1)) : 0;
-        })();
-        const physicalRow = context?.physicalRow;
-        const snapshotKey = Number.isInteger(physicalRow) && physicalRow >= 0 && Number.isInteger(colIndex) && colIndex >= 0
-          ? buildFormulaEditSnapshotKey(physicalRow, colIndex)
-          : null;
-        const editSnapshot = snapshotKey ? formulaEditRawSnapshots.get(snapshotKey) : null;
-        const rawCurrent = Number.isInteger(physicalRow) && physicalRow >= 0 && Number.isInteger(colIndex) && colIndex >= 0
-          ? resolveCurrentRawCellValue(physicalRow, colIndex)
-          : undefined;
-        const isFormulaManagedCell = !!(formulaEvaluationState.enabled
-          && Number.isInteger(physicalRow)
-          && physicalRow >= 0
-          && Number.isInteger(colIndex)
-          && colIndex >= 0);
-        const normalizedOldValue = isFormulaManagedCell
-          ? (typeof editSnapshot?.rawValue !== 'undefined'
-            ? editSnapshot.rawValue
-            : resolveFormulaRawValue(physicalRow, colIndex, event?.oldValue))
-          : event?.oldValue;
-        const normalizedNewValue = isFormulaManagedCell
-          ? (typeof rawCurrent !== 'undefined'
-            ? rawCurrent
-            : resolveFormulaRawValue(physicalRow, colIndex, event?.newValue))
-          : event?.newValue;
-        const valuesMatch = valuesMatchForChange(normalizedOldValue, normalizedNewValue);
-        if(valuesMatch){
-          if(snapshotKey){
-            formulaEditRawSnapshots.delete(snapshotKey);
-          }
-          if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-            hotDebug('Debug: Shared.hot AG change ignored (no-op)', {
-              debugLabel,
-              row: event?.node?.rowIndex ?? event?.rowIndex,
-              colId: event?.column?.getColId?.() ?? event?.colId,
-              rawOld: normalizedOldValue,
-              rawNew: normalizedNewValue
-            });
-          }
-          return;
-        }
-        const synchronized = Number.isInteger(physicalRow) && physicalRow >= 0 && Number.isInteger(colIndex) && colIndex >= 0
-          ? setFormulaModelRawCell(physicalRow, colIndex, normalizedNewValue, 'ag-cell-value-changed')
-          : false;
-        if(formulaEvaluationState.enabled && !synchronized){
-          markFormulaModelDirty('ag-cell-value-changed');
-        }
-        const visualChanges = [[visualRow, colIndex, normalizedOldValue, normalizedNewValue]];
-        const affectsAnalysis = visualChanges.some(visualChangeAffectsAnalysis);
-        const physicalCol = colIndex;
-        const source = event.source || 'edit';
-        const isPasteMutation = pasteTransaction !== null || source === 'paste';
-        if(isPasteMutation){
-          appendPasteChanges(visualChanges, [{ row: physicalRow, col: physicalCol, prev: normalizedOldValue, next: normalizedNewValue }], source);
-        }else{
-          syncActiveTabPayloadDataChanges([{ row: physicalRow, col: colIndex, value: normalizedNewValue }], 'table-cell-edit', {
-            source,
-            hotInstance: instance,
-            affectsAnalysis
-          });
-          if(undoLockDepth === 0
-            && Number.isInteger(physicalRow)
-            && physicalRow >= 0
-            && Number.isInteger(physicalCol)
-            && physicalCol >= 0){
-            pushUndoStep(`table:${debugLabel}:edit`, [{
-              row: physicalRow,
-              col: physicalCol,
-              prev: normalizedOldValue,
-              next: normalizedNewValue
-            }]);
-          }
-          refreshColumnFiltersForDataMutation('ag-cell-value-changed');
-          fireHook('afterChange', visualChanges, source);
-          triggerSchedule('afterChange', { source, changes: visualChanges });
-        }
-        if(snapshotKey){
-          formulaEditRawSnapshots.delete(snapshotKey);
-        }
-        if(formulaEvaluationState.enabled){
-          renderAg(event?.api || instance?.gridApi);
-        }
+        if(!context || !Number.isInteger(context.physicalRow)
+          || toPhysicalRowIndex(context.visualRow) !== context.physicalRow
+          || toPhysicalColIndex(context.col) !== context.col) return;
+        const value = summaryEditor ? event.newValue : normalizeSpreadsheetEditValue(event.newValue);
+        const previous = readEditableCell(dataHandle.current, context.physicalRow, context.col);
+        if(valuesMatchForChange(previous,value)) return;
+        // The external source owns the data. AG Grid requests an edit rather
+        // than writing first; publication/history use the same cell facade.
+        instance.setDataAtCell(context.visualRow,context.col,value,event.source || 'edit');
       },
       onCellEditingStarted(event){
-        const context = resolveEventFormulaCellContext(event);
-        if(context && Number.isInteger(context.physicalRow) && context.physicalRow >= 0 && Number.isInteger(context.col) && context.col >= 0){
-          const rawValue = resolveCurrentRawCellValue(context.physicalRow, context.col);
-          const key = buildFormulaEditSnapshotKey(context.physicalRow, context.col);
-          formulaEditRawSnapshotSeq += 1;
-          formulaEditRawSnapshots.set(key, {
-            seq: formulaEditRawSnapshotSeq,
-            rawValue
-          });
-        }
+        // Vendor editors have the same draft authority as the ordinary
+        // formula editor. Mark the editor GUI, not the entire grid: table
+        // controls and explicit accepted source commits remain tracked.
+        const editors = event.api?.getCellEditorInstances?.({rowNodes:[event.node],columns:[event.column]}) || [];
+        for(const editor of editors) markCellEditDraft(editor.getGui?.());
         try{
           syncFormulaReferenceOutlines('cell-editing-started');
         }catch(err){
@@ -15708,22 +16455,6 @@
         }
       },
       onCellEditingStopped(event){
-        const context = resolveEventFormulaCellContext(event);
-        if(context && Number.isInteger(context.physicalRow) && context.physicalRow >= 0 && Number.isInteger(context.col) && context.col >= 0){
-          const key = buildFormulaEditSnapshotKey(context.physicalRow, context.col);
-          const snapshot = formulaEditRawSnapshots.get(key);
-          if(snapshot){
-            const snapshotSeq = snapshot.seq;
-            const docLocal = container?.ownerDocument || document;
-            const winLocal = docLocal?.defaultView || global;
-            winLocal?.setTimeout?.(()=>{
-              const latest = formulaEditRawSnapshots.get(key);
-              if(latest && latest.seq === snapshotSeq){
-                formulaEditRawSnapshots.delete(key);
-              }
-            }, 0);
-          }
-        }
         try{
           syncFormulaReferenceOutlines('cell-editing-stopped');
         }catch(err){
@@ -15771,6 +16502,8 @@
       onPasteEnd(event){
         try{
           const changes = completePasteTransaction(event);
+          pasteRenderSuppressed = false;
+          if(changes === false) return;
           const pasteTrace = getPasteTrace(instance);
           if(pasteTrace){
             markPasteTrace(pasteTrace, 'ag-grid-paste-end', {
@@ -15785,7 +16518,6 @@
           fireHook('afterPaste', dataBlocks, ranges);
           maybeGrowRows('paste');
           maybeGrowCols('paste');
-          pasteRenderSuppressed = false;
           renderAg(event?.api || instance?.gridApi);
           scheduleAfterTablePaint('afterPaste', { source: 'paste', changes });
         }catch(err){
@@ -15958,9 +16690,11 @@
               disabled: summaryRowsLocked || rowCountToAct <= 0 || visualTransformLocked,
               action: ()=>{
                 const beforeExclusions = exclusionController.exportState();
-                instance.alter('insert_row_above', rowStart, rowCountToAct, 'row-header-menu');
+                const axesBefore = captureSourceHistoryGeometry(instance);
+                const policy = {};
+                if(instance.alter('insert_row_above', rowStart, rowCountToAct, 'row-header-menu', policy) === false) return;
                 const afterExclusions = exclusionController.exportState();
-                recordSpliceHistory('row',rowStart,rowCountToAct,true,beforeExclusions,afterExclusions);
+                recordSpliceHistory('row',rowStart,rowCountToAct,true,beforeExclusions,afterExclusions,null,null,null,axesBefore,policy);
               }
             },
             {
@@ -15968,10 +16702,12 @@
               disabled: summaryRowsLocked || rowCountToAct <= 0 || visualTransformLocked,
               action: ()=>{
                 const beforeExclusions = exclusionController.exportState();
-                instance.alter('insert_row_below', rowEnd, rowCountToAct, 'row-header-menu');
+                const axesBefore = captureSourceHistoryGeometry(instance);
+                const policy = {};
+                if(instance.alter('insert_row_below', rowEnd, rowCountToAct, 'row-header-menu', policy) === false) return;
                 const afterExclusions = exclusionController.exportState();
                 const insertAt = rowEnd + 1;
-                recordSpliceHistory('row',insertAt,rowCountToAct,true,beforeExclusions,afterExclusions);
+                recordSpliceHistory('row',insertAt,rowCountToAct,true,beforeExclusions,afterExclusions,null,null,null,axesBefore,policy);
               }
             },
             {
@@ -15982,9 +16718,11 @@
                 const count = rowCountToAct;
                 const beforeExclusions = exclusionController.exportState();
                 const beforeData = dataHandle.current.slice(at, at + count).map(row => Array.isArray(row) ? row.slice() : []);
-                instance.alter('remove_row', at, count, 'row-header-menu');
+                const axesBefore = captureSourceHistoryGeometry(instance);
+                const policy = {};
+                if(instance.alter('remove_row', at, count, 'row-header-menu', policy) === false) return;
                 const afterExclusions = exclusionController.exportState();
-                recordSpliceHistory('row',at,count,false,beforeExclusions,afterExclusions,beforeData);
+                recordSpliceHistory('row',at,count,false,beforeExclusions,afterExclusions,beforeData,null,null,axesBefore,policy);
               }
             },
             'separator',
@@ -15992,9 +16730,7 @@
               label: 'Exclude row(s) from analysis',
               disabled: !canExcludeRow,
               action: ()=>{
-                applyExclusionChange(`table:${debugLabel}:exclude-rows`, ()=>{
-                  exclusionController.markRows(uniqueRowList, true);
-                });
+                return applyExclusionChange(`table:${debugLabel}:exclude-rows`, ()=>exclusionController.markRows(uniqueRowList, true));
               }
             }
           ];
@@ -16002,9 +16738,7 @@
             items.push({
               label: 'Include row(s) in analysis',
               action: ()=>{
-                applyExclusionChange(`table:${debugLabel}:include-rows`, ()=>{
-                  exclusionController.markRows(uniqueRowList, false);
-                });
+                return applyExclusionChange(`table:${debugLabel}:include-rows`, ()=>exclusionController.markRows(uniqueRowList, false));
               }
             });
           }
@@ -16129,27 +16863,21 @@
             label: 'Exclude selection from analysis',
             disabled: !canExcludeCells,
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:exclude-cells`, ()=>{
-                exclusionController.markCells(pairs, true);
-              });
+              return applyExclusionChange(`table:${debugLabel}:exclude-cells`, ()=>exclusionController.markCells(pairs, true));
             }
           },
           {
             label: 'Exclude row(s) from analysis',
             disabled: !canExcludeRows,
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:exclude-rows`, ()=>{
-                exclusionController.markRows(rowList, true);
-              });
+              return applyExclusionChange(`table:${debugLabel}:exclude-rows`, ()=>exclusionController.markRows(rowList, true));
             }
           },
           {
             label: 'Exclude column(s) from analysis',
             disabled: !canExcludeCols,
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:exclude-cols`, ()=>{
-                exclusionController.markColumns(colList, true);
-              });
+              return applyExclusionChange(`table:${debugLabel}:exclude-cols`, ()=>exclusionController.markColumns(colList, true));
             }
           }
         ];
@@ -16161,9 +16889,7 @@
           items.push({
             label: 'Include selection in analysis',
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:include-cells`, ()=>{
-                exclusionController.markCells(pairs, false);
-              });
+              return applyExclusionChange(`table:${debugLabel}:include-cells`, ()=>exclusionController.markCells(pairs, false));
             }
           });
         }
@@ -16171,9 +16897,7 @@
           items.push({
             label: 'Include row(s) in analysis',
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:include-rows`, ()=>{
-                exclusionController.markRows(rowList, false);
-              });
+              return applyExclusionChange(`table:${debugLabel}:include-rows`, ()=>exclusionController.markRows(rowList, false));
             }
           });
         }
@@ -16181,9 +16905,7 @@
           items.push({
             label: 'Include column(s) in analysis',
             action: ()=>{
-              applyExclusionChange(`table:${debugLabel}:include-cols`, ()=>{
-                exclusionController.markColumns(colList, false);
-              });
+              return applyExclusionChange(`table:${debugLabel}:include-cols`, ()=>exclusionController.markColumns(colList, false));
             }
           });
         }
@@ -18772,9 +19494,6 @@
         }
         const normalizedClipboardText = normalizeClipboardText(plain);
         const pendingClipboardMove = getPendingClipboardMoveForPaste(normalizedClipboardText);
-        if(hotNS.__pendingClipboardMove && !pendingClipboardMove){
-          invalidatePendingClipboardMove('paste-mismatch');
-        }
         if(pasteTrace){
           markPasteTrace(pasteTrace, 'text-parse-start', {
             textLength: plain.length,
@@ -18876,10 +19595,6 @@
                 });
               }
             }
-            upgradePendingClipboardMoveForPaste(
-              pendingClipboardMove,
-              capturedPasteChanges
-            );
           }else{
             const mutationStartedAt = pasteTrace ? pasteTraceNow() : 0;
             if(pasteTrace){
@@ -18902,7 +19617,17 @@
               }
             }
           }
-          const committedChanges = completePasteTransaction({ api: instance.gridApi });
+          const committedChanges = completePasteTransaction({ api: instance.gridApi }, pendingClipboardMove);
+          if(committedChanges === false){
+            pasteRenderSuppressed = false;
+            return false;
+          }
+          if(pendingClipboardMove){
+            upgradePendingClipboardMoveForPaste(pendingClipboardMove,
+              pasteState.preparedEditor ? pasteState.physicalChanges : capturedPasteChanges);
+          }else if(hotNS.__pendingClipboardMove){
+            invalidatePendingClipboardMove('paste-mismatch');
+          }
           if(pasteTrace){
             markPasteTrace(pasteTrace, 'after-paste-hook-start', {
               changedCells: committedChanges.length
@@ -18934,7 +19659,7 @@
           });
           hotNS.clearClipboardOutline(instance, 'paste', clipboardOutlineToken, { render: 'decorations' });
           pasteRenderSuppressed = false;
-          if(!pasteState.bulkReplace){
+          if(!pasteState.bulkReplace || pasteState.preparedEditor){
             renderAg(instance.gridApi);
           }
           if(pasteTrace){
@@ -18944,9 +19669,10 @@
           if(pasteTrace){
             markPasteTrace(pasteTrace, 'after-selection-hook-end');
           }
-          if(!pasteState.bulkReplace){
+          if(!pasteState.bulkReplace || pasteState.preparedEditor){
             scheduleSelectionReassert(pastedSelectionRange, 'paste');
-            scheduleAfterTablePaint('afterPaste', { source: 'paste', changes: committedChanges });
+            scheduleAfterTablePaint('afterPaste', { source: 'paste', changes: committedChanges,
+              ...(pasteState.bulkReplace ? {affectsAnalysis:pasteState.payloadChanges.length > 0} : {}) });
           }else{
             scheduleAfterTablePaint('import-load', {
               source: 'table-import',
@@ -19716,8 +20442,7 @@
     if(!controller){
       return false;
     }
-    controller.clearAll();
-    return true;
+    return controller.clearAll();
   }
 
   function exportFilters(instance){
@@ -19864,15 +20589,21 @@
     };
     const analysis = projectAnalysisData({
       visualToPhysicalRow, visualToPhysicalCol, pinnedRowCount, durationColumns,
-      exclusions: controller, readDisplayCellValue
+      exclusionState: controller?.exportState(), readDisplayCellValue,
+      sourceEvidence: readTableSourceEvidence(inst, sourceData),sourceMatrix:sourceData,
+      sourceRoleType: resolveTabById(inst.__workspaceTabId)?.type
     });
     hotDebug('Debug: Shared.hot getAnalysisData complete', { debugLabel: getInstanceDebugLabel(inst), rowCount, colCount });
     return analysis;
   }
 
   function projectAnalysisData({
-    visualToPhysicalRow, visualToPhysicalCol, pinnedRowCount, durationColumns, exclusions, readDisplayCellValue
+    visualToPhysicalRow, visualToPhysicalCol, pinnedRowCount, durationColumns, exclusionState, readDisplayCellValue,
+    sourceEvidence = null,sourceMatrix = null,sourceRoleType = null
   }){
+    // Capture the same physical exclusion revision as the numerical matrix.
+    // Inactive/empty analysis columns are not explicitly excluded source cells.
+    const exclusions = projectExclusionState(exclusionState);
     const rowCount = visualToPhysicalRow.length;
     const colCount = visualToPhysicalCol.length;
     const readAnalysisCellValue = (visualRow, visualCol, physicalRow, physicalCol)=>{
@@ -19938,11 +20669,15 @@
       }
       data.push(rowValues);
     }
+    const sourceRoleColumns=sourceEvidence&&pinnedRowCount===1&&['scatter','line'].includes(sourceRoleType)
+      ? Shared.summaryData.describeRawXYSourceColumns(sourceMatrix,sourceEvidence,visualToPhysicalCol) : null;
     const analysis = {
       data,
       rowCount,
       colCount,
       pinnedRowCount,
+      ...(sourceEvidence ? { sourceEvidence } : {}),
+      ...(sourceRoleColumns ? { sourceRoleColumns } : {}),
       excluded: exclusions?.exportState() ?? EMPTY_EXCLUSION_STATE,
       ignoredEmptyColumns: analysisColumnHasBodyData
         .map((hasData, index)=>hasData ? null : index)
@@ -19961,16 +20696,15 @@
         const physicalCol = visualToPhysicalCol[visualCol];
         return physicalCol != null && exclusions ? exclusions.isColumnExcluded(physicalCol) : false;
       },
-      isCellExcluded(visualRow, visualCol){
-        if(analysisColumnHasIncludedData[visualCol] === false){
-          return true;
-        }
+      isSourceCellExcluded(visualRow, visualCol){
         const physicalRow = visualToPhysicalRow[visualRow];
         const physicalCol = visualToPhysicalCol[visualCol];
-        if(physicalRow == null || physicalCol == null || !exclusions){
-          return false;
-        }
-        return exclusions.isCellExcluded(physicalRow, physicalCol);
+        return physicalRow != null && physicalCol != null
+          && exclusions.isCellExcluded(physicalRow, physicalCol);
+      },
+      isCellExcluded(visualRow, visualCol){
+        return analysisColumnHasIncludedData[visualCol] === false
+          || analysis.isSourceCellExcluded(visualRow, visualCol);
       },
       getColumnValues(visualCol, opts){
         const optionsLocal = opts || {};
@@ -20068,19 +20802,82 @@
 
   // The caller supplies the saved physical mappings and duration formats.
   // Formulas require their ordinary evaluator before analysis can be replayed.
-  function projectSavedAnalysisData(matrix, { exclusions, ...projection }){
+  function projectSavedAnalysisData(matrix, { exclusions, ownerPayload, ...projection }){
     if(!Array.isArray(matrix)
       || matrix.some(row => !Array.isArray(row)
         || row.some(cell => typeof cell === 'string' && cell.trimStart().startsWith('=')))) return null;
     return projectAnalysisData({
       ...projection,
-      exclusions: projectExclusionState(exclusions),
+      exclusionState: exclusions,
+      sourceEvidence: ownerPayload ? Shared.linkedDatasets?.sourceAxes.resolveProjection(ownerPayload, matrix) : null,
+      sourceMatrix:matrix,
+      sourceRoleType:ownerPayload?.type,
       readDisplayCellValue: (_row, _col, physicalRow, physicalCol) => matrix[physicalRow]?.[physicalCol]
     });
   }
 
+  // Replay only a proved identity grid projection. Formula evaluation,
+  // sorting and filtering require the existing owner's grid evaluator.
+  // Both live and replayed inputs use projectAnalysisData.
+  function projectSavedAnalysisView(payload, tableUiState, options){
+    return projectResolvedAnalysisSource(Shared.dataViewPersistence.resolveSavedAnalysisSource(payload),
+      payload, tableUiState, options);
+  }
+
+  function projectResolvedAnalysisSource(source, payload, tableUiState, options){
+    if(!source || Object.keys(source.filters?.columns || {}).length
+      || (tableUiState?.sort != null && (!Array.isArray(tableUiState.sort) || tableUiState.sort.length))) return null;
+    const matrix = source.data;
+    const columnCount = matrix.reduce((count,row) => Array.isArray(row) ? Math.max(count,row.length) : count, 0);
+    return projectSavedAnalysisData(matrix, {
+      visualToPhysicalRow: matrix.map((_row,index) => index),
+      visualToPhysicalCol: Array.from({length:columnCount}, (_column,index) => index),
+      pinnedRowCount: Math.min(matrix.length, options.pinnedRowCount),
+      durationColumns: options.durationColumns || null,
+      ownerPayload: source.viewId === 'raw' ? payload : null,
+      exclusions: source.exclusions
+    });
+  }
+
+  // A retained table is usable only if it still projects the exact committed
+  // scientific source. The registry, not component-local session stamps,
+  // authorizes reading it. Otherwise replay the admitted saved source.
+  function readSavedOwnerAnalysis(owner, options){
+    if(!owner || resolveTabById(owner.id) !== owner || owner.linkedDatasetProjectionPending
+      || isOwnerProjectionMutationActive(getOwnerProjectionTransaction(owner))) return null;
+    const payload = owner.payload;
+    const source = Shared.dataViewPersistence.resolveSavedAnalysisSource(payload);
+    if(!source) return null;
+    const table = hotNS.getOwnedTable(owner);
+    const tableUiState = owner.uiState?.component?.table;
+    const manager = table && attachedDataViewsManager(table);
+    const isProjectedSource = source.selectedViewId === source.viewId && (manager
+      ? manager.getActiveViewId() === source.selectedViewId && manager.getAnalysisViewId() === source.viewId
+      : source.viewId === 'raw');
+    if(table && isProjectedSource
+      && Shared.dataViewPersistence.sameRawValues(table.getSourceData?.(), source.data)
+      && JSON.stringify(exportExclusions(table)) === JSON.stringify(source.exclusions || EMPTY_EXCLUSION_STATE)
+      && JSON.stringify(exportFilters(table).columns || {}) === JSON.stringify(source.filters?.columns || {})
+      && JSON.stringify(captureHotUiState(table)?.sort || []) === JSON.stringify(tableUiState?.sort ?? [])){
+      return getAnalysisData(table, {pinnedRowCount:options.pinnedRowCount});
+    }
+    return projectResolvedAnalysisSource(source, payload, tableUiState, options);
+  }
+
   function getIncludedDataSnapshot(instance, options){
     const analysis = getAnalysisData(instance, options);
+    const snapshot = projectIncludedDataSnapshot(analysis);
+    hotDebug('Debug: Shared.hot getIncludedDataMatrix complete', {
+      debugLabel: getInstanceDebugLabel(resolveInstance(instance)),
+      rowCount: snapshot.matrix.length,
+      colCount: snapshot.columnIds.length,
+      ignoredEmptyColumnCount: Array.isArray(analysis?.ignoredEmptyColumns) ? analysis.ignoredEmptyColumns.length : 0,
+      inactiveColumnCount: Array.isArray(analysis?.inactiveAnalysisColumns) ? analysis.inactiveAnalysisColumns.length : 0
+    });
+    return snapshot;
+  }
+
+  function projectIncludedDataSnapshot(analysis){
     const rowCount = Number(analysis?.rowCount) || (Array.isArray(analysis?.data) ? analysis.data.length : 0);
     const colCount = Number(analysis?.colCount) || (Array.isArray(analysis?.data?.[0]) ? analysis.data[0].length : 0);
     const matrix = [];
@@ -20098,14 +20895,9 @@
       }
       matrix.push(rowValues);
     }
-    hotDebug('Debug: Shared.hot getIncludedDataMatrix complete', {
-      debugLabel: getInstanceDebugLabel(resolveInstance(instance)),
-      rowCount,
-      colCount,
-      ignoredEmptyColumnCount: Array.isArray(analysis?.ignoredEmptyColumns) ? analysis.ignoredEmptyColumns.length : 0,
-      inactiveColumnCount: Array.isArray(analysis?.inactiveAnalysisColumns) ? analysis.inactiveAnalysisColumns.length : 0
-    });
-    return { matrix,
+    return { matrix, sourceExclusions: analysis.excluded,
+      ...(analysis.sourceEvidence ? { sourceEvidence: analysis.sourceEvidence } : {}),
+      ...(analysis.sourceRoleColumns ? { sourceRoleColumns: analysis.sourceRoleColumns } : {}),
       rowIds: Array.from({ length: rowCount }, (_, index) => analysis.toPhysicalRow(index)),
       columnIds: Array.from({ length: colCount }, (_, index) => analysis.toPhysicalColumn(index)) };
   }
@@ -20306,13 +21098,17 @@
   hotNS.applyFilters = applyFilters;
   hotNS.clearFilters = clearFilters;
   hotNS.applyExclusionsToMatrix = applyExclusionsToMatrix;
+  hotNS.normalizeOwnerExclusionState = normalizeOwnerExclusionState;
   hotNS.isRowExcluded = isRowExcluded;
   hotNS.isColumnExcluded = isColumnExcluded;
   hotNS.isCellExcluded = isCellExcluded;
   hotNS.getAnalysisData = getAnalysisData;
   hotNS.projectSavedAnalysisData = projectSavedAnalysisData;
+  hotNS.projectSavedAnalysisView = projectSavedAnalysisView;
+  hotNS.readSavedOwnerAnalysis = readSavedOwnerAnalysis;
   hotNS.getIncludedDataMatrix = getIncludedDataMatrix;
   hotNS.getIncludedDataSnapshot = getIncludedDataSnapshot;
+  hotNS.projectIncludedDataSnapshot = projectIncludedDataSnapshot;
   hotNS.refreshColumnFormat = (instance, tabId) => {
     if(tabId && getColumnFormatTableOwner(instance) === tabId){
       instance.gridApi?.refreshCells?.({ force: true });

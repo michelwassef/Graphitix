@@ -6,7 +6,8 @@ global.window=global;global.Main={};global.Shared={};global.addEventListener=()=
 global.document={addEventListener(){},querySelectorAll(){return []},body:{},documentElement:{}};
 require('../js/shared/linkedDatasets.js');
 require('../js/main/session.js');
-global.Shared.hot={resolveTableTabId:({hotInstance})=>hotInstance.__workspaceTabId};
+require('../js/shared/hot.js');
+const { attachLinkedSourceEditor } = require('../test-support/linkedSourceEditorFixture.cjs');
 const session=global.Main.session;
 const matrix=Array.from({length:43198},(_,i)=>[i,i+1,i+2,i+3,i+4]);
 const source=session.createTab({title:'A',type:'box',payload:{data:matrix,config:{color:'red'}}});
@@ -14,12 +15,15 @@ const tabs=[source];
 for(const type of ['heatmap','pca','line','scatter']) tabs.push(session.createTab({title:type,type,payload:{data:matrix.map(row=>row.slice()),config:{owner:type}}}));
 session.workspaceState.tabs.push(...tabs);
 for(const member of tabs.slice(1)) session.linkedDatasetStore.makeLink(source,member);
-const fake={__workspaceTabId:source.id,getSourceData:()=>matrix,toPhysicalRow:r=>r,toPhysicalColumn:c=>c};
+const fake=attachLinkedSourceEditor({__workspaceTabId:source.id,matrix:source.payload.data,getSourceData(){return this.matrix;},loadData(data){this.matrix=data;}});
+Shared.hot.__tabTablePools.box={byTab:{[source.id]:{instance:fake}}};
+session.workspaceState.activeTabId=source.id;
 let start=performance.now();
 for(let k=0;k<20;k++){
- const value=matrix[43197][4]+1;
- matrix[43197][4]=value;
- assert.equal(session.commitLinkedSourceMutation(fake,{changes:[{row:43197,col:4}],source:'edit'}),true);
+ const next=fake.matrix.slice();
+ next[43197]=next[43197].slice();
+ next[43197][4]++;
+ assert.equal(session.commitLinkedSourceMutation(fake,{matrix:next,changes:[{row:43197,col:4}],source:'edit'}).changed,true);
 }
 const ms=(performance.now()-start)/20;
 assert.ok(ms<35,`Incremental linked edit too slow: ${ms.toFixed(2)} ms`);

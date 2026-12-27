@@ -1,5 +1,5 @@
 const COMPONENT_TYPES = ['venn', 'box', 'scatter', 'pca', 'line', 'heatmap', 'surface', 'roc', 'survival', 'hist', 'pie'];
-const CURRENT_SCHEMA_VERSION = 5;
+const CURRENT_SCHEMA_VERSION = 8;
 
 describe('Shared.renderCacheSchema', () => {
   let schema;
@@ -36,7 +36,7 @@ describe('Shared.renderCacheSchema', () => {
     })).toEqual(expect.objectContaining({ ok: true }));
   });
 
-  test.each([2, 3, 4])('rejects version-%s caches with obsolete rendering contracts', version => {
+  test.each([2, 3, 4, 5, 6, 7])('rejects version-%s caches with obsolete rendering contracts', version => {
     const legacyCache = {
       __graphitixRenderCache: {
         version,
@@ -222,6 +222,56 @@ describe('Shared.renderCacheSchema', () => {
       requireVersion: true,
       requireComplete: true
     })).toBe(false);
+  });
+
+  test.each(['box', 'line', 'scatter', 'hist', 'roc', 'survival', 'pca', 'pie'])(
+    'historical %s automatic minor geometry is not current even with exact provenance', component => {
+      const axis = component === 'box'
+        ? { minorTicks: { y: true }, minorTickSubdivisions: { y: 'auto' } }
+        : { minorTicksY: true, minorTickSubdivisionsY: 'auto' };
+      const expected = { tabId: 'workspace-1', component, payload: { type: component, config: { axis } } };
+      const fresh = { __graphitixRenderCache: schema.createMetadata({ ...expected, complete: true }) };
+      const historical = JSON.parse(JSON.stringify(fresh));
+      delete historical.__graphitixRenderCache.minorDensityGeometryVersion;
+      const options = { requireVersion: true, requireComplete: true };
+      expect(schema.validate(historical, expected, options)).toMatchObject({ ok: false, errors: ['minor-density-geometry-version-mismatch'] });
+      expect(schema.validate(fresh, expected, options).ok).toBe(true);
+      if (component === 'box') axis.minorTickSubdivisions.y = 4;
+      else axis.minorTickSubdivisionsY = 4;
+      expect(schema.validate(historical, expected, options).ok).toBe(true);
+      if (component === 'box') {
+        axis.minorTicks.y = false;
+        axis.minorTickSubdivisions.y = 'auto';
+      } else {
+        axis.minorTicksY = false;
+        axis.minorTickSubdivisionsY = 'auto';
+      }
+      expect(schema.validate(historical, expected, options).ok).toBe(true);
+      const rollback = schema.createRollbackView(historical, expected);
+      expect(rollback.__graphitixRenderCache.minorDensityGeometryVersion).toBeUndefined();
+    });
+
+  test.each(['line','scatter','box'])('historical offset geometry is selectively invalidated for %s', component => {
+    const expected={tabId:'workspace-1',component,payload:{type:component,config:{axisPresentation2d:{frameStyle:'offset'}}}};
+    const fresh={__graphitixRenderCache:schema.createMetadata({...expected,complete:true})};
+    const historical=JSON.parse(JSON.stringify(fresh));
+    delete historical.__graphitixRenderCache.xyOffsetGeometryVersion;
+    const options={requireVersion:true,requireComplete:true};
+    expect(schema.validate(fresh,expected,options).ok).toBe(true);
+    expect(schema.validate(historical,expected,options).ok).toBe(component==='box');
+    const rollback=schema.createRollbackView(historical,expected);
+    expect(rollback.__graphitixRenderCache.xyOffsetGeometryVersion).toBeUndefined();
+    expected.payload.config.axisPresentation2d.frameStyle='none';
+    expect(schema.validate(historical,expected,options).ok).toBe(true);
+  });
+
+  test('unaffected component and historical axis aliases retain selective cache behavior', () => {
+    const historical = { __graphitixRenderCache: { version: schema.SCHEMA_VERSION, component: 'line', tabId: 'workspace-1', complete: true } };
+    const expected = { tabId: 'workspace-1', component: 'line', payload: { type: 'line', config: { axis: { x: { minorTicks: true, minorSubdivisions: 'auto' } } } } };
+    expect(schema.matches(historical, expected, { requireVersion: true })).toBe(false);
+    expect(schema.matches(historical, { ...expected, payload: { config: { axis: { minorTicksX: false, x: { minorTicks: true, minorTickSubdivisions: 'auto' } } } } }, { requireVersion: true })).toBe(true);
+    const heatmap = { __graphitixRenderCache: { ...historical.__graphitixRenderCache, component: 'heatmap' } };
+    expect(schema.matches(heatmap, { ...expected, component: 'heatmap' }, { requireVersion: true })).toBe(true);
   });
 
   test('presentation normalization does not mutate component-owned provenance', () => {

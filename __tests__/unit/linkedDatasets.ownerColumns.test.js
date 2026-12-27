@@ -81,3 +81,65 @@ test('editor spare slots are positional capacity, not movable dataset identities
   assert.throws(() => api.columnIdentityTransform([1, 1], [1]), TypeError);
   assert.throws(() => api.columnIdentityTransform([1], [1, -2]), TypeError);
 });
+
+test.each([0,2])('transposed grouped conditions remap physical columns and retain detached occurrence metadata (spare rows %i)', spare => {
+  const record={id:'source',revision:0,cells:[['Category','A','A','A','B','B','B'],
+    ['same',1,2,3,11,12,13],['same',4,5,6,14,15,16],['',7,8,9,17,18,19]],
+    rowIds:[0,10,20,30],columnIds:[0,1,2,3,4,5,6],nextRowId:31,nextColumnId:7};
+  for(let i=0;i<spare;i++){
+    record.cells.push(Array(7).fill(''));
+    record.rowIds.push(record.nextRowId++);
+  }
+  const cells=[[1,null,null,4,null,null],[7,14,21,7,14,21],
+    [8,15,22,11,18,25],[9,16,23,12,19,26],[10,17,24,13,20,27]];
+  const projection={version:1,width:7,cells,local:cells.map(row=>row.map(()=>'')),
+    hasRepeatedCells:true,sourceRowIds:record.rowIds};
+  const binding={projection};
+  const payload={type:'box',data:api.projectData(record.cells,projection),
+    config:{tableFormat:'grouped',grouped:{replicatesPerGroup:3,groups:['A','B'],conditions:['same','same','']}}};
+  const layout=api.describeProjectedGroupedConditions(payload,binding,record);
+  assert.deepEqual(layout.conditionIds,[10,20,30]);
+  assert.deepEqual(layout.spareRowIds,record.rowIds.slice(4));
+  const splice=api.planConditionSplice(record,layout.sourceRows,0,'after');
+  const inserted={...record,cells:splice.data,rowIds:splice.rowIds,nextRowId:splice.nextRowId};
+  const next=api.projectGroupedConditions(payload,binding,record,inserted);
+  assert.deepEqual(next.transform.oldByNew,[0,null,1,2,3,null,4,5]);
+  assert.deepEqual(next.groups.oldByNew,[0,1]);
+  assert.deepEqual(inserted.rowIds.slice(5),layout.spareRowIds);
+  assert.deepEqual(next.payload.data,[
+    ['A','','','','B','','',''],
+    ['same','Condition 2','same','','same','Condition 2','same',''],
+    [1,'',4,7,11,'',14,17],[2,'',5,8,12,'',15,18],[3,'',6,9,13,'',16,19]]);
+  next.payload.config={...payload.config,grouped:{...payload.config.grouped,replicatesPerGroup:4,
+    conditions:['same','Condition 2','same','']}};
+  const ex=next.transform.exclusions({rows:[3],cols:[1],cells:[[2,1],[4,5]]});
+  assert.deepEqual(ex,{rows:[3],cols:[2],cells:[[2,2],[4,7]]});
+  const removed=api.projectGroupedConditions(next.payload,next.binding,inserted,record,next.transform.detached);
+  assert.deepEqual(removed.payload.data,payload.data);
+  assert.deepEqual(removed.transform.exclusions({...ex,cells:[...ex.cells,[3,1]]}),
+    {rows:[3],cols:[1],cells:[[2,1],[4,5]]});
+  const restored=api.projectGroupedConditions(payload,binding,record,inserted,removed.transform.detached);
+  assert.deepEqual(restored.transform.exclusions({rows:[3],cols:[1],cells:[[2,1],[4,5]]}).cells,
+    [[2,2],[4,7],[3,1]]);
+  const malformed={...projection,cells:cells.map(row=>row.slice())};
+  malformed.cells[3][2]=malformed.cells[3][1];
+  assert.equal(api.describeProjectedGroupedConditions(payload,{projection:malformed},record),null);
+  const changed={...inserted,cells:inserted.cells.map(row=>row.slice())};
+  changed.cells[3][1]=100;
+  assert.equal(api.projectGroupedConditions(payload,binding,record,changed),null);
+  if(spare){
+    const occupied={...record,cells:record.cells.map(row=>row.slice())};
+    occupied.cells.at(-1)[1]=0;
+    assert.equal(api.describeProjectedGroupedConditions(payload,binding,occupied),null);
+    const retired={...record,cells:record.cells.slice(0,-1),rowIds:record.rowIds.slice(0,-1)};
+    assert.equal(api.projectGroupedConditions(payload,binding,record,retired),null);
+    const reordered={...record,rowIds:[...record.rowIds.slice(0,4),...layout.spareRowIds.slice().reverse()]};
+    assert.equal(api.projectGroupedConditions(payload,binding,record,reordered),null);
+    const append=api.planConditionSplice(record,layout.sourceRows,2,'after');
+    const appended={...record,cells:append.data,rowIds:append.rowIds,nextRowId:append.nextRowId};
+    const projected=api.projectGroupedConditions(payload,binding,record,appended);
+    assert.equal(projected.groupedDimensions.span,4);
+    assert.deepEqual(appended.rowIds.slice(5),layout.spareRowIds);
+    assert.equal(projected.payload.data[1][3],'Condition 4');
+  }
+});

@@ -12,13 +12,27 @@
   };
   const isMeaningfulCell = value => value != null && !(typeof value === 'string' && value.trim() === '');
   const copyMatrix = data => {
-    if (!Array.isArray(data) || !data.every(Array.isArray)) {
+    if (!Array.isArray(data)) {
       throw new TypeError('A linked dataset must be a matrix represented by row arrays.');
     }
-    return data.map(row => {
-      row.forEach(assertScalar);
-      return row.slice();
-    });
+    // Frozen canonical rows make generic slice/forEach needlessly expensive.
+    // Copy and validate in one pass, preserving sparse slots and never sharing
+    // mutable row storage between owners.
+    const result = new Array(data.length);
+    for (let r = 0; r < data.length; r++) {
+      if (!(r in data)) continue;
+      const row = data[r];
+      if (!Array.isArray(row)) throw new TypeError('A linked dataset must be a matrix represented by row arrays.');
+      const copy = new Array(row.length);
+      for (let c = 0; c < row.length; c++) {
+        if (!(c in row)) continue;
+        const cell = row[c];
+        assertScalar(cell);
+        copy[c] = cell;
+      }
+      result[r] = copy;
+    }
+    return result;
   };
   // Input interpretation is part of linking, not a graph style. Existing raw
   // owners may link only through the currently supported layout mappings.
@@ -72,7 +86,10 @@
       || roles.slice(start).some((role, i) => role !== blockRoles[i % blockRoles.length])) {
       throw new Error('Invalid native summary physical role blocks.');
     }
-    Shared.summaryData.withSourcePayload(payload, schema, matrix);
+    // Validate the canonical source roles here, not the owner's terminal
+    // graph. Archive hydration and computed-primary projection may not
+    // have supplied that owner's actual Raw matrix yet.
+    Shared.summaryData.validateSourceMatrixPayload(payload, schema, matrix);
     const editor = Shared.summaryData.createEditorModel(schema, matrix);
     const mapped = new Map();
     let repeated = false;
@@ -99,7 +116,7 @@
       const expected = describeSummaryRows(projection, data, schema);
       if (!expected || !sameSchema(expected, projection.rowPlan)) throw new Error('Invalid native summary observation-row plan.');
     }
-    return { schema, matrix, editor, mapped };
+    return { schema, matrix, editor, mapped, datasetRoleWidth: blockRoles.length };
   }
   // Scalar role checks alone cannot detect an SD or N mapped from a different
   // native dataset or condition. Validate complete records against physical
@@ -151,7 +168,9 @@
         throw new Error('Invalid native summary source binding.');
       }
       const {matrix, schema} = validateSummaryProjection(tab.payload, tab.linkedSourceData, projection);
-      if (tab.dataBindings[0].computed) computePrimaryData(matrix, tab.dataBindings[0].computed, schema);
+      const computed = tab.dataBindings[0].computed;
+      const primary = computed ? computePrimaryData(matrix, computed, schema) : matrix;
+      Shared.summaryData.withSourcePayload(tab.payload, schema, primary);
       return null;
     }
     const data = tab?.linkedSourceData || tab?.payload?.data;
@@ -183,6 +202,32 @@
     if (type === targetType) return true;
     if (type === 'box' && targetType === 'heatmap') return source.config?.tableFormat !== 'grouped';
     return type === 'heatmap' && targetType === 'box';
+  }
+
+  // Editable typed siblings reuse the certified summary projection. Keep
+  // raw admission raw-only and computed primaries read-only.
+  function canLinkEditableSummaryOwner(source, targetType) {
+    if (!source || source.isWelcome || source.type !== targetType
+      || !['scatter', 'line'].includes(targetType) || source.payload?.type !== targetType
+      || source.prismBinding || !hasTypedInput(source.payload) || source.payload.config.xColumnFormat) return false;
+    if (!Shared.summaryData?.supportsXYMeanRegression(targetType, source.payload.config.inputData)) return false;
+    const binding = source.dataBindings?.[0];
+    return source.datasetId
+      ? binding?.role === 'primary' && binding.datasetId === source.datasetId
+        && typeof binding.sourceKey === 'string' && !!binding.sourceKey
+        && isSummaryProjection(binding.projection) && !binding.projection.hasRepeatedCells && !binding.computed
+      : !source.dataBindings?.length && !!source.payload.sourceAxes?.sourceId;
+  }
+
+  function prepareLinkedSummaryTargetPayload(source, defaults, matrix = source?.data) {
+    if (!source || !defaults || source.type !== defaults.type || !Array.isArray(matrix)
+      || !Shared.summaryData?.supportsXYMeanRegression(source.type, source.config?.inputData)) {
+      throw new Error('The linked summary input layout is not compatible with the target.');
+    }
+    const reader = Shared.summaryData.createSourceReader(source.config.inputData);
+    return Shared.summaryData.createIndependentPayload(defaults, reader.schema, {
+      rows: matrix.length - reader.headerRows, matrix
+    });
   }
 
   function prepareLinkedTargetPayload(source, defaults) {
@@ -252,28 +297,54 @@
   const reconcileSourceRowMetadata = (previous, incoming) => reconcileAxisMetadata(previous, incoming, 'row');
   const reconcileSourceColumnMetadata = (previous, incoming) => reconcileAxisMetadata(previous, incoming, 'column');
   const matrixWidth = cells => cells.reduce((width, row) => Math.max(width, row.length), 0);
+  const validatedSourceAxes = new WeakMap();
   function normalizeAxis(length, ids, nextId, axis) {
     const values = ids ?? Array.from({ length }, (_, index) => index);
     if (!Array.isArray(values) || values.length !== length) throw new TypeError(`Invalid source ${axis} identities.`);
-    const seen = new Set();
-    let minimumNext = 0;
-    for (const value of values) {
-      if (!Number.isSafeInteger(value) || value < 0 || value === Number.MAX_SAFE_INTEGER || seen.has(value)) {
-        throw new TypeError(`Invalid source ${axis} identities.`);
+    let minimumNext = validatedSourceAxes.get(values);
+    if (minimumNext === undefined) {
+      const seen = new Set();
+      minimumNext = 0;
+      for (const value of values) {
+        if (!Number.isSafeInteger(value) || value < 0 || value === Number.MAX_SAFE_INTEGER || seen.has(value)) {
+          throw new TypeError(`Invalid source ${axis} identities.`);
+        }
+        seen.add(value);
+        minimumNext = Math.max(minimumNext, value + 1);
       }
-      seen.add(value);
-      minimumNext = Math.max(minimumNext, value + 1);
     }
     if (nextId != null && (!Number.isSafeInteger(nextId) || nextId < minimumNext)) {
       throw new TypeError(`Invalid source ${axis} sequence.`);
     }
-    return { ids: Object.isFrozen(values) ? values : Object.freeze(values.slice()), nextId: nextId ?? minimumNext };
+    const immutable = Object.isFrozen(values) ? values : Object.freeze(values.slice());
+    validatedSourceAxes.set(immutable, minimumNext);
+    return { ids: immutable, nextId: nextId ?? minimumNext };
   }
+  // A physical source axis is independent of whether the source has one
+  // owner or several. Linked records and ordinary owner transactions must
+  // use the same allocation, retirement and history rules.
+  function normalizeSourceAxes(data, metadata = {}) {
+    const rows = normalizeAxis(data.length, metadata.rowIds, metadata.nextRowId, 'row');
+    const columns = normalizeAxis(matrixWidth(data), metadata.columnIds, metadata.nextColumnId, 'column');
+    return Object.freeze({ rowIds: rows.ids, nextRowId: rows.nextId,
+      columnIds: columns.ids, nextColumnId: columns.nextId });
+  }
+
+  function validateSourceRevision(revision) {
+    if (!Number.isSafeInteger(revision) || revision < 0) throw new TypeError('Invalid linked source revision.');
+    return revision;
+  }
+
+  function reconcileSourceRevision(previous, incoming) {
+    if (incoming == null) return previous ?? null;
+    validateSourceRevision(incoming);
+    if (previous != null && previous !== incoming) throw new Error('Linked tabs contain conflicting source revisions.');
+    return incoming;
+  }
+
   function immutableRecord(datasetId, revision, cells, rowIds, nextRowId, columnIds, nextColumnId, schema = null) {
-    const rows = normalizeAxis(cells.length, rowIds, nextRowId, 'row');
-    const columns = normalizeAxis(matrixWidth(cells), columnIds, nextColumnId, 'column');
-    return Object.freeze({ id: datasetId, revision, cells,
-      rowIds: rows.ids, nextRowId: rows.nextId, columnIds: columns.ids, nextColumnId: columns.nextId,
+    return Object.freeze({ id: datasetId, revision: validateSourceRevision(revision), cells,
+      ...normalizeSourceAxes(cells, { rowIds, nextRowId, columnIds, nextColumnId }),
       ...(schema ? { schema: normalizeSourceSchema(schema, cells) } : {}) });
   }
 
@@ -317,6 +388,532 @@
     }
     grow(length);
     return normalizeAxis(length, result.slice(0, length), nextId, axis);
+  }
+
+  function planSourceAxes(previous, data, structure = null, rowOverride = {}) {
+    const { rowIds, nextRowId } = rowOverride;
+    if (structure && (!['row', 'column'].includes(structure.axis)
+      || (structure.axis === 'row' && structure.kind !== 'splice')
+      || (structure.axis === 'row' && rowIds != null))) {
+      throw new TypeError('Invalid source structural mutation.');
+    }
+    if (rowIds != null && nextRowId != null && nextRowId < previous.nextRowId) {
+      throw new RangeError('Source row identity sequence cannot move backwards.');
+    }
+    const rows = rowIds != null
+      ? normalizeAxis(data.length, rowIds, nextRowId ?? previous.nextRowId, 'row')
+      : planAxisMutation(previous.rowIds, previous.nextRowId, data.length,
+        structure?.axis === 'row' ? structure : null, 'row');
+    const columns = planAxisMutation(previous.columnIds, previous.nextColumnId, matrixWidth(data),
+      structure?.axis === 'column' ? structure : null, 'column');
+    return Object.freeze({ rowIds: rows.ids, nextRowId: rows.nextId,
+      columnIds: columns.ids, nextColumnId: columns.nextId });
+  }
+
+  // Undo restores the original identities, not freshly allocated substitutes.
+  // The sequence is a high-water mark, so a later branch of history cannot
+  // accidentally allocate an identity belonging to an abandoned redo.
+  function restoreSourceAxes(previous, data, { rowIds, columnIds }) {
+    return normalizeSourceAxes(data, { rowIds, columnIds,
+      nextRowId: (rowIds || []).reduce((next, id) => Math.max(next, id + 1), previous.nextRowId),
+      nextColumnId: (columnIds || []).reduce((next, id) => Math.max(next, id + 1), previous.nextColumnId) });
+  }
+
+  // Independent sources keep their physical axes beside the canonical matrix
+  // in the owner payload. The grid is a projection; visual positions and
+  // spare capacity are never persisted as a separate identity registry.
+  function readIndependentSourceAxes(payload) {
+    const metadata = payload?.sourceAxes;
+    if (metadata == null) return null;
+    if (!Array.isArray(payload.data) || metadata.version !== 1
+      || !Array.isArray(metadata.rowIds) || !Array.isArray(metadata.columnIds)
+      || !Number.isSafeInteger(metadata.nextRowId) || !Number.isSafeInteger(metadata.nextColumnId)) {
+      throw new TypeError('Invalid independent source axes.');
+    }
+    const hasSource = Object.hasOwn(metadata, 'sourceId') || Object.hasOwn(metadata, 'revision');
+    if (hasSource && (typeof metadata.sourceId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(metadata.sourceId)
+      || !Number.isSafeInteger(metadata.revision) || metadata.revision < 0)) {
+      throw new TypeError('Invalid independent source revision or identity.');
+    }
+    return Object.freeze({ version: 1, ...normalizeSourceAxes(payload.data, metadata),
+      ...(hasSource ? { sourceId: metadata.sourceId, revision: metadata.revision } : {}) });
+  }
+
+  // ROC graph roles belong to the imported graph's owner matrix. A linked
+  // projection can combine several physical source columns into one graph
+  // column, so keep that owner axis beside the binding while physical source
+  // evidence remains on the canonical linked record.
+  function normalizeOwnerRoleAxes(payload, metadata) {
+    if (metadata == null) return null;
+    if (payload?.type !== 'roc' || !Array.isArray(payload.data) || metadata.version !== 1
+      || typeof metadata.sourceIdentity !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(metadata.sourceIdentity)
+      || !Number.isSafeInteger(metadata.sourceRevision) || metadata.sourceRevision < 0) {
+      throw new TypeError('Invalid linked ROC owner role axes.');
+    }
+    const columns = normalizeAxis(matrixWidth(payload.data), metadata.columnIds,
+      metadata.nextColumnId, 'ROC owner role column');
+    return Object.freeze({ version: 1, sourceIdentity: metadata.sourceIdentity,
+      sourceRevision: metadata.sourceRevision, columnIds: columns.ids, nextColumnId: columns.nextId });
+  }
+
+  function captureOwnerRoleAxes(payload, primary) {
+    if (payload?.type !== 'roc' || !sameOwnerSourceValues(primary, payload.data)
+      || primary.length !== payload.data.length) return null;
+    const axes = readIndependentSourceAxes(payload);
+    if (!axes?.sourceId) return null;
+    const roleSourceIdentity = payload.config?.rocAnalysisRoles?.sourceIdentity;
+    if (roleSourceIdentity && roleSourceIdentity !== axes.sourceId) return null;
+    const width = matrixWidth(primary);
+    if (width > axes.columnIds.length) return null;
+    const columnIds = axes.columnIds.slice(0, width);
+    return normalizeOwnerRoleAxes({ ...payload, data: primary }, { version: 1, sourceIdentity: axes.sourceId,
+      sourceRevision: axes.revision, columnIds, nextColumnId: axes.nextColumnId });
+  }
+
+  function readBoundOwnerRoleAxes(payload, binding) {
+    return normalizeOwnerRoleAxes(payload, binding?.ownerRoleAxes);
+  }
+
+  function validateBoundOwnerRoleAxes(payload, binding, record) {
+    if (!binding?.ownerRoleAxes) return;
+    const projected = projectData(record.cells, binding.projection);
+    const primary = binding.computed
+      ? computePrimaryData(projected, binding.computed, payload.config?.inputData) : projected;
+    normalizeOwnerRoleAxes({ ...payload, data: primary }, binding.ownerRoleAxes);
+  }
+
+  // Physical source identities are independent of the graph's numerical
+  // interpretation. ROC shares the source-axis lifetime with XY owners, but
+  // does not acquire XY summary, prediction or legend-role semantics.
+  function supportsIndependentSourceAxes(type, payload) {
+    return type === 'scatter' || type === 'line' || type === 'roc'
+      || (type === 'heatmap' && payload?.config?.matrixInputRoles === 'labelled');
+  }
+
+  function withoutIndependentSourceAxes(payload) {
+    if (!payload || !Object.hasOwn(payload, 'sourceAxes')) return payload;
+    const result = { ...payload };
+    delete result.sourceAxes;
+    return result;
+  }
+
+  // A mounted editor may materialize empty cells for scrolling, column
+  // movement or minimum dimensions. Only an explicit source operation
+  // changes canonical geometry. Never infer identity from that capacity.
+  const sourceCellPresent = value => value !== '' && value != null;
+
+  function occupiedSourceShape(matrix) {
+    let rows = 0, cols = 0;
+    for (let r = 0; r < matrix.length; r++) {
+      const row = matrix[r];
+      for (let c = row.length - 1; c >= 0; c--) {
+        if (sourceCellPresent(row[c])) {
+          rows = r + 1;
+          cols = Math.max(cols, c + 1);
+          break;
+        }
+      }
+    }
+    return { rows, cols };
+  }
+
+  function projectSourceHistoryMatrix(matrix, rowLengths) {
+    if (!Array.isArray(rowLengths) || rowLengths.some(width => !Number.isSafeInteger(width) || width < 0)) {
+      throw new TypeError('Invalid source history geometry.');
+    }
+    for (let r = 0; r < matrix.length; r++) {
+      if (matrix[r].slice(rowLengths[r] ?? 0).some(sourceCellPresent)) {
+        throw new Error('Source history projection would discard an entered value.');
+      }
+    }
+    return rowLengths.map((width, r) => Array.from({length: width}, (_, c) =>
+      c < (matrix[r]?.length || 0) ? matrix[r][c] : ''));
+  }
+
+  // Preserve the exact admitted row shapes during ordinary capture. The
+  // owner can still admit meaningful newly entered cells beyond that shape.
+  // Explicit blank source slots are retained; purely visual padding is not.
+  function projectIndependentCapture(previous, matrix) {
+    const axes = readIndependentSourceAxes(previous);
+    if (!axes) return matrix;
+    return projectSourceCapture(previous.data, matrix);
+  }
+
+  // The admitted matrix can be an explicit replacement rather than an
+  // existing axis-bearing owner. Preserve its exact row geometry, admitting
+  // actual source values supplied by the component's header normalization.
+  function projectSourceCapture(source, matrix) {
+    const occupied = occupiedSourceShape(matrix);
+    const rows = Math.max(source.length, occupied.rows);
+    const result = Array.from({length: rows}, (_, r) => {
+      const row = matrix[r] || [], prior = source[r] || [];
+      let width = prior.length;
+      for (let c = row.length - 1; c >= width; c--) {
+        if (sourceCellPresent(row[c])) { width = c + 1; break; }
+      }
+      return Array.from({length: width}, (_, c) => {
+        if (c >= row.length) {
+          if (sourceCellPresent(prior[c])) throw new Error('Canonical source capture omitted an entered cell.');
+          return c < prior.length ? prior[c] : '';
+        }
+        // Padding can materialize a previously absent/empty cell without a
+        // source edit. Explicit cell commits remain responsible for its type.
+        return !sourceCellPresent(row[c]) && c < prior.length && !sourceCellPresent(prior[c])
+          ? prior[c] : row[c];
+      });
+    });
+    return sameMatrix(source, result) ? source : result;
+  }
+
+  // Physical source geometry does not require persistent occurrence IDs.
+  // Apply the editor command to the admitted source, not its padded grid.
+  // Preserve ragged rows and explicit blank slots; only newly inserted slots
+  // acquire blank values. The same geometry is supplied to Raw DataViews.
+  function projectOrdinaryEditorStructure(source, matrix, structure) {
+    const {axis, kind, beforeSize} = structure;
+    const width = source.reduce((max,row)=>Math.max(max,row.length),0);
+    const size = axis === 'row' ? source.length : width;
+    if (!['row','column'].includes(axis) || !Number.isSafeInteger(beforeSize)
+      || beforeSize < size) throw new RangeError('Invalid ordinary source structure.');
+    let expected;
+    if (kind === 'splice') {
+      const {index, remove, insert} = structure;
+      if (![index,remove,insert].every(value=>Number.isSafeInteger(value)&&value>=0)
+        || index > beforeSize || remove > beforeSize-index) throw new TypeError('Invalid source splice.');
+      if (axis === 'row') {
+        expected = source.slice();
+        if (insert) while (expected.length < index) expected.push([]);
+        expected.splice(index,remove,...Array.from({length:insert},()=>Array(width).fill('')));
+      } else {
+        expected = source.map(row=>{
+          const next = row.slice();
+          // Insertion beyond an admitted row does not widen unrelated ragged
+          // rows. The longest rows own an explicitly extended column extent.
+          if (insert && row.length === width) while (next.length < index) next.push('');
+          if (index <= next.length) next.splice(index,remove,...Array(insert).fill(''));
+          return next;
+        });
+      }
+    } else if (axis === 'column' && kind === 'permutation') {
+      const order = structure.oldByNew;
+      if (!Array.isArray(order) || order.length !== beforeSize || new Set(order).size !== beforeSize
+        || order.some(value=>!Number.isSafeInteger(value)||value<0||value>=beforeSize)) {
+        throw new TypeError('Invalid source column permutation.');
+      }
+      expected = source.map(row=>{
+        const extent = order.reduce((last,old,index)=>old<row.length?index+1:last,0);
+        return order.slice(0,extent).map(old=>old<row.length?row[old]:'');
+      });
+    } else throw new TypeError('Unknown ordinary source structure.');
+    // Validate the physical endpoint before projecting; a capacity-only cell
+    // must never hide an entered observation outside the planned geometry.
+    projectSourceHistoryMatrix(matrix,expected.map(row=>row.length));
+    return projectSourceCapture(expected,matrix);
+  }
+
+  // Translate a physical editor splice/permutation to its admitted source
+  // extent. This invokes the same axis planner as linked records; no spare
+  // capacity is allocated or persisted merely because the grid is wider.
+  function planIndependentEditorStructure(before, matrix, structure) {
+    const occupied = occupiedSourceShape(matrix);
+    const axis = structure.axis;
+    const oldSize = before[`${axis}Ids`]?.length;
+    if (!Number.isSafeInteger(oldSize) || !Number.isSafeInteger(structure.beforeSize)
+      || structure.beforeSize < oldSize) throw new RangeError('Invalid independent physical source structure.');
+    let size, operation;
+    if (structure.kind === 'splice') {
+      const {index, remove, insert} = structure;
+      if (![index, remove, insert].every(value => Number.isSafeInteger(value) && value >= 0)
+        || index > structure.beforeSize || remove > structure.beforeSize - index) throw new TypeError('Invalid source axis splice.');
+      const at = Math.min(index, oldSize);
+      const removed = Math.min(remove, oldSize - at);
+      const inserted = insert ? insert + Math.max(0, index - oldSize) : 0;
+      size = oldSize - removed + inserted;
+      operation = {axis,kind:'splice',beforeSize:oldSize,index:at,remove:removed,insert:inserted};
+    } else if (axis === 'column' && structure.kind === 'permutation') {
+      const order = structure.oldByNew;
+      if (!Array.isArray(order) || order.length !== structure.beforeSize
+        || new Set(order).size !== order.length || order.some(value => !Number.isSafeInteger(value) || value < 0 || value >= order.length)) {
+        throw new TypeError('Invalid independent column permutation.');
+      }
+      size = order.reduce((last, value, index) => value < oldSize ? index + 1 : last, 0);
+      size = Math.max(size, occupied.cols);
+      if (size > order.length) throw new RangeError('Source permutation omitted entered columns.');
+      let spare = oldSize;
+      operation = size ? {axis,kind:'permutation',beforeSize:size,
+        oldByNew:order.slice(0,size).map(value=>value<oldSize?value:spare++)} : null;
+    } else throw new TypeError('Unknown independent source structure.');
+    const rows = Math.max(occupied.rows, axis === 'row' ? size : before.rowIds.length);
+    const cols = Math.max(occupied.cols, axis === 'column' ? size : before.columnIds.length);
+    const data = projectSourceHistoryMatrix(matrix, Array(rows).fill(cols));
+    return { data, axes: planSourceAxes(before,data,operation) };
+  }
+
+  function bindIndependentRawView(payload){
+    if(!payload?.dataViews) return payload;
+    if(!Shared.dataViewPersistence&&typeof require==='function') require('./dataViewPersistence.js');
+    return Shared.dataViewPersistence.bindCanonicalRawMatrix(payload);
+  }
+
+  // A source-lifetime transfer preserves user intent, not the numerical
+  // authority of a result generated for another source. Dataset tokens name
+  // physical role IDs, never headers, display indices or fitted values.
+  // A missing physical role is intentionally left unavailable.
+  function parseXYSourceDatasetId(value) {
+    let token;
+    try { token = JSON.parse(value); } catch { return null; }
+    if (!Array.isArray(token) || token.length !== 4
+      || token[0] !== 'xy-source-dataset-v1' || typeof token[1] !== 'string' || !token[1]
+      || !['raw','summary'].includes(token[2]) || !Array.isArray(token[3])
+      || !token[3].length || token[3].some(id => !Number.isSafeInteger(id) || id < 0)
+      || new Set(token[3]).size !== token[3].length || JSON.stringify(token) !== value
+      || (token[2] === 'raw' && token[3].some((id,index) => index > 0 && id <= token[3][index-1]))) return null;
+    return token;
+  }
+
+  function remapXYSourceDatasetId(value, previousId, nextId, columnMap = null) {
+    const token = parseXYSourceDatasetId(value);
+    if (!token || token[1] !== previousId) return value;
+    const roles = columnMap ? token[3].map(id => columnMap.get(id)) : token[3].slice();
+    if (roles.some(id => !Number.isSafeInteger(id) || id < 0)
+      || new Set(roles).size !== roles.length) return value;
+    if (token[2] === 'raw') roles.sort((a,b) => a-b);
+    return JSON.stringify([token[0],nextId,token[2],roles]);
+  }
+
+  function transferXYSourcePreferences(payload, previousId, nextId, columnMap = null) {
+    if (!['scatter','line'].includes(payload?.type) || !previousId || previousId === nextId) return payload;
+    const field = payload.type === 'scatter' ? 'stats' : 'regression';
+    const preferences = payload.config?.[field];
+    const settings = preferences?.predictionSettings;
+    let next = payload;
+    if (Array.isArray(settings?.datasetIds)) {
+      const datasetIds = settings.datasetIds.map(value => remapXYSourceDatasetId(value, previousId, nextId, columnMap));
+      // A malformed mixed-source selection must not silently collapse two
+      // distinct requests into one. Keep the unproven selection unavailable.
+      if (new Set(datasetIds).size !== datasetIds.length) throw new Error('Ambiguous XY prediction selection during source transfer.');
+      if (datasetIds.some((value,index) => value !== settings.datasetIds[index])) {
+        next = { ...next, config:{...next.config,[field]:{...preferences,
+          predictionSettings:{...settings,datasetIds}}} };
+      }
+    }
+    if (next.config?.legendMembership) {
+      const membership = Shared.datasetPresentation.legendOccurrences.transfer(
+        next.config.legendMembership, previousId, nextId, columnMap);
+      next = { ...next, config: { ...next.config, legendMembership: membership } };
+    }
+    if (next.config?.legendText) {
+      const legendText = Shared.datasetPresentation.legendOccurrences.transferText(
+        next.config.legendText, previousId, nextId, columnMap);
+      next = { ...next, config: { ...next.config, legendText } };
+    }
+    const legend = Shared.datasetPresentation?.legendOccurrences;
+    if (legend?.hasFonts(next.config?.fontStyles)) {
+      const fontStyles = legend.transferFonts(next.config.fontStyles, previousId, nextId, columnMap);
+      next = { ...next, config: { ...next.config, fontStyles } };
+    }
+    if (next.config?.prismDatasetPresentation?.some(record=>record.sourceDatasetId)) {
+      const records = next.config.prismDatasetPresentation.map(record=>record.sourceDatasetId
+        ? {...record,sourceDatasetId:remapXYSourceDatasetId(record.sourceDatasetId,previousId,nextId,columnMap)} : record);
+      next = {...next,config:{...next.config,prismDatasetPresentation:records}};
+    }
+    const graph = next.dataViews;
+    if (!Array.isArray(graph?.views)) return next;
+    const key = payload.type + ':predictions';
+    let changed = false;
+    const views = graph.views.map(view => {
+      if (view.kind !== 'derived' || view.computationKey !== key
+        || view.transformSpec?.type !== 'xy-predictions' || view.sourceDataStale === true) return view;
+      changed = true;
+      return {...view,sourceDataStale:true};
+    });
+    if (!changed) return next;
+    const active = next.activeDataViewId || graph.activeViewId;
+    const staleActive = views.some(view => view.id === active && view.sourceDataStale === true);
+    return {...next,dataViews:{...graph,views,...(staleActive?{activeViewId:'raw'}:{})},
+      ...(staleActive?{activeDataViewId:'raw'}:{})};
+  }
+
+  function transferSourcePreferences(payload, previousId, nextId, columnMap = null) {
+    if (payload?.type !== 'roc') return transferXYSourcePreferences(payload, previousId, nextId, columnMap);
+    const roles = payload.config?.rocAnalysisRoles;
+    if (!roles || roles.sourceIdentity !== previousId || previousId === nextId) return payload;
+    const map = id => columnMap ? columnMap.get(id) : id;
+    const outcome = map(roles.outcomeColumnId);
+    if (roles.comparisonColumnIds != null && (!Array.isArray(roles.comparisonColumnIds)
+      || roles.comparisonColumnIds.length !== 2)) return payload;
+    const comparison = roles.comparisonColumnIds?.map(map) ?? null;
+    const valid = id => Number.isSafeInteger(id) && id >= 0;
+    if (!valid(outcome) || (comparison && (!comparison.every(valid)
+      || new Set([outcome, ...comparison]).size !== 3))) return payload;
+    return { ...payload, config: { ...payload.config, rocAnalysisRoles: {
+      sourceIdentity: nextId, outcomeColumnId: outcome, comparisonColumnIds: comparison
+    } } };
+  }
+
+  function withIndependentSourceAxes(previous, payload, mutation = null) {
+    if (!Array.isArray(payload?.data)) return withoutIndependentSourceAxes(payload);
+    // The topology transaction has already proved and prepared the exact
+    // canonical source record. This is a transfer, not a cell edit.
+    if (mutation?.kind === 'ownership') {
+      const axes = readIndependentSourceAxes(payload);
+      return axes ? bindIndependentRawView({ ...payload, sourceAxes: axes }) : withoutIndependentSourceAxes(payload);
+    }
+    // Independent duplication preserves the source's physical axis shape
+    // and allocator history, but begins a distinct source lifetime. Do not
+    // confuse a copied matrix with the explicitly shared linked-source store.
+    if (mutation?.kind === 'fork') {
+      const axes = readIndependentSourceAxes(payload) || normalizeSourceAxes(payload.data);
+      const sourceId = id();
+      return bindIndependentRawView({ ...transferSourcePreferences(payload,axes.sourceId,sourceId),
+        sourceAxes: Object.freeze({ version: 1,
+          ...normalizeSourceAxes(payload.data, axes), sourceId, revision: 0 }) });
+    }
+    const existing = previous?.type === payload.type ? readIndependentSourceAxes(previous) : null;
+    if (!existing && !mutation) {
+      // Legacy documents remain unchanged until an explicit source edit.
+      const incoming = readIndependentSourceAxes(payload);
+      return incoming ? bindIndependentRawView({ ...payload, sourceAxes: incoming }) : payload;
+    }
+    const before = existing || normalizeSourceAxes(Array.isArray(previous?.data) && previous.type === payload.type
+      ? previous.data : payload.data);
+    let next, restored = null;
+    switch (mutation?.kind || 'edit') {
+      case 'edit':
+        if (mutation?.structure) {
+          const planned = planIndependentEditorStructure(before,payload.data,mutation.structure);
+          payload = { ...payload, data: planned.data };
+          next = planned.axes;
+        } else {
+          if (!mutation && existing) payload = { ...payload, data: projectIndependentCapture(previous,payload.data) };
+          next = planSourceAxes(before, payload.data);
+        }
+        break;
+      case 'replace':
+        // A whole-source replacement retires all prior identities, even if
+        // its values happen to be identical. History can restore them.
+        next = planSourceAxes({ rowIds: [], columnIds: [],
+          nextRowId: before.nextRowId, nextColumnId: before.nextColumnId }, payload.data);
+        break;
+      case 'restore': {
+        if (mutation.rowLengths) {
+          payload = { ...payload, data: projectSourceHistoryMatrix(payload.data, mutation.rowLengths) };
+        }
+        restored = readIndependentSourceAxes({ data: payload.data, sourceAxes: mutation.axes });
+        if (!restored) throw new TypeError('Source history requires explicit axes.');
+        next = restoreSourceAxes({ ...before,
+          nextRowId: Math.max(before.nextRowId, restored.nextRowId),
+          nextColumnId: Math.max(before.nextColumnId, restored.nextColumnId) }, payload.data, restored);
+        break;
+      }
+      default: throw new TypeError('Unknown independent source mutation.');
+    }
+    // A source revision is evidence of canonical input, not a render or
+    // calculation generation. Capture of identical data must not advance it.
+    const changed = !existing || mutation?.kind === 'replace' || mutation?.kind === 'restore'
+      || sourceAxisChanged(before, next, 'row') || sourceAxisChanged(before, next, 'column')
+      || before.nextRowId !== next.nextRowId || before.nextColumnId !== next.nextColumnId
+      || (previous.data !== payload.data && !sameMatrix(previous.data, payload.data));
+    const sourceId = mutation?.kind === 'replace' ? id()
+      : restored ? (restored.sourceId || id()) : (existing?.sourceId || (mutation ? id() : null));
+    const revision = Math.max(existing?.revision ?? -1, restored?.revision ?? -1) + (changed ? 1 : 0);
+    return bindIndependentRawView({ ...payload, sourceAxes: Object.freeze({ version: 1, ...next,
+      ...(sourceId ? { sourceId, revision: Math.max(0, revision) } : {}) }) });
+  }
+
+  // Canonical source values are independent of spare editor capacity and
+  // the representation of an unentered cell. This is the same proof at
+  // both linked owner admission and live grid projection. Entered values
+  // (including zero, false and whitespace) remain exactly typed.
+  function sameOwnerSourceValues(left,right) {
+    if(!Array.isArray(left)||!left.every(Array.isArray)
+      ||!Array.isArray(right)||!right.every(Array.isArray)) return false;
+    if(left===right) return true;
+    for(let r=0;r<Math.max(left.length,right.length);r++){
+      const before=left[r]||[],after=right[r]||[];
+      for(let c=0;c<Math.max(before.length,after.length);c++){
+        const a=before[c],b=after[c];
+        if(!Object.is(a,b)&&(sourceCellPresent(a)||sourceCellPresent(b))) return false;
+      }
+    }
+    return true;
+  }
+
+  // Resolve only actual canonical coordinates. A native projection can
+  // contain local labels, padding or several physical sources in one editor
+  // column. Such coordinates have no unambiguous single-axis identity.
+  // Never manufacture an ID from their position or from editable labels.
+  function resolveOwnerSourceAxes(payload, binding = null, record = null) {
+    if (!Array.isArray(payload?.data)) return null;
+    if (!binding && !record) {
+      const axes = readIndependentSourceAxes(payload);
+      if (!axes?.sourceId) return null;
+      return Object.freeze({ sourceIdentity: axes.sourceId, sourceRevision: axes.revision,
+        rowIds: axes.rowIds, columnIds: axes.columnIds });
+    }
+    if (!record || binding?.datasetId !== record.id || binding.role !== 'primary') return null;
+    // Reduction rows/columns are many-to-one role sets, not physical source
+    // coordinates. The generic one-to-one projection cannot describe them.
+    if (binding.computed?.version === 5) return null;
+    const projection = binding.projection;
+    if (projection && ((projection.sourceRowIds && !sameValues(projection.sourceRowIds, record.rowIds))
+      || (projection.sourceColumnIds && !sameValues(projection.sourceColumnIds, record.columnIds)))) return null;
+    const projected = projectData(record.cells, projection);
+    const primary = binding.computed ? computePrimaryData(projected, binding.computed, payload.config?.inputData) : projected;
+    const rawXY=['scatter','line'].includes(payload.type)&&!hasTypedInput(payload)&&!binding.computed;
+    // Raw XY owners may capture the allocated grid width while an
+    // analysis view is present. That does not change scientific geometry.
+    // Keep every committed observation row; extra empty cells have no
+    // physical identity. Typed/computed projections retain their existing
+    // exact schema and matrix proof.
+    if(rawXY
+      ? primary.length>payload.data.length||!sameOwnerSourceValues(primary,payload.data)
+      : !sameMatrix(preserveViewDataShape(primary,payload.data),payload.data)) return null;
+    const rows = payload.data.length, cols = matrixWidth(payload.data);
+    const rowIds = [], columnIds = [];
+    if (!projection) {
+      for (let r = 0; r < rows; r++) rowIds.push(record.rowIds[r] ?? null);
+      for (let c = 0; c < cols; c++) columnIds.push(record.columnIds[c] ?? null);
+    } else {
+      const width = projection.width;
+      const one = indices => indices.size === 1 ? indices.values().next().value : null;
+      const headerRows = projection.rowPlan?.headerRows ?? 1;
+      for (let r = 0; r < rows; r++) {
+        const candidates = new Set((projection.cells[r] || []).filter(index => index !== null)
+          .map(index => record.rowIds[Math.floor(index / width)]));
+        rowIds.push(one(candidates));
+      }
+      for (let c = 0; c < cols; c++) {
+        const candidates = new Set();
+        for (let r = headerRows; r < projection.cells.length; r++) {
+          const index = projection.cells[r]?.[c];
+          if (index != null) candidates.add(record.columnIds[index % width]);
+        }
+        // An empty source with no admitted observation cannot supply a
+        // scientific dataset identity merely through a visible title.
+        columnIds.push(one(candidates));
+      }
+    }
+    // A repeated physical identity is not a one-to-one projection. Refuse
+    // both aliases rather than letting an observation or dataset claim it.
+    const uniqueAxis = ids => {
+      const counts = new Map();
+      for (const id of ids) if (id != null) counts.set(id, (counts.get(id) || 0) + 1);
+      return Object.freeze(ids.map(id => counts.get(id) === 1 ? id : null));
+    };
+    const evidence = Object.freeze({ sourceIdentity: record.id, sourceRevision: record.revision,
+      rowIds: uniqueAxis(rowIds), columnIds: uniqueAxis(columnIds) });
+    const ownerRoles = readBoundOwnerRoleAxes(payload, binding);
+    return ownerRoles ? Object.freeze({ ...evidence, roleIdentity: ownerRoles.sourceIdentity,
+      roleRevision: ownerRoles.sourceRevision, roleColumnIds: ownerRoles.columnIds }) : evidence;
+  }
+
+  // A grid snapshot can expose canonical source axes only when its physical
+  // values still represent the committed owner source. Empty editor capacity
+  // is not a source coordinate; a changed or omitted entered cell is stale.
+  function resolveOwnerProjectionAxes(payload, matrix, binding = null, record = null) {
+    const evidence = resolveOwnerSourceAxes(payload, binding, record);
+    return evidence&&sameOwnerSourceValues(payload.data,matrix)?evidence:null;
   }
 
   function sourceAxisChanged(before, after, axis) {
@@ -511,12 +1108,7 @@
     if (!block || !['before', 'after', 'delete'].includes(action)) return null;
     const deleting = action === 'delete', after = action === 'after';
     if (axis === 'condition' && layout.conditionsEditable) {
-      const condition = block.condition;
-      if (deleting && layout.conditionIds.length === 1) return null;
-      const index = layout.sourceRows[condition] + (after ? 1 : 0);
-      const plan = planDirectRowSplice(record, { index, remove: deleting ? 1 : 0, insert: deleting ? 0 : 1 });
-      if (!deleting) plan.data[index][0] = nextSourceTitle(record.cells.slice(1).map(row => row[0]), 'Condition', condition + 1 + Number(after));
-      return plan;
+      return planConditionSplice(record, layout.sourceRows, block.condition, action);
     }
     if (axis !== 'dataset' || !layout.datasetsEditable || (deleting && layout.groups.length === 1)) return null;
     const group = layout.groups[block.group ?? block.dataset], span = layout.reader.roles.length;
@@ -529,6 +1121,97 @@
     return plan;
   }
 
+  function planConditionSplice(record, sourceRows, condition, action) {
+    if (!['before', 'after', 'delete'].includes(action) || !Number.isSafeInteger(condition)
+      || condition < 0 || condition >= sourceRows.length
+      || (action === 'delete' && sourceRows.length === 1)) return null;
+    const deleting = action === 'delete', after = action === 'after';
+    const index = sourceRows[condition] + Number(after);
+    const plan = planDirectRowSplice(record, { index, remove: Number(deleting), insert: Number(!deleting) });
+    if (!deleting) plan.data[index][0] = nextSourceTitle(record.cells.slice(1).map(row => row[0]), 'Condition', condition + 1 + Number(after));
+    return plan;
+  }
+
+  // A raw transposed grouped editor owns one logical column per
+  // (physical dataset block, physical condition row). Replicates occupy
+  // logical observation rows. Admit only complete rectangular mappings:
+  // neither label equality nor the current display index establishes a role.
+  function describeProjectedGroupedConditions(payload, binding, record) {
+    const grouped = payload?.config?.grouped, projection = binding?.projection;
+    const span = grouped?.replicatesPerGroup, count = grouped?.groups?.length;
+    if (payload?.type !== 'box' || payload.config.tableFormat !== 'grouped'
+      || payload.config.inputData || !record || record.schema || binding?.computed
+      || projection?.version !== 1 || projection.rowPlan || projection.summaryRoles
+      || !Number.isSafeInteger(span) || span < 1 || !Number.isSafeInteger(count) || count < 2
+      || grouped.conditions?.length !== span || span >= record.rowIds.length
+      || record.cells.length !== record.rowIds.length
+      || projection.width !== record.columnIds.length
+      || !sameValues(projection.sourceRowIds, record.rowIds)
+      || (projection.sourceColumnIds && !sameValues(projection.sourceColumnIds, record.columnIds))) return null;
+    const {cells, local, width} = projection;
+    if (!Array.isArray(cells) || cells.length < 3 || !Array.isArray(local)
+      || cells.length !== local.length
+      || cells.some((row,r) => !Array.isArray(row) || row.length !== span * count
+        || !Array.isArray(local[r]) || local[r].length !== row.length
+        || local[r].some(isMeaningfulCell))) return null;
+    const sourceRows = cells[1].slice(0,span).map(index => index / width);
+    if (sourceRows.some((row,i) => !Number.isSafeInteger(row) || row !== i+1)) return null;
+    // Imported tables can retain physical blank capacity beyond the last
+    // occupied condition. The projected prefix, not the physical matrix
+    // length, defines condition roles. Unprojected populated rows cannot be
+    // treated as capacity, even if a particular graph does not display them.
+    const spareRowIds = record.rowIds.slice(span+1);
+    if (record.cells.slice(span+1).some(row=>!Array.isArray(row)
+      || row.length!==width || row.some(isMeaningfulCell))) return null;
+    const replicates = cells.length - 2;
+    const groups = [], used = new Set();
+    for (let g = 0; g < count; g++) {
+      const start = g*span, column = cells[0][start];
+      if (!Number.isSafeInteger(column) || column < 1 || column+replicates > width
+        || cells[0].slice(start+1,start+span).some(index=>index!==null)) return null;
+      const columns = Array.from({length:replicates},(_,r)=>column+r);
+      if (columns.some(col=>used.has(col))) return null;
+      columns.forEach(col=>used.add(col));
+      for (let c=0;c<span;c++) {
+        const row = sourceRows[c], editor = start+c;
+        if (cells[1][editor]!==row*width
+          || columns.some((col,r)=>cells[r+2][editor]!==row*width+col)) return null;
+      }
+      groups.push({column,id:record.columnIds[column],columns});
+    }
+    if (!sameOwnerSourceValues(projectData(record.cells,projection),payload.data)) return null;
+    return {span,count,groups,sourceRows,conditionIds:sourceRows.map(row=>record.rowIds[row]),spareRowIds};
+  }
+
+  function projectGroupedConditions(payload,binding,before,after,history=new Map()) {
+    const layout = describeProjectedGroupedConditions(payload,binding,before);
+    if (!layout || !sameValues(before.columnIds,after.columnIds)
+      || before.rowIds[0]!==after.rowIds[0] || after.cells.length!==after.rowIds.length) return null;
+    const occupiedEnd = after.rowIds.length-layout.spareRowIds.length;
+    if (occupiedEnd<2 || !sameValues(after.rowIds.slice(occupiedEnd),layout.spareRowIds)) return null;
+    const oldRows = new Map(before.rowIds.map((id,row)=>[id,row]));
+    // Structural publication must preserve each surviving physical row,
+    // including the source header. A new condition is a new row identity.
+    if (after.rowIds.some((id,row)=>oldRows.has(id)
+      && !sameValues(before.cells[oldRows.get(id)],after.cells[row]))) return null;
+    const conditions = after.rowIds.slice(1,occupiedEnd), span = conditions.length;
+    const {groups,count} = layout;
+    const width = after.columnIds.length;
+    const keys = rows => groups.flatMap(group=>rows.map(row=>`${group.id}:${row}`));
+    const transform = identityTransform(keys(layout.conditionIds),keys(conditions),history,
+      key=>typeof key==='string' && /^\d+:\d+$/.test(key));
+    const groupIds = groups.map(group=>group.id);
+    const groupTransform = columnIdentityTransform(groupIds,groupIds,transform.detached.get('categorical:groups'));
+    transform.detached.set('categorical:groups',groupTransform.detached);
+    const cells = Array.from({length:binding.projection.cells.length},(_,r)=>groups.flatMap(group=>
+      conditions.map((_id,c)=>r===0?(c===0?group.column:null)
+        :(c+1)*width+(r===1?0:group.columns[r-2]))));
+    const projection = {...binding.projection,cells,local:cells.map(row=>row.map(()=>'')),
+      sourceRowIds:after.rowIds,sourceColumnIds:after.columnIds};
+    return {binding:{...binding,projection},payload:{...payload,data:projectData(after.cells,projection)},
+      transform,groups:groupTransform,groupedDimensions:{span,count}};
+  }
+
   function nextSourceTitle(titles, prefix, start) {
     const used = new Set(titles.map(String));
     let suffix = start;
@@ -536,7 +1219,7 @@
     return `${prefix} ${suffix}`;
   }
 
-  function projectSummaryDatasetSelection(layout, before, after, selectedGroups) {
+  function projectSummaryDatasetSelection(layout, before, after, selectedGroups, { allowReorder = false } = {}) {
     const { reader, groups, prefix } = layout;
     const span = reader.roles.length;
     const physical = columnIdentityTransform(before.columnIds, after.columnIds);
@@ -545,8 +1228,12 @@
     const afterColumns = new Map(after.columnIds.map((id, col) => [id, col]));
     const previousColumns = new Set(before.columnIds);
     const surviving = previousGroups.filter(id => afterColumns.has(id));
-    if (!Array.isArray(groupIds) || !groupIds.length || new Set(groupIds).size !== groupIds.length
-      || !sameValues(surviving, groupIds.filter(id => previousColumns.has(id)))
+    if (!Array.isArray(groupIds) || !groupIds.length || new Set(groupIds).size !== groupIds.length) return null;
+    const retained = groupIds.filter(id => previousColumns.has(id));
+    const retainedMatch = allowReorder
+      ? retained.length === surviving.length && surviving.every(id => retained.includes(id))
+      : sameValues(surviving, retained);
+    if (!retainedMatch
       || groupIds.some(id => !afterColumns.has(id) || afterColumns.get(id) < prefix
         || (afterColumns.get(id) - prefix) % span)) return null;
     const columns = groupIds.map(id => afterColumns.get(id));
@@ -611,10 +1298,10 @@
       ...Array.from({ length: (width - prefix) / span }, () => roles.slice(prefix, prefix + span)).flat()];
   }
 
-  function projectXYDatasetAxes(payload, binding, before, after, history, selectedGroups) {
+  function projectXYDatasetAxes(payload, binding, before, after, history, selectedGroups, { allowReorder = false } = {}) {
     const layout = describeXYDatasetAxes(payload, binding, before);
     if (!layout || !sameValues(before.rowIds, after.rowIds) || !Array.isArray(selectedGroups)) return null;
-    const selection = projectSummaryDatasetSelection(layout, before, after, selectedGroups);
+    const selection = projectSummaryDatasetSelection(layout, before, after, selectedGroups, { allowReorder });
     if (!selection) return null;
     const { reader, prefix } = layout, span = reader.roles.length;
     const editorPrefix = reader.prefixColumns;
@@ -649,25 +1336,203 @@
     return { binding: { ...binding, projection }, payload: nextPayload, transform, groups };
   }
 
+  function projectXYSeriesColumnReorder(payload, binding, before, after, history = new Map()) {
+    const layout = describeXYDatasetAxes(payload, binding, before);
+    if (!layout || !sameValues(before.rowIds, after.rowIds)
+      || !sameValues(binding.projection.rowPlan.sourceRowIds, before.rowIds)) return null;
+    const physical = columnIdentityTransform(before.columnIds, after.columnIds);
+    const sourceGroups = physical.blocks(layout.reader.roles.length, layout.prefix);
+    if (!sourceGroups || sourceGroups.beforeSize !== sourceGroups.oldByNew.length
+      || sourceGroups.oldByNew.some(index => index == null)
+      || new Set(sourceGroups.oldByNew).size !== sourceGroups.beforeSize) return null;
+    const afterColumns = new Map(after.columnIds.map((id, column) => [id, column]));
+    if (layout.groups.some(group => !afterColumns.has(group.id))) return null;
+    const groups = layout.groups.slice().sort((left, right) => afterColumns.get(left.id) - afterColumns.get(right.id));
+    if (groups.length !== sourceGroups.beforeSize) return null;
+    const projected = projectXYDatasetAxes(payload, binding, before, after, history,
+      groups.map(group => group.id), { allowReorder: true });
+    const nextProjection = projected?.binding.projection;
+    if (!nextProjection?.rowPlan || !sameValues(nextProjection.rowPlan.sourceRowIds, after.rowIds)
+      || !sameValues(nextProjection.rowPlan.keys, binding.projection.rowPlan.keys)) return null;
+    return { ...projected, preservesObservationRows: true };
+  }
+
+  function projectRawXYColumnReorder(payload, binding, before, after, history = new Map()) {
+    const projection = binding?.projection, width = before.columnIds.length;
+    const block = projection?.rowPlan?.blocks?.[0];
+    const editorWidth = projection?.cells?.[0]?.length;
+    const displayOffset = editorWidth - width;
+    if (!['line', 'scatter'].includes(payload?.type) || payload.config?.inputData
+      || isSummaryProjection(projection) || !sameValues(before.rowIds, after.rowIds)
+      || !isColumnPermutation(before.columnIds, after.columnIds)
+      || !Number.isSafeInteger(displayOffset) || displayOffset < 0 || displayOffset > 1
+      || projection?.width !== width || projection.rowPlan?.headerRows !== 1
+      || projection.rowPlan?.order !== 'blocks' || !Array.isArray(projection?.rowPlan?.blocks)
+      || projection.rowPlan.blocks.length !== 1
+      || projection.rowPlan.sourceRowIds == null || !sameValues(projection.rowPlan.sourceRowIds, before.rowIds)
+      || !sameValues(projection.sourceRowIds, before.rowIds)
+      || (projection.sourceColumnIds && !sameValues(projection.sourceColumnIds, before.columnIds))
+      || !Array.isArray(block?.columns) || block.columns.length !== editorWidth
+      || !sameValues(block.columns, [...(displayOffset ? [null] : []),
+        ...Array.from({ length: width }, (_unused, column) => column)])
+      || !Array.isArray(projection.cells) || projection.cells.length !== projection.local?.length
+      || projection.cells.length !== projection.rowPlan.keys?.length + 1
+      || projection.cells.some(row => !Array.isArray(row) || row.length !== editorWidth
+        || (displayOffset === 1 && row[0] !== null))
+      || !Array.isArray(projection.local) || projection.local.some(row => !Array.isArray(row) || row.length !== editorWidth)
+      || !Array.isArray(block.local) || block.local.length !== editorWidth
+      || Object.keys(projection.detachedLocalRows || {}).length || Object.keys(projection.detachedExclusions || {}).length) return null;
+    if (!sameMatrix(projectData(before.cells, projection), payload.data)) return null;
+    for (let viewRow = 1; viewRow < projection.cells.length; viewRow++) {
+      const sourceColumns = projection.cells[viewRow].slice(displayOffset);
+      const sourceRow = Math.floor(sourceColumns[0] / width);
+      const key = projection.rowPlan.keys[viewRow - 1];
+      const [blockIndex, rowId] = String(key).split(':');
+      if (blockIndex !== '0' || String(projection.sourceRowIds[sourceRow]) !== rowId
+        || sourceColumns.some((index, column) => index !== sourceRow * width + column)) return null;
+    }
+    if (before.cells.length !== after.cells.length || before.cells.some((row, rowIndex) =>
+      after.columnIds.some((id, nextColumn) => {
+        const oldColumn = before.columnIds.indexOf(id);
+        return !Object.is(row[oldColumn] ?? '', after.cells[rowIndex][nextColumn] ?? '');
+      }))) return null;
+    const transform = columnIdentityTransform(before.columnIds, after.columnIds, history);
+    if (transform.oldByNew.some(column => column == null)) return null;
+    const ownerTransform = { blocks: (span, prefix) => prefix > displayOffset
+      ? transform.blocks(span, prefix - displayOffset) : null };
+    const headerCells = transform.oldByNew.map((oldColumn, newColumn) => {
+      const previous = projection.cells[0][oldColumn + displayOffset];
+      return previous === null ? null : previous === oldColumn ? newColumn : undefined;
+    });
+    if (headerCells.some(index => index === undefined)) return null;
+    const cells = projection.cells.map((row, viewRow) => {
+      const physicalCells = viewRow === 0 ? headerCells
+        : Array.from({ length: width }, (_unused, column) =>
+          Math.floor(row[displayOffset] / width) * width + column);
+      return displayOffset ? [null, ...physicalCells] : physicalCells;
+    });
+    const local = projection.local.map(row => [...(displayOffset ? [row[0]] : []),
+      ...transform.oldByNew.map(oldColumn => row[oldColumn + displayOffset])]);
+    const rowPlan = { ...projection.rowPlan, sourceRowIds: after.rowIds,
+      blocks: projection.rowPlan.blocks.map(item => ({ ...item,
+        columns: [...(displayOffset ? [null] : []), ...Array.from({ length: width }, (_unused, column) => column)],
+        local: [...(displayOffset ? [item.local[0]] : []),
+          ...transform.oldByNew.map(oldColumn => item.local[oldColumn + displayOffset])] })) };
+    const nextProjection = { ...projection, width, cells, local, rowPlan,
+      sourceRowIds: after.rowIds, sourceColumnIds: after.columnIds };
+    const nextPayload = { ...payload, data: projectData(after.cells, nextProjection) };
+    return { binding: { ...binding, projection: nextProjection }, payload: nextPayload, transform,
+      ownerTransform, preservesObservationRows: true, rawXYColumnReorder: true };
+  }
+
   function projectSummaryAxes(payload, binding, before, after, history = new Map(), selectedGroups = null) {
     return ['xy', 'xy-labelled'].includes(payload?.config?.inputData?.layout)
       ? projectXYDatasetAxes(payload, binding, before, after, history, selectedGroups)
       : projectCategoricalAxes(payload, binding, before, after, history, selectedGroups);
   }
 
+  function isColumnPermutation(before, after) {
+    if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
+    const transform = columnIdentityTransform(before, after);
+    return transform.oldByNew.length === transform.beforeSize
+      && transform.oldByNew.every(Number.isSafeInteger)
+      && new Set(transform.oldByNew).size === transform.beforeSize;
+  }
+
   // XY owner metadata follows logical dataset blocks, not statistic columns.
-  // Native analysis definitions and observation-specific presentation need
-  // their own source-coordinate remapping before those profiles are admitted.
-  function supportsXYOwnerColumns(payload) {
+  // Typed views and native analysis definitions need explicit source-coordinate
+  // remapping; row observations are safe only when raw row identity is unchanged.
+  function supportsXYOwnerColumns(payload, { preserveObservationRows = false } = {}) {
     const c = payload?.config;
-    return !!c && !c.prismAnalysisSource && !c.prismAnalysisBridges?.length
+    const hasObservations = Array.isArray(c?.prismDatasetPresentation)
+      && c.prismDatasetPresentation.some(record => record?.observations?.length);
+    return !!c && !Shared.datasetPresentation?.legendOccurrences?.hasUnboundXYFonts(payload)
+      && !c.prismAnalysisSource && !c.prismAnalysisBridges?.length
       && !c.prismFitRecipe && !c.nativeCurveOverlays?.length
-      && (c.prismDatasetPresentation == null || (Array.isArray(c.prismDatasetPresentation)
-        && !c.prismDatasetPresentation.some(record => record?.observations?.length)));
+      && (c.prismDatasetPresentation == null || Array.isArray(c.prismDatasetPresentation))
+      && (!hasObservations || preserveObservationRows);
+  }
+
+  function preservesRawXYObservationRows(before, after, series, span, prefix) {
+    if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length
+      || before.some(row => !Array.isArray(row)) || after.some(row => !Array.isArray(row))) return false;
+    const valueAt = (row, column) => column < row.length ? row[column] : '';
+    for (let rowIndex = 0; rowIndex < before.length; rowIndex++) {
+      const oldRow = before[rowIndex], nextRow = after[rowIndex];
+      for (let column = 0; column < prefix; column++) {
+        if (!Object.is(valueAt(oldRow, column), valueAt(nextRow, column))) return false;
+      }
+      for (let nextSeries = 0; nextSeries < series.oldByNew.length; nextSeries++) {
+        const oldSeries = series.oldByNew[nextSeries];
+        for (let offset = 0; offset < span; offset++) {
+          const nextValue = valueAt(nextRow, prefix + nextSeries * span + offset);
+          if (oldSeries == null) {
+            if (rowIndex > 0 && isMeaningfulCell(nextValue)) return false;
+          } else if (!Object.is(valueAt(oldRow, prefix + oldSeries * span + offset), nextValue)) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  // Raw grouped XY uses whole physical response blocks, with an immutable
+  // coordinate prefix. Legacy label-keyed paint is admitted only when the
+  // old and new names identify exactly one proven block.
+  function planRawXYOwnerSeriesMetadata(payload, transform, nextData, { span, prefix, describeLabels }) {
+    const c = payload.config;
+    // Row-keyed observations stay attached to canonical rows during a raw
+    // column-only reorder. Typed views use projected row identities, so they
+    // remain gated until that separate remap has a complete source proof.
+    if (!supportsXYOwnerColumns(payload, { preserveObservationRows: true }) || c.inputData) return null;
+    const series = transform.blocks(span, prefix);
+    if (!series) return null;
+    const hasObservationStyles = Object.keys(c.labelStyles || {}).some(key => key.includes('|source-row:'));
+    if ((c.prismDatasetPresentation?.some(record => record?.observations?.length) || hasObservationStyles)
+      && !preservesRawXYObservationRows(payload.data, nextData, series, span, prefix)) return null;
+    const fields = ['prismDatasetIds', 'prismXYPresentation', 'prismXYSourcePresentation', 'prismXYUncertaintyVisible'];
+    if (fields.some(field => c[field] != null
+      && (!Array.isArray(c[field]) || c[field].length !== series.beforeSize))) return null;
+    const presentation = Array.isArray(c.prismDatasetPresentation)
+      ? c.prismDatasetPresentation.map((record, index) => record == null ? null
+        : Shared.datasetPresentation.normalizeRecord(record, index)) : null;
+    if (c.prismDatasetPresentation != null && (!presentation || presentation.length !== series.beforeSize)) return null;
+    if (presentation && presentation.some((record, index) => record && (record.order !== index
+      || (record.role != null && record.role !== 'dataset-series')))) return null;
+    const ids = c.prismDatasetIds;
+    if (ids && new Set(ids.filter(id => id != null).map(String)).size !== ids.filter(id => id != null).length) return null;
+    if (presentation && ids && presentation.some((record, index) => record
+      && record.sourceId != null && String(record.sourceId) !== String(ids[index]))) return null;
+    if (presentation) {
+      const plotIds = presentation.map(record => record?.plotObjectId).filter(id => id != null);
+      if (new Set(plotIds).size !== plotIds.length) return null;
+      if (c.prismXYPresentation && presentation.some((record, index) => record?.xyPresentation != null
+        && c.prismXYPresentation[index] != null && record.xyPresentation !== c.prismXYPresentation[index])) return null;
+      if (c.prismXYUncertaintyVisible && presentation.some((record, index) => record?.uncertaintyVisible != null
+        && c.prismXYUncertaintyVisible[index] != null
+        && record.uncertaintyVisible !== c.prismXYUncertaintyVisible[index])) return null;
+    }
+    const oldLabels = describeLabels(payload.data[0], series.beforeSize, c.groupLabels);
+    const retainedLabels = series.indexed(oldLabels, 'xy.rawGroupLabels');
+    const groupLabels = describeLabels(nextData[0], series.oldByNew.length, retainedLabels);
+    const keys = labels => labels.map((label, index) => ({ group: `group:${index}`, label }));
+    const beforeKeys = keys(oldLabels), afterKeys = keys(groupLabels);
+    const dense = (values, field) => {
+      if (values == null) return values;
+      const mapped = series.indexed(values, `xy.raw.${field}`);
+      return Array.from({ length: series.oldByNew.length }, (_unused, index) => mapped[index] ?? null);
+    };
+    const patch = {};
+    for (const field of fields) if (c[field] != null) patch[field] = dense(c[field], field);
+    if (presentation) patch.prismDatasetPresentation = dense(presentation, 'prismDatasetPresentation')
+      .map((record, index) => record == null ? null
+        : Shared.datasetPresentation.normalizeRecord({ ...record, order: index, index }, index));
+    return { series, groupLabels, config: { ...c, ...patch },
+      remap: (values, field) => series.keyed(values, field, beforeKeys, afterKeys) };
   }
 
   function planXYOwnerSeriesMetadata(payload, projected) {
-    if (!supportsXYOwnerColumns(payload) || !projected?.groups || !payload.config.inputData) return null;
+    if (!supportsXYOwnerColumns(payload, { preserveObservationRows: projected?.preservesObservationRows === true })
+      || !projected?.groups || !payload.config.inputData) return null;
     const { groups: series } = projected;
     const c = payload.config, next = projected.payload.config;
     const reader = Shared.summaryData.createSourceReader(c.inputData);
@@ -706,6 +1571,55 @@
     const beforeKeys = keys(oldLabels, records), afterKeys = keys(groupLabels, patch.prismDatasetPresentation);
     return { series, groupLabels, config: { ...next, ...patch },
       remap: (values, field) => series.keyed(values, field, beforeKeys, afterKeys) };
+  }
+
+  // A scalar title edit does not move an observation or retire a dataset.
+  // Match the complete physical response roles on both admitted endpoints
+  // before migrating any legacy label-keyed presentation. Native plot text
+  // and explicit occurrence preferences are independent of source titles.
+  function planXYOwnerSourceLabels(previous, next, beforeBinding, afterBinding, before, after, describeRaw) {
+    const schema = previous.config?.inputData;
+    if (beforeBinding.computed || afterBinding.computed || (schema && !['xy', 'xy-labelled'].includes(schema.layout))) return null;
+    const reader = schema && Shared.summaryData.createSourceReader(schema);
+    const describe = (payload, binding, record) => {
+      const evidence = resolveOwnerSourceAxes(payload, binding, record);
+      if (!reader) return describeRaw?.(payload,evidence);
+      return {
+        labels: reader.blocks.map(block => Shared.summaryData.xyDatasetTitle(block.dataset, payload.data[0][block.firstColumn]).trim()),
+        datasets: Shared.summaryData.bindXYSummarySourceDatasets(evidence,reader)
+      };
+    };
+    const old = describe(previous,beforeBinding,before), current = describe(next,afterBinding,after);
+    if (!old || !current) return null;
+    const { labels:oldLabels } = old, { labels:groupLabels } = current;
+    if (sameValues(oldLabels, groupLabels)) return null;
+    const oldIds = old.datasets.map(dataset => dataset?.datasetId);
+    const newIds = current.datasets.map(dataset => dataset?.datasetId);
+    if (!oldIds.every(Boolean) || !sameValues(oldIds, newIds)) throw new Error('Unproven XY source-label identity.');
+    const series = identityTransform(oldIds, newIds, new Map(), id => typeof id === 'string' && !!id);
+    const records = Shared.datasetPresentation.normalize(previous.config.prismDatasetPresentation) || [];
+    const keys = names => names.map((label, i) => {
+      const plots = records.filter(record => record.sourceDatasetId === oldIds[i] && record.plotObjectId);
+      return { group: `group:${i}`, label,
+        ...(plots.length === 1 ? { plot: `plot:${plots[0].plotObjectId}` } : {}) };
+    });
+    const beforeKeys = keys(oldLabels), afterKeys = keys(groupLabels);
+    const remap = (values, field) => {
+      if (values == null) return values;
+      const mapped = series.keyed(values, field, beforeKeys, afterKeys);
+      if (!mapped) throw new Error('Ambiguous XY source-label presentation: ' + field);
+      return mapped;
+    };
+    // Typed Line can derive its titles directly from the reader without
+    // materializing the optional raw/grouped label cache. Preserve absence.
+    const config = { ...next.config,
+      ...(!schema || previous.config.groupLabels?.length ? { groupLabels } : {}) };
+    const fields = previous.type === 'line' ? ['labelColors', 'seriesStyles'] : ['labelColors', 'labelShapes', 'labelStyles'];
+    for (const field of fields) if (Object.hasOwn(config, field)) config[field] = remap(config[field], field);
+    if (config.overlayStyles?.bySeries) config.overlayStyles = {
+      ...config.overlayStyles, bySeries: remap(config.overlayStyles.bySeries, 'overlayStyles.bySeries')
+    };
+    return { ...next, config };
   }
 
   function describeNativeSummaryFormat(owners, record) {
@@ -867,6 +1781,20 @@
     return freezeSummaryProjection({ ...projection, local, detachedLocalRows });
   }
 
+  // Both edits have already been accepted against the same source/projection.
+  // Preserve the first before value and last after value of each local cell;
+  // a discontinuous endpoint cannot be represented by one history entry.
+  function composeLocalChanges(first, second) {
+    const cells = new Map();
+    for (const change of [...first, ...second]) {
+      const key = JSON.stringify([change.key, change.col]);
+      const previous = cells.get(key);
+      if (previous && !Object.is(previous.after, change.before)) return null;
+      cells.set(key, previous ? { ...previous, after: change.after } : { ...change });
+    }
+    return [...cells.values()].filter(change => !Object.is(change.before, change.after));
+  }
+
   // Sparse physical-row metadata follows the canonical observation keys.
   // Only detached observations retain history; current surviving values win.
   function remapRowValues(values, previousKeys, nextKeys, detached = {}) {
@@ -927,12 +1855,12 @@
     const width = record.columnIds.length;
     const blank = () => Array(width).fill('');
     const data = record.cells.slice();
-    // Only an explicit insertion beyond the source end allocates the intervening
-    // rows. Deleting spare capacity does not delete a canonical observation.
-    const beforeSize = insert ? Math.max(index, data.length) : data.length;
+    // Spare editor capacity has no source identities. Like mapped observation
+    // insertion, an insertion there appends only the explicitly requested rows.
+    // A deletion crossing the source end removes only existing observations.
+    const beforeSize = data.length;
     const at = Math.min(index, beforeSize);
     const removed = Math.min(remove, beforeSize - at);
-    while (data.length < beforeSize) data.push(blank());
     data.splice(at, removed, ...Array.from({ length: insert }, blank));
     const axis = planAxisMutation(record.rowIds, record.nextRowId, data.length,
       { kind: 'splice', beforeSize, index: at, remove: removed, insert }, 'row');
@@ -978,12 +1906,23 @@
   }
 
   function projectBinding(payload, binding, record) {
+    if (binding?.computed?.version === 5) {
+      const proof = binding.computed;
+      if (binding.projection || record.schema || proof.sourceRevision !== record.revision
+        || !sameValues(proof.sourceRowIds, record.rowIds)
+        || !sameValues(proof.sourceColumnIds, record.columnIds)) {
+        throw new Error('Grouped reduction requires current source-owner admission.');
+      }
+      validateBoundOwnerRoleAxes(payload, binding, record);
+      return { payload, binding };
+    }
     if (record.schema) {
       if (binding?.projection || binding?.computed) throw new Error('Invalid typed source projection.');
       const local = payload?.config?.inputData;
       if (local !== undefined && !sameSchema(normalizeSourceSchema(local), record.schema)) {
         throw new Error('Linked source schema conflicts with its owner projection.');
       }
+      validateBoundOwnerRoleAxes(payload, binding, record);
       return { payload: { ...payload, config: { ...payload.config, inputData: record.schema } }, binding };
     }
     if (isSummaryProjection(binding?.projection) && ((binding.projection.sourceColumnIds
@@ -995,8 +1934,14 @@
     // wide/grouped views that deliberately have no movable row plan.
     binding = { ...binding, projection: bindRowPlan(binding.projection, record) };
     const previous = binding?.projection;
-    if (!previous?.rowPlan) return { payload, binding };
-    if (isSummaryProjection(previous) && previous.rowPlan.sourceRowIds === record.rowIds) return { payload, binding };
+    if (!previous?.rowPlan) {
+      validateBoundOwnerRoleAxes(payload, binding, record);
+      return { payload, binding };
+    }
+    if (isSummaryProjection(previous) && previous.rowPlan.sourceRowIds === record.rowIds) {
+      validateBoundOwnerRoleAxes(payload, binding, record);
+      return { payload, binding };
+    }
     let projection = projectRows(previous, record);
     const moved = previous.rowPlan.keys.length !== projection.rowPlan.keys.length
       || previous.rowPlan.keys.some((key, index) => projection.rowPlan.keys[index] !== key);
@@ -1005,7 +1950,9 @@
       projection = remapped.projection;
       payload = withOwnerSourceMetadata(payload, remapped.exclusions);
     }
-    return { payload, binding: { ...binding, projection: freezeSummaryProjection(projection) } };
+    const nextBinding = { ...binding, projection: freezeSummaryProjection(projection) };
+    validateBoundOwnerRoleAxes(payload, nextBinding, record);
+    return { payload, binding: nextBinding };
   }
   function projectData(data, projection) {
     if (!projection) return copyMatrix(data);
@@ -1068,6 +2015,7 @@
   function summaryIdentityProjection(payload) {
     const data = payload.data;
     const reader = summaryXYReader(payload.config.inputData, data);
+    Shared.summaryData.withSourcePayload(payload, reader.schema, data);
     const editor = Shared.summaryData.createEditorModel(reader.schema, data);
     const summaryRoles = Array.from({length: reader.width}, (_, col) => {
       const role = editor.roleAt(reader.headerRows, col);
@@ -1255,7 +2203,600 @@
     return data;
   }
 
+  // A projected grouped editor may transpose observations (e.g. physical
+  // conditions in rows and replicates in columns). Each result cell owns
+  // the complete set of mapped physical observation identities, not a
+  // generated logical column index or a copied median.
+  function groupedProjectedAxes(projection, rowIds, columnIds, span, count) {
+    if (projection?.version !== 1 || projection.rowPlan || projection.summaryRoles
+      || projection.width !== columnIds.length || !sameValues(projection.sourceRowIds, rowIds)
+      || !Array.isArray(projection.cells) || projection.cells.length < 3) return null;
+    const width = span * count;
+    const rows = Array.from({ length: span }, () => []);
+    const columns = Array.from({ length: count }, () => []);
+    const seen = new Set();
+    for (const row of projection.cells.slice(2)) {
+      if (!Array.isArray(row) || row.length !== width) return null;
+      for (let c = 0; c < width; c++) {
+        const index = row[c];
+        if (!Number.isSafeInteger(index) || index < projection.width || seen.has(index)) return null;
+        const r = Math.floor(index / projection.width), col = index % projection.width;
+        if (r >= rowIds.length || col >= columnIds.length) return null;
+        seen.add(index);
+        const identity = `r:${rowIds[r]}/c:${columnIds[col]}`;
+        rows[c % span].push(identity);
+        columns[Math.floor(c / span)].push(identity);
+      }
+    }
+    const axes = { rows, columns };
+    return validGroupedResultAxes(axes) ? axes : null;
+  }
+
+  // A grouped reduction is a source-owner computation, not a cell transform.
+  // Direct sources own physical columns; projected sources own physical cells.
+  const groupedReductionMethods = Object.freeze({
+    median: 'Grouped medians', mean: 'Grouped means',
+    geomean: 'Grouped geometric means', sd: 'Grouped SD',
+    sem: 'Grouped SEM', cv: 'Grouped CV'
+  });
+
+  function groupedReductionRecipe(recipe = {}) {
+    const { method = 'median', rowLabelMode = 'source', columnLabelMode = 'source' } = recipe;
+    if (!Object.hasOwn(groupedReductionMethods, method)
+      || !['source','ordinal'].includes(rowLabelMode)
+      || !['source','ordinal'].includes(columnLabelMode)) {
+      throw new Error('Invalid grouped reduction recipe.');
+    }
+    return { method, title: groupedReductionMethods[method],
+      ...(rowLabelMode === 'ordinal' ? { rowLabelMode } : {}),
+      ...(columnLabelMode === 'ordinal' ? { columnLabelMode } : {}) };
+  }
+
+  // Version 5 originally treated singleton dispersion as undefined. Retain
+  // that numerical contract for existing proofs, including history replay.
+  // Newly authored reductions use zero; the explicit proof field prevents
+  // accepting a legacy saved matrix under changed scientific semantics.
+  function groupedSingletonPolicy(recipe, method) {
+    const dispersion = ['sd', 'sem', 'cv'].includes(method);
+    if (Object.hasOwn(recipe, 'singletonPolicy')
+      && (!dispersion || recipe.singletonPolicy !== 'zero')) {
+      throw new Error('Invalid grouped reduction singleton policy.');
+    }
+    return dispersion && (recipe.version !== 5 || recipe.singletonPolicy === 'zero')
+      ? { singletonPolicy: 'zero' } : {};
+  }
+
+  // History stores only the authored recipe, never a stale source proof or
+  // result matrix. Replaying a recipe always uses the current physical source.
+  function groupedReductionEndpoint(computation) {
+    const recipe = groupedReductionRecipe(computation);
+    return { version:5, ...recipe, ...groupedSingletonPolicy(computation,recipe.method) };
+  }
+
+  function editGroupedReductionEndpoint(computation, changes) {
+    const before = groupedReductionEndpoint(computation);
+    const recipe = groupedReductionRecipe({...before,...changes});
+    // A label-only edit must preserve the historical numerical contract.
+    // Explicitly changing the statistic authors a new numerical contract.
+    return { version:5, ...recipe, ...groupedSingletonPolicy(
+      recipe.method === before.method ? before : recipe,recipe.method) };
+  }
+
+  function describeGroupedReduction(record, payload, ownerKey, projection = null, recipe = {}) {
+    const reduction = groupedReductionRecipe(recipe);
+    const singletonPolicy = groupedSingletonPolicy(recipe, reduction.method);
+    const grouped = payload?.config?.grouped;
+    const span = grouped?.replicatesPerGroup;
+    const groups = grouped?.groups;
+    const conditions = grouped?.conditions;
+    if (payload?.type !== 'box' || payload.config.tableFormat !== 'grouped'
+      || hasTypedInput(payload) || record.schema || typeof ownerKey !== 'string' || !ownerKey
+      || !Number.isSafeInteger(span) || span < 1 || !Array.isArray(groups) || !groups.length
+      || !Array.isArray(conditions) || conditions.length !== span
+      || groups.some(label => typeof label !== 'string') || conditions.some(label => typeof label !== 'string')
+      || record.cells.length < 2) {
+      throw new Error('Grouped reduction requires an admitted raw Grouped Box source.');
+    }
+    const width = groups.length * span;
+    const logical = projection ? projectData(record.cells, projection) : record.cells;
+    if (!sameOwnerSourceValues(logical, payload.data) || logical[0]?.length < width
+      || logical.some(row => row.slice(width).some(isMeaningfulCell))
+      || logical.slice(2).some(row => row.some(value => typeof value === 'string' && value.trimStart().startsWith('=')))) {
+      throw new Error('Grouped reduction source roles or formula observations are unresolved.');
+    }
+    const exclusions = Shared.hot.normalizeOwnerExclusionState(payload.exclusions);
+    const rows = record.rowIds, columns = record.columnIds;
+    let mask = {
+      rows: exclusions.rows.filter(r => r >= 2 && r < rows.length).map(r => rows[r]),
+      cols: exclusions.cols.filter(c => c < width).map(c => columns[c]),
+      cells: exclusions.cells.filter(([r,c]) => r >= 2 && r < rows.length && c < width)
+        .map(([r,c]) => [rows[r], columns[c]])
+    };
+    const resultAxes = projection ? groupedProjectedAxes(projection, rows, columns, span, groups.length)
+      : groupedPhysicalAxes(columns,span,groups.length);
+    if(!resultAxes) throw new Error('Invalid grouped reduction role proof.');
+    if (projection) {
+      const excludedRows = new Set(exclusions.rows), excludedCols = new Set(exclusions.cols);
+      const excludedCells = new Set(exclusions.cells.map(([r,c]) => `${r}:${c}`));
+      const cells = [];
+      for (let r = 2; r < projection.cells.length; r++) {
+        for (let c = 0; c < width; c++) {
+          if (!excludedRows.has(r) && !excludedCols.has(c) && !excludedCells.has(`${r}:${c}`)) continue;
+          const index = projection.cells[r][c];
+          cells.push([rows[Math.floor(index / projection.width)], columns[index % projection.width]]);
+        }
+      }
+      mask = { rows: [], cols: [], cells };
+    }
+    return {
+      version: 5, kind: 'grouped-cell-reduction', ...reduction, ...singletonPolicy,
+      sourceOwnerKey: ownerKey, sourceRevision: record.revision,
+      sourceRowIds: rows.slice(), sourceColumnIds: columns.slice(), mask,
+      groups: groups.slice(), conditions: conditions.slice(),
+      resultAxes, ...(projection ? { sourceProjection: projection } : {})
+    };
+  }
+
+  function prepareGroupedReduction(record, payload, ownerKey, projection = null, recipe = {}) {
+    const computation = describeGroupedReduction(record,payload,ownerKey,projection,recipe);
+    return { computation, data: computeGroupedReduction(record.cells, computation) };
+  }
+
+  // Result roles are partitions of physical source columns. A surviving role
+  // must have a unique reciprocal overlap; disjoint roles are insertions or
+  // removals, not positional replacements. A split or merge retires every
+  // non-reciprocal role; its metadata stays in the existing detached history
+  // rather than being assigned to an arbitrary child or parent. Union keys
+  // for surviving roles are symmetric on history replay.
+  function groupedResultAxisKeys(before, after, prefix) {
+    const index = roles => {
+      const byId = new Map();
+      for (const [i, role] of roles.entries()) {
+        if (!role.length) return null;
+        for (const id of role) {
+          if (byId.has(id)) return null;
+          byId.set(id,i);
+        }
+      }
+      return byId;
+    };
+    const oldIndex = index(before), newIndex = index(after);
+    if (!oldIndex || !newIndex) return null;
+    const matches = (roles, other) => roles.map(role =>
+      new Set(role.filter(id => other.has(id)).map(id => other.get(id))));
+    const forward = matches(before,newIndex), reverse = matches(after,oldIndex);
+    const reciprocal = (matches, other, i) => {
+      if(matches[i].size !== 1) return null;
+      const j = matches[i].values().next().value;
+      return other[j].size === 1 && other[j].has(i) ? j : null;
+    };
+    const key = ids => prefix + JSON.stringify([...new Set(ids)].sort((a,b)=>
+      typeof a === 'number' && typeof b === 'number' ? a-b : String(a).localeCompare(String(b), 'en')));
+    const oldKeys = before.map((role,i) => {
+      const j = reciprocal(forward,reverse,i);
+      return key(j === null ? role : role.concat(after[j]));
+    });
+    const newKeys = after.map((role,i) => {
+      const j = reciprocal(reverse,forward,i);
+      return j === null ? key(role) : oldKeys[j];
+    });
+    return { before:[prefix+'header',...oldKeys], after:[prefix+'header',...newKeys] };
+  }
+
+  function groupedPhysicalAxes(ids, span, count) {
+    if(!Array.isArray(ids) || !Number.isSafeInteger(span) || span < 1
+      || !Number.isSafeInteger(count) || count < 1 || span * count > ids.length) return null;
+    const columns = Array.from({length:count}, (_, index) => ids.slice(index*span,(index+1)*span));
+    const rows = Array.from({length:span}, (_, index) => columns.map(block=>block[index]));
+    const axes = {rows,columns};
+    return validGroupedResultAxes(axes) ? axes : null;
+  }
+
+  function describeGroupedSourceRoles(payload, record) {
+    const config=payload?.config;
+    if(payload?.type!=='box' || config?.tableFormat!=='grouped' || config.inputData) return null;
+    const grouped=config.grouped;
+    const span=grouped?.replicatesPerGroup,count=grouped?.groups?.length;
+    if(grouped?.conditions?.length!==span || count<2
+      || !groupedPhysicalAxes(record?.columnIds,span,count)) return null;
+    return {span,count};
+  }
+
+  // Source group palettes and result axes use the same reciprocal physical
+  // overlap rule. Unlike result grids, source palette arrays have no header.
+  function groupedRoleIdentityTransform(before, after, history = new Map()) {
+    const keys = groupedResultAxisKeys(before,after,'group:');
+    return keys && identityTransform(keys.before.slice(1),keys.after.slice(1),history,
+      key=>typeof key==='string');
+  }
+
+  function planGroupedRoleRepartition(record, from, span, maxSpan) {
+    if(!Array.isArray(record?.columnIds) || !from
+      || !Number.isSafeInteger(maxSpan) || maxSpan < 1
+      || !Number.isSafeInteger(span) || span < 1 || span > maxSpan || span === from.span
+      || !Number.isSafeInteger(record.nextColumnId) || record.nextColumnId < 0) return null;
+    const before = groupedPhysicalAxes(record.columnIds, from.span, from.count);
+    if(!before) return null;
+    const count = Math.max(2, Math.ceil(from.span * from.count / span));
+    const width = Math.max(record.columnIds.length, span * count);
+    const columns = planAxisMutation(record.columnIds, record.nextColumnId, width, null, 'column');
+    const after = groupedPhysicalAxes(columns.ids, span, count);
+    return after && {before, after, width, groupedRoles:{before:from, after:{span,count}}};
+  }
+
+  function validGroupedResultAxes(axes) {
+    const { rows, columns } = axes || {};
+    if(!Array.isArray(rows) || !rows.length || !Array.isArray(columns) || !columns.length) return false;
+    if(rows.some(role=>!Array.isArray(role) || role.length < columns.length)
+      || columns.some(role=>!Array.isArray(role) || role.length < rows.length)) return false;
+    const physicalCell = id => typeof id === 'string' && /^r:\d+\/c:\d+$/.test(id);
+    const projected = physicalCell(rows[0][0]);
+    const rowById = new Map();
+    for(const [index,role] of rows.entries()) for(const id of role){
+      if((projected ? !physicalCell(id) : !Number.isSafeInteger(id) || id < 0) || rowById.has(id)) return false;
+      rowById.set(id,index);
+    }
+    const seen = new Set();
+    for(const role of columns){
+      const rowIndices = new Set();
+      for(const id of role){
+        const row = rowById.get(id);
+        if(row === undefined || seen.has(id) || (!projected && rowIndices.has(row))) return false;
+        seen.add(id);
+        rowIndices.add(row);
+      }
+      if(rowIndices.size !== rows.length) return false;
+    }
+    return seen.size === rowById.size;
+  }
+
+  // Result-role identity is scoped to the computed owner. The physical
+  // partition supplies the initial identity; a surviving reciprocal role
+  // keeps that identity even when its membership changes. Newly introduced
+  // roles get a fresh lifetime, including after an earlier split/merge.
+  const groupedRoleFontPrefix = 'heatmap-role-v1:';
+  const groupedRolePartition = role => JSON.stringify(role.slice().sort((a,b)=>
+    typeof a === 'number' && typeof b === 'number' ? a-b : String(a).localeCompare(String(b),'en')));
+  const isGroupedRoleFontKey = key => typeof key === 'string' && key.startsWith(groupedRoleFontPrefix);
+  // Correlation projects one source role onto two independent display axes.
+  // Those occurrences share the physical lifetime but not their typography.
+  const groupedCorrelationFontKey = (role,axis) => `${role}:corr-${axis}`;
+  const groupedRoleFontOccurrences = role => ({font:role,
+    correlationRow:groupedCorrelationFontKey(role,'row'),
+    correlationColumn:groupedCorrelationFontKey(role,'column')});
+  const groupedRoleFontKeys = roles => roles.rows.concat(roles.columns).filter(Boolean)
+    .flatMap(role=>Object.values(groupedRoleFontOccurrences(role)));
+  function groupedRoleFontCollection(key){
+    if(!isGroupedRoleFontKey(key)) return null;
+    if(key.endsWith(':corr-row')) return 'rowLabels';
+    if(key.endsWith(':corr-column')) return 'columnLabels';
+    return key.startsWith(groupedRoleFontPrefix+'row:')?'rowLabels'
+      :key.startsWith(groupedRoleFontPrefix+'column:')?'columnLabels':null;
+  }
+  function groupedRoleIdentity(config, axes){
+    if(!validGroupedResultAxes(axes)) return null;
+    const saved = config?.groupedRoleIdentity;
+    if(saved && (!Number.isSafeInteger(saved.nextId) || saved.nextId < 0)) return null;
+    const result = {nextId:saved?.nextId ?? 0};
+    const used = new Set();
+    for(const [field,axis] of [['rows','row'],['columns','column']]){
+      const partitions = axes[field].map(groupedRolePartition);
+      const map = saved?.[field];
+      if(saved && (!map || Object.keys(map).length !== partitions.length)) return null;
+      const keys = partitions.map(partition => saved ? map[partition]
+        : groupedRoleFontPrefix+axis+':p:'+partition);
+      const prefix = groupedRoleFontPrefix+axis+':';
+      for(const key of keys){
+        if(typeof key !== 'string' || !key.startsWith(prefix) || used.has(key)) return null;
+        const suffix=key.slice(prefix.length);
+        if(suffix.startsWith('g:')){
+          const n=Number(suffix.slice(2));
+          if(!/^g:\d+$/.test(suffix)||!Number.isSafeInteger(n)||n>=result.nextId) return null;
+        }else{
+          if(!suffix.startsWith('p:')) return null;
+          let partition;
+          try{partition=JSON.parse(suffix.slice(2));}catch{return null;}
+          if(!Array.isArray(partition)||!partition.length||new Set(partition).size!==partition.length
+            || !partition.every(id=>Number.isSafeInteger(id)&&id>=0 || typeof id==='string'&&/^r:\d+\/c:\d+$/.test(id))
+            || groupedRolePartition(partition)!==suffix.slice(2)) return null;
+        }
+        used.add(key);
+      }
+      result[field] = keys;
+    }
+    return result;
+  }
+
+  // A detached reduction owns an ordinary labelled matrix. Its physical
+  // roles are the canonical source-axis IDs, not the former source partition
+  // and not the current display index. IDs are local to the owner font map.
+  function matrixRoleIdentity(axes){
+    if(!axes || !axes.rowIds.length || !axes.columnIds.length) return null;
+    const key=(axis,value)=>value==null?null:groupedRoleFontPrefix+axis+':i:'+value;
+    return {rows:axes.rowIds.slice(1).map(value=>key('row',value)),
+      columns:axes.columnIds.slice(1).map(value=>key('column',value))};
+  }
+
+  function heatmapRoleIdentity(owner, record=null){
+    const binding=owner?.dataBindings?.[0];
+    if(binding?.computed?.kind==='grouped-cell-reduction'){
+      return groupedRoleIdentity(owner.payload.config,binding.computed.resultAxes);
+    }
+    if(owner?.payload?.config?.matrixInputRoles!=='labelled') return null;
+    return matrixRoleIdentity(resolveOwnerSourceAxes(owner.payload,owner.datasetId?binding:null,record));
+  }
+
+  function transferGroupedMatrixRoles(payload, computation, axes){
+    const prior=groupedRoleIdentity(payload.config,computation.resultAxes);
+    const next=matrixRoleIdentity(axes);
+    if(!prior||!next||prior.rows.length!==next.rows.length||prior.columns.length!==next.columns.length){
+      throw new Error('Independent matrix axes do not match the admitted reduction roles.');
+    }
+    const map=new Map();
+    for(const axis of ['rows','columns']) for(const [index,role] of prior[axis].entries()){
+      const before=groupedRoleFontOccurrences(role),after=groupedRoleFontOccurrences(next[axis][index]);
+      Object.keys(before).forEach(key=>map.set(before[key],after[key]));
+    }
+    const admitted=readGroupedRoleTypography(payload,computation.resultAxes,prior);
+    if(!admitted) throw new Error('Unproven reduction typography transfer.');
+    const fontStyles={};
+    for(const [key,value] of Object.entries(admitted)){
+      const target=isGroupedRoleFontKey(key)?map.get(key):key;
+      if(!target||Object.hasOwn(fontStyles,target)) throw new Error('Unproven reduction typography transfer.');
+      fontStyles[target]=value;
+    }
+    const config={...payload.config,matrixInputRoles:'labelled'};
+    delete config.groupedRoleIdentity;
+    if(Object.keys(fontStyles).length) config.fontStyles=fontStyles;
+    else delete config.fontStyles;
+    const result={...payload,config};
+    // Cached role keys describe the old computation, not this new owner.
+    delete result.renderModelCache;
+    return result;
+  }
+
+  function readGroupedRoleTypography(payload,before,old){
+    const config=payload.config||{};
+    if(!old) return null;
+    const fonts={...config.fontStyles};
+    const legacy=Object.keys(fonts).filter(key=>/^(row|column)-label-\d+$/.test(key));
+    if(legacy.length){
+      // Old keys owned display slots, not source roles. Translate only when
+      // the current saved display order is provably the raw physical order.
+      // Clustered, filtered or transformed views have no such proof.
+      if(config.view!=='values'||config.clustering?.rows?.enabled!==false
+        ||config.clustering?.columns?.enabled!==false
+        ||Object.entries(config.filters||{}).some(([key,value])=>key.endsWith('Enabled')&&value)
+        ||(payload.activeDataViewId&&payload.activeDataViewId!=='raw')
+        ||(payload.dataViews?.activeViewId&&payload.dataViews.activeViewId!=='raw')
+        ||payload.data?.length!==before.rows.length+1
+        ||payload.data.some(row=>row.length!==before.columns.length+1)) return null;
+      for(const key of legacy){
+        const [,axis,index]=/^(row|column)-label-(\d+)$/.exec(key);
+        const target=old[axis==='row'?'rows':'columns'][Number(index)];
+        if(!target||Object.hasOwn(fonts,target)) return null;
+        fonts[target]=fonts[key];
+        delete fonts[key];
+      }
+    }
+    const known=new Set(groupedRoleFontKeys(old));
+    if(Object.keys(fonts).some(key=>isGroupedRoleFontKey(key)&&!known.has(key))) return null;
+    return fonts;
+  }
+
+  function planGroupedRoleTypography(payload,before,after,joint){
+    const config=payload.config||{};
+    const old=groupedRoleIdentity(config,before);
+    const fonts=readGroupedRoleTypography(payload,before,old);
+    if(!fonts) return null;
+    const oldKeys=[{},...old.rows.map(groupedRoleFontOccurrences),{},...old.columns.map(groupedRoleFontOccurrences)];
+    const indexed=Object.fromEntries(oldKeys.flatMap((entry,index)=>entry.font?[[index,entry.font]]:[]));
+    const retained=joint.indexed(indexed,'result.roleIdentity');
+    let nextId=old.nextId;
+    const nextKeys=[{}];
+    const identity={rows:{},columns:{},nextId};
+    const used=new Set();
+    for(const [field,axis] of [['rows','row'],['columns','column']]){
+      if(field==='columns') nextKeys.push({});
+      for(const role of after[field]){
+        const font=retained[nextKeys.length] ?? groupedRoleFontPrefix+axis+':g:'+nextId++;
+        if(used.has(font)) return null;
+        used.add(font);
+        identity[field][groupedRolePartition(role)]=font;
+        nextKeys.push(groupedRoleFontOccurrences(font));
+      }
+    }
+    identity.nextId=nextId;
+    const fontStyles=joint.keyed(fonts,'result.roleTypography',oldKeys,nextKeys);
+    if(!fontStyles || !groupedRoleIdentity({groupedRoleIdentity:identity},after)) return null;
+    const next={...config,groupedRoleIdentity:identity};
+    if(Object.keys(fontStyles).length) next.fontStyles=fontStyles;
+    else delete next.fontStyles;
+    return next;
+  }
+
+  function planGroupedResultRoleChange(payload, before, after, tableUi, history = {}) {
+    if(!validGroupedResultAxes(before) || !validGroupedResultAxes(after)) return null;
+    // The ordinary correlation result has no independent coordinate metadata;
+    // its source revision is invalidated by the existing dependency pipeline.
+    // Other descendants and unproven legacy display-order fonts require
+    // identity adapters. Never interpret a displayed index as a source role.
+    const admitsView = view => view.id === 'raw' || view.kind === 'raw'
+      || (view.kind === 'derived' && view.sourceViewId === 'raw'
+        && view.computationKey === 'heatmap:correlation-matrix'
+        && view.transformSpec?.type === 'heatmapCorrelationMatrix'
+        && view.transformSpec.numericalVersion === Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION
+        && view.shareExclusions === false
+        && !view.exclusions && !view.filters);
+    if (payload.dataViews?.views?.some(view=>!admitsView(view))) return null;
+    const rows = groupedResultAxisKeys(before.rows,after.rows,'row:');
+    const columns = groupedResultAxisKeys(before.columns,after.columns,'column:');
+    if (!rows || !columns) return null;
+    const validKey = key => typeof key === 'string';
+    const joint = identityTransform(rows.before.concat(columns.before), rows.after.concat(columns.after),
+      history.joint, validKey);
+    const column = identityTransform(columns.before,columns.after,history.columns,validKey);
+    const config=planGroupedRoleTypography(payload,before,after,joint);
+    if(!config) return null;
+    const mask = Shared.hot.normalizeOwnerExclusionState(payload.exclusions);
+    const inRows = r => r >= 0 && r < rows.before.length;
+    const inColumns = c => c >= 0 && c < columns.before.length;
+    // Spare editor capacity is not a result role and must not acquire one.
+    if (!mask.rows.every(inRows) || !mask.cols.every(inColumns)
+      || !mask.cells.every(([r,c])=>inRows(r)&&inColumns(c))) return null;
+    const previousOffset = rows.before.length, nextOffset = rows.after.length;
+    const exclusions = Shared.hot.normalizeOwnerExclusionState({
+      rows:joint.references(mask.rows,'result.rows',r=>[r],(_,[r])=>r),
+      cols:joint.references(mask.cols,'result.cols',c=>[previousOffset+c],(_,[c])=>c-nextOffset),
+      cells:joint.references(mask.cells,'result.cells',([r,c])=>[r,previousOffset+c],(_,[r,c])=>[r,c-nextOffset])
+    });
+    let nextUi = column.table(tableUi);
+    // A result selection belongs to both physical axes. Retain the entire
+    // rectangle in the same detached history as cell exclusions; independent
+    // row/column projection cannot restore a retired corner on undo.
+    const selection = tableUi?.selection;
+    if (nextUi && (selection || joint.detached.has('result.selection'))) {
+      const positions = (first,last) => Array.from({length:Math.abs(last-first)+1},(_,i)=>first+i*Math.sign(last-first));
+      const admitted = selection?.from && selection?.to
+        && [selection.from.row,selection.to.row].every(r=>Number.isSafeInteger(r)&&inRows(r))
+        && [selection.from.col,selection.to.col].every(c=>Number.isSafeInteger(c)&&inColumns(c));
+      const restored = joint.references(admitted?[selection]:[],'result.selection',value=>[
+        ...positions(value.from.row,value.to.row),...positions(value.from.col,value.to.col).map(c=>previousOffset+c)
+      ],(value,mapped)=>{
+        const rowCount=Math.abs(value.to.row-value.from.row)+1;
+        const rs=mapped.slice(0,rowCount),cs=mapped.slice(rowCount).map(c=>c-nextOffset);
+        if(Math.max(...rs)-Math.min(...rs)!==rs.length-1 || Math.max(...cs)-Math.min(...cs)!==cs.length-1) return null;
+        const ends=(values,forward)=>forward?[Math.min(...values),Math.max(...values)]:[Math.max(...values),Math.min(...values)];
+        const [r1,r2]=ends(rs,value.from.row<=value.to.row),[c1,c2]=ends(cs,value.from.col<=value.to.col);
+        return {...value,from:{...value.from,row:r1,col:c1},to:{...value.to,row:r2,col:c2}};
+      },{single:true});
+      nextUi={...nextUi,selection:restored[0]||null};
+    }
+    return { payload:withOwnerSourceMetadata({...payload,config},exclusions,column.filters(payload.filters)),tableUi:nextUi,
+      detached:{joint:joint.detached,columns:column.detached} };
+  }
+
+  function computeGroupedReduction(sourceData, computation) {
+    const recipe = groupedReductionRecipe(computation);
+    const singletonPolicy = groupedSingletonPolicy(computation, recipe.method);
+    const { sourceOwnerKey, sourceRevision, sourceRowIds, sourceColumnIds, mask,
+      groups, conditions, resultAxes, sourceProjection } = computation;
+    const validIds = ids => Array.isArray(ids) && new Set(ids).size === ids.length
+      && ids.every(value => Number.isSafeInteger(value) && value >= 0);
+    const span = conditions?.length;
+    if (computation.kind !== 'grouped-cell-reduction' || computation.method !== recipe.method
+      || computation.title !== recipe.title
+      || typeof sourceOwnerKey !== 'string' || !sourceOwnerKey
+      || !Number.isSafeInteger(sourceRevision) || sourceRevision < 0
+      || !validIds(sourceRowIds) || !validIds(sourceColumnIds)
+      || sourceRowIds.length !== sourceData.length || sourceColumnIds.length !== matrixWidth(sourceData)
+      || sourceData.length < 2 || !Array.isArray(groups) || !groups.length || !Array.isArray(conditions) || !span
+      || groups.some(label => typeof label !== 'string') || conditions.some(label => typeof label !== 'string')) {
+      throw new Error('Invalid grouped reduction source proof.');
+    }
+    const width = groups.length * span;
+    const expectedAxes = sourceProjection
+      ? groupedProjectedAxes(sourceProjection, sourceRowIds, sourceColumnIds, span, groups.length)
+      : groupedPhysicalAxes(sourceColumnIds,span,groups.length);
+    const logical = sourceProjection ? projectData(sourceData, sourceProjection) : sourceData;
+    if (!expectedAxes || JSON.stringify(resultAxes?.columns) !== JSON.stringify(expectedAxes.columns)
+      || JSON.stringify(resultAxes?.rows) !== JSON.stringify(expectedAxes.rows)
+      || logical.some(row => row.slice(width).some(isMeaningfulCell))
+      || logical.slice(2).some(row => row.some(value => typeof value === 'string' && value.trimStart().startsWith('=')))) {
+      throw new Error('Invalid grouped reduction role proof.');
+    }
+    const rowIndex = new Map(sourceRowIds.map((value,index) => [value,index]));
+    const colIndex = new Map((sourceProjection ? sourceColumnIds : sourceColumnIds.slice(0,width))
+      .map((value,index) => [value,index]));
+    const rowAllowed = value => rowIndex.has(value) && rowIndex.get(value) >= (sourceProjection ? 1 : 2);
+    const mapped = sourceProjection ? new Set(expectedAxes.rows.flat()) : null;
+    if (!validIds(mask?.rows) || !validIds(mask?.cols) || !Array.isArray(mask?.cells)
+      || !mask.rows.every(rowAllowed) || !mask.cols.every(value => colIndex.has(value))
+      || (sourceProjection && (mask.rows.length || mask.cols.length))
+      || mask.cells.some(pair => !Array.isArray(pair) || pair.length !== 2
+        || !rowAllowed(pair[0]) || !colIndex.has(pair[1])
+        || (mapped && !mapped.has(`r:${pair[0]}/c:${pair[1]}`)))) {
+      throw new Error('Invalid grouped reduction exclusion proof.');
+    }
+    const included = Shared.hot.applyExclusionsToMatrix(sourceData, {
+      rows: mask.rows.map(value => rowIndex.get(value)),
+      cols: mask.cols.map(value => colIndex.get(value)),
+      cells: mask.cells.map(([r,c]) => [rowIndex.get(r),colIndex.get(c)])
+    });
+    const observed = Shared.boxStatsModel.collectGroupedObservations(
+      sourceProjection ? projectData(included, sourceProjection) : included, {
+      groupsCount: groups.length, conditionsCount: span, headerRows: 2,
+      parseValue: Shared.numericMoments.observation
+    }).observedCellData;
+    const reduce = values => {
+      if (!values.length) return null;
+      if (values.length === 1 && singletonPolicy.singletonPolicy === 'zero') return 0;
+      const distribution = Shared.boxStatsModel.computeTraceSummary(values, { assumeFiniteValues: true });
+      let value;
+      switch (recipe.method) {
+        case 'mean': value = distribution.mean; break;
+        case 'median': value = distribution.median; break;
+        case 'geomean': value = Shared.boxStatsModel.resolveTraceSummary(values,{mode:'geo-mean',distribution}).centerValue; break;
+        case 'sd': value = distribution.count > 1 ? distribution.sd : NaN; break;
+        case 'sem': value = distribution.count > 1 ? distribution.sd / Math.sqrt(distribution.count) : NaN; break;
+        case 'cv': value = distribution.count > 1 && distribution.mean !== 0 ? distribution.sd / Math.abs(distribution.mean) : NaN; break;
+      }
+      return Number.isFinite(value) ? value : null;
+    };
+    const columnTitle = index => {
+      let label = '';
+      for (let n=index; n>=0; n=Math.floor(n/26)-1) label=String.fromCharCode(65+n%26)+label;
+      return label;
+    };
+    return [['', ...groups.map((label,g)=>recipe.columnLabelMode === 'ordinal' ? columnTitle(g) : label)],
+      ...conditions.map((label,c) => [recipe.rowLabelMode === 'ordinal' ? String(c+1) : label, ...groups.map((_,g) => {
+      const values = observed[g][c];
+      return reduce(values);
+    })])];
+  }
+
+  // Result axes are headers, never observations (even when labels are numeric).
+  function groupedReductionDomain(data) {
+    let min=Infinity, max=-Infinity;
+    for (const row of data.slice(1)) for (const value of row.slice(1)) {
+      if (!Number.isFinite(value)) continue;
+      min=Math.min(min,value);
+      max=Math.max(max,value);
+    }
+    return Number.isFinite(min) && Number.isFinite(max) ? {min,max} : null;
+  }
+
+  function validateGroupedReductionOwners(tabs, resolveRecord) {
+    for (const tab of tabs) {
+      const binding = tab?.dataBindings?.[0];
+      const computed = binding?.computed;
+      if (computed?.version !== 5) continue;
+      const record = resolveRecord(tab);
+      const owners = tabs.filter(owner => owner.datasetId === tab.datasetId
+        && owner.dataBindings?.[0]?.groupedReductionOwnerKey === computed.sourceOwnerKey);
+      if (!record || tab.type !== 'heatmap' || binding.projection || owners.length !== 1 || owners[0] === tab
+        || owners[0].dataBindings[0].computed) {
+        throw new Error('Grouped reduction source owner is missing or ambiguous. Save its source with the result.');
+      }
+      const expected = prepareGroupedReduction(record, owners[0].payload, computed.sourceOwnerKey,
+        owners[0].dataBindings[0].projection, computed);
+      if (JSON.stringify(expected.computation) !== JSON.stringify(computed)
+        || !sameMatrix(expected.data, tab.payload.data)) {
+        throw new Error('Grouped reduction differs from its committed source owner.');
+      }
+      const roles=groupedRoleIdentity(tab.payload.config,computed.resultAxes);
+      if(!roles || Object.keys(tab.payload.config?.fontStyles||{}).some(key=>
+        isGroupedRoleFontKey(key)&&!groupedRoleFontKeys(roles).includes(key))){
+        throw new Error('Grouped result typography does not belong to its physical roles.');
+      }
+    }
+  }
+
   function computePrimaryData(sourceData, computation, schema) {
+    if (computation?.version === 5) {
+      if (schema != null) throw new Error('Grouped reduction cannot consume typed summary data.');
+      return computeGroupedReduction(sourceData, computation);
+    }
     if (computation?.version === 4) return computeSummaryLinkedData(sourceData, computation, schema);
     if (computation?.version === 3) {
       if (schema != null) throw new Error('Raw computation cannot consume typed summary data.');
@@ -1330,7 +2871,7 @@
     const primaryData = includeData
       ? (binding?.computed ? computePrimaryData(sourceProjection, binding.computed, payload.config?.inputData) : sourceProjection)
       : null;
-    const rawData = preserveShape && includeData
+    const rawData = preserveShape && includeData && binding?.computed?.version !== 5
       ? preserveViewDataShape(primaryData, payload.data) : primaryData;
     const nextViews = views && Array.isArray(views.views) ? {
       ...views,
@@ -1355,7 +2896,7 @@
     const staleActive = nextViews?.views?.some(view => view.sourceDataStale === true
       && view.id === (payload.activeDataViewId || views?.activeViewId));
     if (staleActive) nextViews.activeViewId = 'raw';
-    return { ...payload, data: rawData, ...(nextViews ? { dataViews: nextViews } : {}),
+    return { ...withoutIndependentSourceAxes(payload), data: rawData, ...(nextViews ? { dataViews: nextViews } : {}),
       ...(staleActive ? { activeDataViewId: 'raw' } : {}) };
   }
   const id = () => {
@@ -1367,6 +2908,113 @@
     global.crypto.getRandomValues(bytes);
     return Array.from(bytes, x => x.toString(16).padStart(2, '0')).join('');
   };
+  // A promotion preserves the independent source's lifetime and allocator.
+  // A demotion on history replay must be the same physical matrix, not an
+  // arbitrary owner projection that happens to contain equal observations.
+  function independentFromLinked(payload, binding, record, { fork = false } = {}) {
+    if (!record || binding?.datasetId !== record.id || binding.role !== 'primary') {
+      throw new Error('Missing canonical source for independent ownership transfer.');
+    }
+    const ownerRoleAxes = readBoundOwnerRoleAxes(payload, binding);
+    let projected = projectPayload(payload, record.cells, { binding });
+    if (fork && binding.computed && projected.dataViews) {
+      // The copied primary matrix is now ordinary entered data. Only its
+      // Raw descriptor changes authority; existing derived views stay read-only.
+      projected = { ...projected, dataViews: { ...projected.dataViews,
+        views: projected.dataViews.views.map(view => view.kind === 'raw' || view.id === 'raw'
+          ? { ...view, title: 'Raw', readOnly: false } : view) } };
+    }
+    const grouped= binding.computed?.kind==='grouped-cell-reduction';
+    if (!supportsIndependentSourceAxes(payload.type, payload) && !(fork && grouped)) return projected;
+    const projection = binding.projection;
+    const direct = !binding.computed && sameMatrix(record.cells, projected.data)
+      && (!projection || (projection.width === record.columnIds.length
+        && projection.cells.length === record.cells.length
+        && projection.cells.every((row, r) => row.length === record.cells[r].length
+          && row.every((cell, c) => cell === r * projection.width + c || cell === null))));
+    if (!fork && !direct) throw new Error('Ownership replay requires the original direct source projection.');
+    const evidence = direct ? record : resolveOwnerSourceAxes(projected, binding, record);
+    const complete = evidence && !evidence.rowIds.includes(null) && !evidence.columnIds.includes(null);
+    const preserveOwnerColumns = ownerRoleAxes
+      && ownerRoleAxes.columnIds.length === matrixWidth(projected.data);
+    const axes = normalizeSourceAxes(projected.data, preserveOwnerColumns
+      ? { columnIds: ownerRoleAxes.columnIds, nextColumnId: ownerRoleAxes.nextColumnId,
+        ...(complete ? { rowIds: evidence.rowIds, nextRowId: record.nextRowId } : {}) }
+      : complete ? { rowIds: evidence.rowIds, columnIds: evidence.columnIds,
+        nextRowId: record.nextRowId, nextColumnId: record.nextColumnId } : {});
+    const sourceId = ownerRoleAxes && !fork ? ownerRoleAxes.sourceIdentity : fork ? id() : record.id;
+    if(fork && grouped) projected=transferGroupedMatrixRoles(projected,binding.computed,axes);
+    if (fork) {
+      // The exact canonical projection proves which physical roles survive
+      // the copy. A computed primary is a new interpretation, so it cannot
+      // transfer selections from the original observations.
+      const columns = new Map();
+      if (ownerRoleAxes && preserveOwnerColumns) ownerRoleAxes.columnIds.forEach((column,index) => {
+        columns.set(column, axes.columnIds[index]);
+      });
+      else if (!binding.computed && evidence) evidence.columnIds.forEach((column,index) => {
+        if (column != null) columns.set(column,axes.columnIds[index]);
+      });
+      projected = transferSourcePreferences(projected,ownerRoleAxes?.sourceIdentity || record.id,sourceId,columns);
+    }
+    return { ...projected, sourceAxes: Object.freeze({ version: 1, ...axes,
+      sourceId, revision: fork ? 0 : Math.max(ownerRoleAxes?.sourceRevision ?? -1, record.revision) }) };
+  }
+
+  // Independent XY sources and linked datasets occupy one scientific
+  // identity namespace. A linked group is one source; each independent
+  // owner is a separate source even when its archive was appended twice.
+  function namespaceArchiveSources(existingTabs, incomingTabs) {
+    const sourceIdOf = tab => {
+      const axes = readIndependentSourceAxes(tab?.payload);
+      if (tab?.datasetId) {
+        if (axes) throw new Error('A linked owner cannot carry independent source axes.');
+        if (typeof tab.datasetId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(tab.datasetId)) {
+          throw new Error('Invalid linked dataset ID.');
+        }
+        return tab.datasetId;
+      }
+      return axes?.sourceId || null;
+    };
+    const occupied = new Set(existingTabs.map(sourceIdOf).filter(Boolean));
+    const reserved = new Set([...occupied, ...incomingTabs.map(sourceIdOf).filter(Boolean)]);
+    const claim = value => {
+      let next = value;
+      if (occupied.has(next)) {
+        do { next = id(); } while (reserved.has(next) || occupied.has(next));
+      }
+      occupied.add(next);
+      return next;
+    };
+    // Reserve linked groups first, so legacy independent collisions cannot
+    // rewrite an otherwise valid shared source or split its owners.
+    const linked = new Map();
+    for (const tab of incomingTabs) {
+      if (tab?.datasetId && !linked.has(tab.datasetId)) {
+        linked.set(tab.datasetId, claim(tab.datasetId));
+      }
+    }
+    return incomingTabs.map(tab => {
+      if (tab?.datasetId) {
+        const datasetId = linked.get(tab.datasetId);
+        if (datasetId === tab.datasetId) return tab;
+        return { ...tab, datasetId, payload:transferSourcePreferences(tab.payload,tab.datasetId,datasetId),
+          dataBindings: (tab.dataBindings || []).map(binding => ({
+            ...binding, datasetId
+          })) };
+      }
+      const axes = readIndependentSourceAxes(tab?.payload);
+      if (!axes?.sourceId) return tab;
+      const sourceId = claim(axes.sourceId);
+      if (sourceId === axes.sourceId) return tab;
+      // This is a new independent lifetime, not a source edit or a
+      // reassignment of stored observations. Numerical proofs must be
+      // revalidated by their ordinary consumers against the new identity.
+      return { ...tab, payload: { ...transferSourcePreferences(tab.payload,axes.sourceId,sourceId),
+        sourceAxes: Object.freeze({ ...axes, sourceId, revision: 0 }) } };
+    });
+  }
+
   // Consumer admission is a workspace/session concern, not a source
   // validation rule. The store never guesses the input semantics from layout.
   function createStore(workspaceState, { admitSummarySource, admitProjectedSummarySource = false } = {}) {
@@ -1404,6 +3052,17 @@
     }
     const findTab = tabId => workspaceState.tabs.find(tab => tab.id === tabId) || null;
     const members = datasetId => workspaceState.tabs.filter(tab => tab.datasetId === datasetId && !tab.isWelcome);
+    function createPromotedRecord(tab, data, schema = null) {
+      if (!sameMatrix(tab.payload.data, data)) throw new Error('Promotion requires the committed independent matrix.');
+      const axes = readIndependentSourceAxes(tab.payload) || {};
+      const datasetId = axes.sourceId || tab.datasetId || id();
+      if (datasets.has(datasetId) || workspaceState.tabs.some(other => other !== tab && !other.datasetId
+        && other.payload?.sourceAxes?.sourceId === datasetId)) {
+        throw new Error('Scientific source identity belongs to another owner.');
+      }
+      return immutableRecord(datasetId, axes.revision ?? 0, immutableMatrix(data),
+        axes.rowIds, axes.nextRowId, axes.columnIds, axes.nextColumnId, schema);
+    }
     const ensure = tab => {
       if (!tab || tab.isWelcome || !tab.type || !Array.isArray(tab.payload?.data)) {
         throw new Error('Cannot link a tab without a committed raw-data payload.');
@@ -1414,11 +3073,9 @@
         if (!sameSchema(record.schema || null, schema)) throw new Error('Linked source schema conflicts with its owner.');
         return record;
       }
-      const datasetId = tab.datasetId || id();
-      if (datasets.has(datasetId)) throw new Error('Duplicate dataset ID on creation.');
-      const record = immutableRecord(datasetId, 0, immutableMatrix(tab.payload.data), undefined, undefined, undefined, undefined, schema);
-      datasets.set(datasetId, record);
-      tab.datasetId = datasetId;
+      const record = createPromotedRecord(tab, tab.payload.data, schema);
+      datasets.set(record.id, record);
+      tab.datasetId = record.id;
       return record;
     };
     const attach = (tab, record, groupId) => {
@@ -1445,9 +3102,33 @@
       sourceTab.dataBindings = [{ ...sourceTab.dataBindings?.[0], role: 'primary', datasetId: record.id }];
       attach(targetTab, record, groupId);
       targetTab.dataBindings = JSON.parse(JSON.stringify(sourceTab.dataBindings));
+      delete targetTab.dataBindings[0].groupedReductionOwnerKey;
       return snapshot(record.id);
     };
-    const importView = (tab, { sourceKey, data, projection, computed }) => {
+    const makeGroupedReductionLink = (source, target, recipe = {}, validatePrepared = null) => {
+      if (source === target || !workspaceState.tabs.includes(source) || !workspaceState.tabs.includes(target)
+        || target.type !== 'heatmap' || target.datasetId || source.dataBindings?.[0]?.computed
+        || (source.prismBinding && !source.dataBindings?.[0]?.projection)) {
+        throw new Error('Grouped reduction requires an admitted raw source owner and a new Heatmap.');
+      }
+      const record = source.datasetId ? datasets.get(source.datasetId) : createPromotedRecord(source, source.payload.data);
+      if (!record) throw new Error('Grouped reduction source is unavailable.');
+      const sourceBinding = source.dataBindings?.[0];
+      const ownerKey = sourceBinding?.groupedReductionOwnerKey || id();
+      const prepared = prepareGroupedReduction(record, source.payload, ownerKey, sourceBinding?.projection, recipe);
+      if(validatePrepared && !validatePrepared(prepared)) throw new Error('Grouped reduction does not match the admitted source contract.');
+      const groupId = source.linkGroupId || id();
+      if (!source.datasetId) datasets.set(record.id, record);
+      source.datasetId = record.id;
+      source.linkGroupId = groupId;
+      source.dataBindings = [{ ...sourceBinding, role: 'primary', datasetId: record.id, groupedReductionOwnerKey: ownerKey }];
+      attach(target, record, groupId);
+      target.dataBindings[0].computed = prepared.computation;
+      return prepared;
+    };
+    // Native imports discover other views by their import key. Ordinary
+    // computed owners bind directly to the chosen live source instead.
+    const prepareViewBinding = (tab, { sourceKey, data, projection, computed }, { sourceOwner, promotion = false } = {}) => {
       if (!workspaceState.tabs.includes(tab) || typeof sourceKey !== 'string' || !sourceKey) {
         throw new Error('Imported source views require a live owner and source identity.');
       }
@@ -1456,11 +3137,19 @@
       if (!typed || !admitProjectedSummarySource) assertRawSourceAdmission(tab.payload);
       if (typed && !admitProjectedSummarySource) throw new Error('Typed summary sources require a certified linked projection.');
       if (tab.linkedSourceSchema != null) throw new Error('Typed summary sources require a certified native projection.');
-      const existing = workspaceState.tabs.find(other => other !== tab
-        && other.dataBindings?.[0]?.sourceKey === sourceKey && datasets.has(other.datasetId));
-      const datasetId = existing?.datasetId || id();
+      if (sourceOwner && (sourceOwner === tab || !workspaceState.tabs.includes(sourceOwner)
+        || !datasets.has(sourceOwner.datasetId) || sourceOwner.dataBindings?.[0]?.sourceKey !== sourceKey)) {
+        throw new Error('The requested linked source owner is unavailable.');
+      }
+      const existing = sourceOwner || (!promotion && workspaceState.tabs.find(other => other !== tab
+        && other.dataBindings?.[0]?.sourceKey === sourceKey && datasets.has(other.datasetId)));
+      if (promotion && (tab.datasetId || tab.prismBinding || !typed || computed || existing)) {
+        throw new Error('Invalid independent typed source promotion.');
+      }
+      const record = existing ? datasets.get(existing.datasetId) : promotion
+        ? createPromotedRecord(tab, data) : immutableRecord(id(), 0, immutableMatrix(data));
+      const datasetId = record.id;
       const groupId = existing?.linkGroupId || id();
-      const record = existing ? datasets.get(datasetId) : immutableRecord(datasetId, 0, immutableMatrix(data));
       if (record.schema) throw new Error('Typed summary sources require a certified native projection.');
       if (existing && isSummaryProjection(existing.dataBindings[0].projection) !== typed) throw new Error('Native source projections disagree on input kind.');
       if (typed) {
@@ -1470,29 +3159,79 @@
           || !sameMatrix(record.cells, data))) throw new Error('Conflicting native summary source.');
         const primary = computed ? computePrimaryData(validated.matrix, computed, validated.schema) : validated.matrix;
         if (!sameMatrix(primary, tab.payload.data)) throw new Error('Native summary owner differs from its source projection.');
+        Shared.summaryData.withSourcePayload(tab.payload, validated.schema, primary);
       }
-      projectData(record.cells, projection); // Validate before publishing the binding.
+      const primary = projectData(record.cells, projection); // Validate before publishing the binding.
+      if (!typed && projection && ['line', 'scatter'].includes(tab.type)
+        && !sameOwnerSourceValues(primary, tab.payload.data)) {
+        throw new Error('Native XY owner differs from its source projection.');
+      }
       const ownedProjection = projection ? bindRowPlan(JSON.parse(JSON.stringify(projection)), record, tab.payload.config?.inputData) : null;
-      if (!existing) datasets.set(datasetId, record);
-      tab.datasetId = datasetId;
-      tab.linkGroupId = groupId;
-      tab.dataBindings = [{ role: 'primary', datasetId, sourceKey, projection: ownedProjection,
-        ...(computed ? {computed: JSON.parse(JSON.stringify(computed))} : {}) }];
-      tab.linkedDatasetRevision = record.revision;
-      tab.savedDatasetRevision = record.revision;
-      if (existing) {
-        const index = workspaceState.tabs.indexOf(tab);
-        workspaceState.tabs.splice(index, 1);
-        const last = workspaceState.tabs.findLastIndex(item => item.datasetId === datasetId);
-        workspaceState.tabs.splice(last + 1, 0, tab);
+      const boundPrimary = projectData(record.cells, ownedProjection);
+      const ownerRoleAxes = captureOwnerRoleAxes(tab.payload, boundPrimary);
+      if (tab.type === 'roc' && tab.payload.config?.rocAnalysisRoles && !ownerRoleAxes) {
+        throw new Error('Linked ROC source has no unique semantic role-axis mapping.');
       }
-      return record;
+      const binding = { role: 'primary', datasetId, sourceKey, projection: ownedProjection,
+        ...(ownerRoleAxes ? { ownerRoleAxes } : {}),
+        ...(computed ? {computed: JSON.parse(JSON.stringify(computed))} : {}) };
+      return {
+        record,
+        primary: boundPrimary,
+        publish(){
+          if (!existing) datasets.set(datasetId, record);
+          tab.datasetId = datasetId;
+          tab.linkGroupId = groupId;
+          tab.dataBindings = [binding];
+          tab.linkedDatasetRevision = record.revision;
+          tab.savedDatasetRevision = record.revision;
+          if (existing) {
+            const index = workspaceState.tabs.indexOf(tab);
+            workspaceState.tabs.splice(index, 1);
+            const last = workspaceState.tabs.findLastIndex(item => item.datasetId === datasetId);
+            workspaceState.tabs.splice(last + 1, 0, tab);
+          }
+          return record;
+        }
+      };
+    };
+    const bindView = (tab, spec, options) => prepareViewBinding(tab, spec, options).publish();
+    const prepareImportView = (tab, spec) => prepareViewBinding(tab, spec);
+    const importView = (tab, spec) => bindView(tab, spec);
+    const makeSummaryLink = (source, target, computed) => {
+      if (!workspaceState.tabs.includes(source) || !workspaceState.tabs.includes(target)
+        || source === target || target.datasetId) {
+        throw new Error('A summary link requires two live compatible owners.');
+      }
+      if (computed == null) {
+        // Validate the editable destination before promoting an independent
+        // source. Never expand native or computed-source edit authority.
+        if (!canLinkEditableSummaryOwner(source, target.type)
+          || target.payload?.type !== target.type
+          || !sameSchema(normalizeSourceSchema(source.payload.config.inputData, source.payload.data),
+            normalizeSourceSchema(target.payload.config?.inputData, target.payload.data))
+          || !sameMatrix(source.payload.data, target.payload.data)) {
+          throw new Error('The editable summary owner differs from its admitted source.');
+        }
+      }
+      if (!source.datasetId) {
+        bindView(source, { sourceKey: 'summary:' + id(), data: source.payload.data,
+          projection: summaryIdentityProjection(source.payload) }, { promotion: true });
+      }
+      const binding = source.dataBindings?.[0], record = datasets.get(source.datasetId);
+      if (!record || !isSummaryProjection(binding?.projection) || binding.computed) {
+        throw new Error('A summary link requires a canonical typed source owner.');
+      }
+      return bindView(target, { sourceKey: binding.sourceKey, data: record.cells,
+        projection: binding.projection, computed }, { sourceOwner: source });
     };
     const unlink = tab => {
       if (!tab?.datasetId) return false;
       tab.datasetId = null;
       tab.linkGroupId = null;
       tab.dataBindings = [];
+      tab.linkedDatasetRevision = tab.savedDatasetRevision = null;
+      tab.linkedDatasetProjectionPending = false;
       return true;
     };
     // A structural caller must be able to plan its owners against the exact
@@ -1560,6 +3299,19 @@
           throw new Error('Linked edit was based on stale source data.');
         }
         if (!Object.is(previousValue, change.value)) {
+          // A mapped mean-role header owns the logical dataset title. The
+          // validated physical block may repeat that title in its statistic
+          // headers; blank headers are a distinct, ordinary representation.
+          if (nativeEditor && row === 0 && projection.summaryRoles[col] === 'mean') {
+            for (let follower = col + 1; follower < col + nativeEditor.datasetRoleWidth; follower++) {
+              const title = mutableRow[follower];
+              if (!isMeaningfulCell(title)) continue;
+              if (!Object.is(title, previousValue)) {
+                throw new Error('Conflicting native summary dataset role titles.');
+              }
+              mutableRow[follower] = change.value;
+            }
+          }
           while (mutableRow.length <= col) mutableRow.push('');
           mutableRow[col] = change.value;
           modified = true;
@@ -1652,6 +3404,16 @@
           new Map(), selected)) throw new Error('Linked summary dataset change has an incompatible owner projection.');
       }
     }
+    function validateSummaryColumnPermutation(record, next, prepare, datasetSelections = null) {
+      const oldColumns = new Map(record.columnIds.map((id, column) => [id, column]));
+      if (typeof prepare !== 'function' || datasetSelections != null
+        || !sameValues(record.rowIds, next.rowIds) || !isColumnPermutation(record.columnIds, next.columnIds)
+        || record.cells.length !== next.cells.length
+        || record.cells.some((row, rowIndex) => next.columnIds.some((id, nextColumn) =>
+          !Object.is(row[oldColumns.get(id)], next.cells[rowIndex][nextColumn])))) {
+        throw new Error('Linked summary column reorder requires an exact owner transaction and physical permutation.');
+      }
+    }
     const replace = ({ datasetId, expectedRevision, originTabId, data, rowIds, nextRowId, structure, datasetSelections, summaryFormat, prepare }) => {
       const record = datasets.get(datasetId);
       if (!record || record.revision !== expectedRevision) {
@@ -1665,35 +3427,31 @@
       if (!Array.isArray(data) || !data.every(Array.isArray)) throw new TypeError('A linked dataset must be a matrix represented by row arrays.');
       const typedProjection = isSummaryProjection(origin.dataBindings?.[0]?.projection);
       const typedColumns = typedProjection && structure?.axis === 'column' && structure.kind === 'splice';
+      const typedColumnPermutation = typedProjection && structure?.axis === 'column' && structure.kind === 'permutation';
       const formatChange = summaryFormat !== undefined;
       if (formatChange && (!typedProjection || structure || rowIds != null || nextRowId != null || datasetSelections)) {
         throw new Error('A linked summary format change cannot also change physical source structure.');
       }
-      if (record.schema || (typedProjection && !typedColumns && !formatChange && (rowIds == null || structure
+      if (record.schema || (typedProjection && !typedColumns && !typedColumnPermutation && !formatChange && (rowIds == null || structure
         || (!origin.dataBindings[0].projection.rowPlan && !describeCategoricalAxes(origin.payload, origin.dataBindings[0], record)?.conditionsEditable)))) {
         throw new Error('Linked summary replacement requires a certified structural transaction.');
       }
-      if (structure && (!['row', 'column'].includes(structure.axis)
-        || (structure.axis === 'row' && structure.kind !== 'splice')
-        || (structure.axis === 'row' && rowIds != null))) throw new TypeError('Invalid source structural mutation.');
-      const rows = rowIds != null
-        ? normalizeAxis(data.length, rowIds, nextRowId ?? record.nextRowId, 'row')
-        : planAxisMutation(record.rowIds, record.nextRowId, data.length, structure?.axis === 'row' ? structure : null, 'row');
-      const columns = planAxisMutation(record.columnIds, record.nextColumnId, matrixWidth(data),
-        structure?.axis === 'column' ? structure : null, 'column');
-      if (!formatChange && sameValues(rows.ids, record.rowIds) && sameValues(columns.ids, record.columnIds)
-        && rows.nextId === record.nextRowId && columns.nextId === record.nextColumnId
+      const axes = planSourceAxes(record, data, structure, { rowIds, nextRowId });
+      if (!formatChange && sameValues(axes.rowIds, record.rowIds) && sameValues(axes.columnIds, record.columnIds)
+        && axes.nextRowId === record.nextRowId && axes.nextColumnId === record.nextColumnId
         && sameMatrix(record.cells, data)) {
         return { changed: false, revision: record.revision };
       }
       const revision = record.revision + 1;
-      const next = immutableRecord(datasetId, revision, immutableMatrix(data), rows.ids, rows.nextId, columns.ids, columns.nextId);
+      const next = immutableRecord(datasetId, revision, immutableMatrix(data),
+        axes.rowIds, axes.nextRowId, axes.columnIds, axes.nextColumnId);
       if (formatChange) {
         const owners = members(datasetId), plan = planNativeSummaryFormat(owners, record, summaryFormat);
         if (!plan || !sameMatrix(plan.data, data) || !sameValues(record.rowIds, next.rowIds)
           || !sameValues(record.columnIds, next.columnIds)) throw new Error('Invalid canonical summary format conversion.');
         for (const owner of owners) projectNativeSummaryFormat(owner.payload, owner.dataBindings[0], next, plan.summaryFormat);
       } else if (typedColumns) validateSummaryColumnChange(record, next, datasetSelections, originTabId);
+      else if (typedColumnPermutation) validateSummaryColumnPermutation(record, next, prepare, datasetSelections);
       else if (typedProjection) validateSummaryRowChange(record, next, { splice: true });
       return publish(record, next, prepare);
     };
@@ -1706,9 +3464,9 @@
       if (typedMembers.length && (!Array.isArray(rowIds) || !Array.isArray(columnIds))) {
         throw new Error('Linked summary history requires explicit physical source identities.');
       }
-      const next = immutableRecord(datasetId, record.revision + 1, cells, rowIds,
-        (rowIds || []).reduce((nextId, value) => Math.max(nextId, value + 1), record.nextRowId),
-        columnIds, (columnIds || []).reduce((nextId, value) => Math.max(nextId, value + 1), record.nextColumnId), record.schema);
+      const axes = restoreSourceAxes(record, cells, { rowIds, columnIds });
+      const next = immutableRecord(datasetId, record.revision + 1, cells,
+        axes.rowIds, axes.nextRowId, axes.columnIds, axes.nextColumnId, record.schema);
       if (summaryFormat !== undefined) {
         const owners = members(datasetId), source = describeNativeSummaryFormat(owners, record);
         const target = Shared.summaryData.describeFormat(summaryFormat);
@@ -1725,7 +3483,8 @@
         for (const owner of owners) projectNativeSummaryFormat(owner.payload, owner.dataBindings[0], next, target);
       } else if (typedMembers.length) {
         if (!sameValues(record.columnIds, next.columnIds)) {
-          validateSummaryColumnChange(record, next, datasetSelections);
+          if (isColumnPermutation(record.columnIds,next.columnIds)) validateSummaryColumnPermutation(record,next,prepare,datasetSelections);
+          else validateSummaryColumnChange(record, next, datasetSelections);
         } else if (!sameValues(record.rowIds, next.rowIds)) {
           validateSummaryRowChange(record, next);
         } else {
@@ -1741,6 +3500,7 @@
       const sourceGroups = new Map();
       const rowIdentities = new Map();
       const columnIdentities = new Map();
+      const sourceRevisions = new Map();
       const completedGroups = new Set();
       const projectionKinds = new Map();
       let precedingGroup = null;
@@ -1781,7 +3541,10 @@
         const projected = projectData(matrix, projection);
         const computed = tab.dataBindings[0].computed;
         const primary = computed ? computePrimaryData(projected, computed, tab.payload.config?.inputData) : projected;
-        if ((roles || computed?.version === 3) && !sameMatrix(primary, tab.payload.data)) throw new Error('Computed owner differs from its source projection.');
+        if (tab.dataBindings[0].ownerRoleAxes) {
+          normalizeOwnerRoleAxes({ ...tab.payload, data: primary }, tab.dataBindings[0].ownerRoleAxes);
+        }
+        if ((roles || computed?.version === 3 || computed?.version === 5) && !sameMatrix(primary, tab.payload.data)) throw new Error('Computed owner differs from its source projection.');
         const existing = prepared.get(tab.datasetId);
         if (!existing) prepared.set(tab.datasetId, immutableRecord(tab.datasetId, 0, immutableMatrix(matrix), undefined, undefined, undefined, undefined, schema));
         else if (!sameSchema(existing.schema || null, schema)) throw new Error('Linked dataset contains conflicting source schemas.');
@@ -1794,13 +3557,15 @@
         if (mergedRows) rowIdentities.set(tab.datasetId, mergedRows);
         const mergedColumns = reconcileSourceColumnMetadata(columnIdentities.get(tab.datasetId), tab.linkedSourceColumns);
         if (mergedColumns) columnIdentities.set(tab.datasetId, mergedColumns);
+        const revision = reconcileSourceRevision(sourceRevisions.get(tab.datasetId), tab.linkedSourceRevision);
+        if (revision != null) sourceRevisions.set(tab.datasetId, revision);
       }
       // Resolve metadata after inspecting *all* members. A legacy first tab
       // may lack row IDs even though a sibling has the canonical identities.
       // Validation is complete before publishing any dataset to the store.
       for (const [datasetId, current] of prepared) {
         const rows = rowIdentities.get(datasetId), columns = columnIdentities.get(datasetId);
-        prepared.set(datasetId, immutableRecord(datasetId, 0, current.cells,
+        prepared.set(datasetId, immutableRecord(datasetId, sourceRevisions.get(datasetId) ?? 0, current.cells,
           rows?.ids, rows?.nextId, columns?.ids, columns?.nextId, current.schema));
       }
       for (const tab of tabs) {
@@ -1810,6 +3575,7 @@
           validateSummarySourceIdentities(projection, record.rowIds, record.columnIds);
         }
       }
+      validateGroupedReductionOwners(tabs,tab=>prepared.get(tab.datasetId));
       return prepared;
     }
     const validateTabs = tabs => { collectFromTabs(tabs); return true; };
@@ -1831,7 +3597,9 @@
           tab.dataBindings[0].projection = bindRowPlan(tab.dataBindings[0].projection, record, tab.payload.config?.inputData);
         }
         if (record?.schema) tab.payload = { ...tab.payload, config: { ...tab.payload.config, inputData: record.schema } };
+        tab.linkedDatasetRevision = tab.savedDatasetRevision = record.revision;
         delete tab.linkedSourceData; delete tab.linkedSourceRows; delete tab.linkedSourceColumns; delete tab.linkedSourceSchema;
+        delete tab.linkedSourceRevision;
       }
     };
     // Runtime rollback checkpoints retain immutable source identities so that
@@ -1855,16 +3623,30 @@
       prepared.forEach((value, key) => datasets.set(key, value));
     };
     // Restore only the affected immutable canonical record.
-    const restoreDetachedRecord = record => {
+    const restoreDetachedRecord = (record, payload) => {
       if (!record || datasets.has(record.id) || !Object.isFrozen(record)
         || !Object.isFrozen(record.cells) || !record.cells.every(Object.isFrozen)
         || !/^[A-Za-z0-9_-]{1,160}$/.test(record.id)) throw new Error('Invalid retired dataset record.');
-      datasets.set(record.id, record);
+      if (!payload || !sameMatrix(payload.data, record.cells)) return null;
+      let next = record;
+      if (supportsIndependentSourceAxes(payload.type, payload)) {
+        const axes = readIndependentSourceAxes(payload);
+        if (!axes || axes.sourceId !== record.id || !sameValues(axes.rowIds, record.rowIds)
+          || !sameValues(axes.columnIds, record.columnIds)) return null;
+        // Earlier independent undo/redo may have advanced the revision and
+        // allocator while returning to the same observations. Never rewind.
+        // Keep the exact immutable matrix reference used by linked history.
+        next = immutableRecord(record.id, Math.max(record.revision, axes.revision), record.cells,
+          record.rowIds, Math.max(record.nextRowId, axes.nextRowId),
+          record.columnIds, Math.max(record.nextColumnId, axes.nextColumnId), record.schema);
+      }
+      datasets.set(next.id, next);
+      return next;
     };
     const prune = () => {
       for (const datasetId of datasets.keys()) if (!members(datasetId).length) datasets.delete(datasetId);
     };
-    return Object.freeze({ ensure, makeLink, importView, unlink, snapshot, commit, replace, restore, members, findTab, validateTabs, rebuildFromTabs, captureState, restoreState, restoreDetachedRecord, prune,
+    return Object.freeze({ ensure, makeLink, makeGroupedReductionLink, makeSummaryLink, importView, prepareImportView, unlink, snapshot, commit, replace, restore, members, findTab, validateTabs, rebuildFromTabs, captureState, restoreState, restoreDetachedRecord, prune,
       get: datasetId => datasets.get(datasetId) || null,
       datasetCount: () => datasets.size });
   }
@@ -1875,6 +3657,8 @@
   api.sourceSchemaOf = sourceSchemaOf;
   api.rawOwnerTypes = rawOwnerTypes;
   api.canLinkPayload = canLinkPayload;
+  api.canLinkEditableSummaryOwner = canLinkEditableSummaryOwner;
+  api.prepareLinkedSummaryTargetPayload = prepareLinkedSummaryTargetPayload;
   api.prepareLinkedTargetPayload = prepareLinkedTargetPayload;
   api.copyMatrix = copyMatrix;
   api.projectData = projectData;
@@ -1884,6 +3668,7 @@
   api.localRowKey = localRowKey;
   api.projectionRowKeys = projectionRowKeys;
   api.applyLocalChanges = applyLocalChanges;
+  api.composeLocalChanges = composeLocalChanges;
   api.projectRowExclusions = projectRowExclusions;
   api.withOwnerSourceMetadata = withOwnerSourceMetadata;
   api.remapRowValues = remapRowValues;
@@ -1893,14 +3678,42 @@
   api.summaryBlockAt = summaryBlockAt;
   api.planSummarySplice = planSummarySplice;
   api.projectSummaryAxes = projectSummaryAxes;
+  api.projectXYSeriesColumnReorder = projectXYSeriesColumnReorder;
+  api.projectRawXYColumnReorder = projectRawXYColumnReorder;
+  api.planConditionSplice = planConditionSplice;
+  api.describeProjectedGroupedConditions = describeProjectedGroupedConditions;
+  api.projectGroupedConditions = projectGroupedConditions;
   api.supportsXYOwnerColumns = supportsXYOwnerColumns;
+  api.planRawXYOwnerSeriesMetadata = planRawXYOwnerSeriesMetadata;
   api.planXYOwnerSeriesMetadata = planXYOwnerSeriesMetadata;
+  api.planXYOwnerSourceLabels = planXYOwnerSourceLabels;
   api.planNativeSummaryFormat = planNativeSummaryFormat;
   api.projectNativeSummaryFormat = projectNativeSummaryFormat;
   api.summaryXComputation = summaryXComputation;
   api.createSummaryTransformComputation = createSummaryTransformComputation;
   api.buildRawTransformComputation = buildRawTransformComputation;
   api.createRawTransformComputation = createRawTransformComputation;
+  api.prepareGroupedReduction = prepareGroupedReduction;
+  api.groupedReductionDomain = groupedReductionDomain;
+  api.groupedReductionRecipe = groupedReductionRecipe;
+  api.groupedReductionEndpoint = groupedReductionEndpoint;
+  api.editGroupedReductionEndpoint = editGroupedReductionEndpoint;
+  api.groupedReductionMethods = groupedReductionMethods;
+  api.planGroupedResultRoleChange = planGroupedResultRoleChange;
+  api.groupedRoleIdentity = groupedRoleIdentity;
+  api.heatmapRoleIdentity = heatmapRoleIdentity;
+  api.canTransferGroupedMatrixRoles = (payload,computation) => !!readGroupedRoleTypography(payload,
+    computation.resultAxes,groupedRoleIdentity(payload.config,computation.resultAxes));
+  api.isGroupedRoleFontKey = isGroupedRoleFontKey;
+  api.groupedRoleFontKeys = groupedRoleFontKeys;
+  api.groupedRoleFontCollection = groupedRoleFontCollection;
+  api.groupedCorrelationFontKey = groupedCorrelationFontKey;
+  api.groupedPhysicalAxes = groupedPhysicalAxes;
+  api.describeGroupedSourceRoles = describeGroupedSourceRoles;
+  api.groupedRoleIdentityTransform = groupedRoleIdentityTransform;
+  api.planGroupedRoleRepartition = planGroupedRoleRepartition;
+  api.describeGroupedReduction = describeGroupedReduction;
+  api.validateGroupedReductionOwners = validateGroupedReductionOwners;
   api.summaryIdentityProjection = summaryIdentityProjection;
   api.matchesProjectedData = (data, projection, matrix, computed, schema) => {
     const projected = projectData(data, projection);
@@ -1909,7 +3722,22 @@
   api.validateSummarySourceIdentities = validateSummarySourceIdentities;
   api.planDirectCellEdits = planDirectCellEdits;
   api.planExpandedCellEdits = planExpandedCellEdits;
+  api.sourceAxes = Object.freeze({ normalize: normalizeSourceAxes, plan: planSourceAxes, restore: restoreSourceAxes,
+    supportsIndependent: supportsIndependentSourceAxes,
+    readIndependent: readIndependentSourceAxes, withIndependent: withIndependentSourceAxes,
+    withoutIndependent: withoutIndependentSourceAxes, resolveOwner: resolveOwnerSourceAxes,
+    projectHistory: projectSourceHistoryMatrix, projectCapture: projectIndependentCapture,
+    projectSourceCapture, resolveProjection: resolveOwnerProjectionAxes,
+    fromLinked: independentFromLinked });
+  api.sourceGeometry = Object.freeze({ projectStructure: projectOrdinaryEditorStructure,
+    projectHistory: projectSourceHistoryMatrix, projectCapture: projectSourceCapture });
+  api.parseXYSourceDatasetId = parseXYSourceDatasetId;
+  api.remapXYSourceDatasetId = remapXYSourceDatasetId;
+  api.namespaceArchiveSources = namespaceArchiveSources;
+  api.validateSourceRevision = validateSourceRevision;
+  api.reconcileSourceRevision = reconcileSourceRevision;
   api.sourceAxisChanged = sourceAxisChanged;
+  api.isColumnPermutation = isColumnPermutation;
   api.projectBinding = projectBinding;
   api.reconcileSourceRowMetadata = reconcileSourceRowMetadata;
   api.normalizeSourceRows = (data, metadata = {}) => {

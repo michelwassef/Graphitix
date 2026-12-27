@@ -1,12 +1,12 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { observeStableValue, waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 async function loadScatterExample(page) {
-  await expect(page.locator('#scatterLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];
@@ -105,9 +105,14 @@ test('scatter live-update works after stats computation: trendline toggle and re
 
   // Ensure trendline is OFF before computing stats (matches user's reported sequence)
   const showLineEl = page.locator('#scatterShowLine');
-  await expect(showLineEl).toBeVisible({ timeout: 10_000 });
+  const overlayMenu = page.locator('#scatterRegressionOverlayMenu');
+  const overlayTrigger = page.locator('#scatterRegressionOverlayButton');
+  await expect(showLineEl).toHaveCount(1);
   if (await showLineEl.isChecked()) {
+    if (!(await overlayMenu.isVisible())) await overlayTrigger.click();
+    await expect(showLineEl).toBeVisible();
     await showLineEl.uncheck();
+    if (await overlayMenu.isVisible()) await overlayTrigger.click();
     await waitForComponentOwnerReady(page, 'scatter', {
       requireMountedRoot: true,
       requirePublished: true,
@@ -150,7 +155,10 @@ test('scatter live-update works after stats computation: trendline toggle and re
   const drawsBeforeTrendline = await getDrawCount(page);
 
   await expect(showLineEl).toBeEnabled({ timeout: 5_000 });
+  if (!(await overlayMenu.isVisible())) await overlayTrigger.click();
+  await expect(showLineEl).toBeVisible();
   await showLineEl.check();
+  if (await overlayMenu.isVisible()) await overlayTrigger.click();
 
   // A draw must be scheduled and completed within 10 s.
   await waitForNewDraw(page, drawsBeforeTrendline, 10_000);

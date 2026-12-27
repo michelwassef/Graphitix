@@ -100,6 +100,14 @@ for (const { component, additional } of scenarios) {
     const palette = additional ? 'aaas' : component.type === 'surface'
       ? 'surface-plasma'
       : (component.type === 'line' || component.type === 'roc' ? 'scientific' : 'normal');
+    // The Venn example now has the exact normal preset. Establish a distinct
+    // ordinary starting palette so the strict commit assertion below exercises
+    // an actual change rather than requiring a revision for an exact no-op.
+    if(component.type === 'venn' && !additional){
+      expect(await page.evaluate(() =>
+        window.Shared.colorSchemes.applyToActiveTab('venn', 'soft', { colorMode: 'replace' }))).toBe(true);
+      await settle(page, component, 'soft');
+    }
     expect(await page.evaluate(({ type, palette }) =>
       window.Shared.colorSchemes.applyToActiveTab(type, palette, { colorMode: 'replace' }),
     { type: component.type, palette })).toBe(true);
@@ -135,7 +143,7 @@ for (const { component, additional } of scenarios) {
     await expect(appearance).toHaveValue('light');
     await page.evaluate(async id => window.Main.tabs.activateTab(id, { reason: 'e2e-color-appearance-return' }), before.tabId);
     await settle(page, component, `${palette}-dark`);
-    await expect(paletteSelect).toHaveValue(`${palette}-dark`);
+    await expect(paletteSelect).toHaveValue(component.type === 'surface' ? palette : `${palette}-dark`);
     await expect(appearance).toHaveValue('dark');
     expect((await snapshot(page, component.type)).colors).toEqual(dark.colors);
 
@@ -154,7 +162,7 @@ for (const { component, additional } of scenarios) {
       return state.tabs.filter(tab => tab.type && !tab.isWelcome).findIndex(tab => tab.id === state.activeTabId);
     })).toBe(saved.activeIndex);
     await expect(appearance).toHaveValue('dark');
-    await expect(paletteSelect).toHaveValue(`${palette}-dark`);
+    await expect(paletteSelect).toHaveValue(component.type === 'surface' ? palette : `${palette}-dark`);
     const reopened = await snapshot(page, component.type);
     expect(reopened.colors).toEqual(dark.colors);
     expect(reopened.data).toBe(before.data);

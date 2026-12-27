@@ -57,7 +57,7 @@ function renderInventoryCsv(inventory) {
       entry.provenance
     ].map(escapeCsv).join(','));
   }
-  return `${rows.join('\n')}\n`;
+  return `${rows.join('\r\n')}\r\n`;
 }
 
 function generate({ check = false, rootDir = ROOT_DIR } = {}) {

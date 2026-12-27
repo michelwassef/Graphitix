@@ -66,7 +66,9 @@ function parseSvgBackgroundIcon(value) {
   if (!match) return null;
   try {
     const svg = decodeURIComponent(match[1].slice('data:image/svg+xml,'.length));
-    const fill = svg.match(/\bfill\s*=\s*["'](#[\da-f]{3,8})["']/i);
+    // Admit only the simple single-path select caret. Other SVG paint,
+    // opacity, styles or additional elements require independent review.
+    const fill = svg.match(/^<svg xmlns=['"]http:\/\/www\.w3\.org\/2000\/svg['"] width=['"]\d+['"] height=['"]\d+['"] viewBox=['"][\d. -]+['"]>\s*<path fill=['"](#[\da-f]{3,8})['"] d=['"][MmLlHhVvZz\d., -]+['"]\s*\/>\s*<\/svg>$/i);
     return fill ? parseColor(fill[1]) : null;
   } catch (_error) {
     return null;
@@ -82,40 +84,93 @@ function compositeColor(foreground, background) {
   };
 }
 
+// A computed legacy RGB linear gradient uses premultiplied sRGB interpolation.
+// Every channel of its composited color is bounded by the composited stops.
+// Propagate conservative channel bounds through stacked images, not samples
+// at a few chosen positions. Unrecognized CSS still requires manual review.
+function splitCssLayers(value) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '(') depth++;
+    if (value[i] === ')') depth--;
+    if (value[i] === ',' && depth === 0) {
+      parts.push(value.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  parts.push(value.slice(start).trim());
+  return parts;
+}
+
+function parseLinearGradient(value) {
+  const match = value.match(/^linear-gradient\((.*)\)$/);
+  if (!match) return null;
+  const stops = splitCssLayers(match[1]);
+  if (/^-?[\d.]+deg$/.test(stops[0])) stops.shift();
+  const colors = stops.map(stop => {
+    const color = stop.match(/^(rgba?\([^)]*\))(?:\s+[\d.]+%)?$/);
+    return color && parseColor(color[1]);
+  });
+  return colors.length >= 2 && colors.every(Boolean) ? colors : null;
+}
+
+function compositeBounds(stops, background) {
+  const points = stops.flatMap(stop => [background.min, background.max]
+    .map(channels => compositeColor(stop, {channels, alpha:1}).channels));
+  return {
+    min: [0,1,2].map(i => Math.min(...points.map(color => color[i]))),
+    max: [0,1,2].map(i => Math.max(...points.map(color => color[i])))
+  };
+}
+
 function resolveContrastColors(example) {
   const foreground = parseColor(example.fill || example.color);
   if (!foreground || foreground.alpha < 1 - 1e-6 || Number(example.opacity || 1) < 1 - 1e-6) {
     return null;
   }
-  let background = { channels: [255, 255, 255], alpha: 1 };
+  let background = { min:[255,255,255], max:[255,255,255] };
   const icons = [];
   const stack = Array.isArray(example.backgroundStack) ? example.backgroundStack : [];
   for (const layer of [...stack].reverse()) {
-    if (layer.backgroundImage && layer.backgroundImage !== 'none') {
-      const icon = parseSvgBackgroundIcon(layer.backgroundImage);
-      const iconBackground = parseColor(layer.backgroundColor);
-      if (!icon || !iconBackground) return null;
-      icons.push({
-        foreground: icon.channels,
-        background: iconBackground.channels
-      });
-    }
     if (Number(layer.opacity || 1) < 1 - 1e-6) return null;
     const color = parseColor(layer.backgroundColor);
-    if (color && color.alpha > 0) {
-      background = color.alpha >= 1 - 1e-6 ? color : compositeColor(color, background);
+    if (!color) return null;
+    if (color && color.alpha > 0) background = compositeBounds([color], background);
+    if (layer.backgroundImage && layer.backgroundImage !== 'none') {
+      const images = splitCssLayers(layer.backgroundImage);
+      const icon = images.length === 1 ? parseSvgBackgroundIcon(images[0]) : null;
+      if (icon) {
+        if (icon.alpha !== 1) return null;
+        icons.push({ foreground: icon.channels, background });
+      } else {
+        for (const image of images.reverse()) {
+          if (image === 'none') continue;
+          const stops = parseLinearGradient(image);
+          if (!stops) return null;
+          background = compositeBounds(stops, background);
+        }
+      }
     }
   }
-  return { foreground: foreground.channels, background: background.channels, icons };
+  return { foreground: foreground.channels, background, icons };
+}
+
+function luminance(channels) {
+  return channels.map(channel => channel / 255)
+    .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
 }
 
 function contrastRatio(foreground, background) {
-  const luminance = channels => channels
-    .map(channel => channel / 255)
-    .map(channel => channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4)
-    .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index], 0);
   const values = [luminance(foreground), luminance(background)].sort((a, b) => b - a);
   return (values[0] + 0.05) / (values[1] + 0.05);
+}
+
+function minimumBackgroundContrast(foreground, bounds) {
+  const value = luminance(foreground);
+  if (value >= luminance(bounds.min) && value <= luminance(bounds.max)) return 1;
+  return Math.min(contrastRatio(foreground, bounds.min), contrastRatio(foreground, bounds.max));
 }
 
 function reviewIncompleteContrast(visualReviews) {
@@ -133,11 +188,11 @@ function reviewIncompleteContrast(visualReviews) {
       unresolved.push({ screen, selector: example.selector });
       continue;
     }
-    const ratio = contrastRatio(colors.foreground, colors.background);
+    const ratio = minimumBackgroundContrast(colors.foreground, colors.background);
     minimumRatio = Math.min(minimumRatio, ratio);
     if (ratio < 4.5) failures.push({ screen, selector: example.selector, ratio });
     colors.icons.forEach(icon => {
-      const iconRatio = contrastRatio(icon.foreground, icon.background);
+      const iconRatio = minimumBackgroundContrast(icon.foreground, icon.background);
       iconsReviewed += 1;
       if (iconRatio < 3) iconFailures.push({ screen, selector: example.selector, ratio: iconRatio });
     });
@@ -169,6 +224,9 @@ async function inspectPointerTargetSizes(page, scopeSelector) {
     const targets = [];
 
     for (const element of candidates) {
+      // A customizable native select has one interactive trigger. Its required
+      // selectedcontent button is the select face, not a second pointer target.
+      if (element.matches('select > button:first-child:has(> selectedcontent)')) continue;
       const target = element.matches('input[type="checkbox"], input[type="radio"]')
         ? (element.labels?.[0] || element.closest('label') || element)
         : element;
@@ -1127,7 +1185,7 @@ test('numeric AG Grid filter inputs retain styling as condition fields show and 
     padding: '2px 6px',
     borderWidth: '1px',
     borderStyle: 'solid',
-    borderColor: 'rgb(127, 142, 163)',
+    borderColor: 'rgb(186, 192, 199)',
     boxSizing: 'border-box',
     boxShadow: 'none',
     outline: 'none',
@@ -1147,8 +1205,8 @@ test('numeric AG Grid filter inputs retain styling as condition fields show and 
     };
   }));
   expect(pairedStyles).toEqual([
-    { display: 'block', borderColor: 'rgb(127, 142, 163)', boxShadow: 'none', outline: 'none' },
-    { display: 'block', borderColor: 'rgb(127, 142, 163)', boxShadow: 'none', outline: 'none' }
+    { display: 'block', borderColor: 'rgb(186, 192, 199)', boxShadow: 'none', outline: 'none' },
+    { display: 'block', borderColor: 'rgb(186, 192, 199)', boxShadow: 'none', outline: 'none' }
   ]);
   await mode.selectOption('aboveAverage');
   await expect(inputs.nth(0)).toBeHidden();
@@ -1372,8 +1430,8 @@ test('forced colors retain visible keyboard focus and selected tab state', async
   expect(focusedStyles).toMatchObject({
     outlineStyle: 'solid',
     outlineColor: systemColors.highlight,
-    outlineWidth: '3px',
-    outlineOffset: '2px'
+    outlineWidth: '2px',
+    outlineOffset: '-2px'
   });
   await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'false');
   await page.keyboard.press('Enter');
@@ -1864,7 +1922,7 @@ test('visible workspace controls pass checks with compact AG Grid rows', async (
     body: JSON.stringify(contrastReview, null, 2),
     contentType: 'application/json'
   });
-  expect(contrastReview.unresolved, 'contrast review needs a solid foreground/background pair').toEqual([]);
+  expect(contrastReview.unresolved, 'contrast review needs a resolved foreground and conservative background bounds').toEqual([]);
   expect(contrastReview.failures, 'reviewed contrast colors must meet the normal-text 4.5:1 ratio').toEqual([]);
   expect(contrastReview.iconFailures, 'decorative SVG select carets must meet the 3:1 non-text contrast ratio').toEqual([]);
   console.log(`Computed contrast review: ${contrastReview.reviewed} text nodes (min ${contrastReview.minimumRatio}:1); ${contrastReview.iconsReviewed} embedded icons.`);

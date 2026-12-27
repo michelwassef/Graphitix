@@ -43,6 +43,15 @@ describe('chartStyle.axisTicks.applyLogTicks', () => {
     expect(chartStyle.transformLogValue(1000, 10)).toBeCloseTo(3);
   });
 
+  test('uses compact powers for extreme decimal ticks on base-10 log axes', () => {
+    const { chartStyle } = window.Shared;
+    const values = [1e-5, 1, 1e5, 1e10, 1e15, 1e20];
+    const format = chartStyle.createAxisTickFormatter(values, {
+      notation: 'decimal', logScale: true, logBase: 10
+    });
+    expect(values.map(format)).toEqual(['10⁻⁵', '10⁰', '10⁵', '10¹⁰', '10¹⁵', '10²⁰']);
+  });
+
   test.each([2, 10])('logarithm numbering labels coordinates independently of raw values, base %s', base => {
     const style = window.Shared.chartStyle;
     const values = [-4, -1, 0, 0.5, 5].map(exponent => Math.pow(base, exponent));

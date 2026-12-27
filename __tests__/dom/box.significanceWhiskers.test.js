@@ -184,6 +184,53 @@ describe('Box significance whisker modes', () => {
     expect(layout.sorted.map(pair => pair.level)).toEqual([0, 1]);
   });
 
+  test('prepared significance reserves use the same physical cell order and centers as rendering', () => {
+    const traces = [
+      { groupIndex: 1, replicateIndex: 1, categoryIndex: 1 },
+      { groupIndex: 0, replicateIndex: 0, categoryIndex: 0 },
+      { groupIndex: 1, replicateIndex: 0, categoryIndex: 0 },
+      { groupIndex: 0, replicateIndex: 1, categoryIndex: 1 }
+    ];
+    const model = { mode: 'grouped', sourceConditionCount: 2, groupCount: 4,
+      pairs: [{ ai: 0, bi: 2, p: 0.000052 }, { ai: 1, bi: 3, p: 0.000071 }] };
+    const original = JSON.parse(JSON.stringify(model));
+    const style = { fontSize: 12, strokeWidth: 1, baseOffset: 13, levelGap: 25,
+      bracketSize: 10, pScientific: true, pDecimals: 4 };
+    const prepare = (plotSpan, orientation, enabled = true) => {
+      const categorical = hooks.planBoxCategoricalLayout({ plotSpan, marginStart: 17,
+        axisCount: 2, datasetSpacing: 0.8, usesGroupedSpacing: true,
+        activeGroupIndices: [0, 1], groupSpacing: { betweenClusters: 2, endInset: 0.8 },
+        bottomUp: orientation === 'horizontal' });
+      const categoryCenter = index => categorical.resolveCenter(traces[index], index);
+      const geometry = { categoryCenter, measuredGeometry: { reserves: { bottomPx: 24 } },
+        semanticReserves: { categoryLabelPx: 24 } };
+      const result = hooks.prepareBoxSignificanceGeometry(geometry, {
+        enabled, annotationModel: model, traces, storedMaxLevel: 99, selectionCount: 4,
+        style: { ...style, orientation }, labelMode: 'p'
+      });
+      const projected = hooks.projectStatsAnnotationModel(model, traces, categoryCenter);
+      const rendered = hooks.buildPairAnnotationLayout(projected.model.pairs.map(pair => ({ ...pair, rangeMax: 10 })), {
+        ...style, orientation, labelMode: 'p', categoryCenter: index => categoryCenter(projected.order[index])
+      });
+      expect(result.measuredGeometry.significance.maxLevel).toBe(enabled ? rendered.maxLevel : 0);
+      expect(result.semanticReserves.categoryLabelPx).toBe(24);
+      expect(result.measuredGeometry.reserves.bottomPx).toBe(24);
+      expect(geometry.measuredGeometry).toEqual({ reserves: { bottomPx: 24 } });
+      return result;
+    };
+    const narrow = prepare(64, 'vertical');
+    const wide = prepare(480, 'vertical');
+    expect(narrow.measuredGeometry.significance.maxLevel).toBeGreaterThan(wide.measuredGeometry.significance.maxLevel);
+    expect(narrow.significanceViewportExtension).toBeGreaterThan(wide.significanceViewportExtension);
+    expect(narrow.rightViewportExtension).toBe(0);
+    const flipped = prepare(64, 'horizontal');
+    expect(flipped.significanceViewportExtension).toBe(0);
+    expect(flipped.rightViewportExtension).toBeGreaterThan(0);
+    expect(prepare(64, 'vertical').measuredGeometry).toEqual(narrow.measuredGeometry);
+    expect(prepare(64, 'vertical', false).semanticReserves.significancePx).toBe(0);
+    expect(model).toEqual(original);
+  });
+
   test('the significance stack uses the compact default data offset', () => {
     const pair = { ai: 0, bi: 1, rangeMax: 10 };
     const layout = hooks.buildPairAnnotationLayout([pair], {
@@ -286,53 +333,94 @@ describe('Box significance whisker modes', () => {
     expect(render(referenceFirst)).toEqual(render(canonical));
   });
 
-  test('plot frame expands around significance annotations in both orientations', () => {
-    expect(typeof hooks.syncBoxFrameToSignificanceBounds).toBe('function');
+  test('shared painted frame encloses significance in both orientations and resets without drift', () => {
     const svgNS = 'http://www.w3.org/2000/svg';
-    const buildSvg = bounds => {
+    const buildSvg = (frameStyle, bounds) => {
       const svg = document.createElementNS(svgNS, 'svg');
-      const axisLayer = document.createElementNS(svgNS, 'g');
       const frame = document.createElementNS(svgNS, 'g');
-      frame.setAttribute('data-box-frame', '1');
-      frame.setAttribute('data-box-frame-base-left', '50');
-      frame.setAttribute('data-box-frame-base-top', '100');
-      frame.setAttribute('data-box-frame-base-right', '350');
-      frame.setAttribute('data-box-frame-base-bottom', '300');
+      const presentation = window.Shared.cartesianAxisPresentation;
+      const plan = presentation.plan({ frameStyle }, {
+        plotRect: { x: 50, y: 100, width: 300, height: 200 },
+        xTicks: [80, 160, 240], yTicks: [150, 200, 250],
+        xMinorTicks: [120], yMinorTicks: [175]
+      });
+      Object.assign(frame.dataset, {
+        boxFrame: '1', boxFrameBaseLeft: String(plan.rect.x), boxFrameBaseTop: String(plan.rect.y),
+        boxFrameBaseRight: String(plan.rect.right), boxFrameBaseBottom: String(plan.rect.bottom)
+      });
       frame.setAttribute('stroke', '#000');
       frame.setAttribute('stroke-width', '1');
-      const top = document.createElementNS(svgNS, 'line');
-      top.setAttribute('data-box-frame-side', 'top');
-      const right = document.createElementNS(svgNS, 'line');
-      right.setAttribute('data-box-frame-side', 'right');
-      frame.append(top, right);
-      axisLayer.appendChild(frame);
-      svg.appendChild(axisLayer);
+      svg.appendChild(frame);
+      presentation.paint(plan, { parent: frame, stroke: '#000', strokeWidth: 1 });
       const significance = document.createElementNS(svgNS, 'g');
-      significance.setAttribute('data-box-significance-layer', '1');
+      significance.dataset.boxSignificanceLayer = '1';
       significance.getBBox = () => ({ ...bounds });
       const annotation = document.createElementNS(svgNS, 'text');
       annotation.setAttribute('class', 'box-significance-annotation');
       significance.appendChild(annotation);
       svg.appendChild(significance);
-      return { svg, frame, top, right };
+      return {
+        svg, frame, bounds,
+        top: frame.querySelector('[data-presentation-part="frame"][data-frame-edge="top"]'),
+        right: frame.querySelector('[data-presentation-part="frame"][data-frame-edge="right"]')
+      };
     };
-
-    const vertical = buildSvg({ x: 80, y: 20, width: 240, height: 60 });
-    expect(hooks.syncBoxFrameToSignificanceBounds(vertical.svg, 'vertical').applied).toBe(true);
-    expect(Number(vertical.top.getAttribute('y1'))).toBe(16);
-    expect(Number(vertical.right.getAttribute('y1'))).toBe(16);
-    expect(Number(vertical.right.getAttribute('y2'))).toBe(300);
-    const leftExtension = vertical.frame.querySelector('[data-box-frame-extension="left"]');
-    expect(Number(leftExtension?.getAttribute('y1'))).toBe(16);
-    expect(Number(leftExtension?.getAttribute('y2'))).toBe(100);
-
-    const horizontal = buildSvg({ x: 360, y: 120, width: 30, height: 80 });
-    expect(hooks.syncBoxFrameToSignificanceBounds(horizontal.svg, 'horizontal').applied).toBe(true);
-    expect(Number(horizontal.top.getAttribute('x2'))).toBe(394);
-    expect(Number(horizontal.right.getAttribute('x1'))).toBe(394);
-    const bottomExtension = horizontal.frame.querySelector('[data-box-frame-extension="bottom"]');
-    expect(Number(bottomExtension?.getAttribute('x1'))).toBe(350);
-    expect(Number(bottomExtension?.getAttribute('x2'))).toBe(394);
+    for(const style of ['plain', 'mirrored', 'inward']){
+      const vertical = buildSvg(style, { x: 80, y: 20, width: 240, height: 60 });
+      expect(hooks.syncBoxFrameToSignificanceBounds(vertical.svg, 'vertical').applied).toBe(true);
+      expect(Number(vertical.top.getAttribute('y1'))).toBe(16);
+      expect(Number(vertical.right.getAttribute('y1'))).toBe(16);
+      expect(Number(vertical.right.getAttribute('y2'))).toBe(300);
+      const left = vertical.frame.querySelector('[data-box-frame-extension="left"]');
+      expect(Number(left.getAttribute('y1'))).toBe(16);
+      expect(Number(left.getAttribute('y2'))).toBe(100);
+      const horizontal = buildSvg(style, { x: 360, y: 120, width: 30, height: 80 });
+      expect(hooks.syncBoxFrameToSignificanceBounds(horizontal.svg, 'horizontal').applied).toBe(true);
+      expect(Number(horizontal.top.getAttribute('x2'))).toBe(394);
+      expect(Number(horizontal.right.getAttribute('x1'))).toBe(394);
+      const bottom = horizontal.frame.querySelector('[data-box-frame-extension="bottom"]');
+      expect(Number(bottom.getAttribute('x1'))).toBe(350);
+      expect(Number(bottom.getAttribute('x2'))).toBe(394);
+      const movedTicks = (fixture, side) => Array.from(fixture.frame.querySelectorAll(
+        `[data-presentation-part="mirror-tick"][data-frame-edge="${side}"], [data-presentation-part="mirror-minor-tick"][data-frame-edge="${side}"]`
+      ));
+      if(style !== 'plain'){
+        expect(movedTicks(vertical, 'top')).toHaveLength(4);
+        expect(movedTicks(horizontal, 'right')).toHaveLength(4);
+        expect(movedTicks(vertical, 'top').map(node => node.getAttribute('transform'))).toEqual(Array(4).fill('translate(0 -84)'));
+        expect(movedTicks(horizontal, 'right').map(node => node.getAttribute('transform'))).toEqual(Array(4).fill('translate(44 0)'));
+        expect(movedTicks(vertical, 'right').every(node => !node.hasAttribute('transform'))).toBe(true);
+        expect(movedTicks(horizontal, 'top').every(node => !node.hasAttribute('transform'))).toBe(true);
+      }
+      for(const [fixture, orientation] of [[vertical, 'vertical'], [horizontal, 'horizontal']]){
+        const before = fixture.frame.innerHTML;
+        expect(hooks.syncBoxFrameToSignificanceBounds(fixture.svg, orientation).applied).toBe(true);
+        expect(fixture.frame.innerHTML).toBe(before);
+        Object.assign(fixture.bounds, { x: 80, y: 120, width: 240, height: 60 });
+        expect(hooks.syncBoxFrameToSignificanceBounds(fixture.svg, orientation).applied).toBe(true);
+        expect(Number(fixture.top.getAttribute('y1'))).toBe(100);
+        expect(Number(fixture.right.getAttribute('x1'))).toBe(350);
+        expect(fixture.frame.querySelector('[data-box-frame-extension]')).toBeNull();
+        expect(fixture.frame.querySelector('[data-presentation-part][transform]')).toBeNull();
+        expect(fixture.frame.hasAttribute('data-box-frame-significance-edge')).toBe(false);
+        // An insignificant subpixel reserve must not leave the frame edge
+        // displaced without an extension/reset receipt.
+        Object.assign(fixture.bounds, orientation === 'vertical'
+          ? { x: 80, y: 103.995, width: 240, height: 60 }
+          : { x: 300.005, y: 120, width: 46, height: 60 });
+        expect(hooks.syncBoxFrameToSignificanceBounds(fixture.svg, orientation).applied).toBe(true);
+        expect(Number(fixture.top.getAttribute('y1'))).toBe(100);
+        expect(Number(fixture.right.getAttribute('x1'))).toBe(350);
+        expect(fixture.frame.querySelector('[data-box-frame-extension]')).toBeNull();
+        expect(fixture.frame.querySelector('[data-presentation-part][transform]')).toBeNull();
+        expect(fixture.frame.hasAttribute('data-box-frame-significance-edge')).toBe(false);
+      }
+    }
+    const noFrame = buildSvg('none', { x: 80, y: 20, width: 240, height: 60 });
+    expect(hooks.syncBoxFrameToSignificanceBounds(noFrame.svg, 'vertical')).toMatchObject({
+      applied: false, reason: 'missing-frame-sides'
+    });
+    expect(noFrame.frame.querySelector('line')).toBeNull();
   });
 
   test('converging whiskers separate opposite sides while keeping same-side boundaries aligned', () => {

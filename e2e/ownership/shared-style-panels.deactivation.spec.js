@@ -1,3 +1,4 @@
+const { clickPaintedSvgTarget } = require('../helpers/svgGeometry');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
@@ -293,10 +294,10 @@ test('legend border drag is cancelled when its font-controls owner changes', asy
 
   await page.evaluate(id => window.Main.tabs.activateTab(id, { reason: 'e2e-font-legend-drag-owner' }), firstTabId);
   const legendLabel = page.locator('#rocSvg [data-legend-viewport-content="true"] text').first();
-  await legendLabel.click();
+  await clickPaintedSvgTarget(page, legendLabel);
   const panel = page.locator('.font-toolbar-host--visible .font-controls-panel');
   await expect(panel).toBeVisible();
-  const borderField = panel.locator('.font-controls-panel__field--legend-border');
+  const borderField = page.locator('.font-toolbar-host--visible [data-presentation-panel="legend"] .font-controls-panel__field--legend-border');
   await expect(borderField).toBeVisible();
   const borderChip = borderField.locator('.shared-border-style-chip');
   const getOwnerStyles = tabId => page.evaluate(id =>

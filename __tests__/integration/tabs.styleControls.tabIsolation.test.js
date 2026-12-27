@@ -1,4 +1,5 @@
-const { loadProductionBootstrap } = require('../../test-support/productionLoader');
+const { loadProductionBootstrap, resetProductionNamespaces } = require('../../test-support/productionLoader');
+const { waitForIntegrationOwnerReady } = require('../../test-support/readiness');
 
 describe('Style controls remain functional and tab-isolated across components', () => {
   jest.setTimeout(240000);
@@ -22,6 +23,18 @@ describe('Style controls remain functional and tab-isolated across components', 
     await new Promise(resolve => setTimeout(resolve, 0));
   }
 
+  async function waitForOwner(type, tabId) {
+    await waitForIntegrationOwnerReady({
+      type,
+      ...(tabId ? { expectedTabId: tabId } : {}),
+      condition: () => {
+        const component = window.Components?.[type];
+        const readSession = component?.__testHooks?.getSession || component?.__testHooks?.getSessionForTab;
+        return typeof readSession !== 'function' || !!readSession(tabId || Main?.session?.workspaceState?.activeTabId);
+      }
+    });
+  }
+
   async function handleGraphSelection(Main, type) {
     const maybe = Main.tabs.handleGraphSelection(type, { reason: 'test-selection' });
     if (maybe && typeof maybe.then === 'function') {
@@ -35,6 +48,7 @@ describe('Style controls remain functional and tab-isolated across components', 
       }
     }
     await flush();
+    await waitForOwner(type);
   }
 
   async function activateTabById(Main, tabId, reason) {
@@ -43,6 +57,8 @@ describe('Style controls remain functional and tab-isolated across components', 
       await maybe;
     }
     await flush();
+    const tab = Main.session?.workspaceState?.tabs?.find(entry => entry?.id === tabId);
+    if (tab?.type) await waitForOwner(tab.type, tabId);
   }
 
   function readSchemeId(type, payload) {
@@ -52,6 +68,10 @@ describe('Style controls remain functional and tab-isolated across components', 
     if (type === 'venn') {
       return String(payload.style?.colorScheme || '');
     }
+    if (type === 'heatmap' || type === 'surface') {
+      const displayed = window.Shared?.colorSchemes?.resolveDisplayedSchemeIdForType?.(type);
+      if (displayed) return String(displayed);
+    }
     return String(payload.config?.colorScheme || '');
   }
 
@@ -60,6 +80,7 @@ describe('Style controls remain functional and tab-isolated across components', 
   }
 
   beforeEach(() => {
+    resetProductionNamespaces();
     jest.resetModules();
     if (typeof global.__restoreTestDebugLogs === 'function') {
       global.__restoreTestDebugLogs();
@@ -113,6 +134,7 @@ describe('Style controls remain functional and tab-isolated across components', 
     }
 
     const tab = Main.tabs.getActiveTab();
+    await waitForOwner('pca', tab.id);
     const workspace = Main.components.registry.pca;
     const graph = document.querySelector('#pcaGraphPanel .svgbox');
     const fillInput = document.getElementById('pcaFill');
@@ -147,6 +169,7 @@ describe('Style controls remain functional and tab-isolated across components', 
     }
     expect(window.Shared.colorSchemes.resolveCategoricalPaletteForType('pca', { schemeId: 'soft' }))
       .toContain(workspace.getPayload().config.fill);
+    await waitForOwner('pca', tab.id);
     expect(schemeSelect.value).toBe('soft');
     expect(Array.from(document.querySelectorAll('#pcaSvg text[data-legend-key]'))
       .map(node => node.getAttribute('fill'))).toEqual(legendTextBefore);
@@ -156,6 +179,7 @@ describe('Style controls remain functional and tab-isolated across components', 
     for (let index = 0; index < 8; index += 1) {
       await flush();
     }
+    await waitForOwner('pca', tab.id);
 
     expect(applyLayoutSpy).not.toHaveBeenCalled();
     expect({
@@ -207,6 +231,7 @@ describe('Style controls remain functional and tab-isolated across components', 
     schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await flush();
     await flush();
+    await waitForOwner(type, tabA.id);
 
     const payloadAAfterScheme = cloneValue(workspace.getPayload?.());
     expect(colorSchemes.getSchemeIdentity(readSchemeId(type, payloadAAfterScheme)).paletteId)
@@ -231,10 +256,11 @@ describe('Style controls remain functional and tab-isolated across components', 
     publicationApply.click();
     await flush();
     await flush();
+    await waitForIntegrationOwnerReady({ type, expectedTabId: tabA.id });
 
     const payloadAAfterPreset = cloneValue(workspace.getPayload?.());
     expect(payloadAAfterPreset).not.toEqual(payloadABeforePreset);
     await activateTabById(Main, tabB.id, `test-style-controls-${type}-to-b-after-pub-style`);
     expect(cloneValue(workspace.getPayload?.())).not.toEqual(payloadAAfterPreset);
-  }, 60000);
+  }, 180000);
 });

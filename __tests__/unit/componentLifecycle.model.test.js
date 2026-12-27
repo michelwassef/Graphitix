@@ -11,6 +11,19 @@ beforeEach(() => {
 });
 
 describe('componentLifecycle payload renderability model', () => {
+  test('capacity-independent analysis signatures preserve interior positions and meaningful values', () => {
+    const normalize = lifecycle.canonicalBlankPaddedAnalysisMatrix;
+    const compact = [['A', 0, false], [null, null, null], ['B', 2, null]];
+    const padded = compact.map(row => [...row, null, '']);
+    padded.push([null, '', null, null, null]);
+    expect(normalize(compact)).toEqual(compact);
+    expect(normalize(padded)).toEqual(compact);
+    expect(normalize([['A', 0, false], ['B', 2, null]])).not.toEqual(compact);
+    expect(normalize([['A', 0, false], ['', null, 3], ['B', 2, null]])).not.toEqual(compact);
+    expect(normalize(padded)[0]).not.toBe(padded[0]);
+    expect(normalize([[null, '']])).toEqual([]);
+  });
+
   test('null / non-object → false', () => {
     expect(lifecycle.payloadHasRenderableContent(null)).toBe(false);
     expect(lifecycle.payloadHasRenderableContent(undefined)).toBe(false);

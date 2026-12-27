@@ -93,6 +93,16 @@ test('native source-only frequency transaction preserves the automatic metadata 
   expect(stable({...custom,nativeAutoWidth:4})).toBe(false);
   expect(stable({...custom,nativeLattice:stablePlan.nativeLattice})).toBe(false);
   expect(stable(custom,[['A'],[1],[4],[3],[7],[11]])).toBe(false);
+  const terminal=[['A'],[1],[2],[3],[9],[7]];
+  const cleared=[...terminal.slice(0,-1),['']];
+  const clear=(plan,edited=cleared)=>model.preservesFrequencySourceDomain(terminal,edited,plan,{observationCountDelta:-1});
+  expect(clear(stablePlan)).toBe(true);
+  expect(model.preservesFrequencySourceDomain(terminal,cleared,stablePlan)).toBe(false);
+  expect(clear({...stablePlan,frequencySettings:{...base,tabulateMode:'percent'}})).toBe(false);
+  expect(clear(custom)).toBe(false);
+  expect(clear(stablePlan,[['A'],[1],[2],[3],[7],['']])).toBe(false);
+  expect(clear(stablePlan,[['A'],[1],[2],[3],[''],['']])).toBe(false);
+  expect(clear({...stablePlan,nativeAutoWidth:4})).toBe(false);
 });
 
 test('effective frequency recipe retains dormant owner preferences without changing scientific inputs',()=>{

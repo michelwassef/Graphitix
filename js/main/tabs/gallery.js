@@ -102,6 +102,13 @@
         && card.presentation?.status === presentation.status) return;
       card.presentation = presentation;
       preview.replaceChildren();
+      if (presentation.status === 'hidden') {
+        // A hidden Graph keeps its tab and name, but shows no thumbnail,
+        // status badge or placeholder message.
+        button.dataset.previewState = 'hidden';
+        return;
+      }
+      delete button.dataset.previewState;
       if (presentation.markup) {
         const image = document.createElement('img');
         image.alt = '';

@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
@@ -69,7 +70,7 @@ test('scatter second-tab resize undo routes to active tab even with stale datase
 
   const beforeFirst = new Set(await getWorkspaceTabIds(page));
   await openScatterTab(page, { first: true });
-  await page.locator('#scatterLoadExample').click({ force: true });
+  await clickExampleButton(page, 'scatter');
   await waitForComponentOwnerReady(page, 'scatter', {
     requireMountedRoot: true,
     requireIdle: true
@@ -80,7 +81,7 @@ test('scatter second-tab resize undo routes to active tab even with stale datase
 
   const beforeSecond = new Set(afterFirst);
   await openScatterTab(page, { first: false });
-  await page.locator('#scatterLoadExample').click({ force: true });
+  await clickExampleButton(page, 'scatter');
   await waitForComponentOwnerReady(page, 'scatter', {
     requireMountedRoot: true,
     requireIdle: true

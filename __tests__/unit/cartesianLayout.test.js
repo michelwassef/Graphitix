@@ -2,6 +2,7 @@ describe('Cartesian layout transaction', () => {
   beforeEach(() => {
     jest.resetModules();
     window.Shared = {};
+    require('../../js/shared/cartesianAxisPresentation.js');
     require('../../js/shared/cartesianLayout.js');
   });
 
@@ -14,6 +15,119 @@ describe('Cartesian layout transaction', () => {
     minimumPlot: { width: 20, height: 20 }
   });
 
+  test.each([0.75, 1, 1.25])('publishes the painted categorical rail at spacing %s without changing allocation', spacing => {
+    const input = {
+      ...baseInput(),
+      owner: { tabId: 'tab-a', component: 'box', generation: 7 },
+      // Native margins deliberately differ from the actual renderer allocation.
+      userFrame: { width: 270, height: 284 },
+      baselineMargins: { top: 23, right: 5, bottom: 60, left: 80 },
+      renderedGeometry: {
+        allocationRect: { x: 36, y: 38, width: 226, height: 192 },
+        plotRect: { x: 36, y: 38, width: 226 * spacing, height: 192 }
+      },
+      lock: { enabled: true }
+    };
+    const plan = planner().planCartesianLayout(input);
+    expect(plan.allocationRect).toEqual(input.renderedGeometry.allocationRect);
+    expect(plan.plotRect).toEqual(input.renderedGeometry.plotRect);
+    expect(plan.axisLengths).toEqual({ x: 226 * spacing, y: 192 });
+    expect(plan.lock.frameInsets).toEqual({
+      horizontal: 44, vertical: 92, left: 36, top: 38, right: 8, bottom: 54
+    });
+    expect(plan.axisFrameModel.x.fixed).toBe(44);
+    expect(plan.axisFrameModel.x.count).toBeCloseTo(1 / spacing, 6);
+    expect(plan.contentEnvelope.extensionRight).toBeGreaterThanOrEqual(Math.max(0, 226 * (spacing - 1)));
+
+    const target = { x: 226 * spacing * 1.25, y: 240 };
+    const frame = planner().resolveFrameSizeForAxisLengths(plan, target);
+    expect(frame.width).toBeCloseTo(44 + 226 * 1.25, 3);
+    expect(frame.height).toBeCloseTo(332, 6);
+    const solved = planner().solveLockedUserFrame({
+      userFrame: plan.userFrame,
+      proposal: frame,
+      axisFrameModel: plan.axisFrameModel,
+      frameInsets: plan.lock.frameInsets,
+      targetRatio: plan.lock.targetRatio,
+      drive: 'width',
+      minimumPlot: plan.minimumPlot
+    });
+    expect(solved.valid).toBe(true);
+    const locked = planner().resolveLockedRenderGeometry({ userFrame: solved.userFrame, plan });
+    expect(locked.valid).toBe(true);
+    expect(locked.margins).toEqual({ left: 36, right: 8, top: 38, bottom: 54 });
+    expect(locked.axisLengths.x).toBeCloseTo(target.x, 3);
+    expect(locked.axisLengths.y).toBeCloseTo(target.y, 3);
+    expect(locked.plotRect.width).toBeCloseTo(226 * 1.25, 3);
+
+    const source = { dataset: {} };
+    expect(planner().publishCartesianLayout(source, plan, plan.owner)).toBe(true);
+    const restored = { dataset: {} };
+    expect(planner().rehydratePublishedLayout(restored, source, { ...plan.owner, generation: 8 })).toBe(true);
+    expect(restored.__cartesianLayoutPlan.allocationRect).toEqual(plan.allocationRect);
+    expect(restored.__cartesianLayoutPlan.plotRect).toEqual(plan.plotRect);
+    expect(restored.__cartesianLayoutPlan.axisFrameModel).toEqual(plan.axisFrameModel);
+    expect(restored.__cartesianLayoutPlan.lock.frameInsets).toEqual(plan.lock.frameInsets);
+  });
+
+  test('offset XY geometry retains nominal allocation and publishes the effective coordinate rectangle', () => {
+    const layout = planner();
+    const input = {...baseInput(), axisPresentation: {frameStyle:'offset', offset:{mode:'manual',gapPx:28.8}}, lock:{enabled:true}};
+    const plan = layout.planCartesianLayout(input);
+    expect(plan.allocationRect).toEqual({x:70,y:30,width:410,height:310});
+    expect(plan.plotRect).toEqual({x:98.8,y:30,width:381.2,height:281.2});
+    expect(plan.axisLengths).toEqual({x:381.2,y:281.2});
+    expect(plan.axisInset).toEqual({gapPx:28.8,requestedPx:28.8});
+    expect(plan.lock.frameInsets).toEqual({horizontal:90,vertical:90,left:70,right:20,top:30,bottom:60});
+    expect(plan.axisFrameModel.x.fixed).toBeCloseTo(118.8,8);
+    const source={dataset:{}};
+    expect(layout.publishCartesianLayout(source,plan,plan.owner)).toBe(true);
+    const restored={dataset:{}};
+    expect(layout.rehydratePublishedLayout(restored,source,{...plan.owner,generation:8})).toBe(true);
+    expect(restored.__cartesianLayoutPlan.axisInset).toEqual(plan.axisInset);
+    expect(restored.__cartesianLayoutPlan.plotRect).toEqual(plan.plotRect);
+    const ratio=plan.lock.targetRatio;
+    for(const x of [300,60]){
+      const target={x,y:x/ratio};
+      const frame=layout.resolveFrameSizeForAxisLengths(plan,target);
+      const solved=layout.solveLockedUserFrame({userFrame:plan.userFrame,proposal:frame,axisFrameModel:plan.axisFrameModel,
+        axisInset:plan.axisInset,frameInsets:plan.lock.frameInsets,targetRatio:ratio,drive:'width',minimumPlot:plan.minimumPlot});
+      expect(solved.valid).toBe(true);
+      const locked=layout.resolveLockedRenderGeometry({userFrame:solved.userFrame,plan});
+      expect(locked.valid).toBe(true);
+      expect(locked.axisLengths.x).toBeCloseTo(target.x,4);
+      expect(locked.axisLengths.y).toBeCloseTo(target.y,4);
+      expect(locked.allocationMargins).toEqual({left:70,right:20,top:30,bottom:60});
+      expect(locked.ratioError).toBeLessThan(1e-6);
+    }
+    const constrained=layout.planCartesianLayout({...input,axisPresentation:{frameStyle:'offset',offset:{mode:'manual',gapPx:48}},
+      plotConstraint:{type:'ratio',ratio:.2,fit:'contain'}});
+    expect(constrained.axisLengths.x/constrained.axisLengths.y).toBeCloseTo(.2,6);
+    expect(constrained.axisInset.gapPx).toBeLessThan(48);
+    expect(constrained.axisInset.gapPx*3).toBeCloseTo(constrained.axisLengths.x,4);
+  });
+
+  test('transposes allocation and painted rails together without a second axis authority', () => {
+    const input = {
+      ...baseInput(),
+      renderedGeometry: {
+        allocationRect: { x: 70, y: 30, width: 410, height: 310 },
+        plotRect: { x: 70, y: 30, width: 205, height: 310 }
+      }
+    };
+    const normal = planner().planCartesianLayout(input);
+    const flipped = planner().planCartesianLayout(planner().transposeCartesianLayout(input));
+    expect(flipped.allocationRect).toEqual({ x: 30, y: 70, width: 310, height: 410 });
+    expect(flipped.plotRect).toEqual({ x: 30, y: 70, width: 310, height: 205 });
+    expect(flipped.axisFrameModel.x).toEqual(normal.axisFrameModel.y);
+    expect(flipped.axisFrameModel.y).toEqual(normal.axisFrameModel.x);
+    expect(() => planner().planCartesianLayout({ ...input, axisLengths: { x: 410, y: 310 } }))
+      .toThrow('second plot or axis authority');
+    expect(() => planner().planCartesianLayout({
+      ...input, renderedGeometry: { ...input.renderedGeometry, plotRect: { ...input.renderedGeometry.plotRect, x: 71 } }
+    })).toThrow('must share an origin');
+  });
+
   test('resolves frame size from imported X and Y axis lengths', () => {
     const plan = planner().planCartesianLayout(baseInput());
     const target = { x: 288, y: 192 };
@@ -22,6 +136,61 @@ describe('Cartesian layout transaction', () => {
     expect(frame.width).toBeCloseTo(plan.axisFrameModel.x.fixed + plan.axisFrameModel.x.count * target.x, 8);
     expect(frame.height).toBeCloseTo(plan.axisFrameModel.y.fixed + plan.axisFrameModel.y.count * target.y, 8);
     expect(planner().resolveFrameSizeForAxisLengths(plan, { x: 1, y: 1 })).toBeNull();
+  });
+
+  test('native physical targets distinguish adjacent fractional frames and verify publication before consumption', () => {
+    const layout = planner();
+    const input = baseInput();
+    const plan = layout.planCartesianLayout(input);
+    const target = { x: plan.axisLengths.x, y: plan.axisLengths.y - 0.16 };
+    const owner = input.owner;
+    const frame = plan.userFrame;
+    const svgBox = { dataset: { graphWidthPx: '502', graphHeightPx: '402' }, style: {} };
+    const svg = { dataset: {} };
+    const resize = jest.fn((_box, options) => ({ baseWidth: options.width, baseHeight: options.height }));
+    window.Shared.applyResizableBoxSize = resize;
+    const fit = extra => layout.applyAxisLengthTarget({ plan, target, owner, frame, svgBox, ...extra });
+    expect(fit({ owner: { ...owner, generation: 8 } })).toBe('pending');
+    expect(fit({ owner: null })).toBe('pending');
+    expect(resize).not.toHaveBeenCalled();
+    expect(fit()).toBe('applied');
+    expect(resize).toHaveBeenCalledWith(svgBox, expect.objectContaining({ width: 502, height: 401.84,
+      requireExactFrame: true, preserveAspectLock: true, updateDefaults: false, suppressOnResize: true }));
+    const accepted = layout.planCartesianLayout({ ...input, userFrame: { width: 500, height: 399.84 } });
+    expect(accepted.axisLengths.y).toBe(target.y);
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg, owner, target })).toBe(false);
+    expect(layout.publishCartesianLayout(svgBox, accepted, { ...owner, projectionTarget: svg })).toBe(true);
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg, owner: { ...owner, generation: 8 }, target })).toBe(false);
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg, owner, target: plan.axisLengths })).toBe(false);
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg: { dataset: {} }, owner, target })).toBe(false);
+    window.Shared.axisControls = { measureCanonicalAxes: jest.fn(() => ({ x: target.x, y: target.y + .16 })) };
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg, owner, target })).toBe(false);
+    window.Shared.axisControls.measureCanonicalAxes.mockReturnValue(target);
+    expect(layout.confirmPublishedAxisLengthTarget({ svgBox, svg, owner, target })).toBe(true);
+    expect(resize).toHaveBeenCalledTimes(1);
+  });
+
+  test('unrealized geometry and refused exact frames never report successful native settlement', () => {
+    const layout = planner();
+    const input = baseInput();
+    const plan = layout.planCartesianLayout(input);
+    const frame = plan.userFrame;
+    const svgBox = { dataset: { graphWidthPx: '500', graphHeightPx: '400' }, style: {} };
+    const target = { x: 288, y: 192 };
+    const resize = jest.fn(() => null);
+    window.Shared.applyResizableBoxSize = resize;
+    const fit = extra => layout.applyAxisLengthTarget({ plan, target, frame, svgBox, owner: input.owner, ...extra });
+    expect(fit()).toBe('pending');
+    expect(resize).toHaveBeenCalledTimes(1);
+    resize.mockClear();
+    // The inverse proposes the current frame but its painted rails do not
+    // match (e.g. a conflicting ratio constraint). No false settlement or loop.
+    const unrealized = { ...plan, axisFrameModel: { x: { count: 1, fixed: 212, minimum: 20 },
+      y: { count: 1, fixed: 208, minimum: 20 } } };
+    expect(fit({ plan: unrealized })).toBe('pending');
+    expect(resize).not.toHaveBeenCalled();
+    resize.mockReturnValue({ baseWidth: 378, baseHeight: 281 });
+    expect(fit()).toBe('pending');
   });
 
   test('resolves drawable frame padding in unzoomed graph units', () => {
@@ -424,9 +593,10 @@ describe('Cartesian layout transaction', () => {
       tabId: 'tab-a', component: 'line', generation: 7,
       payloadSignature: 'payload-a', layoutSignature: 'layout-a', canCommit: () => true,
       commitFrame: () => { order.push('frame'); return true; },
-      commitPresentation: () => { order.push('presentation'); return true; }
+      presentation: { prepare: () => { order.push('prepare'); return {}; },
+        publish: () => { order.push('presentation'); return true; } }
     })).toBe(true);
-    expect(order).toEqual(['preflight', 'frame', 'presentation', 'resizer']);
+    expect(order).toEqual(['prepare', 'preflight', 'frame', 'presentation', 'resizer']);
     expect(target.dataset).toEqual(expect.objectContaining({
       cartesianLayoutComplete: 'true',
       cartesianLayoutTabId: 'tab-a',
@@ -443,14 +613,14 @@ describe('Cartesian layout transaction', () => {
     const target = { dataset: {}, __sharedResizableBoxApi: { commitCartesianLayout: jest.fn(() => true) } };
     expect(planner().publishCartesianLayout(target, plan, {
       tabId: 'tab-a', component: 'line', generation: 7, projectionTarget,
-      commitPresentation: () => {
+      presentation: { prepare: () => {
         Object.assign(projectionTarget.dataset, {
           graphContentBaseWidth: '500', graphContentBaseHeight: '400',
           graphContentReserveLeft: '0', graphContentReserveTop: '0',
           graphContentReserveRight: '90', graphContentReserveBottom: '0'
         });
-        return true;
-      }
+        return {};
+      }, publish: () => true }
     })).toBe(true);
     const published = target.__cartesianLayoutPlan;
     expect(published.contentEnvelope.extensionRight).toBe(90);
@@ -460,6 +630,31 @@ describe('Cartesian layout transaction', () => {
     expect(projectionTarget.__cartesianLayoutPlan).toBe(published);
     expect(target.__sharedResizableBoxApi.commitCartesianLayout.mock.calls[0][0]).toBe(published);
     expect(plan.contentEnvelope.extensionRight).toBe(120);
+  });
+
+  test('viewport preparation or final resizer refusal cannot publish any frame', () => {
+    const plan = planner().planCartesianLayout(baseInput());
+    const old = planner().planCartesianLayout({ ...baseInput(), externalExtensions: { right: 120 } });
+    const target = { dataset: { existing: 'true' }, __cartesianLayoutPlan: old,
+      __sharedResizableBoxApi: { canCommitCartesianLayout: jest.fn(() => false), commitCartesianLayout: jest.fn() } };
+    const candidate = { dataset: { graphContentBaseWidth: '500', graphContentBaseHeight: '400',
+      graphContentReserveLeft: '0', graphContentReserveTop: '0', graphContentReserveRight: '90', graphContentReserveBottom: '0' } };
+    const frame = jest.fn(() => true);
+    const publish = jest.fn(() => true);
+    const context = { tabId: 'tab-a', component: 'line', generation: 7,
+      projectionTarget: candidate, commitFrame: frame };
+    expect(planner().publishCartesianLayout(target, plan, { ...context,
+      presentation: { prepare: () => null, publish } })).toBe(false);
+    expect(target.__sharedResizableBoxApi.canCommitCartesianLayout).not.toHaveBeenCalled();
+    expect(planner().publishCartesianLayout(target, plan, { ...context,
+      presentation: { prepare: () => ({}), publish } })).toBe(false);
+    expect(target.__sharedResizableBoxApi.canCommitCartesianLayout.mock.calls[0][0].contentEnvelope.extensionRight).toBe(90);
+    expect(frame).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+    expect(target.__sharedResizableBoxApi.commitCartesianLayout).not.toHaveBeenCalled();
+    expect(target.__cartesianLayoutPlan).toBe(old);
+    expect(target.dataset).toEqual({ existing: 'true' });
+    expect(candidate.__cartesianLayoutPlan).toBeUndefined();
   });
 
   test('publication provenance can be captured by owner identity without requiring the old generation', () => {

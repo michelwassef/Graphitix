@@ -16,6 +16,9 @@
   if(typeof Shared.componentLifecycle?.bindOwnerControlHandler !== 'function' && typeof require === 'function'){
     require('../shared/componentLifecycle.js');
   }
+  if(!Shared.cartesianLayout?.categoricalGroupSpacing && typeof require === 'function'){
+    require('../shared/cartesianLayout.js');
+  }
   const Components = global.Components = global.Components || {};
   const boxIndexedStylesModel = Components.__models?.boxIndexedStyles
     || (typeof require === 'function' ? require('./boxIndexedStylesModel.js') : null);
@@ -154,10 +157,9 @@
   const DEFAULT_BOX_GRAYSCALE_BORDER = DEFAULT_BOX_BORDER_COLOR;
   const DEFAULT_BOX_GRAYSCALE_COLORS=[DEFAULT_GRAYSCALE_UNIFIED_FILL,'#4d4d4d','#a6a6a6','#000000','#c9c9c9','#e0e0e0'];
   const DEFAULT_ROWS=100, DEFAULT_COLS=10;
+  const BOX_MAX_GROUPED_REPLICATES=50;
   const DEFAULT_AXIS_COLOR='#000000';
   const DEFAULT_GRID_COLOR='#dddddd';
-  const MIN_MINOR_TICK_SUBDIVISIONS = 1;
-  const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_X_DATASET_SPACING = 1;
   const MIN_X_DATASET_SPACING = 0.2;
   const MAX_X_DATASET_SPACING = 1;
@@ -167,9 +169,14 @@
   // Equal end and inter-symbol gaps: inset - width / 2 = pitch - width.
   const BOX_CATEGORY_EDGE_PITCH_FRACTION = 2 / 3;
   const BOX_BODY_BAND_FRACTION = BOX_CATEGORY_EDGE_PITCH_FRACTION;
+  const {
+    version: BOX_GROUP_SPACING_VERSION,
+    defaultAdjacentGapPercent: BOX_DEFAULT_ADJACENT_GAP_PERCENT,
+    normalize: normalizeBoxGroupSpacing
+  } = Shared.cartesianLayout.categoricalGroupSpacing;
   const BOX_SIDE_BODY_BAND_FRACTION = 0.40;
   const BOX_WHISKER_CAP_BODY_FRACTION = 0.5;
-  const BOX_RENDER_GEOMETRY_VERSION = 12;
+  const BOX_RENDER_GEOMETRY_VERSION = 15;
   const BOX_VIEWPORT_RESERVE_KEYS = Object.freeze(['xLabelPx', 'significancePx', 'leftPx', 'rightPx']);
   const BOX_VIOLIN_HALF_BAND_FRACTION = BOX_BODY_BAND_FRACTION / 2;
   const BOX_SIDE_SUMMARY_GAP_MIN_PX = 2;
@@ -231,14 +238,6 @@
     return true;
   }
 
-  function clampMinorTickSubdivisions(value){
-    const numeric = Number(value);
-    if(!Number.isFinite(numeric)){
-      return DEFAULT_MINOR_TICK_SUBDIVISIONS;
-    }
-    const rounded = Math.round(numeric);
-    return Math.max(MIN_MINOR_TICK_SUBDIVISIONS, Math.min(MAX_MINOR_TICK_SUBDIVISIONS, rounded));
-  }
 
   function sanitizeXAxisDatasetSpacing(value){
     const numeric = Number(value);
@@ -247,18 +246,17 @@
     }
     return Math.max(MIN_X_DATASET_SPACING, Math.min(MAX_X_DATASET_SPACING, numeric));
   }
-  function resolveCategoricalLabelBandWidth(plotSpan, labelCount, axis){
+  function resolveCategoricalLabelBandWidth(plotSpan, labelCount, spacing){
     const span = Number(plotSpan);
     const count = Math.max(0, Math.round(Number(labelCount) || 0));
     if(!Number.isFinite(span) || span <= 0 || count <= 0){
       return null;
     }
-    const baseBand = span / (count - 1 + 2 * BOX_CATEGORY_EDGE_PITCH_FRACTION);
+    const baseBand = resolveBoxCategoryPitch(span, count);
     if(count < 2){
       return baseBand;
     }
-    const spacing = sanitizeXAxisDatasetSpacing(getAxisDatasetSpacing(axis));
-    return Math.max(1, baseBand * Math.min(1, spacing));
+    return Math.max(1, baseBand * Math.min(1, sanitizeXAxisDatasetSpacing(spacing)));
   }
   const resolveResponsivePointRadius = (...args) => boxPointSizing.resolveResponsivePointRadius(...args);
   const buildBoxPointFrameScaleInfo = (...args) => boxPointSizing.buildBoxPointFrameScaleInfo(...args);
@@ -633,7 +631,7 @@
         pointCount,
         threshold: params.canvasThreshold
       })
-      && BATCHABLE_POINT_SHAPES.has(effectiveShape)
+      && BOX_POINT_SHAPE_VALUES.has(effectiveShape)
       && canUseBoxPointResizeCanvas();
     const useApproximateCanvas = canvasPointLayerEnabled
       && shouldUseBoxDensityPointCanvas({
@@ -1343,13 +1341,10 @@
       ];
   const BOX_POINT_SHAPE_OPTIONS = Object.freeze([
     ...BOX_POINT_SHAPE_BASE_OPTIONS,
+    ...symbolGeometry.centeredShapes,
     { value: 'triangle-down', label: 'Triangle down' }
   ]);
-  const BOX_POINT_SHAPE_VALUES = new Set([
-    ...(Shared.getShapePickerValues ? Shared.getShapePickerValues() : BOX_POINT_SHAPE_BASE_OPTIONS.map(option => option.value)),
-    'triangle-down'
-  ]);
-  const BATCHABLE_POINT_SHAPES = new Set(['circle','square','triangle','triangle-down','diamond','cross','plus','star','asterisk']);
+  const BOX_POINT_SHAPE_VALUES = new Set(BOX_POINT_SHAPE_OPTIONS.map(option => option.value));
   const WHISKER_RULE_META=Object.freeze({
     range:{ key:'range', mode:'range', multiplier:null, label:'Minimum to maximum' },
     'percentile10-90':{ key:'percentile10-90', mode:'percentile', multiplier:null, label:'10th to 90th percentile' },
@@ -1438,13 +1433,29 @@
 
   // Point and Individual values share a renderer, but each has its own
   // presentation preferences in the owning session.
+  function normalizeBoxSummaryConnectionStyle(value){
+    const source=normalizeStyleObject(value);
+    if(!source) return null;
+    const style={};
+    const color=normalizeBoxPaintColorValue(source.color);
+    if(color) style.color=color;
+    if(Number.isFinite(source.thickness)&&source.thickness>0) style.thickness=source.thickness;
+    if(source.pattern!=null) style.pattern=sanitizeSummaryLinePattern(source.pattern);
+    const opacity=clampSummaryOpacity(source.opacity);
+    if(opacity!=null) style.opacity=opacity;
+    return Object.keys(style).length?style:null;
+  }
+
   function normalizeBoxPointPlot(value){
     const summary = normalizeIndividualSummaryValue(value?.summary ?? BAR_SUMMARY_DEFAULT);
+    const connectionStyle=normalizeBoxSummaryConnectionStyle(value?.connectionStyle);
     return {
       summary: summary === 'none' ? BAR_SUMMARY_DEFAULT : summary,
       center: ['line','symbol','both'].includes(value?.center) ? value.center : 'symbol',
       observations: value?.observations === true,
-      errorMode: ['upper','lower'].includes(value?.errorMode) ? value.errorMode : 'both'
+      errorMode: ['upper','lower'].includes(value?.errorMode) ? value.errorMode : 'both',
+      ...(value?.connectSummaries === true ? {connectSummaries:true} : {}),
+      ...(connectionStyle?{connectionStyle}:{})
     };
   }
 
@@ -1479,8 +1490,48 @@
       ? 'category' : 'series';
   }
 
+  function boxSummaryHasInterval(summaryMode){
+    return !['mean-point','geo-mean','median-point','none'].includes(summaryMode);
+  }
+
+  function boxGraphUsesQuartileMethod(owner, graphType, summaryMode){
+    if(['box','notched','violin'].includes(graphType)) return true;
+    if(summaryMode === 'median-iqr') return true;
+    // Bar outliers use the same raw-data whisker fences as the other
+    // distribution graphs, even though no box is drawn.
+    if(graphType !== 'bar' || owner.state.controls.pointMode !== 'outliers') return false;
+    const mode = resolveWhiskerMeta(owner.state.controls.whiskerRule || owner.state.visual?.whiskerRule).mode;
+    return mode !== 'range' && mode !== 'sd';
+  }
+
+  function projectBoxQuartileMethodControl(owner, graphType, summaryMode){
+    if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    const entered = isBoxEnteredSummaryOwner(owner) || tab?.payload?.config?.inputData?.format?.kind === 'summary';
+    const type = normalizeBoxGraphType(graphType || owner.state.controls.graphType);
+    const summary = summaryMode ?? getBoxSummaryForGraphType(type,owner);
+    const panels = Shared.componentLayout?.getPanelVisibility?.(tab);
+    const statisticsOnly = panels?.graph === false && panels.statistics === true;
+    const inGraph = !entered && !statisticsOnly && boxGraphUsesQuartileMethod(owner,type,summary);
+    const control = els.boxQuartileMethodCtl;
+    const graphHost = getBoxNodeById('boxGraphQuartileMethodHost',{tabLike:owner.tabId});
+    const statsHost = getBoxNodeById('boxStatsQuartileMethodHost',{tabLike:owner.tabId});
+    const host = inGraph || entered ? graphHost : statsHost;
+    // Move the existing bound control, not a second representation of the
+    // scientific setting. The two hosts belong to this same mounted owner.
+    if(control && host && control.parentNode !== host) host.appendChild(control);
+    if(graphHost) graphHost.hidden = !inGraph;
+    if(statsHost) statsHost.hidden = entered || inGraph;
+    if(control) control.hidden = entered;
+    if(els.boxQuartileMethod){
+      els.boxQuartileMethod.disabled = entered;
+      els.boxQuartileMethod.value = owner.state.quartileMethod;
+    }
+  }
+
   function projectBoxSummaryCenterControls(owner, graphType, summaryMode){
     if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+    projectBoxQuartileMethodControl(owner,graphType,summaryMode);
     const entered = isBoxEnteredSummaryOwner(owner);
     const presentation = resolveBoxCategoricalPresentation(owner,graphType,summaryMode);
     const isPoint = graphType === 'point';
@@ -1491,12 +1542,16 @@
     if(els.boxSummaryScope) els.boxSummaryScope.value = normalizeBoxSummaryScope(owner.state.controls.summaryScope);
     if(els.boxStripObservationsCtl) els.boxStripObservationsCtl.hidden = !enabled || entered;
     if(els.boxStripObservations) els.boxStripObservations.checked = presentation.observations;
-    if(els.boxPointErrorModeCtl){
-      const metric = owner.state.summaryDisplay?.metric;
-      const hasInterval = entered ? metric !== 'none' : !['mean-point','geo-mean','median-point','none'].includes(summaryMode);
-      els.boxPointErrorModeCtl.hidden = !isPoint || !hasInterval;
-    }
+    const metric = owner.state.summaryDisplay?.metric;
+    const hasInterval = entered ? metric !== 'none' : boxSummaryHasInterval(summaryMode);
+    if(els.boxPointErrorModeCtl) els.boxPointErrorModeCtl.hidden = !isPoint || !hasInterval;
+    if(els.boxErrorModeCtl) els.boxErrorModeCtl.hidden = graphType !== 'bar' || !hasInterval;
     if(els.boxPointErrorMode) els.boxPointErrorMode.value = presentation.errorMode;
+    if(els.boxConnectSummariesCtl) els.boxConnectSummariesCtl.hidden = !isPoint;
+    if(els.boxConnectSummaries){
+      els.boxConnectSummaries.disabled = !isBoxSummaryConnectionEligible(owner,graphType);
+      els.boxConnectSummaries.checked = presentation.connectSummaries === true;
+    }
     if(els.boxIndividualSummary){
       const none = els.boxIndividualSummary.querySelector('option[value="none"]');
       if(none) none.disabled = none.hidden = isPoint;
@@ -2578,15 +2633,19 @@
     const plotStyle = plotRecord?.traceShapeStyle || plotRecord?.trace || null;
     return mergeBoxStyleObjects(globalStyle, specific, plotStyle);
   }
+  function getBoxLocalPointStyle(index, trace, owner){
+    if(index==null) return null;
+    const specific=owner?.state?.styles?.pointStyles?.[index]||null;
+    const plotRecord=resolveBoxPlotStyleRecord(owner,trace);
+    return mergeBoxStyleObjects(specific,plotRecord?.pointStyle||plotRecord?.point||null);
+  }
+
   function getPointStyle(index, trace = null, ownerSession = null){
     const owner = resolveBoxStyleOwnerSession(ownerSession);
     const styles = owner?.state?.styles || {};
     const globalStyle = styles.pointGlobalStyle ?? owner?.state?.visual?.pointGlobalStyle ?? null;
     if(index == null){ return globalStyle; }
-    const specific = styles.pointStyles?.[index] || null;
-    const plotRecord = resolveBoxPlotStyleRecord(owner, trace);
-    const plotStyle = plotRecord?.pointStyle || plotRecord?.point || null;
-    return mergeBoxPointStyleLayers(globalStyle, mergeBoxStyleObjects(specific, plotStyle));
+    return mergeBoxPointStyleLayers(globalStyle,getBoxLocalPointStyle(index,trace,owner));
   }
 
   function resolveBoxTraceStyleIndex(trace, renderIndex){
@@ -2801,39 +2860,113 @@
       && !payload.config?.connectionGroups?.length;
   }
 
+  // A condition-axis edit leaves each physical dataset block and its native
+  // plot occurrence unchanged. Prove this ownership before retaining the
+  // group-level presentation records. Other native metadata is not admitted
+  // by this contract (e.g. observation-specific styles or connections).
+  box.supportsLinkedProjectedGroupedConditions = function(payload, layout){
+    const c = payload?.config;
+    if(payload?.type !== 'box' || c?.tableFormat !== 'grouped' || c.inputData
+      || !layout || layout.span > BOX_MAX_GROUPED_REPLICATES
+      || c.prismAnalysisBridge || c.prismAnalysisSource || c.prismAnalyses?.length
+      || c.connectionGroups?.length || c.prismGraphPresentation?.kind === 'column-row-bars') return false;
+    const records = c.prismDatasetPresentation;
+    if(!records) return !Object.keys(c.plotStyles || {}).length;
+    if(!Array.isArray(records) || records.length !== layout.count
+      || records.some((record,i)=>record.family !== 'grouped' || record.role !== 'dataset-series'
+        || record.index !== i || record.order !== i || !record.sourceId || !record.plotObjectId
+        || record.observations?.length)
+      || new Set(records.map(record=>record.sourceId)).size !== records.length
+      || new Set(records.map(record=>record.plotObjectId)).size !== records.length) return false;
+    const byPlot = new Map(records.map(record=>[`plot:${record.plotObjectId}`,record]));
+    return Object.entries(c.plotStyles || {}).every(([key,style])=>{
+      const record = byPlot.get(key);
+      return record && style.plotObjectId === record.plotObjectId
+        && (style.sourceId ?? style.dataSetId) === record.sourceId
+        && style.dataSetIndex === record.index;
+    });
+  };
+
+  box.prepareLinkedGroupedDimensions = function(payload, record, span){
+    if(!supportsBoxLinkedColumnTransform(payload) || payload.config.inputData
+      || payload.config.tableFormat !== 'grouped' || !record) return null;
+    const api = Shared.linkedDatasets;
+    const from = api.describeGroupedSourceRoles(payload,record);
+    if(!from) return null;
+    const grouped = normalizeBoxGroupedHeaderState(payload.config.grouped);
+    const used = Math.max(getBoxUsedValueColumnCount(record.cells,{headerRows:BOX_GROUPED_HEADER_ROW_COUNT}),
+      getBoxGroupedHeaderColumnCount(record.cells));
+    if(used > from.span * from.count) return null;
+    const plan = api.planGroupedRoleRepartition(record,from,span,BOX_MAX_GROUPED_REPLICATES);
+    if(!plan) return null;
+    const groups = api.groupedRoleIdentityTransform(plan.before.columns,plan.after.columns);
+    const conditions = api.groupedRoleIdentityTransform(plan.before.rows,plan.after.rows);
+    const labels = groups.oldByNew.map((old,index)=>old === null ? `Group ${index+1}` : grouped.groups[old]);
+    const names = conditions.oldByNew.map((old,index)=>old === null ? `Week ${index+1}` : grouped.conditions[old]);
+    const width = span * labels.length;
+    const data = record.cells.slice();
+    data[0] = Array.from({length:plan.width},(_,col)=>col < width && col % span === 0 ? labels[col/span] : '');
+    data[1] = Array.from({length:plan.width},(_,col)=>col < width ? names[col%span] : '');
+    return {data,rowIds:record.rowIds,nextRowId:record.nextRowId,groupedRoles:plan.groupedRoles};
+  };
+
   box.supportsLinkedSummaryAxisTransform = function(payload){
     return supportsBoxLinkedColumnTransform(payload) && !!payload.config?.inputData
       && !payload.config.prismAnalysisSource && !payload.config.prismAnalyses?.length;
   };
 
-  box.planLinkedColumnTransform = function(payload, permutation, nextData, nextExclusions, categorical = null){
-    if(!supportsBoxLinkedColumnTransform(payload) || (payload.config?.inputData
+  box.planLinkedColumnTransform = function(payload, permutation, nextData, nextExclusions, categorical = null, roleChange = null){
+    const projectedGrouped = categorical?.groupedDimensions;
+    if(!(projectedGrouped ? box.supportsLinkedProjectedGroupedConditions(payload,projectedGrouped)
+      : supportsBoxLinkedColumnTransform(payload)) || (payload.config?.inputData
       && (!categorical || !box.supportsLinkedSummaryAxisTransform(payload)))) return null;
     const c = payload.config || {};
     const grouped = c.tableFormat === 'grouped';
     const span = Number(c.grouped?.replicatesPerGroup);
-    const groups = categorical ? categorical.groups : grouped ? permutation.blocks(span) : null;
+    let groups = categorical ? categorical.groups : grouped && !roleChange ? permutation.blocks(span) : null;
+    let roleHeaders = null;
+    if(projectedGrouped){
+      roleHeaders = captureBoxGroupedHeaderStateFromHot(null,{dataMatrix:nextData,replicates:projectedGrouped.span,
+        colCount:projectedGrouped.span*projectedGrouped.count,minGroupCount:projectedGrouped.count});
+      if(roleHeaders.groups.length !== projectedGrouped.count || roleHeaders.conditions.length !== projectedGrouped.span) return null;
+    }else if(roleChange){
+      const {from,to,before,after} = roleChange;
+      if(!grouped || c.inputData || span !== from.span || c.grouped.groups?.length !== from.count
+        || c.grouped.conditions?.length !== from.span) return null;
+      const api = Shared.linkedDatasets;
+      const previous = api.groupedPhysicalAxes(before.columnIds,from.span,from.count);
+      const next = api.groupedPhysicalAxes(after.columnIds,to.span,to.count);
+      if(!previous || !next) return null;
+      groups = api.groupedRoleIdentityTransform(previous.columns,next.columns,permutation.detached.get('box.groupedRoles'));
+      if(!groups) return null;
+      permutation.detached.set('box.groupedRoles',groups.detached);
+      roleHeaders = captureBoxGroupedHeaderStateFromHot(null,{dataMatrix:nextData,replicates:to.span,
+        colCount:to.span*to.count,minGroupCount:to.count});
+      if(roleHeaders.groups.length !== to.count || roleHeaders.conditions.length !== to.span) return null;
+    }
     // Raw grouped hydration has a two-group minimum. Typed summary geometry
     // is declared by its own source contract and permits one group.
     if(grouped && (!groups || groups.oldByNew.length < (categorical ? 1 : 2))) return null;
-    const groupedState = categorical && grouped ? boxSummaryHeaderState(categorical.payload.config.inputData, nextData) : grouped ? {
+    const groupedState = roleHeaders ? {...c.grouped,...roleHeaders} : categorical && grouped ? boxSummaryHeaderState(categorical.payload.config.inputData, nextData) : grouped ? {
       ...c.grouped,
       groups: getBoxGroupedHeaderEntries(null, { replicates: span, dataMatrix: nextData,
         colCount: permutation.oldByNew.length }).map(entry => entry.label)
     } : c.grouped;
     const styles = {};
-    for (const field of ['colors', 'borderColors', 'shapeStyles', 'pointStyles', 'summaryStyles']) {
+    for (const field of ['colors', 'borderColors', ...boxIndexedStylesModel.conditionStyleFields]) {
       const palette = field === 'colors' || field === 'borderColors';
       const transform = palette && grouped ? groups : permutation;
       styles[field] = transform.indexed(c[field] || (palette ? [] : {}), `box.${field}`);
     }
-    for (const field of ['traceShapeStylesByType', 'summaryStylesByType']) {
+    for (const field of boxIndexedStylesModel.typeStyleFields) {
       styles[field] = Object.fromEntries(Object.entries(c[field] || {}).map(([type, values]) =>
         [type, permutation.indexed(values, `box.${field}.${type}`)]));
     }
     // Resolve newly admitted palette slots from this owner's scheme, before
     // any grid mounts. Activation must not materialize different saved state.
-    if(c.colorMode === 'individual'){
+    // The stored palette is normalized on hydration even in unified mode.
+    // Retired group slots must not become holes in a dormant dense palette.
+    if(c.colorMode === 'individual' || (roleChange && (c.colors?.length || c.borderColors?.length))){
       const palette = grouped ? groups : permutation;
       for(let index = 0; index < palette.oldByNew.length; index++){
         if(palette.oldByNew[index] !== null) continue;
@@ -2866,7 +2999,7 @@
       }));
     return { ...payload, config: { ...c, ...styles, grouped: groupedState,
       axis: {...c.axis,categoricalSeparators},
-      ...(categorical ? { inputData: categorical.payload.config.inputData } : {}),
+      ...(categorical && !projectedGrouped ? { inputData: categorical.payload.config.inputData } : {}),
       stats: { ...stats, selectedColumns, customPairs, contrastColumns, pairsText: grouped ? stats.pairsText : pairsText,
         referenceIndex: reference,
         // Results have physical-column provenance. Recompute through the normal engine.
@@ -2879,7 +3012,7 @@
 
   // Apply the already planned fields to the owning live session. A sibling
   // that has never mounted will hydrate from its remapped payload on activation.
-  box.applyLinkedColumnTransform = function(tab, payload){
+  box.applyLinkedColumnTransform = function(tab, payload, {groupedRoles=false} = {}){
     const owner = getBoxSession(tab.id, { reason: 'linked-column-transform' }, { create: false });
     if(!owner) return;
     const c = payload.config;
@@ -2887,10 +3020,12 @@
     setBoxCategoricalSeparators(owner,c.axis?.categoricalSeparators,{persist:false,redraw:false});
     if(c.tableFormat === 'grouped'){
       const grouped = normalizeBoxGroupedHeaderState(c.grouped);
-      owner.state.visual.grouped = cloneSimple(grouped);
-      owner.state.visual.groupedHeaders = cloneSimple(grouped);
-      if(c.inputData) owner.state.controls.groupedReplicates = grouped.replicatesPerGroup;
-      if(isBoxSessionActiveForModuleState(owner)) state.grouped = cloneSimple(grouped);
+      projectBoxGroupedHeaderState(owner,grouped);
+      if(groupedRoles && isBoxSessionActiveForModuleState(owner)){
+        const hot = getBoxActiveHotManager();
+        if(hot) projectBoxGroupedTableLayout(hot);
+        updateTableFormatUI(hot);
+      }
     }
     writeBoxIndexedDatasetStateBundle({ fillColors: c.colors, borderColors: c.borderColors,
       traceShapeStyles: c.shapeStyles, pointStyles: c.pointStyles, summaryStyles: c.summaryStyles,
@@ -3154,11 +3289,8 @@
     if(Number.isFinite(renderedRadius) && renderedRadius > 0){
       return renderedRadius;
     }
-    const styleSize = Number(style?.size);
-    if(Number.isFinite(styleSize) && styleSize > 0){
-      return styleSize;
-    }
-    return readBoxPointSourceNumber(sourcePoint, ['r']) || 4;
+    const radius=readBoxPointSourceNumber(sourcePoint,['r']);
+    return Number.isFinite(radius)&&radius>0?radius:null;
   }
 
   function resolveBoxToolbarPointBorderColorValue(style, sourcePoint){
@@ -3215,6 +3347,17 @@
       normalized.borderWidth = normalized.strokeWidth;
     }
     return normalized;
+  }
+
+  // An inherited size owns neither half of the size/mode pair. Keep the
+  // reset at the authoring boundary so indexed and occurrence styles agree.
+  function applyBoxPointStyleFields(previous, patch){
+    const next = {...previous,...patch};
+    if(Object.hasOwn(patch,'size') && patch.size===null){
+      delete next.size;
+      if(patch.sizeMode===null) delete next.sizeMode;
+    }
+    return next;
   }
 
   function getSummaryStyle(index, trace = null, ownerSession = null){
@@ -3485,10 +3628,10 @@
         || (recordSource && recordSource !== occurrenceSource)) return;
       record.plotObjectId = plotObjectId;
       record.dataSetId = occurrenceSource;
-      record.pointStyle = Object.assign({}, record.pointStyle || {}, normalizedPatch);
+      record.pointStyle = applyBoxPointStyleFields(record.pointStyle, normalizedPatch);
       nextPlotStyles[plotKey] = record;
     }else{
-      nextStyles[traceIndexValue] = Object.assign({}, nextStyles[traceIndexValue] || {}, normalizedPatch);
+      nextStyles[traceIndexValue] = applyBoxPointStyleFields(nextStyles[traceIndexValue], normalizedPatch);
       patchBoxPlotStylesInto(nextPlotStyles, [traceIndexValue], 'pointStyles', normalizedPatch, { ownerSession: owner });
     }
     const next = { pointStyles: nextStyles, plotStyles: nextPlotStyles };
@@ -3527,7 +3670,7 @@
     };
     const nextPointStyles = cloneSimple(previous.pointStyles) || {};
     indices.forEach(index => {
-      nextPointStyles[index] = Object.assign({}, nextPointStyles[index] || {}, normalizedPatch);
+      nextPointStyles[index] = applyBoxPointStyleFields(nextPointStyles[index], normalizedPatch);
     });
     const nextPlotStyles = patchBoxPlotStyles(previous.plotStyles, indices, 'pointStyles', normalizedPatch, { ownerSession: owner });
     const next = { pointStyles: nextPointStyles, plotStyles: nextPlotStyles };
@@ -3561,13 +3704,15 @@
       pointGlobalStyle: cloneSimple(owner.state.styles?.pointGlobalStyle || {}) || {}
     };
     const nextStyles = cloneSimple(previous.pointStyles) || {};
+    const localPatch = Object.hasOwn(normalizedPatch,'size')
+      ? {...normalizedPatch,size:null,sizeMode:null} : normalizedPatch;
     Object.keys(nextStyles).forEach(key => {
-      nextStyles[key] = Object.assign({}, nextStyles[key] || {}, normalizedPatch);
+      nextStyles[key] = applyBoxPointStyleFields(nextStyles[key], localPatch);
     });
-    const nextPlotStyles = patchBoxPlotStyles(previous.plotStyles, [], 'pointStyles', normalizedPatch, {
+    const nextPlotStyles = patchBoxPlotStyles(previous.plotStyles, [], 'pointStyles', localPatch, {
       ownerSession: owner, global: true
     });
-    owner.state.styles.pointGlobalStyle = Object.assign({}, previous.pointGlobalStyle, normalizedPatch);
+    owner.state.styles.pointGlobalStyle = applyBoxPointStyleFields(previous.pointGlobalStyle, normalizedPatch);
     state.pointGlobalStyle = cloneSimple(owner.state.styles.pointGlobalStyle);
     writeBoxIndexedDatasetStateBundle({ ...getBoxIndexedDatasetStateBundle(owner), pointStyles: nextStyles, plotStyles: nextPlotStyles }, owner,
       getBoxActiveHotManager(owner), 'point-style-global-change', { updateColumnOrder: false });
@@ -3808,7 +3953,7 @@
       const applyTracePatch = patch => {
         if(traceIndex == null){ return; }
         if(pointScope === 'group'){
-          persistTracePointStyles(groupColumns(), patch, 'group', {recordUndo: !(Object.hasOwn(patch,'markerFillAlpha') || Object.hasOwn(patch,'markerOutlineAlpha'))});
+          persistTracePointStyles(groupColumns(), patch, 'group', {recordUndo: !(Object.hasOwn(patch,'markerFillAlpha') || Object.hasOwn(patch,'markerOutlineAlpha') || Object.hasOwn(patch,'size'))});
           return;
         }
         persistTracePointStyle(traceIndex, patch, { recordUndo: false, plotObjectId: pointPlotObjectId });
@@ -3831,6 +3976,7 @@
         ownerTabId: toolbarOwner?.tabId,
         markerPaintTransaction: {
           isActive: () => !!toolbarOwner && isBoxSessionActiveForModuleState(toolbarOwner),
+          isLive: () => !!toolbarOwner && getBoxSession(toolbarOwner.tabId,{}, {create:false}) === toolbarOwner,
           capture(){
             const bundle = getBoxIndexedDatasetStateBundle(toolbarOwner);
             return cloneSimple({pointStyles:bundle.pointStyles,plotStyles:bundle.plotStyles,
@@ -3846,7 +3992,8 @@
               'box-marker-paint-history',{updateColumnOrder:false,persistUserState:false});
             Shared.componentLifecycle.persistOwnedUserState('box',toolbarOwner,{
               reason:'box-marker-paint-history',payloadPatch:{config:{
-                pointStyles:snapshot.pointStyles || {},plotStyles:snapshot.plotStyles || {},
+                pointStyles:snapshot.pointStyles || {},
+                ...(Object.keys(snapshot.plotStyles || {}).length ? {plotStyles:snapshot.plotStyles} : {}),
                 pointGlobalStyle:toolbarOwner.state.styles.pointGlobalStyle
               }},replaceConfigFields:['pointStyles','plotStyles','pointGlobalStyle']
             });
@@ -4000,18 +4147,24 @@
           }
         },
         size: {
-          get(ctx){
-            const style = resolvePointStyle(ctx);
-            const localStyle = ctx.scope !== 'global' && traceIndex != null
-              ? (state.pointStyles?.[traceIndex] || null)
-              : null;
-            const pointSizeSpec = resolveBoxPointSizeSpec(state.pointGlobalStyle, localStyle);
-            return resolveBoxToolbarPointSizeValue(style, sourcePoint, pointSizeSpec);
+          dimension(ctx){
+            const globalScope=ctx.scope==='global';
+            const local=globalScope?null:getBoxLocalPointStyle(traceIndex,{plotObjectId:pointPlotObjectId},toolbarOwner);
+            const spec=resolveBoxPointSizeSpec(toolbarOwner.state.styles.pointGlobalStyle,local);
+            const inherited=!globalScope&&!spec.source.startsWith('trace');
+            const authored=!inherited&&spec.mode===BOX_POINT_SIZE_MODE_MANUAL?spec.size:null;
+            const groups=globalScope?resolveBoxPointGroupsForLiveStyle(null):ctx.scope==='group'
+              ?groupColumns().flatMap(index=>resolveBoxPointGroupsForLiveStyle(index))
+              :resolveBoxPointGroupsForLiveStyle(traceIndex,pointPlotObjectId);
+            const radii=groups.map(group=>resolveBoxToolbarPointSizeValue(null,group,spec));
+            const effective=spec.mode===BOX_POINT_SIZE_MODE_MANUAL&&spec.size!=null?spec.size:
+              radii.length&&radii.every(radius=>radius===radii[0])?radii[0]:null;
+            return {authored,effective,mode:inherited?'Inherited':'Automatic',unit:'px',positive:true,
+              increment:0.1,allowBlank:true,blank:globalScope?'Use responsive automatic size':'Inherit global point size'};
           },
           onChange(value, ctx){
-            const rounded = roundStripPointControlValue(value, 0.1);
-            const next = Math.max(0, Number.isFinite(rounded) ? rounded : (Number(value) || 0));
-            const patch = { size: next, sizeMode: BOX_POINT_SIZE_MODE_MANUAL };
+            const patch = value===null?{size:null,sizeMode:ctx.scope==='global'?BOX_POINT_SIZE_MODE_AUTO:null}
+              :{size:value,sizeMode:BOX_POINT_SIZE_MODE_MANUAL};
             if(ctx.scope !== 'global'){
               applyTracePatch(patch);
             }else{
@@ -4064,25 +4217,39 @@
     if(!target || !additionalLineControls || typeof additionalLineControls.show !== 'function'){
       return;
     }
-    const sourceLine = target;
-    const resolveConnectionTargets = () => {
-      const plot = getBoxNodeById('boxPlot');
-      if(!plot){
-        return sourceLine ? [sourceLine] : [];
-      }
-      return Array.from(plot.querySelectorAll('[data-box-point-connections="1"]'));
+    const sourceLine=target;
+    const owner=getActiveBoxSessionForState();
+    if(!owner||!isBoxSessionActiveForModuleState(owner)) return;
+    const targetOwner=Shared.componentLifecycle?.resolveTabIdFromTarget?.(target);
+    if(targetOwner&&String(targetOwner)!==String(owner.tabId)) return;
+    const summary=target.getAttribute('data-box-summary-connections')==='1';
+    const selector=summary?'[data-box-summary-connections="1"]':'[data-box-point-connections="1"]';
+    const resolveConnectionTargets=()=>isBoxSessionActiveForModuleState(owner)
+      ? Array.from(getBoxNodeById('boxPlot')?.querySelectorAll(selector)||[]) : [];
+    const resolveConnectionStyle=()=>normalizeStyleObject(summary
+      ?owner.state.controls.pointPlot?.connectionStyle:owner.state.visual.connectionLineStyle);
+    const commitStyle=(style,redraw=false)=>{
+      if(getBoxSession(owner.tabId,{}, {create:false})!==owner) return false;
+      const patch=summary?{pointPlot:{...owner.state.controls.pointPlot,connectionStyle:style}}
+        :{connectionLineStyle:style};
+      const changed=commitBoxVisualControl(owner,patch,'box-connection-style');
+      if(redraw&&changed) scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:'box-connection-style',renderImpact:'paint',userInitiated:true});
+      return changed;
     };
-    const resolveConnectionStyle = () => normalizeStyleObject(state.connectionLineStyle) || null;
-    const applyPatch = patch => {
-      state.connectionLineStyle = Object.assign({}, state.connectionLineStyle || {}, patch || {});
-    };
+    const applyPatch=patch=>commitStyle({...resolveConnectionStyle(),...patch});
     const applyPatternToNodes = (nodes, width, patternValue) => {
       applyStrokePatternToNodes(nodes, width, patternValue);
     };
     additionalLineControls.show({
-      scopeId: 'box',
+      scopeId:'box',
+      ownerTabId:owner.tabId,
       target,
-      panelTitle: 'Connections',
+      panelTitle:summary?'Summary connections':'Observation connections',
+      scope:{value:'graph',options:[{value:'graph',label:'Graph'}]},
+      aggregateUndo:{
+        capture:()=>({style:cloneSimple(resolveConnectionStyle())||null}),
+        apply:(_field,snapshot)=>commitStyle(snapshot.style,true)
+      },
       host: opts.host || undefined,
       appendToHost: opts.appendToHost === true,
       clearHost: opts.appendToHost === true ? false : undefined,
@@ -4103,7 +4270,7 @@
         thicknessStep: 0.1,
         thicknessMax: 20
       },
-      getSummary: () => 'Across datasets',
+      getSummary: () => summary?'Summary centers':'Paired observations',
       getColor: () => {
         const style = resolveConnectionStyle();
         return style?.color || sourceLine.getAttribute('stroke') || '#2d2d2d';
@@ -5106,6 +5273,8 @@
         const x = pt.x;
         const y = pt.y;
         parts.push(`M ${x - t} ${y - halfVal} H ${x + t} V ${y - t} H ${x + halfVal} V ${y + t} H ${x + t} V ${y + halfVal} H ${x - t} V ${y + t} H ${x - halfVal} V ${y - t} H ${x - t} Z`);
+      }else if(symbolGeometry.isCenteredShape(normalizedShape)){
+        parts.push(symbolGeometry.centeredPath(normalizedShape,pt.x,pt.y,half));
       }else if(normalizedShape === 'asterisk'){
         parts.push(symbolGeometry.asteriskPath(pt.x,pt.y,half));
       }else if(normalizedShape === 'star'){
@@ -5237,6 +5406,10 @@
       ctx.lineTo(x - half, y - hb);
       ctx.lineTo(x - hb, y - hb);
       ctx.closePath();
+      return;
+    }
+    if(symbolGeometry.isCenteredShape(shape)){
+      symbolGeometry.appendCenteredShape(ctx,shape,x,y,safeRadius);
       return;
     }
     if(shape === 'asterisk'){
@@ -6938,6 +7111,122 @@
     return { centers, bandWidth };
   }
 
+  function resolveBoxCategoryPitch(span, count){
+    return span / (count - 1 + 2 * BOX_CATEGORY_EDGE_PITCH_FRACTION);
+  }
+
+  function boxGroupSpacingChangesPlacement(spacing){
+    return spacing?.additionalGapPercent != null || spacing?.edgeGapPercent != null
+      || (spacing?.adjacentGapPercent ?? BOX_DEFAULT_ADJACENT_GAP_PERCENT)
+        !== (spacing?.autoGapBasisPercent ?? BOX_DEFAULT_ADJACENT_GAP_PERCENT);
+  }
+
+  function resolveBoxGroupCenterRatios(spacing,groupCount){
+    const halfCluster = (groupCount - 1) / 2;
+    const referencePitch = 1 + (spacing?.autoGapBasisPercent ?? BOX_DEFAULT_ADJACENT_GAP_PERCENT) / 100;
+    const currentPitch = 1 + (spacing?.adjacentGapPercent ?? BOX_DEFAULT_ADJACENT_GAP_PERCENT) / 100;
+    const defaultBetween = groupCount / 0.75 - 2 * halfCluster;
+    const defaultInset = BOX_CATEGORY_EDGE_PITCH_FRACTION * groupCount / 0.75 - halfCluster;
+    const additional = spacing?.additionalGapPercent == null
+      ? (defaultBetween - 1) * referencePitch : spacing.additionalGapPercent / 100;
+    const edge = spacing?.edgeGapPercent == null
+      ? defaultInset * referencePitch - 0.5 : spacing.edgeGapPercent / 100;
+    return {between:1 + additional / currentPitch,inset:(edge + 0.5) / currentPitch,
+      effectiveGroupSpacing:{adjacentGapPercent:spacing?.adjacentGapPercent ?? BOX_DEFAULT_ADJACENT_GAP_PERCENT,
+        additionalGapPercent:additional*100,edgeGapPercent:edge*100}};
+  }
+
+  function planBoxCategoricalLayout(config = {}){
+    const plotSpan = Math.max(0, Number(config?.plotSpan) || 0);
+    const marginStart = Number.isFinite(Number(config?.marginStart)) ? Number(config.marginStart) : 0;
+    const axisCountLocal = Math.max(Number(config?.axisCount) || 0, 1);
+    const grouped = config?.usesGroupedSpacing === true;
+    // Only groups with plotted traces occupy categorical slots. Grouped
+    // tables may retain empty placeholder groups for editing; reserving a
+    // bar slot for one of those shifts the visible bars off their ticks.
+    const activeGroupIndices = Array.isArray(config?.activeGroupIndices)
+      ? config.activeGroupIndices : [];
+    const groupSlots = new Map(activeGroupIndices.map((groupIndex, index) => [groupIndex, index]));
+    const separatedUnits = config?.separatedCategoryUnits || null;
+    // A category pitch owns both edge reserves and symbol widths. No pixel
+    // caps: these proportions must survive every resize and orientation.
+    const datasetSpacingScale = sanitizeXAxisDatasetSpacing(config.datasetSpacing);
+    const plotUsed = plotSpan * datasetSpacingScale;
+    const separatedSpacing = separatedUnits
+      ? scaleSeparatedCategoryUnits(separatedUnits, plotUsed, marginStart)
+      : null;
+    let bandSize = separatedSpacing
+      ? separatedSpacing.bandWidth
+      : resolveBoxCategoryPitch(plotUsed, axisCountLocal);
+    let edgeInset = bandSize * BOX_CATEGORY_EDGE_PITCH_FRACTION;
+    const plotEnd = marginStart + plotUsed;
+    const toScreen = config.bottomUp ? center => marginStart + plotEnd - center : center => center;
+    const groupCountLocal = grouped ? Math.max(1, groupSlots.size) : 1;
+    // A single plotted group uses the identical pitch and body width as
+    // Single mode. Multiple groups share the band with consistent spacing.
+    const multipleGroups = grouped && groupCountLocal > 1;
+    const clusterGap = multipleGroups ? bandSize * 0.25 : 0;
+    let perGroupBand = multipleGroups ? (bandSize - clusterGap) / groupCountLocal : bandSize;
+    const spacing = multipleGroups && !separatedUnits ? normalizeBoxGroupSpacing(config.groupSpacing) : null;
+    const ratios = multipleGroups && !separatedUnits ? resolveBoxGroupCenterRatios(spacing,groupCountLocal) : null;
+    if(boxGroupSpacingChangesPlacement(spacing)){
+      const halfCluster = (groupCountLocal - 1) / 2;
+      const {between,inset} = ratios;
+      const clusterPitch = 2 * halfCluster + between;
+      const total = 2 * (inset + halfCluster) + (axisCountLocal - 1) * clusterPitch;
+      perGroupBand = plotUsed / total;
+      bandSize = clusterPitch * perGroupBand;
+      edgeInset = (inset + halfCluster) * perGroupBand;
+    }
+    const resolveNativeCenter = (trace, traceIndex) => {
+      const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
+      if(grouped){
+        const groupIdx = Number.isInteger(trace?.groupIndex) ? trace.groupIndex : 0;
+        const groupSlot = groupSlots.get(groupIdx) ?? 0;
+        const categoryCenter = marginStart + edgeInset + categoryIdx * bandSize;
+        return categoryCenter + (groupSlot - (groupCountLocal - 1) / 2) * perGroupBand;
+      }
+      if(separatedSpacing && categoryIdx >= 0 && categoryIdx < separatedSpacing.centers.length){
+        return separatedSpacing.centers[categoryIdx];
+      }
+      return marginStart + edgeInset + categoryIdx * bandSize;
+    };
+    const resolveLocalBandSize = () => grouped ? perGroupBand : bandSize;
+    // Slot pitch governs centers, side-point lanes and collision limits.
+    // The body sizing band changes independently; its historical 2/3
+    // body fraction is equivalent to a 50% gap measured in body widths.
+    const gap = spacing?.adjacentGapPercent;
+    const bodyBandScale = gap == null ? 1
+      : (1 + BOX_DEFAULT_ADJACENT_GAP_PERCENT / 100) / (1 + gap / 100);
+    const resolveBodyBandSize = () => resolveLocalBandSize() * bodyBandScale;
+    const tickCenters = separatedSpacing
+      ? separatedSpacing.centers.slice()
+      : Array.from({ length: axisCountLocal }, (_, i) => marginStart + edgeInset + i * bandSize);
+    return {
+      bandSize,
+      separatedSpacing,
+      plotUsed,
+      plotEnd,
+      resolveCenter: (trace, index) => toScreen(resolveNativeCenter(trace, index)),
+      resolveLocalBandSize,
+      resolveBodyBandSize,
+      effectiveGroupSpacing:ratios?.effectiveGroupSpacing ?? null,
+      tickCenters: tickCenters.map(toScreen)
+    };
+  }
+
+  function usesBoxBodySizingBand(graphType){
+    return ['box','notched','bar','violin'].includes(graphType);
+  }
+
+  function resolveBoxBodyBandForPresentation(layout, graphType, pointMode){
+    const slot = layout.resolveLocalBandSize();
+    if(!usesBoxBodySizingBand(graphType)) return slot;
+    const body = layout.resolveBodyBandSize();
+    // A violin with side observations retains its existing reserved lane.
+    return graphType === 'violin' && pointMode === 'side' ? Math.min(body,slot) : body;
+  }
+
   function attachBoxSelectAutoSize(select, label){
     if(!select){ return; }
     if(typeof formControls.attachSelectAutoSize === 'function'){
@@ -7011,13 +7300,7 @@
       const notation = axisStyle.numberFormats?.[nativeAxis]?.notation;
       if(typeof notation === 'string' && chartStyle.normalizeAxisNotation(notation) === notation) target.notation = notation;
       const minor=axisStyle.minorTicks?.[display];
-      if(display===valueAxis&&minor){
-        target.minorTicks=minor.enabled;
-        if(minor.enabled){
-          target.minorTickSubdivisions=minor.subdivisions;
-          target.minorTickSpacing=minor.spacing;
-        }
-      }
+      if (display === valueAxis) Shared.prismSemanticProjection.projectMinorTickSettings(target, minor);
       const length = axisStyle.tickLengths[display];
       if(length !== undefined) target.majorTickLength = length;
       const auto = axisStyle.autoRanges?.[display] || null;
@@ -7029,8 +7312,6 @@
       target.autoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(
         valueAuto ? { ...auto, logBase: logBase || 0 } : auto) || null;
       target.tickStart = range ? range.tickStart : normalizeBoxAxisTickStart((valueAuto ? null : auto)?.tickStart);
-      target.min = range?.min ?? null;
-      target.max = range?.max ?? null;
     }
     axis.y.brokenAxis=cloneSimple(axisStyle.brokenAxis?.[valueAxis])||{enabled:false,segments:[]};
     const valueRange = axisStyle.ranges?.[valueAxis];
@@ -7060,6 +7341,8 @@
     for(const field of ['tickInterval', 'tickStart', 'autoRangeHint', 'majorTickLength', 'minorTicks', 'minorTickSubdivisions', 'minorTickSpacing', 'notation', 'additionalTicks']){
       result[field] = { x: axis.x?.[field] ?? null, y: axis.y?.[field] ?? null };
     }
+    Object.assign(result,chartStyle.serializeMinorTickExtent(axis,true));
+    Object.assign(result,chartStyle.serializeTickOriginPolicy(axis,true));
     return cloneSimple(result);
   }
 
@@ -8206,6 +8489,9 @@
       const hb = bar / 2;
       const d = `M ${pointX - hb} ${pointY - half} H ${pointX + hb} V ${pointY - hb} H ${pointX + half} V ${pointY + hb} H ${pointX + hb} V ${pointY + half} H ${pointX - hb} V ${pointY + hb} H ${pointX - half} V ${pointY - hb} H ${pointX - hb} Z`;
       node.setAttribute('d', d);
+    }else if(symbolGeometry.isCenteredShape(shape)){
+      node = doc.createElementNS(NS,'path');
+      node.setAttribute('d',symbolGeometry.centeredPath(shape,pointX,pointY,effectiveRadius));
     }else if(shape === 'asterisk'){
       node = doc.createElementNS(NS,'path');
       node.setAttribute('d',symbolGeometry.asteriskPath(pointX,pointY,effectiveRadius));
@@ -9586,11 +9872,13 @@
     'boxGraphSignificanceRow',
     'boxGraphType',
     'boxGraphWhiskerRow',
+    'boxQuartileMethod', 'boxQuartileMethodCtl',
     'boxIndividualSummary',
     'boxIndividualSummaryCtl',
-    'boxSummaryCenter', 'boxSummaryCenterCtl', 'boxSummaryScope', 'boxSummaryScopeCtl', 'boxStripObservations', 'boxStripObservationsCtl', 'boxPointErrorMode', 'boxPointErrorModeCtl',
+    'boxSummaryCenter', 'boxSummaryCenterCtl', 'boxSummaryScope', 'boxSummaryScopeCtl', 'boxStripObservations', 'boxStripObservationsCtl', 'boxPointErrorMode', 'boxPointErrorModeCtl', 'boxConnectSummaries', 'boxConnectSummariesCtl',
     'boxLayoutMode',
     'boxLayoutModeCtl',
+    'boxGroupSpacingCtl', 'boxBetweenClusters', 'boxGroupEndInset', 'boxAdjacentGap',
     'boxLogScale',
     'boxLogBase',
     'boxLogDisplayPolicy',
@@ -9794,6 +10082,7 @@
       rows: normalizeBoxStatsTableRows(raw.rows),
       caption: typeof raw.caption === 'string' && raw.caption ? raw.caption : 'Descriptive statistics',
       section: 'descriptive',
+      ...(typeof raw.sourceSignature === 'string' && raw.sourceSignature ? { sourceSignature: raw.sourceSignature } : {}),
       footnotes: Array.isArray(raw.footnotes) ? raw.footnotes.filter(note => typeof note === 'string') : [],
       options: {
         fileName: typeof options.fileName === 'string' && options.fileName ? options.fileName : 'box-summary-statistics',
@@ -10026,29 +10315,14 @@
     return { owner, canUseLiveProjection, root, target };
   }
 
-  function captureBoxStatsPanelModel(fallback = null, session = null){
-    const context = resolveBoxStatsPanelContext(session);
-    const previous = normalizeBoxStatsPanelModel(
-      fallback || getBoxStatsResultsState(context.owner)?.panelModel || null
-    );
+  function captureBoxStatsPanelModel(owner){
+    const context = resolveBoxStatsPanelContext(owner);
     if(!context.canUseLiveProjection || !context.target){
-      return previous;
+      return null;
     }
-    let captured = null;
-    if(Shared.statsReporting && typeof Shared.statsReporting.capturePanelModel === 'function'){
-      try{
-        ensureBoxStatsReportHost({ target: context.target });
-        captured = Shared.statsReporting.capturePanelModel(context.target);
-      }catch(err){
-        captured = null;
-        boxLog('Debug: box stats panel capture failed', {
-          tabId: context.owner?.tabId || null,
-          err: err?.message || String(err)
-        });
-      }
-    }
-    const normalizedCaptured = normalizeBoxStatsPanelModel(captured);
-    return boxStatsPanelModelHasContent(normalizedCaptured) ? normalizedCaptured : previous;
+    ensureBoxStatsReportHost({ target: context.target });
+    const panel = normalizeBoxStatsPanelModel(Shared.statsReporting.capturePanelModel(context.target));
+    return boxStatsPanelModelHasContent(panel) ? panel : null;
   }
 
   function normalizeBoxOwnedSetArray(value){
@@ -10134,7 +10408,7 @@
       prismImportedAnalysisId: null,
       prismAnalysisBridge: null,
       prismAnalysisEdit: null,
-      controls: { flipAxes: false },
+      controls: { flipAxes: false, yMin: '', yMax: '' },
       labels,
       selection: { selectedCols: [], selectionInitialized: false, colOrder: [] },
       stats: createDefaultBoxStatsSettings(),
@@ -10302,7 +10576,8 @@
       if(!record || typeof record !== 'object') return;
       const plotObjectId = String(record.plotObjectId ?? '').trim();
       if(!plotObjectId || !resolveBoxPlotStyleRecord(owner, { plotObjectId })) return;
-      record[property] = Object.assign({}, record[property] || {}, patch);
+      record[property] = mapKey==='pointStyles' ? applyBoxPointStyleFields(record[property],patch)
+        : Object.assign({}, record[property] || {}, patch);
       source[key] = record;
     });
     return source;
@@ -10329,7 +10604,8 @@
       || (recordSource && recordSource !== occurrenceSource)) return source;
     record.plotObjectId = normalizedId;
     record.dataSetId = occurrenceSource;
-    record[property] = Object.assign({}, record[property] || {}, patch);
+    record[property] = mapKey==='pointStyles' ? applyBoxPointStyleFields(record[property],patch)
+      : Object.assign({}, record[property] || {}, patch);
     if(options.borderMode === 'coupled' && ['box', 'violin'].includes(options.graphType)){
       if(mapKey === 'traceShapeStyles'){
         if(patch.thickness != null){
@@ -10585,15 +10861,19 @@
   // A recipe is a complete scientific configuration, not a patch to another
   // analysis. Keep only the owner's presentation preferences when a recipe
   // does not explicitly request a different presentation.
-  function applyBoxAnalysisRecipeSettings(owner, recipe, reason){
+  function resolveBoxAnalysisRecipeSettings(owner, recipe){
     const current = owner.state.stats;
-    const settings = normalizeBoxStatsSettings({
+    return normalizeBoxStatsSettings({
       statsAdvancedOpen: current?.statsAdvancedOpen,
       statsResultsTab: current?.statsResultsTab,
       statsReportPScientific: current?.statsReportPScientific,
       ...recipe.settings,
       statsContrastColumns: Shared.prismAnalyses.orderedNativeTwoSampleColumns(recipe) || []
     });
+  }
+
+  function applyBoxAnalysisRecipeSettings(owner, recipe, reason){
+    const settings=resolveBoxAnalysisRecipeSettings(owner,recipe);
     if(!recipe.settings.groupedStats){
       commitBoxSelectionStateToSession({
         selectedCols: recipe.sourceColumnIndexes.slice().sort((a,b)=>a-b)
@@ -10613,8 +10893,10 @@
         && definition.status === 'supported' && ['box', 'dataViews'].includes(definition.engine))
       : null;
     if(id && id !== 'ordinary' && !candidate) return false;
-    if(options.persist !== false && (candidate?.id || null) !== (owner.state.prismImportedAnalysisId || null)){
-      Shared.componentLifecycle?.statsCalculation?.settingsChanged('box', owner);
+    if(options.persist !== false){
+      return commitBoxScientificSettings(owner,candidate?.engine==='box'?resolveBoxAnalysisRecipeSettings(owner,candidate):{},
+        'box-analysis-recipe-selection',{recipeSelection:candidate,
+          selectedColumns:candidate?.engine==='box'&&!candidate.settings.groupedStats?candidate.sourceColumnIndexes:undefined});
     }
     if(candidate?.engine === 'box'){
       const manager = owner.managers?.dataViews;
@@ -10636,12 +10918,6 @@
         requestStatsContextRefresh('analysis-selection', owner);
       }
       projectBoxAnalysisRecipeControls(owner);
-    }
-    if(options.persist !== false){
-      global.Main?.session?.markTabUserModified?.(owner.tabId, 'box-analysis-recipe-selection', {
-        origin: 'user', type: 'box', source: 'box-analysis-recipe-selection', affectsPayload: true
-      });
-      persistBoxStatsTabState('box-analysis-recipe-selection', owner);
     }
     return true;
   }
@@ -10825,10 +11101,15 @@
       return record;
     }
     record.controls = cloneBoxPlainObject(record.controls);
+    for(const key of ['yMin', 'yMax']){
+      record.controls[key] = record.controls[key] == null ? '' : String(record.controls[key]);
+    }
     record.controls.summaryCenter = normalizeBoxSummaryCenter(record.controls.summaryCenter);
     record.controls.summaryScope = normalizeBoxSummaryScope(record.controls.summaryScope,record.prismGraphPresentation);
     record.controls.stripObservations = record.controls.stripObservations !== false;
     record.controls.pointPlot = normalizeBoxPointPlot(record.controls.pointPlot);
+    record.controls.groupSpacing = normalizeBoxGroupSpacing(record.controls.groupSpacing);
+    record.controls.legendLayout = chartStyle.normalizeLegendLayout(record.controls.legendLayout);
     record.controls.axisPresentation2d = Shared.cartesianAxisPresentation.fromControls(record.controls);
     record.prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(record.prismDatasetPresentation);
     record.prismGraphPresentation = cloneSimple(record.prismGraphPresentation) || null;
@@ -11165,11 +11446,6 @@
     });
   }
 
-  function getBoxSessionLayoutManager(session = null){
-    const shaped = (session || getActiveBoxSessionForState());
-    return shaped?.managers?.layout || state.layout || null;
-  }
-
   function getBoxActiveHotManager(session = null){
     const owner = session || getActiveBoxSessionForState();
     if(!owner) return null;
@@ -11372,6 +11648,7 @@
   }
 
   function clearBoxDrawRuntime(session = null, reason){
+    cancelBoxOrientationRequest(session || getActiveBoxSessionForState());
     return updateBoxDrawRuntime(session, runtime => {
       if(runtime.cooldownTimer){
         try{
@@ -11665,7 +11942,7 @@
         }
         return { min, max };
       },
-      getTickInterval: () => getAxisTickInterval(axis),
+      getTickInterval: () => ownerSession?.state?.layout?.axisSettings?.[axis]?.tickInterval ?? null,
       getEffectiveTickInterval: () => isAxisNumeric(axis) ? axisBounds?.step : null,
       getMajorTickLength: () => getAxisMajorTickLength(axis),
       onMajorTickLengthChange: value => updateAxisMajorTickLength(axis, value),
@@ -11687,7 +11964,12 @@
         return 'Tick interval available only for numeric axes.';
       },
       tickPlaceholder: 'Auto',
-      onTickIntervalChange: value => updateAxisTickInterval(axis, value),
+      onTickIntervalChange: value => updateAxisTickSetting(axis, value, ownerSession),
+      getTickOrigin: () => ownerSession?.state?.layout?.axisSettings?.[axis]?.tickStart ?? null,
+      onTickOriginChange: value => updateAxisTickSetting(axis, value, ownerSession, 'origin'),
+      getTickOriginPolicy: () => chartStyle.normalizeTickOriginPolicy(ownerSession?.state?.layout?.axisSettings?.[axis]?.tickOriginPolicy),
+      onTickOriginPolicyChange: value => updateAxisTickSetting(axis, value, ownerSession, 'tickOriginPolicy'),
+      isTickOriginSupported: () => ownerSession?.state?.controls?.logScale !== true,
       getDatasetSpacing: () => getAxisDatasetSpacing(axis),
       onDatasetSpacingChange: value => updateAxisDatasetSpacing(axis, value),
       isDatasetSpacingSupported: () => isAxisCategorical(axis),
@@ -11697,12 +11979,14 @@
       datasetSpacingStep: X_DATASET_SPACING_STEP,
       datasetSpacingPlaceholder: '1',
       getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis,ownerSession)?.minorTicks===true,
-      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis,'minorTicks',value,ownerSession),
+      onMinorTicksChange: value => updateAxisTickSetting(axis, value, ownerSession, 'minorTicks'),
       isMinorTicksSupported: () => isAxisNumeric(axis),
-      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickSubdivisions),
-      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis,'minorTickSubdivisions',value,ownerSession),
+      getMinorTickSubdivisions: () => chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateAxisTickSetting(axis, value, ownerSession, 'minorTickSubdivisions'),
+      getMinorTickExtent: () => chartStyle.normalizeMinorTickExtent(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickExtent),
+      onMinorTickExtentChange: value => updateAxisTickSetting(axis, value, ownerSession, 'minorTickExtent'),
       getMinorTickSpacing: () => chartStyle.normalizeMinorTickSpacing(getOwnedMinorTickSettings(axis,ownerSession)?.minorTickSpacing),
-      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis,'minorTickSpacing',value,ownerSession),
+      onMinorTickSpacingChange: value => updateAxisTickSetting(axis, value, ownerSession, 'minorTickSpacing'),
       onThicknessChange: value => updateAxisStrokeWidth(value),
       onColorChange: value => updateAxisColor(value),
       getNotationMode: () => getAxisNotation(axis),
@@ -11818,21 +12102,19 @@
       scaleY: metrics.plotHeight,
       positionAnchor: chartStyle.LEGEND_POSITION_ANCHOR,
       undoLabel: 'box-legend-position',
-      onCommit: (position, dragOwner) => {
-        const labels = normalizeBoxLabelState(dragOwner?.state?.labels, dragOwner?.state);
-        const positions = normalizeBoxLabelPositions(labels.labelPositions);
-        positions.legend = position;
-        commitBoxLabelStateToSession({ labelPositions: positions }, dragOwner);
-        if(dragOwner){
-          Shared.componentLifecycle?.persistOwnedUserState?.('box', dragOwner, {
-            tabId: dragOwner.tabId || null,
-            reason: 'box-legend-position'
-          });
-        }
-        if(!dragOwner || isBoxSessionActiveForModuleState(dragOwner)){
-          state.labelPositions = positions;
-        }
-      }
+      preparedPosition: true,
+      onCommit: (value, dragOwner) => Shared.styleUndo.commitLegendPosition({
+        owner:dragOwner,value,
+        isLive:()=>boxSessionsByTabId.get(dragOwner.tabId) === dragOwner,
+        read:()=>normalizeBoxLabelState(dragOwner.state.labels,dragOwner.state).labelPositions.legend,
+        project(position){
+          const positions = normalizeBoxLabelPositions(normalizeBoxLabelState(dragOwner.state.labels,dragOwner.state).labelPositions);
+          positions.legend = position;
+          commitBoxLabelStateToSession({labelPositions:positions},dragOwner);
+          if(isBoxSessionActiveForModuleState(dragOwner)) state.labelPositions = positions;
+        },
+        redraw:reason=>scheduleBoxDrawForSession(dragOwner,{reason,renderImpact:'layout',userInitiated:true,silentOverlay:true})
+      })
     }) === true;
   }
 
@@ -11954,6 +12236,145 @@
       }
     }
     return { owner, changed: true };
+  }
+
+  // Capture and admission use the same scientific serializer. Presentation
+  // preferences and result materialization are independent of this endpoint.
+  function serializeBoxScientificSettings(settings, selectedCount){
+    const pairwise = settings.statsMode === 'reference' || settings.statsMode === 'custom' || selectedCount <= 2;
+    return {
+      test:settings.statsTest, paired:settings.statsPaired, mode:settings.statsMode,
+      oneSampleNullValue:sanitizeOneSampleNullValue(settings.statsOneSampleValue),
+      referenceIndex:settings.statsRef, pairsText:settings.statsPairsText,
+      customPairs:normalizeBoxStatsCustomPairs(settings.statsCustomPairs),
+      contrastColumns:normalizeBoxContrastColumns(settings.statsContrastColumns),
+      postHoc:settings.statsPostHoc, correction:settings.statsCorrection,
+      correctionExplicit:!!settings.statsCorrectionExplicit, ciLevel:settings.statsCiLevel,
+      alternative:settings.statsAlternative, ciAlternative:settings.statsCiAlternative,
+      normalityMethod:settings.statsNormalityMethod, varianceMethod:sanitizeVarianceMethod(settings.statsVarianceMethod),
+      distributionDiagnostic:sanitizeDistributionDiagnostic(settings.statsDistributionDiagnostic),
+      trendTest:sanitizeTrendTestEnabled(settings.statsTrendTest), seed:settings.statsSeed,
+      resamplingMode:settings.statsResamplingMode, monteCarloIterations:settings.statsMonteCarloIterations,
+      outlierMode:settings.statsOutlierMode, outlierAlpha:settings.statsOutlierAlpha, outlierQ:settings.statsOutlierQ,
+      effectParametric:settings.statsEffectParametric, effectNonParametric:settings.statsEffectNonParametric,
+      parametricVariant:sanitizeStatsParametricVariant(pairwise?settings.statsPairwiseParametricVariant:settings.statsOmnibusParametricVariant,'classic'),
+      runOmnibus:settings.statsRunOmnibus, runPairwise:settings.statsRunPairwise,
+      omnibusParametricVariant:sanitizeStatsParametricVariant(settings.statsOmnibusParametricVariant,'classic'),
+      sphericityCorrection:sanitizeBoxSphericityCorrection(settings.statsSphericityCorrection),
+      pairwiseParametricVariant:sanitizeStatsParametricVariant(settings.statsPairwiseParametricVariant,'classic'),
+      nonParametricVariant:sanitizeStatsNonParametricVariant(settings.statsNonParametricVariant),
+      groupedAnalysis:settings.groupedStats?.analysis,
+      groupedComparisonScope:sanitizeGroupedComparisonScope(settings.groupedStats?.comparisonScope),
+      groupedMultiplicityFamily:sanitizeGroupedMultiplicityFamily(settings.groupedStats?.multiplicityFamily),
+      ...(settings.groupedStats?.comparisonDesign?{groupedComparisonDesign:settings.groupedStats.comparisonDesign}:{})
+    };
+  }
+
+  const BOX_SCIENTIFIC_SETTING_KEYS = [...BOX_STATS_SESSION_KEYS].filter(key=>
+    !['statsAdvancedOpen','statsResultsTab','statsReportPScientific','statsParametricVariant'].includes(key));
+
+  function commitBoxScientificSettings(owner, patch, reason, {rerender=true,selectedColumns,recommendation,recipeSelection,inference:requestedInference}={}){
+    if(!owner?.state || !isBoxSessionActiveForModuleState(owner)) return false;
+    const applyingAdvice=recommendation!==undefined;
+    const selectingRecipe=recipeSelection!==undefined;
+    const appliesNativeSettings=selectingRecipe&&recipeSelection?.engine==='box';
+    const changesInference=appliesNativeSettings||requestedInference!==undefined;
+    const changesSelection=selectedColumns!==undefined;
+    const inferenceOnly=changesInference&&!selectingRecipe&&!applyingAdvice&&!changesSelection&&!Object.keys(patch).length;
+    const tab=resolveBoxWorkspaceTabForSession(owner);
+    const manager=owner.managers?.dataViews;
+    const changesSource=appliesNativeSettings&&!isBoxEnteredSummaryOwner(owner)&&manager?.getActiveViewId()!=='raw';
+    if(changesSource&&!manager?.getView('raw')) return false;
+    const readRecipe=()=>({prismImportedAnalysisId:owner.state.prismImportedAnalysisId||null,
+      prismAnalysisBridge:cloneSimple(owner.state.prismAnalysisBridge)||null});
+    const snapshot = settings => inferenceOnly?{}:Object.fromEntries(BOX_SCIENTIFIC_SETTING_KEYS.map(key=>[key,cloneBoxStatsSessionValue(settings[key])]));
+    const readSelection=()=>({selectedColumns:normalizeBoxOwnedSetArray(owner.state.selection?.selectedCols).sort((a,b)=>a-b),
+      selectionInitialized:owner.state.selection?.selectionInitialized===true});
+    const read = ()=>({settings:snapshot(owner.state.stats),edit:owner.state.prismAnalysisEdit || null,
+      ...(applyingAdvice?{lastApplied:getAdvisorState(owner).lastApplied??null}:{}),
+      ...(selectingRecipe?{recipe:readRecipe()}:{}),
+      ...(changesSource?{viewId:manager.getActiveViewId()}:{}),
+      ...(changesInference?{inference:Shared.statsInference.captureTabState(tab)}:{}),
+      ...(changesSelection?{selection:readSelection()}:{})});
+    const before=read();
+    const selection=changesSelection?{selectedColumns:normalizeBoxOwnedSetArray(selectedColumns).sort((a,b)=>a-b),selectionInitialized:true}:readSelection();
+    const settings=snapshot({...owner.state.stats,...patch,...(changesSelection&&!selectingRecipe?{statsContrastColumns:[]}:{})});
+    const currentTraces=()=>getBoxStatsContextState(owner)?.traces||[];
+    const countForSelection=value=>Shared.statsInference.resolveDatasetSelection(
+      currentTraces().map((trace,index)=>boxTraceSourceColumnIndex(trace,index)),value.selectedColumns,
+      value.selectionInitialized||value.selectedColumns.length>0).effective.size;
+    const selectedCount=inferenceOnly?null:appliesNativeSettings&&changesSelection?selection.selectedColumns.length:countForSelection(selection);
+    // The test family/design can invalidate the formerly selected test.
+    // Resolve its successor before admission, not during control rendering.
+    if(!selectingRecipe&&requestedInference===undefined&&owner.state.controls?.tableFormat!=='grouped'){
+      const current=serializeBoxScientificSettings(settings,selectedCount);
+      const choice=resolveSelectedStatsTestChoice({enteredSummary:isBoxEnteredSummaryOwner(owner),
+        family:settings.statsTest,paired:settings.statsMode!=='oneSample'&&settings.statsPaired,
+        oneSample:settings.statsMode==='oneSample',mode:settings.statsMode,selectedCount,
+        parametricVariant:current.parametricVariant,nonParametricVariant:current.nonParametricVariant});
+      if(choice && settings.statsTest==='parametric'){
+        const key=settings.statsMode==='reference'||settings.statsMode==='custom'||selectedCount<=2
+          ? 'statsPairwiseParametricVariant':'statsOmnibusParametricVariant';
+        settings[key]=choice;
+      }else if(choice) settings.statsNonParametricVariant=choice;
+    }
+    const inference=appliesNativeSettings?{schemaVersion:1,alpha:0.05,targetFdr:0.05}:requestedInference;
+    const scientificChanged=!boxStatsSessionValuesEqual(before.settings,settings)
+      || (changesInference&&!boxStatsSessionValuesEqual(before.inference,inference))
+      || (changesSelection&&!boxStatsSessionValuesEqual(before.selection,selection));
+    const normalizedRecipe=selectingRecipe?normalizeBoxPrismAnalysisSelection({...owner.state,
+      stats:{...owner.state.stats,...settings},prismImportedAnalysisId:recipeSelection?.id||null,prismAnalysisEdit:null}):null;
+    if(selectingRecipe&&normalizedRecipe.prismImportedAnalysisId!==(recipeSelection?.id||null)) return false;
+    const recipe=selectingRecipe?{prismImportedAnalysisId:normalizedRecipe.prismImportedAnalysisId,
+      prismAnalysisBridge:normalizedRecipe.prismAnalysisBridge}:null;
+    if(!selectingRecipe&&!scientificChanged && (!applyingAdvice||boxStatsSessionValuesEqual(before.lastApplied,recommendation))) return false;
+    const edit = selectingRecipe?null:scientificChanged && owner.state.prismAnalysisBridge?.engine==='box' && owner.state.prismImportedAnalysisId
+      ? Shared.prismAnalyses.normalizeAnalysisEditIntent({schemaVersion:1,analysisId:owner.state.prismImportedAnalysisId},owner.state.prismAnalysisBridge)
+      : before.edit;
+    const stats=inferenceOnly?{}:{...serializeBoxScientificSettings(settings,selectedCount),...(changesSelection?selection:{})};
+    const keys=[...new Set([...Object.keys(stats),'groupedComparisonDesign'])];
+    if(applyingAdvice) stats.advisor={lastApplied:recommendation};
+    const selectConfig=config=>({...(inferenceOnly?{}:{stats:{
+      ...Object.fromEntries(keys.filter(key=>Object.hasOwn(config.stats||{},key)).map(key=>[key,config.stats[key]])),
+      ...(applyingAdvice?{advisor:{lastApplied:config.stats?.advisor?.lastApplied??null}}:{})}}),
+      ...(Object.hasOwn(config,'prismAnalysisEdit')?{prismAnalysisEdit:config.prismAnalysisEdit}:{}),
+      ...(selectingRecipe?Object.fromEntries(['prismImportedAnalysisId','prismAnalysisBridge'].filter(key=>Object.hasOwn(config,key)).map(key=>[key,config[key]])):{})});
+    return Shared.componentLifecycle.statsCalculation.commitSettings('box',owner,{
+      read,next:{settings,edit,...(changesSelection?{selection}:{}),
+        ...(applyingAdvice?{lastApplied:recommendation}:{}),...(selectingRecipe?{recipe}:{}),
+        ...(changesSource?{viewId:'raw'}:{}),...(changesInference?{inference}:{})},
+      selectConfig,configChange:{...(inferenceOnly?{}:{stats}),prismAnalysisEdit:edit,...(selectingRecipe?recipe:{})},
+      ...(changesSource?{selectSourceView:value=>value.viewId}:{}),
+      ...(changesInference?Shared.statsInference.ownedFields(inference):{}),
+      isLive:()=>getBoxSession(owner.tabId,{}, {create:false})===owner,
+      label:'box:analysis-setting',scope:'boxStatsPanel',reason,outputKeys:[],
+      preparePayload(payload){
+        return {...payload,config:{...payload.config,stats:{...payload.config.stats,...serializeBoxStatsResultPayload(createDefaultBoxStatsResultsState(),{lastRunVersion:0,contextSignature:null})}}};
+      },
+      project(value,phase){
+        if(changesSelection) commitBoxSelectionStateToSession({selectedCols:value.selection.selectedColumns,
+          selectionInitialized:value.selection.selectionInitialized},owner,{origin:'hydrate'});
+        if(!inferenceOnly){
+          const variant=serializeBoxScientificSettings(value.settings,
+            selectingRecipe&&changesSelection?value.selection.selectedColumns.length:countForSelection(value.selection||readSelection())).parametricVariant;
+          commitBoxStatsStateToSession({...value.settings,statsParametricVariant:variant},owner,{origin:'hydrate',markUserModified:false,reason});
+        }
+        if(selectingRecipe) Object.assign(owner.state,value.recipe);
+        owner.state.prismAnalysisEdit=value.edit;
+        if(applyingAdvice) setAdvisorState({...getAdvisorState(owner),lastApplied:value.lastApplied},owner,reason);
+        invalidateBoxScientificResults(reason,owner);
+        if(isBoxSessionActiveForModuleState(owner)){
+          if(changesSelection&&!changesSource) normalizeBoxStatsSelectionForContext(currentTraces(),owner);
+          projectBoxAnalysisRecipeControls(owner);
+          if(changesSource) updateStatsButtonState({disabled:true});
+          else if(!selectingRecipe||value.recipe.prismAnalysisBridge?.engine!=='dataViews'){
+            requestStatsContextRefresh(reason,owner,{settingsPrepared:true});
+            if(rerender || phase!=='commit') renderStatsControls(getBoxStatsContextState(owner)?.traces||[],owner);
+            else ensureBoxStatsInferenceControls();
+          }
+        }
+      }
+    });
   }
 
   function getActiveBoxSessionForState(){
@@ -12282,83 +12703,29 @@
     return !!getBoxStatsRuntimeState(session || getActiveBoxSessionForState())?.pending;
   }
 
-  function captureBoxStatsResultsState(reason, session = null, options = {}){
-    const shaped = (session || getActiveBoxSessionForState());
-    const previous = getBoxStatsResultsState(shaped);
-    const canUseLiveProjection = !!shaped && isBoxSessionActiveForModuleState(shaped);
-    const captureLivePanel = options.captureLivePanel === true && canUseLiveProjection;
-    const panelModel = captureLivePanel
-      ? captureBoxStatsPanelModel(previous.panelModel, shaped)
-      : previous.panelModel;
-    const hasPanelContent = boxStatsPanelModelHasContent(panelModel);
-    const hasTableContent = boxStatsTableModelHasContent(previous.tableModel);
-    let next;
-    if(captureLivePanel){
-      const isComputedResult = options.computed === true;
-      const resultVersion = isComputedResult
-        ? (Number(state.statsContextVersion) || previous.version || 0)
-        : (previous.version || 0);
-      const lastRunVersion = isComputedResult
-        ? (Number(state.statsLastRunVersion) || previous.lastRunVersion || 0)
-        : (previous.lastRunVersion || 0);
-      next = setBoxStatsResultsState({
-        ...previous,
-        analysisId:isComputedResult && state.tableFormat==='grouped'
-          ? (normalizeGroupedAnalysisId(state.groupedStats?.analysis) || null)
-          : previous.analysisId,
-        rowRandomMethodStale:isComputedResult?false:previous.rowRandomMethodStale===true,
-        signature: isComputedResult ? (state.statsContextSignature || previous.signature || null) : (previous.signature || null),
-        version: resultVersion,
-        lastRunVersion,
-        hasResults: (hasPanelContent || hasTableContent) && (lastRunVersion > 0 || previous.hasResults),
-        assumptions: cloneSimple(state.assumptionDiagnostics) || previous.assumptions || null,
-        annotationModel: cloneSimple(state.statsLastAnnotationModel) || previous.annotationModel || null,
-        report: cloneSimple(state.statsLastReport) || previous.report || null,
-        panelModel,
-        tableModel: previous.tableModel,
-        status: typeof els.statsStatus?.textContent === 'string' ? els.statsStatus.textContent : previous.status || '',
-        runtime: getBoxStatsRuntimeState(shaped),
-        significance: readBoxSignificanceResultsFromModuleState()
-      }, shaped, options);
-    }else{
-      if(canUseLiveProjection){
-        if(options.computed === true){
-          previous.analysisId=state.tableFormat==='grouped'
-            ? (normalizeGroupedAnalysisId(state.groupedStats?.analysis) || null)
-            : null;
-          previous.rowRandomMethodStale=false;
-          previous.signature = state.statsContextSignature || previous.signature || null;
-          previous.version = Number(state.statsContextVersion) || previous.version || 0;
-          previous.lastRunVersion = Number(state.statsLastRunVersion) || previous.lastRunVersion || 0;
-        }
-        previous.hasResults = (hasPanelContent || hasTableContent) && (previous.lastRunVersion > 0 || previous.hasResults);
-        previous.status = typeof els.statsStatus?.textContent === 'string'
-          ? els.statsStatus.textContent
-          : previous.status || '';
-        previous.significance = readBoxSignificanceResultsFromModuleState();
-      }
-      previous.runtime = getBoxStatsRuntimeState(shaped);
-      boxNormalizedStatsResultsStates.add(previous);
-      if(shaped?.state){
-        shaped.state.results = previous;
-        shaped.updatedAt = Date.now();
-        shaped.state.updatedAt = Date.now();
-      }else{
-        boxFallbackStatsResultsState = previous;
-      }
-      next = previous;
+  function captureBoxStatsResultsState(reason, owner){
+    const previous = getBoxStatsResultsState(owner);
+    if(isBoxSessionActiveForModuleState(owner)){
+      previous.hasResults = (boxStatsPanelModelHasContent(previous.panelModel)
+        || boxStatsTableModelHasContent(previous.tableModel))
+        && (previous.lastRunVersion > 0 || previous.hasResults);
+      previous.status = typeof els.statsStatus?.textContent === 'string'
+        ? els.statsStatus.textContent : previous.status || '';
+      previous.significance = readBoxSignificanceResultsFromModuleState();
+    }
+    previous.runtime = getBoxStatsRuntimeState(owner);
+    boxNormalizedStatsResultsStates.add(previous);
+    if(owner?.state){
+      owner.updatedAt = Date.now();
+      owner.state.updatedAt = Date.now();
     }
     if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
       boxLog('Debug: box stats results state captured', {
-        reason: reason || 'unspecified',
-        tabId: shaped?.tabId || null,
-        hasResults: !!next.hasResults,
-        lastRunVersion: next.lastRunVersion,
-        captureLivePanel,
-        fromLiveProjection: canUseLiveProjection
+        reason, tabId: owner?.tabId || null, hasResults: previous.hasResults,
+        lastRunVersion: previous.lastRunVersion
       });
     }
-    return next;
+    return previous;
   }
 
   function restoreBoxStatsControlsSurface(options = {}){
@@ -12422,19 +12789,18 @@
       normalized.rowRandomMethodStale=false;
     }
     const hasPanelContent = boxStatsPanelModelHasContent(normalized.panelModel);
-    const hasTableContent = boxStatsTableModelHasContent(normalized.tableModel);
     const hasReportContent = !!(normalized.report && typeof normalized.report === 'object' && normalized.report.kind === 'stats-report');
-    if(!normalized.hasResults || (!hasPanelContent && !hasTableContent && !hasReportContent)){
-      return false;
-    }
+    if(!normalized.hasResults) return false;
     const requestedTabId = String(options.tabId || options.session?.tabId || resolveBoxExplicitOrBoundTabId() || '').trim() || null;
     const restoreSession = (options.session
       || getBoxSession(requestedTabId || null, { tabId: requestedTabId || null, reason: options.reason || 'restore-box-stats-session' }, { create: false })
       || getActiveBoxSessionForState());
     const restoreTabId = String(restoreSession?.tabId || requestedTabId || '').trim() || null;
-    if(!restoreSession){
-      return false;
-    }
+    if(!restoreSession || (requestedTabId && restoreTabId !== requestedTabId)) return false;
+    const previousTable = normalized.tableModel;
+    normalized.tableModel = admitBoxRestoredDescriptiveModel(previousTable, restoreSession);
+    const hasTableContent = boxStatsTableModelHasContent(normalized.tableModel);
+    if(!hasPanelContent && !hasTableContent && !hasReportContent) return false;
     // The owning session is the durable restore target. A missing or inactive
     // DOM projection must not turn a successful state restore into a failure.
     const ownerStateRestored = syncBoxStatsResultsStateOnly(normalized, {
@@ -12461,7 +12827,8 @@
       signature: normalized.signature || null,
       version: Number(normalized.lastRunVersion || normalized.version) || 0,
       hasPanelContent,
-      hasTableContent
+      hasTableContent,
+      tableSignature: normalized.tableModel.sourceSignature || null
     });
     const previousRestoreKey = restoreSession.cache?.statsSurfaceRestoreKey || null;
     const hasRestoredSurface = !!statsDiv.querySelector?.(
@@ -12471,6 +12838,7 @@
       return true;
     }
     if(options.stateOnly === true && statsDiv.childNodes && statsDiv.childNodes.length){
+      if(previousTable !== normalized.tableModel) renderBoxStatsTableModel(normalized.tableModel, restoreSession);
       return true;
     }
     let restored = false;
@@ -12497,12 +12865,8 @@
         }
       }
       rehydrateBoxStatsSummaryTabs(statsDiv, options.reason || 'restore-box-stats-results');
-      if(hasTableContent){
-        renderBoxStatsTableModel(normalized.tableModel, {
-          session: restoreSession,
-          persist: false,
-          reason: options.reason || 'restore-box-stats-results'
-        });
+      if(hasTableContent || previousTable !== normalized.tableModel){
+        renderBoxStatsTableModel(normalized.tableModel, restoreSession);
       }
       state.statsLastRunVersion = normalized.lastRunVersion;
       state.statsContextVersion = Math.max(Number(restoreSession?.state?.stats?.statsContextVersion) || 0, normalized.version || normalized.lastRunVersion || 0);
@@ -12521,6 +12885,7 @@
       setStatsStatus(normalized.status || (statsReady ? 'Statistics up to date.' : STALE_BOX_STATS_STATUS));
       updateStatsButtonState({ disabled: false });
       updateSignificanceControlState({ statsReady });
+      ensureBoxStatsInferenceControls();
       ensureBoxStatsActionRowPlacement();
       restoreSession.cache.statsSurfaceRestoreKey = restoreKey;
       if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -12935,6 +13300,7 @@
       summaryScope: normalizeBoxSummaryScope(ownedControls.summaryScope),
       stripObservations: ownedControls.stripObservations !== false,
       pointPlot: normalizeBoxPointPlot(ownedControls.pointPlot),
+      groupSpacing: normalizeBoxGroupSpacing(ownedControls.groupSpacing),
       barSummary: normalizeIndividualSummaryValue(state.barSummary || BAR_SUMMARY_DEFAULT),
       errorMode: normalizeBoxOwnedString(els.boxErrorMode?.value, 'sd'),
       whiskerRule: normalizeBoxOwnedString(state.whiskerRule, DEFAULT_WHISKER_RULE),
@@ -12945,12 +13311,13 @@
         showFrame: ownerActive ? !!els.boxShowFrame?.checked : !!ownedControls.showFrame
       }),
       showLegend: !!els.boxShowLegend?.checked,
+      legendLayout: chartStyle.normalizeLegendLayout(ownedControls.legendLayout),
       logScale: ownerActive ? !!els.boxLogScale?.checked : !!ownedControls.logScale,
       logBase: normalizeBoxLogBase(ownerActive ? els.boxLogBase?.value : ownedControls.logBase),
       showCaps: !!els.boxShowCaps?.checked,
       flipAxes: owner?.state ? resolveBoxOwnedFlipAxes(owner.state, false) : !!state.flipAxes,
-      yMin: normalizeBoxOwnedString(els.boxYMin?.value, ''),
-      yMax: normalizeBoxOwnedString(els.boxYMax?.value, ''),
+      yMin: normalizeBoxOwnedString(ownedControls.yMin, ''),
+      yMax: normalizeBoxOwnedString(ownedControls.yMax, ''),
       colorMode: getBoxColorMode(),
       colorScheme: getBoxSelectedColorSchemeId(),
       fill: getBoxFillColorValue(),
@@ -13036,11 +13403,7 @@
     const indexedStyles = getBoxIndexedDatasetStateBundle(ownerSession);
     const ownerSelection = ownerSession?.state?.selection || {};
     const capturedNotes = captureBoxNotesForSession(ownerSession);
-    const results = captureBoxStatsResultsState(
-      reason || 'capture-box-owned-results',
-      getBoxProjectionSession({ reason: 'box-projection-mutation' }),
-      { mirrorActive: true, captureLivePanel: false }
-    );
+    const results = captureBoxStatsResultsState(reason || 'capture-box-owned-results', ownerSession);
     return {
       version: 1,
       reason: reason || 'capture-box-owned-runtime-slices',
@@ -13193,6 +13556,7 @@
     }
     syncBoxSummaryControlForGraphType(controls.graphType || els.boxGraphType?.value || 'strip');
     applyBoxControlValue(els.boxErrorMode, controls.errorMode);
+    projectBoxQuartileMethodControl(getBoxProjectionSession({ reason: 'box-quartile-method-projection' }));
     applyBoxControlValue(els.boxWhiskerRule, controls.whiskerRule || record.visual?.whiskerRule);
     applyBoxControlValue(els.boxWhiskerCustom, controls.whiskerCustomMultiplier ?? record.visual?.whiskerCustomMultiplier);
     applyBoxControlValue(els.boxYMin, controls.yMin);
@@ -13203,6 +13567,7 @@
     state.groupLayout = normalizeBoxGroupLayout(record.visual?.groupLayout);
     state.graphTypeBorderWidths = normalizeBoxBorderWidthByGraphTypeMap(record.visual?.graphTypeBorderWidths);
     applyBoxControlValue(els.boxLayoutMode, state.groupLayout);
+    projectBoxGroupSpacingControls(getActiveBoxSessionForState());
     syncViolinControlsFromState();
     syncBoxBorderWidthControlForGraphType(controls.graphType || els.boxGraphType?.value || 'box');
     els.updateGraphTypeControls?.();
@@ -13212,9 +13577,10 @@
     const axisPresentation = Shared.cartesianAxisPresentation.fromControls(controls);
     applyBoxControlChecked(els.boxShowFrame, Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation));
     Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(record?.tabId), axisPresentation, {
-      showFrame: controls.showFrame
+      showFrame: controls.showFrame, numericX: resolveBoxOwnedFlipAxes(record), numericY: !resolveBoxOwnedFlipAxes(record)
     });
     applyBoxControlChecked(els.boxShowLegend, controls.showLegend ?? getDefaultBoxShowLegend(controls.tableFormat));
+    Shared.graphPresentationToolbar?.refresh?.();
     applyBoxControlChecked(els.boxLogScale, controls.logScale);
     syncBoxLogBaseControl(controls.logScale, controls.logBase);
     applyBoxControlChecked(els.boxShowCaps, controls.showCaps);
@@ -13242,7 +13608,7 @@
     const ownerActive = isBoxSessionActiveForModuleState(owner);
     // These owner-local presentation commands do not depend on the mounted
     // legacy projection. Other visual commands retain the active-owner contract.
-    if(!ownerActive && Object.keys(patch).some(key => !['summaryCenter','stripObservations','pointPlot','summaryScope'].includes(key))) return false;
+    if(!ownerActive && Object.keys(patch).some(key => !['summaryCenter','stripObservations','pointPlot','summaryScope','groupLayout','groupSpacing','connectionLineStyle'].includes(key))) return false;
     const visual = owner.state.visual || (owner.state.visual = {});
     const controls = owner.state.controls || (owner.state.controls = {});
     const has = key => Object.prototype.hasOwnProperty.call(patch, key);
@@ -13300,6 +13666,19 @@
         }
       }
     }
+    if(has('groupSpacing')){
+      const next = normalizeBoxGroupSpacing(patch.groupSpacing);
+      if(JSON.stringify(normalizeBoxGroupSpacing(controls.groupSpacing)) !== JSON.stringify(next)){
+        controls.groupSpacing = configPatch.groupSpacing = next;
+      }
+    }
+    if(has('connectionLineStyle')){
+      const next=cloneSimple(patch.connectionLineStyle)||null;
+      if(JSON.stringify(visual.connectionLineStyle||null)!==JSON.stringify(next)){
+        visual.connectionLineStyle=configPatch.connectionLineStyle=next;
+        if(ownerActive) state.connectionLineStyle=cloneSimple(next);
+      }
+    }
     if(has('whiskerRule') || has('whiskerCustomMultiplier')){
       const rule = resolveWhiskerMeta(has('whiskerRule') ? patch.whiskerRule : visual.whiskerRule).key;
       const multiplier = clampWhiskerMultiplier(has('whiskerCustomMultiplier') ? patch.whiskerCustomMultiplier : visual.whiskerCustomMultiplier);
@@ -13318,9 +13697,15 @@
       };
     }
     if(has('groupLayout')){
-      visual.groupLayout = normalizeBoxGroupLayout(patch.groupLayout);
-      controls.layoutMode = visual.groupLayout;
-      configPatch.groupLayout = visual.groupLayout;
+      const graphType=normalizeBoxGraphType(has('graphType')?patch.graphType:controls.graphType);
+      visual.groupLayout=resolveBoxGroupLayout(patch.groupLayout,graphType,isBoxEnteredSummaryOwner(owner));
+      controls.layoutMode=visual.groupLayout;
+      configPatch.groupLayout=visual.groupLayout;
+      if(ownerActive){
+        state.groupLayout=visual.groupLayout;
+        applyBoxControlValue(els.boxLayoutMode,visual.groupLayout);
+        projectBoxGroupSpacingControls(owner);
+      }
     }
     if(has('graphType')){
       controls.graphType = normalizeBoxGraphType(patch.graphType);
@@ -13346,10 +13731,10 @@
     if(storedRecord){
       storedRecord.visual = storedRecord.visual || {};
       storedRecord.controls = storedRecord.controls || {};
-      for(const key of ['violin','groupLayout','graphTypeBorderWidths','individualSummary','barSummary']){
+      for(const key of ['violin','groupLayout','graphTypeBorderWidths','individualSummary','barSummary','connectionLineStyle']){
         if(has(key)) storedRecord.visual[key] = cloneSimple(visual[key]);
       }
-      for(const key of ['individualSummary','barSummary','summaryCenter','stripObservations','pointPlot','summaryScope']){
+      for(const key of ['individualSummary','barSummary','summaryCenter','stripObservations','pointPlot','summaryScope','groupSpacing']){
         if(has(key)) storedRecord.controls[key] = controls[key];
       }
       if(has('whiskerRule') || has('whiskerCustomMultiplier')){
@@ -13376,6 +13761,149 @@
       }
       return next;
     }, { reason, origin: 'user' }) === true;
+  }
+
+  // Commit the method and its dependent report from admitted observations.
+  function commitBoxQuartileMethod(owner, method){
+    if(!owner?.tabId || getBoxSession(owner.tabId, {}, {create:false}) !== owner
+      || !['linear','prism'].includes(method) || isBoxEnteredSummaryOwner(owner)) return false;
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    if(!tab || tab.type !== 'box' || tab.payload?.config?.inputData?.format?.kind === 'summary') return false;
+    if(tab.payloadDirty && isBoxSessionActiveForModuleState(owner)
+      && !Shared.componentLifecycle.statsCalculation.prepareCommittedSource('box', owner)) return false;
+    if(!tab.payload || tab.payloadDirty || tab.linkedDatasetProjectionPending) return false;
+    const previous = tab.payload.config?.quartileMethod === 'prism' ? 'prism' : 'linear';
+    if(previous !== owner.state.quartileMethod || previous === method) return false;
+    const api = global.Main.session;
+    const receipt = api.captureDerivedPublicationOwner(tab);
+    if(!receipt || receipt.tab !== tab) return false;
+    const saved = tab.payload.config?.stats?.tableModel;
+    let model = null;
+    if(boxStatsTableModelHasContent(saved) || boxStatsTableModelHasContent(getBoxStatsResultsState(owner).tableModel)){
+      const source = resolveBoxCommittedRawDescriptiveSource(owner);
+      if(!source || source.method !== previous) return false;
+      model = buildBoxRawDescriptiveModel(source, method);
+      if(!model) return false;
+    }
+    // Commit setting and report together; preserve inference.
+    if(!api.isDerivedPublicationCurrent(receipt)) return false;
+    const changed = api.updateTabPayload(tab, payload => {
+      const config = {...payload.config};
+      if(method === 'prism') config.quartileMethod = method;
+      else delete config.quartileMethod;
+      if(model) config.stats = {...config.stats,tableModel:model};
+      return {...payload,config};
+    }, {reason:'box-quartile-method-change',origin:'user'});
+    if(!changed) return false;
+    owner.state.quartileMethod = method;
+    owner.state.updatedAt = owner.updatedAt = Date.now();
+    const record = getBoxOwnedRuntimeRecord(owner.tabId, {}, {create:false});
+    if(record) record.quartileMethod = method;
+    if(model){
+      const results = setBoxStatsTableModelState(model,owner,{mirrorActive:false});
+      renderBoxStatsTableModel(results.tableModel,owner);
+    }
+    projectBoxQuartileMethodControl(owner);
+    scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:'box-quartile-method-change',
+      renderImpact:'layout',userInitiated:true});
+    return true;
+  }
+
+  function editBoxQuartileMethod(owner, method){
+    if(!owner) return false;
+    const previous = owner.state.quartileMethod;
+    if(!commitBoxQuartileMethod(owner,method)){
+      projectBoxQuartileMethodControl(owner);
+      return false;
+    }
+    boxUndoManager?.recordStateChange({label:'Quartile method',scope:'boxGraphPanel',tabId:owner.tabId,
+      sessionCommit:false,from:previous,to:method,
+      apply:value=>commitBoxQuartileMethod(owner,value) || boxUndoManager.BLOCKED});
+    return true;
+  }
+
+  function editBoxGroupLayout(owner, requested){
+    const graphType=normalizeBoxGraphType(owner.state.controls.graphType);
+    const entered=isBoxEnteredSummaryOwner(owner);
+    const previous=resolveBoxGroupLayout(owner.state.visual.groupLayout,graphType,entered);
+    const next=resolveBoxGroupLayout(requested,graphType,entered);
+    if(next===previous){
+      if(isBoxSessionActiveForModuleState(owner)) applyBoxControlValue(els.boxLayoutMode,previous);
+      return false;
+    }
+    const apply=value=>{
+      if(!commitBoxVisualControl(owner,{groupLayout:value},'group-layout-change')) return false;
+      scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:'group-layout-change',renderImpact:'structural',userInitiated:true});
+      return true;
+    };
+    if(!apply(next)) return false;
+    boxUndoManager?.recordStateChange({label:'Grouped layout',scope:'boxGraphPanel',tabId:owner.tabId,sessionCommit:false,
+      from:previous,to:next,apply});
+    return true;
+  }
+
+  function boxGroupSpacingInputs(){
+    return [
+      [els.boxAdjacentGap,'adjacentGapPercent',BOX_DEFAULT_ADJACENT_GAP_PERCENT],
+      [els.boxBetweenClusters,'additionalGapPercent',null],
+      [els.boxGroupEndInset,'edgeGapPercent',null]
+    ];
+  }
+
+  function projectBoxGroupSpacingControls(owner, visible = state.tableFormat === 'grouped' && state.groupLayout === 'interleaved'){
+    if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
+    if(els.boxGroupSpacingCtl) els.boxGroupSpacingCtl.hidden = !visible;
+    const spacing = normalizeBoxGroupSpacing(owner.state.controls.groupSpacing);
+    for(const [input,key,defaultValue] of boxGroupSpacingInputs()){
+      if(!input) continue;
+      input.disabled = !visible;
+      chartStyle.dimensionField.project(input,{authored:spacing?.[key]??null,effective:defaultValue,
+        mode:defaultValue===null?'Automatic':'Default'});
+    }
+  }
+
+  function stampBoxGroupSpacing(svg, layout){
+    for(const key of ['adjacentGapPercent','additionalGapPercent','edgeGapPercent']){
+      const attribute = 'boxEffective'+key[0].toUpperCase()+key.slice(1);
+      const value = layout.effectiveGroupSpacing?.[key];
+      if(Number.isFinite(value)) svg.dataset[attribute] = String(value);
+      else delete svg.dataset[attribute];
+    }
+  }
+
+  box.projectPublishedDimensions = function(root){
+    const svg = root?.querySelector('#boxSvg');
+    for(const [id,key] of [['boxAdjacentGap','AdjacentGapPercent'],['boxBetweenClusters','AdditionalGapPercent'],['boxGroupEndInset','EdgeGapPercent']]){
+      const input = root?.querySelector('#'+id);
+      if(!input) continue;
+      const effective = chartStyle.dimensionField.optionalValue(svg?.dataset['boxEffective'+key]);
+      const mode=key==='AdjacentGapPercent'?'Default':'Automatic';
+      chartStyle.dimensionField.refreshEffective(input,effective,effective===null?`${mode} (not applicable)`:mode);
+    }
+  };
+
+  function editBoxGroupSpacing(owner, key, input){
+    if(!owner || !isBoxSessionActiveForModuleState(owner) || input.disabled) return false;
+    const previous = normalizeBoxGroupSpacing(owner.state.controls.groupSpacing);
+    const field = chartStyle.dimensionField.read(input);
+    if(!field.valid){
+      projectBoxGroupSpacingControls(owner);
+      return false;
+    }
+    const next = normalizeBoxGroupSpacing({...previous,version:BOX_GROUP_SPACING_VERSION,[key]:field.value});
+    const apply = value => {
+      if(!commitBoxVisualControl(owner,{groupSpacing:value},'box-group-spacing-change')) return false;
+      projectBoxGroupSpacingControls(owner);
+      scheduleBoxDrawForSession(owner,{tabId:owner.tabId,reason:'box-group-spacing-change',renderImpact:'layout',userInitiated:true});
+      return true;
+    };
+    if(!apply(next)){
+      projectBoxGroupSpacingControls(owner);
+      return false;
+    }
+    boxUndoManager?.recordStateChange({label:'Grouped spacing',scope:'boxGraphPanel',tabId:owner.tabId,
+      sessionCommit:false,from:previous,to:next,apply});
+    return true;
   }
 
   function editBoxPointPlot(owner, patch){
@@ -14235,7 +14763,7 @@
         ownerTable: hotInstance,
         componentKey: 'box',
         maxViews: BOX_DATA_VIEW_MAX,
-        initialData: hotInstance.getData() || [],
+        initialData: Shared.hot.readDataViewsInputMatrix(hotInstance),
         onActiveViewChanged(view, meta){
           if(!view || !hotInstance || typeof hotInstance.loadData !== 'function'){
             return;
@@ -14260,6 +14788,9 @@
         },
         onInteraction(){
           activateBoxDataToolbar('data-tab-interaction');
+          const owner = getBoxSessionForHot(hotInstance, { reason: 'box-data-view-interaction' }, { create: false });
+          const tab = resolveBoxWorkspaceTabForSession(owner);
+          if(tab) Shared.workspaceToolbar?.refreshGroupedReduction?.(tab);
         }
       });
       boxDebug('Debug: box data views manager created', {
@@ -14298,7 +14829,7 @@
     if(!manager){
       return;
     }
-    manager.updateActiveData(hot.getData() || []);
+    manager.updateActiveData(Shared.hot.readDataViewsInputMatrix(hot));
     manager.updateActiveExclusions(hot?.exportExclusions?.() || null);
     manager.updateActiveFilters?.(hot?.exportFilters?.() || null);
     if(reason === 'afterLoadData'){
@@ -14551,8 +15082,8 @@
     return Number.isFinite(numeric) ? numeric : null;
   }
 
-  function ensureAxisSettings(){
-    const settings = state.axisSettings && typeof state.axisSettings === 'object' ? state.axisSettings : createDefaultAxisSettings();
+  function normalizeBoxAxisSettings(input){
+    const settings = input && typeof input === 'object' ? input : createDefaultAxisSettings();
     if(!settings.x || typeof settings.x !== 'object'){ settings.x = { tickInterval: null, tickStart: null, majorTickLength: null, labelAngle: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [] }; }
     if(!settings.y || typeof settings.y !== 'object'){ settings.y = { tickInterval: null, tickStart: null, majorTickLength: null, datasetSpacing: DEFAULT_X_DATASET_SPACING, minorTickSubdivisions: DEFAULT_MINOR_TICK_SUBDIVISIONS, notation: 'auto', additionalTicks: [], brokenAxis: { enabled: false, segments: [] } }; }
     if(settings.x.tickInterval === undefined){ settings.x.tickInterval = null; }
@@ -14566,8 +15097,8 @@
     settings.y.datasetSpacing = sanitizeXAxisDatasetSpacing(settings.y.datasetSpacing);
     if(typeof settings.x.minorTicks !== 'boolean'){ settings.x.minorTicks = false; }
     if(typeof settings.y.minorTicks !== 'boolean'){ settings.y.minorTicks = false; }
-    settings.x.minorTickSubdivisions = clampMinorTickSubdivisions(settings.x.minorTickSubdivisions);
-    settings.y.minorTickSubdivisions = clampMinorTickSubdivisions(settings.y.minorTickSubdivisions);
+    settings.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(settings.x.minorTickSubdivisions);
+    settings.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(settings.y.minorTickSubdivisions);
     for(const axis of ['x','y']) settings[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(settings[axis].minorTickSpacing);
     settings.x.notation = sanitizeBoxAxisNotation(settings.x.notation);
     settings.y.notation = sanitizeBoxAxisNotation(settings.y.notation);
@@ -14590,8 +15121,18 @@
     if(typeof settings.color !== 'string' || !settings.color.trim()){
       settings.color = DEFAULT_AXIS_COLOR;
     }
-    state.axisSettings = settings;
     return settings;
+  }
+
+  function ensureAxisSettings(){
+    state.axisSettings = normalizeBoxAxisSettings(state.axisSettings);
+    return state.axisSettings;
+  }
+
+  function prepareBoxAxisRenderInputs(settings, flipped, transition, autoZeroAxes){
+    const orientation = resolveBoxOrientationFromFlipFlag(flipped);
+    return { settings: normalizeBoxAxisSettings(cloneSimple(settings)), flipped: !!flipped,
+      flipTarget: getBoxFlipAxisSpanTarget(orientation, transition), autoZeroAxes: { ...autoZeroAxes } };
   }
 
   function createDefaultGridStyle(fallbackThickness, schemeId){
@@ -14635,9 +15176,8 @@
     state.gridStyle = sanitizeGridStyle(style, fallbackThickness, schemeId);
   }
 
-  function getAxisNotation(axis){
+  function getAxisNotation(axis, settings = ensureAxisSettings()){
     if(axis !== 'x' && axis !== 'y'){ return 'auto'; }
-    const settings = ensureAxisSettings();
     return sanitizeBoxAxisNotation(settings[axis]?.notation);
   }
 
@@ -14651,9 +15191,9 @@
     scheduleBoxViewRefresh(`axis-notation-${axis}`, { renderImpact: 'layout' });
   }
 
-  function isAxisNumeric(axis){
-    if(axis === 'x'){ return !!state.flipAxes; }
-    if(axis === 'y'){ return !state.flipAxes; }
+  function isAxisNumeric(axis, flipped = state.flipAxes){
+    if(axis === 'x'){ return !!flipped; }
+    if(axis === 'y'){ return !flipped; }
     return false;
   }
 
@@ -14664,9 +15204,8 @@
     return !isAxisNumeric(axis);
   }
 
-  function getAxisMajorTickLength(axis){
+  function getAxisMajorTickLength(axis, settings = ensureAxisSettings()){
     if(axis !== 'x' && axis !== 'y'){ return null; }
-    const settings = ensureAxisSettings();
     const storedValue = settings[axis]?.majorTickLength;
     if(storedValue === null || storedValue === undefined || storedValue === ''){ return null; }
     const numeric = Number(storedValue);
@@ -14714,34 +15253,12 @@
     return owner?.state?.layout?.axisSettings?.[axis]||null;
   }
 
-  function updateOwnedMinorTickSetting(axis,field,value,owner){
-    const previous=getOwnedMinorTickSettings(axis,owner);
-    if(!previous||getBoxSession(owner.tabId,{},{create:false})!==owner
-      ||axis!==(resolveBoxOwnedFlipAxes(owner.state,false)?'x':'y')) return false;
-    const next=field==='minorTicks'?value===true:field==='minorTickSubdivisions'
-      ?clampMinorTickSubdivisions(value):chartStyle.normalizeMinorTickSpacing(value);
-    if(Object.is(previous[field]??null,next)) return false;
-    const reason='box-axis-minor-ticks';
-    const settings=owner.state.layout.axisSettings;
-    const nextSettings={...settings,[axis]:{...previous,[field]:next}};
-    owner.state.layout.axisSettings=nextSettings;
-    if(isBoxSessionActiveForModuleState(owner)) ensureAxisSettings()[axis][field]=next;
-    owner.state.updatedAt=owner.updatedAt=Date.now();
-    rememberBoxOwnedRuntimeRecord(owner.tabId,{reason});
-    Shared.componentLifecycle.persistOwnedUserState('box',owner,{
-      reason,payloadPatch:{config:{axis:{[field]:{x:nextSettings.x[field],y:nextSettings.y[field]}}}}
-    });
-    scheduleBoxDrawForSession(owner,{reason,renderImpact:'layout'});
-    return true;
-  }
-
-  function getAxisTickInterval(axis){
+  function getAxisTickInterval(axis, settings, flipped){
     if(axis !== 'x' && axis !== 'y'){ return null; }
-    const settings = ensureAxisSettings();
-    if(!isAxisNumeric(axis)){
+    if(!isAxisNumeric(axis, flipped)){
       const stored = settings[axis]?.tickInterval;
       if(stored){
-        boxLog('Debug: box axis tick interval ignored for categorical axis',{ axis, stored, flipAxes: state.flipAxes });
+        boxLog('Debug: box axis tick interval ignored for categorical axis',{ axis, stored, flipAxes: flipped });
       }
       return null;
     }
@@ -14753,34 +15270,45 @@
     return null;
   }
 
-  function updateAxisTickInterval(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureAxisSettings();
-    if(!isAxisNumeric(axis)){
-      settings[axis].tickInterval = null;
-      boxLog('Debug: box axis tick interval blocked for categorical axis',{ axis, flipAxes: state.flipAxes, attempted: value });
-      scheduleBoxViewRefresh(`axis-ticks-${axis}`, { renderImpact: 'layout' });
-      return;
-    }
-    if(value === null || value === undefined || value === ''){
-      settings[axis].tickInterval = null;
-    } else {
-      const numeric = Number(value);
-      if(Number.isFinite(numeric) && numeric > 0){
-        settings[axis].tickInterval = numeric;
-      } else {
-        settings[axis].tickInterval = null;
+  function updateAxisTickSetting(axis, value, owner, setting = 'interval'){
+    if(!['x','y'].includes(axis) || !owner?.state?.layout?.axisSettings?.[axis]) return false;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    const reason = 'box-axis-tick-' + setting;
+    const read = () => {
+      const current = owner.state.layout.axisSettings[axis];
+      return setting === 'interval' || setting === 'origin'
+        ? { interval: current.tickInterval ?? null, origin: current.tickStart ?? null, hint: current.autoRangeHint ?? null }
+        : { [setting]: current[setting] ?? null };
+    };
+    return Shared.styleUndo.commitAxisTickSetting({
+      tab, axis, value, read, setting, nested: true,
+      isLive: () => boxSessionsByTabId.get(owner.tabId) === owner
+        && axis === (resolveBoxOwnedFlipAxes(owner.state, false) ? 'x' : 'y')
+        && (!['origin','tickOriginPolicy'].includes(setting) || owner.state.controls?.logScale !== true),
+      captureInitialPayload: () => getPayload({ tab, tabId: owner.tabId }),
+      project(snapshot){
+        const settings = owner.state.layout.axisSettings;
+        owner.state.layout.axisSettings = { ...settings, [axis]: {
+          ...settings[axis], ...(setting === 'interval' || setting === 'origin'
+            ? { tickInterval: snapshot.interval, tickStart: snapshot.origin, autoRangeHint: snapshot.hint }
+            : { [setting]: snapshot[setting] })
+        } };
+        owner.updatedAt = Date.now();
+        if(isBoxSessionActiveForModuleState(owner)) state.axisSettings = cloneSimple(owner.state.layout.axisSettings);
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('box', { tabId: owner.tabId, reason });
+        if(isBoxSessionActiveForModuleState(owner)){
+          scheduleBoxDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+        }
       }
-    }
-    boxLog('Debug: box axis tick interval updated',{ axis, tickInterval: settings[axis].tickInterval });
-    scheduleBoxViewRefresh(`axis-ticks-${axis}`, { renderImpact: 'layout' });
+    });
   }
 
-  function getAxisDatasetSpacing(axis){
+  function getAxisDatasetSpacing(axis, settings = ensureAxisSettings()){
     if(axis !== 'x' && axis !== 'y'){
       return DEFAULT_X_DATASET_SPACING;
     }
-    const settings = ensureAxisSettings();
     return sanitizeXAxisDatasetSpacing(settings[axis]?.datasetSpacing);
   }
 
@@ -14815,42 +15343,35 @@
     return owner;
   }
 
-  function syncAxisRoleSettingsAcrossFlip(previousFlip, nextFlip, session = null){
-    if(previousFlip === nextFlip){
-      return;
-    }
-    const settings = ensureAxisSettings();
+  // Prepare the role mapping without changing the source owner. Both physical
+  // axes are destinations, so their source roles must be read from one snapshot.
+  function prepareBoxAxisRoleSettings(currentSettings, previousFlip, nextFlip){
+    const settings = cloneSimple(currentSettings);
+    if(previousFlip === nextFlip) return settings;
     const previousValueAxis = previousFlip ? 'x' : 'y';
     const nextValueAxis = nextFlip ? 'x' : 'y';
     const previousCategoryAxis = previousFlip ? 'y' : 'x';
     const nextCategoryAxis = nextFlip ? 'y' : 'x';
-    const valueSettings = settings[previousValueAxis];
-    const categorySettings = settings[previousCategoryAxis];
-    // Capture both role values before either destination is overwritten.
-    const valueMajorTickLength = chartStyle.normalizeOptionalMajorTickLength(valueSettings.majorTickLength);
-    const categoryMajorTickLength = chartStyle.normalizeOptionalMajorTickLength(categorySettings?.majorTickLength);
+    const valueSettings = { ...settings[previousValueAxis] };
+    const categorySettings = { ...settings[previousCategoryAxis] };
+    // Saved automatic extents and their tick anchors describe axis roles,
+    // not screen orientation. Preserve both before writing either target.
+    for(const field of ['autoRangeHint', 'tickStart', 'tickOriginPolicy']){
+      settings[nextValueAxis][field] = valueSettings[field];
+      settings[nextCategoryAxis][field] = categorySettings[field];
+    }
     settings[nextValueAxis].tickInterval = valueSettings.tickInterval;
-    settings[nextValueAxis].majorTickLength = valueMajorTickLength;
+    settings[nextValueAxis].majorTickLength = chartStyle.normalizeOptionalMajorTickLength(valueSettings.majorTickLength);
     settings[nextValueAxis].minorTicks = !!valueSettings.minorTicks;
-    settings[nextValueAxis].minorTickSubdivisions = clampMinorTickSubdivisions(valueSettings.minorTickSubdivisions);
+    settings[nextValueAxis].minorTickSubdivisions = chartStyle.normalizeMinorTickCount(valueSettings.minorTickSubdivisions);
     settings[nextValueAxis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(valueSettings.minorTickSpacing);
+    settings[nextValueAxis].minorTickExtent=chartStyle.normalizeMinorTickExtent(valueSettings.minorTickExtent);
+    settings[nextCategoryAxis].minorTickExtent=chartStyle.normalizeMinorTickExtent(categorySettings.minorTickExtent);
     settings[nextValueAxis].notation = sanitizeBoxAxisNotation(valueSettings.notation);
     settings[nextValueAxis].additionalTicks = sanitizeAxisAdditionalTicksList(valueSettings.additionalTicks);
-    settings[nextCategoryAxis].majorTickLength = categoryMajorTickLength;
-    settings[nextCategoryAxis].datasetSpacing = sanitizeXAxisDatasetSpacing(
-      settings[previousCategoryAxis]?.datasetSpacing
-    );
-    persistBoxAxisSettingsToOwnerSession(session, 'box-flip-axis-role-settings');
-    boxDebug('Debug: box semantic axis settings synced across flip',{
-      previousFlip,
-      nextFlip,
-      previousValueAxis,
-      nextValueAxis,
-      tickInterval: settings[nextValueAxis].tickInterval,
-      previousCategoryAxis,
-      nextCategoryAxis,
-      datasetSpacing: settings[nextCategoryAxis].datasetSpacing
-    });
+    settings[nextCategoryAxis].majorTickLength = chartStyle.normalizeOptionalMajorTickLength(categorySettings.majorTickLength);
+    settings[nextCategoryAxis].datasetSpacing = sanitizeXAxisDatasetSpacing(categorySettings.datasetSpacing);
+    return settings;
   }
 
   function normalizeBoxFlipOrientation(orientation){
@@ -14884,13 +15405,8 @@
     };
   }
 
-  function ensureBoxFlipTransitionState(){
-    const defaults = createDefaultBoxFlipTransitionState();
-    const current = state.flipTransition;
-    if(!current || typeof current !== 'object'){
-      state.flipTransition = defaults;
-      return state.flipTransition;
-    }
+  function normalizeBoxFlipTransitionState(current){
+    if(!current || typeof current !== 'object') return createDefaultBoxFlipTransitionState();
     const axisSpanTarget = normalizeBoxFlipAxisSpanTarget(
       current.axisSpanTarget || current.pending?.axisSpanTarget
     );
@@ -14903,7 +15419,7 @@
         resetFrames[orientation] = { widthPx, heightPx };
       }
     });
-    state.flipTransition = {
+    return {
       version: 3,
       phase: current.phase === 'transitioning' || current.phase === 'steady' ? current.phase : 'idle',
       transitionId: Number.isFinite(Number(current.transitionId)) ? Math.max(0, Math.round(Number(current.transitionId))) : 0,
@@ -14917,6 +15433,10 @@
       axisSpanTarget,
       resetFrames
     };
+  }
+
+  function ensureBoxFlipTransitionState(){
+    state.flipTransition = normalizeBoxFlipTransitionState(state.flipTransition);
     return state.flipTransition;
   }
 
@@ -14989,21 +15509,9 @@
     return transition;
   }
 
-  function setBoxFlipAxisSpanTarget(target, reason){
-    const transition = ensureBoxFlipTransitionState();
-    transition.axisSpanTarget = normalizeBoxFlipAxisSpanTarget(target);
-    boxDebug('Debug: box flip target updated', {
-      reason: reason || null,
-      transitionId: transition.transitionId,
-      target: transition.axisSpanTarget
-    });
-    return transition.axisSpanTarget;
-  }
-
-  function getBoxFlipAxisSpanTarget(orientation){
-    const transition = ensureBoxFlipTransitionState();
+  function getBoxFlipAxisSpanTarget(orientation, transition){
     const normalizedOrientation = normalizeBoxFlipOrientation(orientation);
-    const target = transition.axisSpanTarget || null;
+    const target = normalizeBoxFlipAxisSpanTarget(transition?.axisSpanTarget);
     if(!target){
       return null;
     }
@@ -15043,42 +15551,6 @@
     const normalizedOrientation = normalizeBoxFlipOrientation(orientation);
     const frame = ensureBoxFlipTransitionState().resetFrames[normalizedOrientation];
     return frame ? { ...frame } : null;
-  }
-
-  function setBoxHorizontalSpanTarget(value, session = null, reason){
-    const owner = (session || getActiveBoxSessionForState());
-    const numeric = Number(value);
-    const target = Number.isFinite(numeric) && numeric > 20 ? numeric : null;
-    updateBoxSignificanceResultsState(owner, next => {
-      next.horizontalSignificancePlotWidthTargetPx = target;
-      if(target == null){
-        next.horizontalSignificanceBaseFrameWidthPx = null;
-      }
-    });
-    boxDebug('Debug: box horizontal span target updated', {
-      reason: reason || null,
-      tabId: owner?.tabId || null,
-      target
-    });
-    return target;
-  }
-
-  function startBoxFlipTransition(previousOrientation, nextOrientation, reason){
-    const transition = ensureBoxFlipTransitionState();
-    transition.transitionId = Math.max(0, Number(transition.transitionId) || 0) + 1;
-    transition.phase = 'transitioning';
-    transition.active = {
-      orientation: normalizeBoxFlipOrientation(nextOrientation),
-      reason: typeof reason === 'string' ? reason : null,
-      at: Date.now()
-    };
-    boxDebug('Debug: box flip transition started', {
-      reason: reason || null,
-      transitionId: transition.transitionId,
-      previousOrientation: normalizeBoxFlipOrientation(previousOrientation),
-      nextOrientation: transition.active.orientation
-    });
-    return transition.transitionId;
   }
 
   function settleBoxFlipTransition(orientation, reason){
@@ -15121,55 +15593,164 @@
     boxDebug('Debug: box flip transition reset', { reason: reason || null });
   }
 
-  function runBoxFlipTransition(previousFlip, nextFlip, options = {}){
-    const previousOrientation = resolveBoxOrientationFromFlipFlag(!!previousFlip);
-    const nextOrientation = resolveBoxOrientationFromFlipFlag(!!nextFlip);
-    if(previousOrientation === nextOrientation){
-      settleBoxFlipTransition(nextOrientation, options.reason || 'flip-noop');
-      return { applied: false, reason: 'no-orientation-change', previousOrientation, nextOrientation };
-    }
-    const renderedSpans = resolveCurrentBoxAxisSpansForFlip();
-    const geometryPlotWidth = Number(state.graphGeometry?.plot?.widthPx);
-    const geometryPlotHeight = Number(state.graphGeometry?.plot?.heightPx);
-    // Dataset spacing is a projection inside the categorical plot extent. The
-    // rendered categorical axis may therefore be shorter than graphGeometry.plot.
-    // Transposing that rendered span would apply spacing once here and again in
-    // the destination renderer. Transpose the allocated plot extents instead;
-    // rendered spans remain a fallback for legacy/unpublished geometry only.
-    const sourceXAxisSpanPx = Number.isFinite(geometryPlotWidth) && geometryPlotWidth > 0
-      ? geometryPlotWidth
-      : Number(renderedSpans.xAxisSpanPx);
-    const sourceYAxisSpanPx = Number.isFinite(geometryPlotHeight) && geometryPlotHeight > 0
-      ? geometryPlotHeight
-      : Number(renderedSpans.yAxisSpanPx);
-    const axisSpanTarget = normalizeBoxFlipAxisSpanTarget({
-      targetOrientation: nextOrientation,
-      plotWidthPx: sourceYAxisSpanPx,
-      plotHeightPx: sourceXAxisSpanPx
-    });
+  // An orientation request belongs to one mounted owner. Only its admitted
+  // draw may publish the proposed settings and record a history endpoint.
+  const boxOrientationRequests = new WeakMap();
+  let boxOrientationRequestSequence = 0;
 
-    startBoxFlipTransition(previousOrientation, nextOrientation, options.reason || 'flip-transition');
-    setBoxFlipAxisSpanTarget(axisSpanTarget, options.reason || 'flip-transition-target');
-    if(nextOrientation === 'horizontal'){
-      setBoxHorizontalSpanTarget(axisSpanTarget?.plotWidthPx, getActiveBoxSessionForState(), 'flip-horizontal-span-target');
-    }else{
-      setBoxHorizontalSpanTarget(null, getActiveBoxSessionForState(), 'flip-vertical-clear-horizontal-span-target');
-    }
-    if(!axisSpanTarget){
-      settleBoxFlipTransition(nextOrientation, options.reason || 'flip-transition-without-plot');
-    }else{
-      commitBoxFlipTransitionToSession(options.reason || 'flip-transition');
-    }
+  function readBoxOrientationEndpoint(owner){
+    const plot = getBoxGraphGeometryForOwner(owner)?.plot;
     return {
-      applied: !!axisSpanTarget,
-      previousOrientation,
-      nextOrientation,
-      axisSpanTarget: axisSpanTarget ? { ...axisSpanTarget } : null
+      flipped: resolveBoxOwnedFlipAxes(owner.state, false),
+      settings: cloneSimple(owner.state.layout.axisSettings),
+      transition: normalizeBoxFlipTransitionState(owner.state.geometry?.flipTransition),
+      plot: { width: plot?.widthPx, height: plot?.heightPx }
     };
   }
 
-  function resolveBoxFlipTargetLayout(orientation, margin, naturalLayout = {}){
-    const target = getBoxFlipAxisSpanTarget(orientation);
+  function prepareBoxOrientationRequest(owner, nextFlip, endpoint = null){
+    const before = readBoxOrientationEndpoint(owner);
+    if(before.flipped === nextFlip) return null;
+    const rendered = resolveCurrentBoxAxisSpansForFlip(owner.root?.querySelector('#boxSvg'));
+    const valid = value => Number.isFinite(value) && value > 0;
+    const width = valid(before.plot.width) ? before.plot.width : rendered.xAxisSpanPx;
+    const height = valid(before.plot.height) ? before.plot.height : rendered.yAxisSpanPx;
+    const orientation = resolveBoxOrientationFromFlipFlag(nextFlip);
+    const transition = normalizeBoxFlipTransitionState(endpoint?.transition || before.transition);
+    transition.transitionId = before.transition.transitionId + 1;
+    transition.phase = 'transitioning';
+    transition.active = { orientation, reason: 'flip-axes-change', at: Date.now() };
+    transition.axisSpanTarget = normalizeBoxFlipAxisSpanTarget({
+      targetOrientation: orientation,
+      plotWidthPx: endpoint ? endpoint.plot.width : height,
+      plotHeightPx: endpoint ? endpoint.plot.height : width
+    });
+    return { before, nextFlip, endpoint, transition,
+      settings: endpoint ? cloneSimple(endpoint.settings) : prepareBoxAxisRoleSettings(before.settings, before.flipped, nextFlip) };
+  }
+
+  // A visibility-only preference edit advances save coverage without retiring
+  // a pending orientation draw. Data and layout edits still retire it.
+  function readBoxOwnerWorkRevision(tab){
+    const session = global.Main?.session;
+    return typeof session?.getComponentWorkRevision === 'function'
+      ? session.getComponentWorkRevision(tab)
+      : (Number(tab?.userRevision) || 0);
+  }
+
+  function isBoxOrientationRequestCurrent(owner, request){
+    if(!request || boxOrientationRequests.get(owner) !== request || request.admitted) return false;
+    const tab = global.Main?.session?.getActiveTab?.();
+    return isBoxSessionActiveForModuleState(owner) && boxSessionsByTabId.get(owner.tabId) === owner
+      && tab === request.tab && readBoxOwnerWorkRevision(tab) === request.revision
+      && resolveBoxOwnedFlipAxes(owner.state, false) === request.before.flipped
+      && JSON.stringify(owner.state.layout.axisSettings) === JSON.stringify(request.before.settings)
+      && request.replayCurrent?.() !== false;
+  }
+
+  function publishBoxOrientationRequest(owner, request){
+    state.axisSettings = cloneSimple(request.settings);
+    owner.state.layout.axisSettings = cloneSimple(request.settings);
+    state.flipTransition = normalizeBoxFlipTransitionState(request.transition);
+    commitBoxFlipAxesStateToSession(request.nextFlip, 'flip-axes-change', owner, { projectControl: true });
+    Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(owner.tabId), resolveBoxAxisPresentation(owner), {
+      numericX: request.nextFlip, numericY: !request.nextFlip
+    });
+    commitBoxFlipTransitionToSession('flip-axes-change', owner);
+    clearRestoredBoxSignificanceGeometryLock('flip-axes-change', owner);
+    request.admitted = true;
+  }
+
+  function finishBoxOrientationRequest(owner, request, accepted){
+    if(boxOrientationRequests.get(owner) !== request) return;
+    boxOrientationRequests.delete(owner);
+    const control = owner.root?.querySelector('#boxFlipAxes');
+    if(control){
+      control.disabled = false;
+      control.checked = resolveBoxOwnedFlipAxes(owner.state, false);
+    }
+    request.resolve(accepted === true);
+  }
+
+  function cancelBoxOrientationRequest(owner){
+    const request = owner && boxOrientationRequests.get(owner);
+    if(request && !request.admitted) finishBoxOrientationRequest(owner, request, false);
+  }
+
+  function requestBoxOrientationEdit(owner, nextFlip, endpoint = null, replayCurrent = null){
+    if(!owner || !isBoxSessionActiveForModuleState(owner) || boxOrientationRequests.has(owner)) return Promise.resolve(false);
+    const tab = global.Main?.session?.getActiveTab?.();
+    if(!tab || tab.id !== owner.tabId) return Promise.resolve(false);
+    const prepared = prepareBoxOrientationRequest(owner, !!nextFlip, endpoint);
+    if(!prepared) return Promise.resolve(false);
+    return new Promise(resolve => {
+      const request = { ...prepared, id: ++boxOrientationRequestSequence, tab,
+        revision: readBoxOwnerWorkRevision(tab), replayCurrent, resolve, admitted: false };
+      boxOrientationRequests.set(owner, request);
+      const control = owner.root?.querySelector('#boxFlipAxes');
+      if(control){ control.checked = request.nextFlip; control.disabled = true; }
+      Shared.componentLifecycle.clearPostRestoreDrawSuppression('box', { tabId: owner.tabId, reason: 'flip-axes-change' });
+      try{
+        const scheduled = scheduleBoxDrawForSession(owner, { reason: 'flip-axes-change', renderImpact: 'structural',
+          userInitiated: true, boxOrientationRequestId: request.id });
+        if(scheduled === false) finishBoxOrientationRequest(owner, request, false);
+      }catch(error){
+        console.error('Box orientation scheduling failed', error);
+        finishBoxOrientationRequest(owner, request, false);
+      }
+    });
+  }
+
+  function prepareBoxCanonicalOrientation(owner, request, geometry, labelPositions, frame = null, plan = null, svg = null, fontInfo = null){
+    const tab = request.tab;
+    const sessionApi = global.Main.session;
+    if(!isBoxOrientationRequestCurrent(owner, request) || !tab.payload?.config) return false;
+    const reason = 'flip-axes-change';
+    const settings = normalizeBoxAxisSettings(cloneSimple(request.settings));
+    const next = { ...tab.payload, config: { ...tab.payload.config,
+      flipAxes: request.nextFlip,
+      axis: serializeBoxAxisSettings(settings, geometry, getBoxCategoricalSeparators(owner)),
+      pointSizing: normalizeBoxPointSizingBaseline(geometry.pointSizing),
+      labelPositions: normalizeBoxLabelPositions(labelPositions)
+    } };
+    const layout = plan || frame ? Shared.componentLayout.prepareCartesianPresentationLayout('box', tab, {
+      svgBox: owner.root?.querySelector('.svgbox'), sizeReceipt: frame?.receipt, plan, svg, fontInfo
+    }) : tab.layoutState;
+    if((plan || frame) && !layout) return false;
+    request.canonicalReceipt = sessionApi.prepareTabPresentation(tab, next, {
+      reason, origin: 'user', drawPublication: request.drawPublication, ...(layout ? { presentationLayout: layout } : {})
+    });
+    return !!request.canonicalReceipt && sessionApi.canPublishTabPresentation(request.canonicalReceipt);
+  }
+
+  function publishBoxCanonicalOrientation(owner, request){
+    if(request.endpoint){
+      state.flipTransition = normalizeBoxFlipTransitionState(request.endpoint.transition);
+      commitBoxFlipTransitionToSession('flip-axes-history', owner);
+    }
+    const after = readBoxOrientationEndpoint(owner);
+    const sessionApi = global.Main.session;
+    const persisted = sessionApi.publishTabPresentation(request.canonicalReceipt, () => {
+      if(!request.endpoint){
+        const replay = (endpoint, context) => requestBoxOrientationEdit(owner, endpoint.flipped, endpoint, context.isCurrent);
+        boxUndoManager.record({ label: 'Flip axes', scope: 'boxGraphPanel', tabId: owner.tabId, async: true,
+          sessionCommit: false, undo: context => replay(request.before, context), redo: context => replay(after, context) });
+      }
+    });
+    if(!persisted) throw new Error('Admitted Box canonical presentation failed to publish');
+    request.canonicalPublished = true;
+  }
+
+  function completeBoxOrientationEdit(owner, request){
+    if(request.canonicalPublished){
+      const workspace = global.Main.components.registry.box;
+      Shared.workspaceTabs.captureRuntimeState(request.tab, 'box', workspace, { reason: 'flip-axes-change' });
+      global.Main.previews?.updateTabPreviewFromWorkspace?.(request.tab, workspace, { reason: 'flip-axes-change', forceCapture: true });
+    }
+    finishBoxOrientationRequest(owner, request, request.canonicalPublished);
+  }
+
+  function resolveBoxFlipTargetLayout(target, margin, naturalLayout = {}){
     const naturalPlotWidth = Math.max(20, Number(naturalLayout.plotWidth) || 20);
     const naturalPlotHeight = Math.max(20, Number(naturalLayout.plotHeight) || 20);
     const naturalCanvasWidth = Math.max(50, Number(naturalLayout.canvasWidth) || 50);
@@ -15184,15 +15765,26 @@
         canvasHeight: naturalCanvasHeight
       };
     }
-    const plotWidth = Math.max(20, Number(target.plotWidthPx));
-    const plotHeight = Math.max(20, Number(target.plotHeightPx));
+    // Render the same six-decimal border box that the resizer will publish.
+    // Canonicalize before projecting marks, not after the scene has been drawn.
+    const { left, right, top, bottom } = margin;
+    const frame = resolveBoxSvgBoxBaseSize(els.svgBox);
+    const chromeWidth = Math.max(0, (Number(frame.width) || naturalCanvasWidth) - naturalCanvasWidth);
+    const chromeHeight = Math.max(0, (Number(frame.height) || naturalCanvasHeight) - naturalCanvasHeight);
+    const frameSize = {
+      width: Number((Math.max(50, left + target.plotWidthPx + right) + chromeWidth).toFixed(6)),
+      height: Number((Math.max(40, top + target.plotHeightPx + bottom) + chromeHeight).toFixed(6))
+    };
+    const canvasWidth = frameSize.width - chromeWidth;
+    const canvasHeight = frameSize.height - chromeHeight;
     return {
       target,
       applied: true,
-      plotWidth,
-      plotHeight,
-      canvasWidth: Math.max(50, Number(margin?.left || 0) + plotWidth + Number(margin?.right || 0)),
-      canvasHeight: Math.max(40, Number(margin?.top || 0) + plotHeight + Number(margin?.bottom || 0))
+      frameSize,
+      plotWidth: Math.max(20, canvasWidth - left - right),
+      plotHeight: Math.max(20, canvasHeight - top - bottom),
+      canvasWidth,
+      canvasHeight
     };
   }
 
@@ -15314,8 +15906,7 @@
     };
   }
 
-  function getAxisStrokeWidthBase(){
-    const settings = ensureAxisSettings();
+  function getAxisStrokeWidthBase(settings = ensureAxisSettings()){
     const numeric = Number(settings.strokeWidth);
     return Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
   }
@@ -15329,23 +15920,16 @@
       settings.strokeWidth = Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
     }
     boxLog('Debug: box axis stroke width updated',{ strokeWidth: settings.strokeWidth });
-    if(tryApplyBoxAxisStrokeWidthLive(settings.strokeWidth)){
-      return;
-    }
-    scheduleBoxViewRefresh('axis-stroke-width', { renderImpact: 'paint' });
+    scheduleBoxViewRefresh('axis-stroke-width', { renderImpact: 'layout' });
+  }
+
+  function resolveBoxBrokenAxis(axis, settings, flipped){
+    return isAxisNumeric(axis, flipped) ? settings?.y?.brokenAxis || null : null;
   }
 
   function getOwnedBrokenAxis(axis, owner = getActiveBoxSessionForState()){
-    if(!owner?.state || axis!==(resolveBoxOwnedFlipAxes(owner.state,false)?'x':'y')) return null;
-    return owner.state.layout?.axisSettings?.y?.brokenAxis || null;
-  }
-
-  function getBrokenAxisEnabled(axis,owner){
-    return getOwnedBrokenAxis(axis,owner)?.enabled === true;
-  }
-
-  function getBrokenAxisSegments(axis,owner){
-    return chartStyle.normalizeBrokenAxisSegments(getOwnedBrokenAxis(axis,owner)?.segments);
+    return owner?.state ? resolveBoxBrokenAxis(axis, owner.state.layout?.axisSettings,
+      resolveBoxOwnedFlipAxes(owner.state, false)) : null;
   }
 
   function updateOwnedBrokenAxis(axis,patch,owner){
@@ -15395,13 +15979,16 @@
     });
   }
 
-  function getAxisAdditionalTicks(axis,owner = getActiveBoxSessionForState()){
-    if(axis !== 'x' && axis !== 'y'){ return []; }
-    const manual = sanitizeAxisAdditionalTicksList(owner?.state?.layout?.axisSettings?.[axis]?.additionalTicks);
+  function projectBoxAxisAdditionalTicks(settings, autoZero){
+    const manual = sanitizeAxisAdditionalTicksList(settings?.additionalTicks);
     const hasZeroOverride = manual.some(entry => isAxisValueNearZero(entry.value)
       && (entry.showLine !== false || entry.source === 'box-zero-reference-custom'));
-    return getBoxAutoZeroAxes(owner)[axis] && !hasZeroOverride
-      ? [createAutoZeroAxisAdditionalTick(), ...manual] : manual;
+    return autoZero && !hasZeroOverride ? [createAutoZeroAxisAdditionalTick(), ...manual] : manual;
+  }
+
+  function getAxisAdditionalTicks(axis,owner = getActiveBoxSessionForState()){
+    if(axis !== 'x' && axis !== 'y'){ return []; }
+    return projectBoxAxisAdditionalTicks(owner?.state?.layout?.axisSettings?.[axis], owner?.state?.layout?.autoZeroAxes?.[axis]);
   }
 
   function updateAxisAdditionalTicks(axis, entries,owner){
@@ -15422,15 +16009,15 @@
     return true;
   }
 
-  function syncAutoZeroAxisAdditionalTick(axis, enabled,owner){
-    if(axis !== 'x' && axis !== 'y'){ return []; }
-    const currentEntries = getAxisAdditionalTicks(axis,owner);
-    getBoxAutoZeroAxes(owner)[axis] = !!enabled;
-    const projected = getAxisAdditionalTicks(axis,owner);
-    if(!areAxisAdditionalTickListsEqual(currentEntries, projected)){
-      axisControls?.refreshActivePanel?.({ scopeId: 'box', reason: `axis-additional-ticks-sync-${axis}` });
-    }
-    return projected;
+  function commitBoxAutoZeroAxes(owner, axes){
+    if(!owner?.state || !axes) return;
+    const previous = getBoxAutoZeroAxes(owner);
+    const settings = owner.state.layout.axisSettings;
+    const changed = ['x', 'y'].filter(axis => !areAxisAdditionalTickListsEqual(
+      projectBoxAxisAdditionalTicks(settings?.[axis], previous[axis]),
+      projectBoxAxisAdditionalTicks(settings?.[axis], axes[axis])));
+    owner.state.layout.autoZeroAxes = { ...axes };
+    changed.forEach(axis => axisControls?.refreshActivePanel?.({ scopeId: 'box', reason: `axis-additional-ticks-sync-${axis}` }));
   }
 
   function updateAxisAdditionalTick(axis, index, entry,owner){
@@ -15513,8 +16100,7 @@
     return updateAxisAdditionalTicks(axis, entries,owner);
   }
 
-  function getAxisColor(){
-    const settings = ensureAxisSettings();
+  function getAxisColor(settings = ensureAxisSettings()){
     return typeof settings.color === 'string' && settings.color ? settings.color : DEFAULT_AXIS_COLOR;
   }
 
@@ -15602,7 +16188,27 @@
   }
 
   function normalizeBoxGroupLayout(value){
-    return value === 'separated' || value === 'stacked' ? value : 'interleaved';
+    return ['separated','stacked','superimposed'].includes(value) ? value : 'interleaved';
+  }
+
+  // One ordinary arrangement policy for both orientations and raw/entered
+  // categorical sources. Superimposed marks share a category center; they
+  // are not stacked values or a new interpretation of the source.
+  function isBoxGroupLayoutAllowed(layout, graphType, enteredSummary=false){
+    if(layout==='stacked') return graphType==='bar'&&!enteredSummary;
+    if(layout==='superimposed') return graphType==='point'||(graphType==='strip'&&!enteredSummary);
+    return layout==='interleaved'||layout==='separated';
+  }
+
+  function resolveBoxGroupLayout(layout, graphType, enteredSummary=false){
+    const normalized=normalizeBoxGroupLayout(layout);
+    return isBoxGroupLayoutAllowed(normalized,graphType,enteredSummary)?normalized:'interleaved';
+  }
+
+  function projectBoxGroupLayoutOptions(graphType, enteredSummary=false){
+    for(const option of Array.from(els.boxLayoutMode?.options||[])){
+      option.disabled=!isBoxGroupLayoutAllowed(option.value,graphType,enteredSummary);
+    }
   }
 
   function ensureViolinState(){
@@ -15765,20 +16371,9 @@
       || reason.includes('layout');
   }
 
-  function syncBoxPlotResizeZone(drawOpts = {}){
+  function prepareBoxPlotResizeZone(drawOpts = {}){
     const zone = resolveBoxPlotDrawingZoneSize();
-    const plot = els.plotDiv || getBoxNodeById('boxPlot');
-    if(!shouldClampBoxPlotToResizeZone(drawOpts)){
-      if(plot?.style && plot.dataset?.boxResizeZoneClamped === '1'){
-        plot.style.removeProperty('width');
-        plot.style.removeProperty('max-width');
-        plot.style.removeProperty('height');
-        plot.style.removeProperty('max-height');
-        plot.style.removeProperty('overflow');
-        delete plot.dataset.boxResizeZoneClamped;
-      }
-      return zone;
-    }
+    if(!shouldClampBoxPlotToResizeZone(drawOpts)) return zone;
     const syncedWidth = Number.isFinite(zone.availableWidth) && zone.availableWidth > 0
       ? zone.availableWidth
       : zone.width;
@@ -15793,30 +16388,41 @@
         || (Number.isFinite(zone.rawWidth) && Number.isFinite(syncedWidth) && Math.abs(zone.rawWidth - syncedWidth) > 0.5)
         || (Number.isFinite(zone.rawHeight) && Number.isFinite(syncedHeight) && Math.abs(zone.rawHeight - syncedHeight) > 0.5)
     };
+    return syncedZone;
+  }
+
+  // Apply the legacy slot constraint only to an admitted frame. The final
+  // resizer viewport may have changed during orientation publication.
+  function publishBoxPlotResizeZone(drawOpts = {}){
+    if(Shared.componentLifecycle?.isGraphHidden?.('box', {
+      tabId: resolveBoxExplicitOrBoundTabId(drawOpts || {}) || drawOpts?.tabId || null
+    }) === true){
+      return null;
+    }
+    const syncedZone = prepareBoxPlotResizeZone(drawOpts);
+    const plot = els.plotDiv || getBoxNodeById('boxPlot');
+    if(!shouldClampBoxPlotToResizeZone(drawOpts)){
+      if(plot?.style && plot.dataset?.boxResizeZoneClamped === '1'){
+        plot.style.removeProperty('width');
+        plot.style.removeProperty('max-width');
+        plot.style.removeProperty('height');
+        plot.style.removeProperty('max-height');
+        plot.style.removeProperty('overflow');
+        delete plot.dataset.boxResizeZoneClamped;
+      }
+      return syncedZone;
+    }
     if(plot?.style && Number.isFinite(syncedZone.height) && syncedZone.height > 0){
       if(Number.isFinite(syncedZone.width) && syncedZone.width > 0){
-        const widthPx = `${Math.max(50, Math.floor(syncedZone.width))}px`;
+        const widthPx = `${Math.max(50, syncedZone.width)}px`;
         plot.style.width = widthPx;
         plot.style.maxWidth = widthPx;
       }
-      const heightPx = `${Math.max(40, Math.floor(syncedZone.height))}px`;
+      const heightPx = `${Math.max(40, syncedZone.height)}px`;
       plot.style.height = heightPx;
       plot.style.maxHeight = heightPx;
       plot.style.overflow = 'hidden';
       plot.dataset.boxResizeZoneClamped = '1';
-    }
-    if(boxDebugEnabled()){
-      boxLog('Debug: box plot resize zone synced', {
-        reason: drawOpts?.reason || null,
-        phase: drawOpts?.resizePhase || null,
-        rawWidth: zone.rawWidth || null,
-        rawHeight: zone.rawHeight || null,
-        availableWidth: zone.availableWidth || null,
-        availableHeight: zone.availableHeight || null,
-        width: syncedZone.width || null,
-        height: syncedZone.height || null,
-        constrained: !!syncedZone.constrained
-      });
     }
     return syncedZone;
   }
@@ -15891,8 +16497,8 @@
         : Number(node?.clientHeight || 0) / zoomScale;
     const ratioCandidate = Number(node?.dataset?.resizerAspectRatio);
     return {
-      widthPx: Number.isFinite(width) && width > 0 ? Math.max(1, Math.round(width)) : 0,
-      heightPx: Number.isFinite(height) && height > 0 ? Math.max(1, Math.round(height)) : 0,
+      widthPx: Number.isFinite(width) && width > 0 ? Math.max(1, width) : 0,
+      heightPx: Number.isFinite(height) && height > 0 ? Math.max(1, height) : 0,
       aspectLocked: node?.dataset?.resizerAspectLocked === 'true',
       aspectRatio: Number.isFinite(ratioCandidate) && ratioCandidate > 0 ? ratioCandidate : (Number.isFinite(width / height) && height > 0 ? width / height : 1),
       zoomScale
@@ -15955,18 +16561,6 @@
         dataset[key] = token;
       }
     };
-    if(widthPx){
-      writeDataset('boxRenderFrameWidthPx', widthPx);
-    }
-    if(heightPx){
-      writeDataset('boxRenderFrameHeightPx', heightPx);
-    }
-    if(typeof aspectLocked === 'boolean'){
-      writeDataset('boxRenderFrameAspectLocked', aspectLocked ? 'true' : 'false');
-    }
-    if(Number.isFinite(aspectRatio) && aspectRatio > 0){
-      writeDataset('boxRenderFrameAspectRatio', aspectRatio);
-    }
     if(writesLayout){
       if(widthPx){
         writeDataset('graphWidthPx', widthPx);
@@ -16012,7 +16606,7 @@
     return true;
   }
 
-  function synchronizeBoxFlipFrameToLayout(options = {}){
+  function prepareBoxFlipFrameToLayout(options = {}){
     const orientationResult = options.orientationResult || null;
     if(orientationResult?.flipAxisTargetApplied !== true){
       return { applied: false, reason: 'no-flip-target' };
@@ -16021,73 +16615,36 @@
     if(!svgBox){
       return { applied: false, reason: 'missing-svgbox' };
     }
-    const viewportWidth = Number(options.viewportWidth);
-    const viewportHeight = Number(options.viewportHeight);
-    if(!Number.isFinite(viewportWidth) || viewportWidth <= 0
-      || !Number.isFinite(viewportHeight) || viewportHeight <= 0){
-      return { applied: false, reason: 'missing-viewport-size' };
+    const { width: targetWidth, height: targetHeight } = orientationResult.flipFrameSize || {};
+    if(!Number.isFinite(targetWidth) || targetWidth <= 0
+      || !Number.isFinite(targetHeight) || targetHeight <= 0){
+      return { applied: false, reason: 'missing-flip-frame-size' };
     }
-    const chromeWidth = Math.max(0, Number(options.frameChromeWidth) || 0);
-    const chromeHeight = Math.max(0, Number(options.frameChromeHeight) || 0);
-    const targetWidth = Math.max(50, Math.round(viewportWidth + chromeWidth));
-    const targetHeight = Math.max(40, Math.round(viewportHeight + chromeHeight));
-    const orientation = resolveBoxOrientationFromFlipFlag(!!state.flipAxes);
-    rememberBoxOrientationResetFrame(orientation, {
-      widthPx: Math.max(50, targetWidth),
-      heightPx: Math.max(40, targetHeight)
-    }, 'box-flip-layout-reset-frame');
     const currentSize = resolveBoxSvgBoxBaseSize(svgBox);
-    const currentWidth = Number(currentSize?.width);
-    const currentHeight = Number(currentSize?.height);
-    const changed = !Number.isFinite(currentWidth)
-      || !Number.isFinite(currentHeight)
-      || Math.abs(currentWidth - targetWidth) > 0.75
-      || Math.abs(currentHeight - targetHeight) > 0.75;
-    if(!changed){
-      return {
-        applied: false,
-        alreadyCorrect: true,
-        targetWidth,
-        targetHeight,
-        currentWidth,
-        currentHeight
-      };
-    }
-    if(typeof Shared.applyResizableBoxSize !== 'function'){
-      return { applied: false, reason: 'missing-shared-resizer', targetWidth, targetHeight };
+    const currentWidth = Number(currentSize.width);
+    const currentHeight = Number(currentSize.height);
+    if(currentWidth === targetWidth && currentHeight === targetHeight){
+      return { applied: false, alreadyCorrect: true, targetWidth, targetHeight, currentWidth, currentHeight };
     }
     const reason = options.reason || 'box-flip-layout-frame';
-    const resizeResult = Shared.applyResizableBoxSize(svgBox, {
+    const api = svgBox.__sharedResizableBoxApi;
+    const receipt = api?.prepareExactSize?.({
       axis: 'both',
       width: targetWidth,
       height: targetHeight,
       forceExact: true,
+      requireExactFrame: true,
       preserveAspectLock: true,
       updateAspectRatio: true,
       updateDefaults: false,
       authorityMode: 'transient',
+      suppressOnResize: true,
       reason
     });
-    commitBoxGraphFrame({
-      widthPx: targetWidth,
-      heightPx: targetHeight,
-      aspectRatio: targetWidth / targetHeight
-    }, {
-      svgBox,
-      session: options.session || getActiveBoxSessionForState(),
-      commitLayout: true,
-      writeStyle: true,
-      reason
-    });
-    return {
-      applied: true,
-      changed: true,
-      targetWidth,
-      targetHeight,
-      currentWidth,
-      currentHeight,
-      resizeResult
-    };
+    if(!receipt){
+      return { applied: false, reason: 'flip-frame-not-accepted', targetWidth, targetHeight };
+    }
+    return { applied: false, targetWidth, targetHeight, currentWidth, currentHeight, api, receipt };
   }
 
   function isBoxGraphGeometryMaterial(geometry){
@@ -16442,6 +16999,44 @@
     };
   }
 
+  function isBoxSummaryConnectionEligible(owner, graphType=owner?.state?.controls?.graphType){
+    return graphType==='point'&&(isBoxEnteredSummaryOwner(owner)
+      || normalizeBoxTableFormat(owner.state.controls.tableFormat)!=='grouped'
+      || normalizeBoxSummaryScope(owner.state.controls.summaryScope)==='series');
+  }
+
+  function buildBoxSummaryConnectionPaths(traces, {grouped=false,columnOrder=[],project}={}){
+    const orderByColumn=new Map(columnOrder.map((column,index)=>[column,index]));
+    const series=new Map();
+    for(const [traceIndex,trace] of traces.entries()){
+      const group=grouped?trace.groupIndex:0;
+      const slot=grouped?trace.replicateIndex
+        :(trace.enteredSummary?trace.datasetIndex:orderByColumn.get(trace.columnIndex));
+      if(!Number.isSafeInteger(group)||group<0||!Number.isSafeInteger(slot)||slot<0) continue;
+      if(!series.has(group)) series.set(group,{slots:new Map(),plotIds:new Set(),firstTraceIndex:traceIndex,ambiguous:false});
+      const entry=series.get(group);
+      if(grouped&&trace.plotObjectId!=null) entry.plotIds.add(String(trace.plotObjectId));
+      if(entry.slots.has(slot)) entry.ambiguous=true;
+      const spec=trace.__summarySpec;
+      const point=spec?.mode!=='none'&&Number.isFinite(spec?.centerValue)
+        ? project(trace,spec.centerValue,traceIndex) : null;
+      entry.slots.set(slot,point&&Number.isFinite(point.x)&&Number.isFinite(point.y)?point:null);
+    }
+    return [...series].flatMap(([group,entry])=>{
+      if(entry.ambiguous||entry.plotIds.size>1) return [];
+      const slots=[...entry.slots].sort((a,b)=>a[0]-b[0]);
+      const maps=[];
+      let previous=null;
+      for(const [slot,point] of slots){
+        if(previous!=null&&slot!==previous+1) maps.push(null);
+        maps.push(point?new Map([['summary',point]]):null);
+        previous=slot;
+      }
+      const path=buildBoxConnectedPointPathFromTraceMaps(maps);
+      return path.d?[{groupIndex:group,firstTraceIndex:entry.firstTraceIndex,plotObjectId:[...entry.plotIds][0]||null,...path}]:[];
+    });
+  }
+
   function syncBoxPointConnectionControlState(options = {}){
     const control = els.boxConnectPointsCtl || getBoxNodeById('boxConnectPointsCtl') || null;
     const checkbox = els.boxConnectPointsAcrossDatasets || getBoxNodeById('boxConnectPointsAcrossDatasets') || null;
@@ -16475,54 +17070,14 @@
     return eligible;
   }
 
-  let boxLogWarningEl = null;
   const boxDebugEnabled = () => typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
 
-  function ensureBoxLogWarningElement(){
-    if(boxLogWarningEl && boxLogWarningEl.isConnected){
-      return boxLogWarningEl;
-    }
-    const host = els.boxLogScale?.closest('fieldset') || els.boxLogScale?.parentElement;
-    if(!host){
-      if(boxDebugEnabled()){
-        boxLog('Debug: box log warning host unavailable');
-      }
-      return null;
-    }
-    const el = global.document.createElement('div');
-    el.className = 'config-panel__warning';
-    el.setAttribute('role', 'alert');
-    el.setAttribute('aria-live', 'polite');
-    el.hidden = true;
-    host.appendChild(el);
-    boxLogWarningEl = el;
-    if(boxDebugEnabled()){
-      boxLog('Debug: box log warning element created');
-    }
-    return boxLogWarningEl;
-  }
-
   function showBoxLogWarning(message){
-    const el = ensureBoxLogWarningElement();
-    if(!el){
-      return;
-    }
-    el.textContent = message;
-    el.hidden = false;
-    if(boxDebugEnabled()){
-      boxLog('Debug: box log warning shown', { message });
-    }
+    chartStyle.setLogValidationWarning(els.boxLogScale?.closest('fieldset') || els.boxLogScale?.parentElement, message);
   }
 
   function clearBoxLogWarning(){
-    if(!boxLogWarningEl){
-      return;
-    }
-    boxLogWarningEl.textContent = '';
-    boxLogWarningEl.hidden = true;
-    if(boxDebugEnabled()){
-      boxLog('Debug: box log warning cleared');
-    }
+    showBoxLogWarning('');
   }
 
   // A manual axis bound can exclude real observations. They are still drawn at
@@ -16706,8 +17261,9 @@
   }
 
   function validateBoxLogScale(){
-    const axisLabel = resolveBoxOwnedFlipAxes(getActiveBoxSessionForState()?.state, state.flipAxes) ? 'Values' : 'Y';
-    const manualMin = parseFloat(els.boxYMin?.value);
+    const owner = getActiveBoxSessionForState();
+    const axisLabel = resolveBoxOwnedFlipAxes(owner?.state, state.flipAxes) ? 'Values' : 'Y';
+    const manualMin = parseFloat(owner?.state?.controls?.yMin);
     if(Number.isFinite(manualMin) && manualMin <= 0){
       const message = `Cannot enable log scale because the ${axisLabel} minimum (${manualMin}) is not positive.`;
       if(boxDebugEnabled()){
@@ -16715,7 +17271,7 @@
       }
       return { allowed: false, reason: 'axis-limit', value: manualMin, message, hasZeros: manualMin === 0, hasNegatives: manualMin < 0 };
     }
-    const manualMax = parseFloat(els.boxYMax?.value);
+    const manualMax = parseFloat(owner?.state?.controls?.yMax);
     if(Number.isFinite(manualMax) && manualMax <= 0){
       const message = `Cannot enable log scale because the ${axisLabel} maximum (${manualMax}) is not positive.`;
       if(boxDebugEnabled()){
@@ -16795,30 +17351,6 @@
     clearBoxLogWarning();
     return true;
   }
-  function isBoxLogAxisInputInProgress(inputEl){
-    if(!inputEl){
-      return false;
-    }
-    const doc = inputEl.ownerDocument || global.document;
-    if(doc.activeElement !== inputEl){
-      return false;
-    }
-    const raw = String(inputEl.value ?? '').trim();
-    if(raw === '' || raw === '-' || raw === '+'){
-      return true;
-    }
-    if(/[.,]$/.test(raw)){
-      return true;
-    }
-    if(/[eE]$/.test(raw) || /[eE][+-]$/.test(raw)){
-      return true;
-    }
-    if(/^[-+]?0+(?:[.,]0*)?(?:[eE][+-]?\d*)?$/.test(raw)){
-      return true;
-    }
-    return false;
-  }
-
   function updateViolinBandwidthDisplays(value){
     const resolved = Number.isFinite(value) && value > 0 ? value : DEFAULT_VIOLIN_BANDWIDTH;
     if(els.violinBandwidthValue){
@@ -16897,6 +17429,10 @@
 
   function updateStatsCorrectionSummary(count,resultModel=null){
     if(state.tableFormat==='grouped'){
+      if(isBoxSummaryInferenceUnavailable()){
+        updateGroupedCorrectionSummary(null);
+        return;
+      }
       const data=resultModel?.groupedSummary||prepareGroupedStatsData([],{axisLabels:state.lastAxisLabels});
       updateGroupedCorrectionSummary(resolveBoxStatsModel().resolveGroupedAnalysisPlan(state.groupedStats,data,state.statsCorrection),resultModel);
       return;
@@ -17057,6 +17593,8 @@
       clearBoxLogWarning();
     }
     els.boxFlipAxes=byId('boxFlipAxes');
+    els.boxQuartileMethod=byId('boxQuartileMethod');
+    els.boxQuartileMethodCtl=byId('boxQuartileMethodCtl');
     els.boxWhiskerRuleCtl=byId('boxWhiskerRuleCtl');
     els.boxWhiskerRule=byId('boxWhiskerRule');
     els.boxWhiskerCustom=byId('boxWhiskerCustomMultiplier');
@@ -17066,9 +17604,12 @@
     els.boxGraphType=byId('boxGraphType');
     els.boxLayoutModeCtl=byId('boxLayoutModeCtl');
     els.boxLayoutMode=byId('boxLayoutMode');
+    els.boxGroupSpacingCtl=byId('boxGroupSpacingCtl');
+    els.boxAdjacentGap=byId('boxAdjacentGap');
+    els.boxBetweenClusters=byId('boxBetweenClusters');
+    els.boxGroupEndInset=byId('boxGroupEndInset');
     if(!refsOnly && els.boxLayoutMode){
-      const allowedLayouts = new Set(['interleaved','separated','stacked']);
-      const fallbackLayout = allowedLayouts.has(state.groupLayout) ? state.groupLayout : 'interleaved';
+      const fallbackLayout = normalizeBoxGroupLayout(state.groupLayout);
       state.groupLayout = fallbackLayout;
       els.boxLayoutMode.value = fallbackLayout;
       boxLog('Debug: box layout mode initialised',{ value: fallbackLayout });
@@ -17083,6 +17624,8 @@
     els.boxStripObservationsCtl=byId('boxStripObservationsCtl');
     els.boxPointErrorMode=byId('boxPointErrorMode');
     els.boxPointErrorModeCtl=byId('boxPointErrorModeCtl');
+    els.boxConnectSummaries=byId('boxConnectSummaries');
+    els.boxConnectSummariesCtl=byId('boxConnectSummariesCtl');
     els.boxSignificanceControls=byId('boxSignificanceControls');
     if(!refsOnly){
       ensureBoxSignificanceControlPlacement();
@@ -17133,6 +17676,7 @@
     els.statsButton = getBoxNodeById('boxComputeStats', { root });
     els.statsStatus = getBoxNodeById('boxStatsStatus', { root });
     if(!refsOnly){
+      ensureBoxStatsInferenceControls();
       ensureBoxStatsActionRowPlacement();
       ensureWhiskerState();
       if(els.boxWhiskerRule){
@@ -17152,7 +17696,8 @@
         els.boxPointErrorMode,
         els.boxErrorMode,
         els.boxPointMode,
-        els.boxWhiskerRule
+        els.boxWhiskerRule,
+        els.boxQuartileMethod
       ];
       boxAutoSizeTargets.filter(Boolean).forEach(select=>{
         attachBoxSelectAutoSize(select, 'box');
@@ -17721,6 +18266,7 @@
     // update cannot publish a complete graph when that symbol is enabled.
     if(resolveBoxCategoricalPresentation(owner,owner?.state?.controls?.graphType).center !== 'line') return false;
     const normalizedInputPatch = normalizeBoxPointStylePatch(patch);
+    if(Object.hasOwn(normalizedInputPatch,'sizeMode')&&normalizedInputPatch.sizeMode!==BOX_POINT_SIZE_MODE_MANUAL) return false;
     if(normalizedInputPatch.opacity != null || isBoxLiveStyleDisabled()){
       return false;
     }
@@ -18188,36 +18734,6 @@
     return true;
   }
 
-  function tryApplyBoxAxisStrokeWidthLive(width){
-    if(isBoxLiveStyleDisabled()){
-      return false;
-    }
-    const widthNumeric = Number(width);
-    if(!Number.isFinite(widthNumeric) || widthNumeric <= 0){
-      return false;
-    }
-    const axisLayer = resolveBoxAxisLayer();
-    if(!axisLayer || typeof axisLayer.querySelectorAll !== 'function'){
-      return false;
-    }
-    const nodes = Array.from(axisLayer.querySelectorAll('[data-box-axis-stroke-target="1"]'));
-    if(!nodes.length){
-      return false;
-    }
-    nodes.forEach(node => {
-      const ratioRaw = Number(node.getAttribute('data-box-axis-width-factor'));
-      const ratio = Number.isFinite(ratioRaw) && ratioRaw > 0 ? ratioRaw : 1;
-      const nextWidth = Math.max(0.1, widthNumeric * ratio);
-      node.setAttribute('stroke-width', String(nextWidth));
-      if(node.getAttribute('data-box-frame') === '1' && typeof node.querySelectorAll === 'function'){
-        node.querySelectorAll('[stroke-width]').forEach(frameChild => {
-          frameChild.setAttribute('stroke-width', String(nextWidth));
-        });
-      }
-    });
-    return true;
-  }
-
   function tryApplyBoxAxisColorLive(color){
     if(isBoxLiveStyleDisabled()){
       return false;
@@ -18277,9 +18793,6 @@
     }
     const axisCfg = config.axis && typeof config.axis === 'object' ? config.axis : null;
     if(axisCfg){
-      if(axisCfg.strokeWidth !== undefined){
-        markAttempt(tryApplyBoxAxisStrokeWidthLive(axisCfg.strokeWidth));
-      }
       if(typeof axisCfg.color === 'string' && axisCfg.color.trim()){
         markAttempt(tryApplyBoxAxisColorLive(axisCfg.color));
       }
@@ -18762,6 +19275,40 @@
     return maxUsed + 1;
   }
 
+  // Resolve raw Grouped factor identities from an explicit matrix and schema.
+  // Rendering and inference may intentionally choose different source extents:
+  // an excluded/empty cell can be absent from the plot but retain its factor level.
+  function describeBoxGroupedRawSource(dataMatrix, replicates, colCount){
+    const headerEntries = getBoxGroupedHeaderEntries(null, {
+      replicates, colCount, dataMatrix,
+      minGroupCount: getBoxGroupedGroupCount(colCount, replicates)
+    });
+    const conditionLabels = getBoxGroupedConditionLabels(null, {
+      replicates, colCount, dataMatrix, groupEntries: headerEntries,
+      minGroupCount: headerEntries.length, fillDefaults: true
+    });
+    const groupNames = headerEntries.map(entry => entry.label || `Group ${entry.groupIndex + 1}`);
+    return { headerEntries, groupNames, conditionLabels };
+  }
+
+  // Both matrix reading and cancellable drawing use this plotted-cell plan.
+  // Inferential factor extents remain independent of plotted observations.
+  function describeBoxGroupedRawPlotSource(matrix, replicates, columnCount){
+    const usedValueCols = getBoxUsedValueColumnCount(matrix, { headerRows: BOX_GROUPED_HEADER_ROW_COUNT });
+    const source = describeBoxGroupedRawSource(matrix, replicates, Math.max(replicates * 2, usedValueCols));
+    const columns = [];
+    for(let replicateIndex = 0; replicateIndex < replicates; replicateIndex++){
+      for(const entry of source.headerEntries){
+        const columnIndex = entry.startCol + replicateIndex;
+        if(columnIndex < columnCount){
+          columns.push({ columnIndex, groupIndex: entry.groupIndex, replicateIndex,
+            groupName: source.groupNames[entry.groupIndex], replicateName: source.conditionLabels[replicateIndex] });
+        }
+      }
+    }
+    return { ...source, columns };
+  }
+
   function getBoxGroupedHeaderEntries(hotInstance, options = {}){
     const hot = hotInstance || (Array.isArray(options.dataMatrix) && Number.isInteger(options.colCount) ? null : getBoxActiveHotManager());
     const replicates = getBoxGroupedReplicateCount(options);
@@ -18900,8 +19447,8 @@
   }
 
   function captureBoxGroupedHeaderStateFromHot(hotInstance, options = {}){
-    const hot = hotInstance || getBoxActiveHotManager();
     const hasOptionMatrix = Array.isArray(options.dataMatrix);
+    const hot = hotInstance || (hasOptionMatrix ? null : getBoxActiveHotManager());
     if((!hot || typeof hot.getData !== 'function') && !hasOptionMatrix){
       return normalizeBoxGroupedHeaderState({
         replicatesPerGroup: getBoxGroupedReplicateCount(options)
@@ -18926,8 +19473,7 @@
       replicates,
       colCount,
       dataMatrix: data,
-      minGroupCount,
-      fillDefaults: true
+      minGroupCount
     });
     return normalizeBoxGroupedHeaderState({
       replicatesPerGroup: replicates,
@@ -18952,13 +19498,17 @@
     if(!owner?.state){
       return null;
     }
-    const next = captureBoxGroupedHeaderStateFromHot(hotInstance, options);
+    return projectBoxGroupedHeaderState(owner, captureBoxGroupedHeaderStateFromHot(hotInstance, options));
+  }
+
+  function projectBoxGroupedHeaderState(owner, next){
     owner.state.visual = cloneBoxPlainObject(owner.state.visual);
     owner.state.visual.grouped = cloneSimple(owner.state.visual.grouped) || { replicatesPerGroup: next.replicatesPerGroup, groups: [], conditions: [] };
     owner.state.visual.grouped.replicatesPerGroup = next.replicatesPerGroup;
     owner.state.visual.grouped.groups = next.groups.slice();
     owner.state.visual.grouped.conditions = next.conditions.slice();
     owner.state.visual.groupedHeaders = next;
+    owner.state.controls = {...owner.state.controls,groupedReplicates:next.replicatesPerGroup};
     owner.state.updatedAt = Date.now();
     owner.updatedAt = Date.now();
     if(isBoxSessionActiveForModuleState(owner)){
@@ -19398,6 +19948,20 @@
     boxLog('Debug: adjustColumnsForGrouped',{ replicates, targetCols, currentCols, usedCols });
   }
 
+  function projectBoxGroupedTableLayout(hot){
+    updateBoxGroupedHeaderMergeStyles(hot, { forceGrouped: true });
+    const groupedHeaderRows = getBoxHeaderRowCount({ forceGrouped: true });
+    hot.updateSettings({
+      nestedHeaders: false,
+      colHeaders: buildBoxAgColHeaders(hot, { forceGrouped: true }),
+      columnGroups: buildBoxGroupedColumnGroups(hot, { forceGrouped: true }),
+      headerRowCount: groupedHeaderRows,
+      pinFirstRow: groupedHeaderRows
+    });
+    syncBoxGroupedCheckboxColumnLabels(hot, { forceGrouped: true });
+    hot.__boxAppliedTableFormatSignature = buildBoxTableFormatSignature(hot, 'grouped', { forceGrouped: true });
+  }
+
   function applyTableFormatToHot(hotInstance){
     const hot = hotInstance || getBoxActiveHotManager();
     if(hot?.getSummarySourceSchema?.()) return;
@@ -19422,17 +19986,7 @@
       ensureGroupedDefaults();
       adjustColumnsForGrouped(hot);
       normalizeBoxGroupedHeaderRow(hot, { forceGrouped: true });
-      updateBoxGroupedHeaderMergeStyles(hot, { forceGrouped: true });
-      const groupedHeaderRows = getBoxHeaderRowCount({ forceGrouped: true });
-      hot.updateSettings({
-        nestedHeaders: false,
-        colHeaders: buildBoxAgColHeaders(hot, { forceGrouped: true }),
-        columnGroups: buildBoxGroupedColumnGroups(hot, { forceGrouped: true }),
-        headerRowCount: groupedHeaderRows,
-        pinFirstRow: groupedHeaderRows
-      });
-      syncBoxGroupedCheckboxColumnLabels(hot, { forceGrouped: true });
-      hot.__boxAppliedTableFormatSignature = buildBoxTableFormatSignature(hot, 'grouped', { forceGrouped: true });
+      projectBoxGroupedTableLayout(hot);
       if(Shared.isDebugEnabled?.()){
         boxLog('Debug: applyTableFormatToHot grouped',{ nested: false });
       }
@@ -19489,8 +20043,20 @@
       if(groupedActive){
         if(els.groupedReplicates){
           els.groupedReplicates.value = String(getBoxGroupedReplicateCount());
+          const tab = resolveBoxWorkspaceTabForSession(getActiveBoxSessionForState());
+          if(tab?.datasetId){
+            els.groupedReplicates.dataset.undoIgnore = '1';
+            els.groupedReplicates.dataset.sessionIgnoreDirty = '1';
+          }else{
+            delete els.groupedReplicates.dataset.undoIgnore;
+            delete els.groupedReplicates.dataset.sessionIgnoreDirty;
+          }
         }
       }
+      const owner = getActiveBoxSessionForState();
+      projectBoxGroupSpacingControls(owner);
+      const ownerTab = resolveBoxWorkspaceTabForSession(owner);
+      if(ownerTab) Shared.workspaceToolbar?.refreshGroupedReduction?.(ownerTab);
       boxLog('Debug: updateTableFormatUI',{ tableFormat: state.tableFormat });
     }
 
@@ -19500,7 +20066,9 @@
     const activeHot = getBoxActiveHotManager();
     const ownerSession = getBoxSessionForHot(activeHot, { reason: 'box-table-format-owner' }, { create: false }) || getActiveBoxSessionForState();
     const previousFormat = activeHot ? getBoxTableFormatForHot(activeHot) : normalizeBoxTableFormat(ownerSession?.state?.controls?.tableFormat || state.tableFormat);
-    if(activeHot?.getSummarySourceSchema?.() && previousFormat !== normalized){
+    const workspaceOwner = global.Main?.session?.workspaceState?.tabs?.find(tab=>tab.id===ownerSession?.tabId);
+    if((activeHot?.getSummarySourceSchema?.() || global.Main?.session?.hasGroupedReductionDependents?.(workspaceOwner))
+      && previousFormat !== normalized){
       updateTableFormatUI(activeHot); return false;
     }
     if(previousFormat === normalized){
@@ -20077,10 +20645,20 @@
         reason: 'example-load-stats-context',
         viewOnly: true
       });
-      applyBoxDefaultColorSchemeToActiveTab('example-load');
+      // Apply notes before the palette commit so its live payload capture
+      // includes them in the example owner state.
       Shared.exampleDatasets?.applyNotesState?.(notesState, exampleRecord);
-      captureBoxSessionState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), {
+      applyBoxDefaultColorSchemeToActiveTab('example-load');
+      const exampleOwnerSession = getBoxProjectionSession({ reason: 'box-projection-mutation' });
+      captureBoxSessionState(exampleOwnerSession, {
         reason: 'box-example-load'
+      });
+      // Persist the complete example state explicitly so notes reach the tab
+      // payload even when the palette commit does not run.
+      global.Main?.session?.persistActiveTabState?.(resolveBoxWorkspaceTabForSession(exampleOwnerSession), {
+        reason: 'box-example-load',
+        origin: 'user',
+        snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
       });
       boxLog('Debug: box axis settings reset from example load');
       scheduleActiveBoxDraw({ force: true, renderImpact: 'structural', reason: 'example-load' });
@@ -20186,17 +20764,21 @@
             summary: style.columnSummary, center: style.summaryCenter || 'line', observations:false
           });
           if(ownerActive) projectBoxSummaryCenterControls(ownerSession,'point','entered');
-        }else if(style.summaryCenter){
-          ownerSession.state.controls.summaryCenter = normalizeBoxSummaryCenter(style.summaryCenter);
+        }else if(style.summaryCenter || typeof style.stripObservations==='boolean'){
+          if(style.summaryCenter) ownerSession.state.controls.summaryCenter = normalizeBoxSummaryCenter(style.summaryCenter);
+          if(typeof style.stripObservations==='boolean') ownerSession.state.controls.stripObservations=style.stripObservations;
           if(ownerActive) projectBoxSummaryCenterControls(ownerSession,'strip',style.columnSummary || 'entered');
         }
       }
       const nativeSeriesStyles = Array.isArray(style.seriesStyles) ? style.seriesStyles : [];
-      // The same grouped-series expansion is used by raw and typed graphs.
-      // For typed grids the logical group/condition slot maps to its role anchor.
-      const importedSeriesStyles = boxIndexedStylesModel.projectPrismSeries(nativeSeriesStyles,
-        summaryReader?.schema.layout === 'grouped' ? { tableFormat: 'grouped', groupedReplicatesPerGroup: summaryReader.schema.conditionsPerGroup } : meta.prismMeta
-      ).flatMap(series => {
+      // A typed source's admitted layout, not the original native table
+      // format, defines the ordinary style slots. A native Grouped table can
+      // be admitted as a categorical Column summary.
+      const styleLayout = summaryReader ? {
+        tableFormat: summaryReader.schema.layout,
+        groupedReplicatesPerGroup: summaryReader.schema.conditionsPerGroup
+      } : meta.prismMeta;
+      const importedSeriesStyles = boxIndexedStylesModel.projectPrismSeries(nativeSeriesStyles, styleLayout).flatMap(series => {
         if(!summaryReader) return [series];
         const block = summaryReader.blocks[series.dataSetIndex];
         return block ? [{ ...series, dataSetIndex: block.firstColumn }] : [];
@@ -20507,17 +21089,29 @@
         }
       }
       const axisThicknessPoints = Number(style.axisThickness?.points);
-      const prismAxisStyle = tableImport.resolvePrismAxisStyle(style);
+      // Native orientation is an admitted initial setting, not an ordinary
+      // asynchronous flip gesture. Bind it before decoding physical axes.
+      const importedFlip = typeof style.flipAxes === 'boolean' ? style.flipAxes
+        : meta.prismMeta?.flipAxes;
+      if(typeof importedFlip === 'boolean'){
+        commitBoxFlipAxesStateToSession(importedFlip, 'prism-orientation-import', ownerSession,
+          { projectControl: ownerActive });
+        if(ownerActive) syncBoxFlipTransitionOrientationFromState('prism-orientation-import');
+      }
+      const flipped = resolveBoxOwnedFlipAxes(ownerSession.state, false);
+      const prismAxisStyle = tableImport.resolvePrismAxisStyle(style, undefined,
+        { spacingHintAxes: [flipped ? 'x' : 'y'],
+          minorDensityAxes: flipped ? [] : ['y'] });
       const ownerLayout = ownerSession.state.layout && typeof ownerSession.state.layout === 'object'
         ? ownerSession.state.layout
         : (ownerSession.state.layout = {});
       const { axis: ownerAxisSettings, controls: importedControls } = projectBoxPrismAxes(
         ownerLayout.axisSettings || createDefaultAxisSettings(), {
-        axisStyle: prismAxisStyle, flipAxes: style.flipAxes === true,
+        axisStyle: prismAxisStyle, flipAxes: flipped,
         categoriesBottomUp: style.categoriesBottomUp, legendVisible: style.legendVisible
       });
       const nativeAxisForDisplay = [['x', 'x'], ['y', 'primaryY']];
-      const nativeValueAxis = style.flipAxes === true ? 'x' : 'primaryY';
+      const nativeValueAxis = flipped ? 'x' : 'primaryY';
       const boxGridVisibility = importedControls.showGrid ?? null;
       ownerSession.state.controls = ownerSession.state.controls || {};
       Object.assign(ownerSession.state.controls, importedControls);
@@ -20542,7 +21136,8 @@
         if(ownerActive){
           if(els.boxShowFrame) els.boxShowFrame.checked = controls.showFrame;
           Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(ownerSession.tabId),
-            controls.axisPresentation2d, { showFrame: controls.showFrame });
+            controls.axisPresentation2d, { showFrame: controls.showFrame,
+              numericX: resolveBoxOwnedFlipAxes(ownerSession.state), numericY: !resolveBoxOwnedFlipAxes(ownerSession.state) });
         }
       }
       ownerLayout.axisSettings = ownerAxisSettings;
@@ -20631,13 +21226,38 @@
           }
           return;
         }
-        ['min', 'max', 'tickStart'].forEach(key => {
+        ['min', 'max'].forEach(key => {
           if(Object.hasOwn(range || {}, key)){
-            recordField(`graph.axes.ranges.${sourceAxis}.${key}`, `config.axis.${axis}.${key}`,
-              resolved[key], ownerAxisSettings[axis]?.[key]);
+            const sourcePath = `graph.axes.ranges.${sourceAxis}.${key}`;
+            if(sourceAxis !== nativeValueAxis){
+              unsupported.push({ sourcePath, reason: 'categorical-manual-range-not-representable' });
+              return;
+            }
+            const control = key === 'min' ? 'yMin' : 'yMax';
+            const value = ownerSession.state.controls?.[control];
+            recordField(sourcePath, `config.${control}`, resolved[key],
+              value == null || value === '' ? undefined : Number(value));
           }
         });
-        if(Object.hasOwn(range || {}, 'majorTickInterval')){
+        const spacing = Shared.prismSemanticProjection.readMajorTickSpacingOwner({
+          sourceAxis, state: ownerAxisSettings[axis], hint: prismAxisStyle.autoRanges[axis],
+          paths: { tickInterval: `config.axis.tickInterval.${axis}`, hint: `config.axis.autoRangeHint.${axis}` }
+        });
+        applied.push(...spacing.applied);
+        ambiguous.push(...spacing.ambiguous);
+        if (sourceAxis === nativeValueAxis) {
+          const minor = Shared.prismSemanticProjection.readMinorTickDensityOwner({
+            sourceAxis, state: ownerAxisSettings[axis], minor: prismAxisStyle.minorTicks?.[axis],
+            pathFor: field => `config.axis.${field}.${axis}`
+          });
+          applied.push(...minor.applied);
+          ambiguous.push(...minor.ambiguous);
+        }
+        if(resolved.tickStart !== null && Object.hasOwn(range || {}, 'tickStart')){
+          recordField(`graph.axes.ranges.${sourceAxis}.tickStart`, `config.axis.${axis}.tickStart`,
+            resolved.tickStart, ownerSession.state.layout.axisSettings[axis]?.tickStart);
+        }
+        if(resolved.tickInterval !== null && Object.hasOwn(range || {}, 'majorTickInterval')){
           recordField(`graph.axes.ranges.${sourceAxis}.majorTickInterval`, `config.axis.${axis}.tickInterval`,
             resolved.tickInterval, ownerAxisSettings[axis]?.tickInterval);
         }
@@ -20689,6 +21309,7 @@
           borderWidths: cloneSimple(ownerSession.state.visual.graphTypeBorderWidths) || {},
           fontSize: ownerSession.state.controls?.fontSize || '',
           logScale: !!ownerSession.state.controls?.logScale,
+          flipAxes: resolveBoxOwnedFlipAxes(ownerSession.state, false),
           logBase: String(normalizeBoxLogBase(ownerSession.state.controls?.logBase)),
           individualSummary: ownerSession.state.controls?.individualSummary || INDIVIDUAL_SUMMARY_DEFAULT,
           summaryCenter: normalizeBoxSummaryCenter(ownerSession.state.controls?.summaryCenter),
@@ -20804,7 +21425,7 @@
           // this import is a system hydration, not a user modification.
           const importedGroupLayout = prismMeta?.groupLayout;
           if(prismMeta?.component === 'box' && prismTableFormat === 'grouped'
-            && ['interleaved', 'separated', 'stacked'].includes(importedGroupLayout)){
+            && isBoxGroupLayoutAllowed(importedGroupLayout,normalizeBoxGraphType(prismMeta.graphType))){
             state.groupLayout = importedGroupLayout;
             if(els.boxLayoutMode) els.boxLayoutMode.value = importedGroupLayout;
             if(ownerSession?.state){
@@ -20814,9 +21435,10 @@
               ownerSession.state.visual.groupLayout = importedGroupLayout;
             }
           }
-          if(prismFlipAxes != null && els.boxFlipAxes && els.boxFlipAxes.checked !== prismFlipAxes){
-            els.boxFlipAxes.checked = prismFlipAxes;
-            els.boxFlipAxes.dispatchEvent(new Event('change', { bubbles: true }));
+          if(prismFlipAxes != null){
+            commitBoxFlipAxesStateToSession(prismFlipAxes, 'prism-orientation-import', ownerSession,
+              { projectControl: true });
+            syncBoxFlipTransitionOrientationFromState('prism-orientation-import');
           }
           attachBoxPrismAnalyses(result, ownerSession);
         },
@@ -20872,8 +21494,10 @@
               const pointMode = String(prismMeta.pointMode || '').toLowerCase();
               if(graphType){ ownerSession.state.controls.graphType = graphType; }
               if(pointMode){ ownerSession.state.controls.pointMode = pointMode; }
-              if(typeof prismMeta.flipAxes === 'boolean') ownerSession.state.controls.flipAxes = prismMeta.flipAxes;
-              if(tableFormat === 'grouped' && ['interleaved', 'separated', 'stacked'].includes(prismMeta.groupLayout)){
+              if(typeof prismMeta.flipAxes === 'boolean'){
+                commitBoxFlipAxesStateToSession(prismMeta.flipAxes, 'prism-orientation-import', ownerSession);
+              }
+              if(tableFormat === 'grouped' && isBoxGroupLayoutAllowed(prismMeta.groupLayout,graphType)){
                 ownerSession.state.controls.layoutMode = prismMeta.groupLayout;
                 ownerSession.state.visual.groupLayout = prismMeta.groupLayout;
               }
@@ -21055,10 +21679,18 @@
       bindBoxControlHandler(els.groupedReplicates, 'change', 'grouped-replicates', e=>{
         if(getBoxActiveHotManager()?.getSummarySourceSchema?.()) return;
         const raw = Number(e.target.value);
-        const resolved = Number.isFinite(raw) && raw >= 1 ? Math.round(raw) : state.grouped.replicatesPerGroup;
-        state.grouped.replicatesPerGroup = resolved;
+        const resolved = Number.isFinite(raw) && raw >= 1
+          ? Math.min(BOX_MAX_GROUPED_REPLICATES,Math.round(raw)) : state.grouped.replicatesPerGroup;
         const hot = state.ensureHotForActiveTab?.() || getBoxActiveHotManager();
         const ownerSession = getBoxSessionForHot(hot, { reason: 'box-grouped-replicates-owner' }, { create: false }) || getActiveBoxSessionForState();
+        const tab = resolveBoxWorkspaceTabForSession(ownerSession);
+        if(tab?.datasetId){
+          global.Main.session.changeLinkedGroupedDimensions(tab,hot,resolved);
+          e.target.value = String(tab.payload.config.grouped.replicatesPerGroup);
+          return;
+        }
+        state.grouped.replicatesPerGroup = resolved;
+        e.target.value = String(resolved);
         if(ownerSession?.state){
           ownerSession.state.visual = cloneBoxPlainObject(ownerSession.state.visual);
           ownerSession.state.visual.grouped = cloneSimple(ownerSession.state.visual.grouped) || {};
@@ -21202,20 +21834,25 @@
     });
     const boxAxisPresentationHost = getBoxAxisPresentationHost();
     Shared.cartesianAxisPresentationControls.getInputs(boxAxisPresentationHost).forEach(input => {
+      input.dataset.undoIgnore = '1';
+      input.dataset.sessionIgnoreDirty = '1';
       bindBoxControlHandler(input, 'change', 'axis-presentation', (_event, eventOwner) => {
         // The event's owner, not the current DOM projection, is authoritative.
         const owner = eventOwner?.session;
         if(!owner?.state || !isBoxSessionActiveForModuleState(owner)) return;
-        const prior = resolveBoxAxisPresentation(owner);
-        const next = Shared.cartesianAxisPresentationControls.read(boxAxisPresentationHost, prior, {
-          showFrame: owner.state.controls?.showFrame
+        Shared.styleUndo.commitOwnerCartesianAxisPresentation({
+          owner, host: boxAxisPresentationHost,
+          readControls: () => owner.state.controls,
+          isLive: () => boxSessionsByTabId.get(owner.tabId) === owner,
+          isActive: () => isBoxSessionActiveForModuleState(owner),
+          writeControls(axisPresentation2d, showFrame){
+            owner.state.controls = { ...owner.state.controls, axisPresentation2d, showFrame };
+            owner.updatedAt = Date.now();
+          },
+          frameControl: () => els.boxShowFrame,
+          projectOptions: () => ({numericX: resolveBoxOwnedFlipAxes(owner.state), numericY: !resolveBoxOwnedFlipAxes(owner.state)}),
+          redraw: options => scheduleBoxDrawForSession(owner, options)
         });
-        owner.state.controls = owner.state.controls || {};
-        owner.state.controls.axisPresentation2d = next;
-        owner.state.controls.showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(next);
-        applyBoxControlChecked(els.boxShowFrame, owner.state.controls.showFrame);
-        Shared.cartesianAxisPresentationControls.project(boxAxisPresentationHost, next);
-        scheduleBoxViewRefresh('box-axis-presentation', { tabId: owner.tabId, renderImpact: 'layout', userInitiated: true });
       });
     });
     bindBoxControlHandler(els.boxShowFrame, 'change', 'show-frame', (_event, eventOwner)=>{
@@ -21322,7 +21959,6 @@
         return;
       }
       const graphTypeValue = els.boxGraphType.value;
-      const showErrorControls = graphTypeValue === 'bar';
       const isViolin = graphTypeValue === 'violin';
       if(els.violinBandwidthCtl){
         els.violinBandwidthCtl.hidden = !isViolin;
@@ -21335,9 +21971,6 @@
       }
       if(isViolin){
         syncViolinControlsFromState();
-      }
-      if(els.boxErrorModeCtl){
-        els.boxErrorModeCtl.hidden = !showErrorControls;
       }
       if(els.boxWhiskerRuleCtl){
         const whiskerVisible = graphTypeValue !== 'bar' && !boxUsesStripRenderer(graphTypeValue);
@@ -21376,19 +22009,17 @@
         els.boxLayoutModeCtl.hidden = !groupedActive;
         if(els.boxLayoutMode){
           els.boxLayoutMode.disabled = !groupedActive;
-          Array.from(els.boxLayoutMode.options || []).forEach(option => {
-            if(option.value === 'stacked'){
-              option.disabled = graphTypeValue !== 'bar';
-            }
-          });
-          if(graphTypeValue !== 'bar' && state.groupLayout === 'stacked'){
-            state.groupLayout = 'interleaved';
-            els.boxLayoutMode.value = 'interleaved';
-            boxLog('Debug: box layout reset to interleaved due to graph type',{ graphTypeValue });
+          const entered=isBoxEnteredSummaryOwner(getActiveBoxSessionForState());
+          projectBoxGroupLayoutOptions(graphTypeValue,entered);
+          const layout=resolveBoxGroupLayout(state.groupLayout,graphTypeValue,entered);
+          if(layout!==state.groupLayout){
+            state.groupLayout=layout;
+            els.boxLayoutMode.value=layout;
           }
         }
       }
-      boxLog('Debug: box graph type controls',{ graphTypeValue, showErrorControls });
+      projectBoxGroupSpacingControls(getActiveBoxSessionForState());
+      boxLog('Debug: box graph type controls',{ graphTypeValue });
     };
     els.updateGraphTypeControls = updateGraphTypeControls;
     state.currentGraphType = normalizeBoxGraphType(els.boxGraphType?.value || 'box');
@@ -21448,22 +22079,28 @@
     });
     if(els.boxLayoutMode){
       bindBoxControlHandler(els.boxLayoutMode, 'change', 'layout-mode', (_event, eventOwner)=>{
-        const requested = els.boxLayoutMode.value;
-        let normalized = 'interleaved';
-        if(requested === 'separated'){ normalized = 'separated'; }
-        else if(requested === 'stacked'){ normalized = 'stacked'; }
-        if(normalized === 'stacked' && (isBoxEnteredSummaryOwner(eventOwner.session) || (els.boxGraphType?.value || 'box') !== 'bar')){
-          normalized = 'interleaved';
-          els.boxLayoutMode.value = 'interleaved';
-          boxLog('Debug: box stacked layout rejected for non-bar graph',{ graphType: els.boxGraphType?.value || null });
-        }
-        state.groupLayout = normalized;
-        commitBoxVisualControl(eventOwner.session, { groupLayout: normalized }, 'group-layout-change');
-        boxLog('Debug: box layout mode change',{ requested, normalized });
-        scheduleActiveBoxDraw({ renderImpact: 'structural', reason: 'group-layout-change' });
+        editBoxGroupLayout(eventOwner.session,els.boxLayoutMode.value);
       });
     }
     updateGraphTypeControls();
+    for(const [input,key] of boxGroupSpacingInputs()){
+      if(!input) continue;
+      const adjacent = key === 'adjacentGapPercent';
+      chartStyle.dimensionField.configure(input,{unit:'bodyPercent', min:0,
+        max:Shared.cartesianLayout.categoricalGroupSpacing.limits[key],
+        transportRange:true, typical:'Use percentages of one dataset width; 100% is one full dataset width',
+        blank:adjacent ? `Default (${BOX_DEFAULT_ADJACENT_GAP_PERCENT}%)` : 'Automatic',
+        placeholder:adjacent ? `Default · ${BOX_DEFAULT_ADJACENT_GAP_PERCENT}` : 'Auto',
+        help:input.previousElementSibling?.title || ''});
+      bindBoxControlHandler(input,'change','group-spacing-'+key,(_event,eventOwner)=>{
+        editBoxGroupSpacing(eventOwner.session,key,input);
+      });
+    }
+    if(els.boxQuartileMethod){
+      bindBoxControlHandler(els.boxQuartileMethod,'change','quartile-method',(_event,eventOwner)=>{
+        editBoxQuartileMethod(eventOwner.session,els.boxQuartileMethod.value);
+      });
+    }
     if(els.boxWhiskerRule){
       bindBoxControlHandler(els.boxWhiskerRule, 'change', 'whisker-rule', (_event, eventOwner)=>{
         commitBoxVisualControl(eventOwner.session, { whiskerRule: els.boxWhiskerRule.value }, 'whisker-rule-change');
@@ -21502,6 +22139,7 @@
         const summaryValue = normalizeIndividualSummaryValue(els.boxIndividualSummary.value);
         els.boxIndividualSummary.value = summaryValue;
         if(commitBoxVisualControl(owner, { [key]: summaryValue }, 'individual-summary-change')){
+          projectBoxSummaryCenterControls(owner,graphType,summaryValue);
           scheduleBoxViewRefresh('individual-summary-change', { tabId: owner.tabId, renderImpact: 'analysis' });
         }
       });
@@ -21538,6 +22176,14 @@
         if(apply(after)){
           boxUndoManager?.recordStateChange({label:key,scope:'boxGraphPanel',tabId:owner.tabId,sessionCommit:false,
             from:before,to:after,apply});
+        }
+      });
+    }
+    if(els.boxConnectSummaries){
+      bindBoxControlHandler(els.boxConnectSummaries,'change','summary-connections',(_event,eventOwner)=>{
+        const owner=eventOwner.session;
+        if(owner.state.controls.graphType==='point'){
+          editBoxPointPlot(owner,{connectSummaries:els.boxConnectSummaries.checked});
         }
       });
     }
@@ -21583,6 +22229,10 @@
         scheduleBoxViewRefresh('show-significance-change', { force: true, renderImpact: 'layout' });
       });
     }
+    if(els.boxAnalysisRecipeSelect){
+      els.boxAnalysisRecipeSelect.dataset.undoIgnore='1';
+      els.boxAnalysisRecipeSelect.dataset.sessionIgnoreDirty='1';
+    }
     bindBoxControlHandler(els.boxAnalysisRecipeSelect, 'change', 'analysis-recipe-select', event => {
       const owner = getBoxProjectionSession({ reason: 'box-analysis-recipe-selection' });
       if(!owner || !isBoxSessionActiveForModuleState(owner)) return;
@@ -21592,47 +22242,93 @@
     });
     bindBoxControlHandler(els.statsButton, 'click', 'compute-stats', handleStatsComputeClick);
     bindBoxControlHandler(els.boxErrorMode, 'change', 'error-mode', ()=>{ boxLog('boxErrorMode changed', els.boxErrorMode.value); scheduleBoxViewRefresh('error-mode-change', { renderImpact: 'analysis' }); });
-    const handleBoxAxisLimitInput=(event)=>{
-      const target=event?.target;
-      if(target===els.boxYMin){
-        boxLog('boxYMin changed', els.boxYMin.value);
-        clearBoxAutoRangeHint(getActiveBoxSessionForState(), 'y', 'box-axis-limit-edited');
-        if(els.boxLogScale?.checked && isBoxLogAxisInputInProgress(target)){
-          if(boxDebugEnabled()){
-            boxLog('Debug: box log scale validation deferred',{ context: 'axis-min-input', value: target.value });
+    for(const endpoint of ['min', 'max']){
+      const key = endpoint === 'min' ? 'yMin' : 'yMax';
+      const input = endpoint === 'min' ? els.boxYMin : els.boxYMax;
+      if(!input) continue;
+      Shared.styleUndo.bindAxisEndpointInput(input, {
+        bind: bindBoxControlHandler, key,
+        read: owner => owner.session.state.controls[key],
+        commit(owner){
+          const session = owner.session;
+          const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session.tabId);
+          const controls = session.state.controls;
+          const previousLimit = controls[key];
+          const value = input.value;
+          const axis = resolveBoxOwnedFlipAxes(session.state, false) ? 'x' : 'y';
+          const edit = !input.validity.badInput && Shared.styleUndo.prepareAxisEndpointEdit({
+            endpoint, value, initial: {
+              limit: previousLimit, hint: session.state.layout.axisSettings[axis].autoRangeHint,
+              logEnabled: controls.logScale === true
+            }
+          });
+          if(!tab || !edit){
+            input.value = previousLimit;
+            return;
           }
-          scheduleBoxViewRefresh('axis-min-input', { renderImpact: 'layout' });
-          return;
-        }
-        if(!revalidateActiveBoxLogScale('axis-min-input')){
-          return;
-        }
-      }else if(target===els.boxYMax){
-        boxLog('boxYMax changed', els.boxYMax.value);
-        clearBoxAutoRangeHint(getActiveBoxSessionForState(), 'y', 'box-axis-limit-edited');
-        if(els.boxLogScale?.checked && isBoxLogAxisInputInProgress(target)){
-          if(boxDebugEnabled()){
-            boxLog('Debug: box log scale validation deferred',{ context: 'axis-max-input', value: target.value });
+          const { disableLog, tracksLog, hint } = edit;
+          const read = () => ({
+            limit: session.state.controls[key],
+            hint: session.state.layout.axisSettings[axis].autoRangeHint,
+            flipAxes: resolveBoxOwnedFlipAxes(session.state, false),
+            ...(tracksLog ? { logScale: session.state.controls.logScale === true } : {})
+          });
+          const previous = read();
+          const next = {
+            ...previous, limit: value,
+            hint,
+            ...(disableLog ? { logScale: false } : {})
+          };
+          const reason = 'box-axis-limit-change';
+          const selectConfig = config => ({
+            ...(Object.hasOwn(config, key) ? { [key]: config[key] } : {}),
+            ...(disableLog && Object.hasOwn(config, 'logScale') ? { logScale: config.logScale } : {}),
+            ...(Object.hasOwn(config.axis?.autoRangeHint || {}, axis)
+              ? { axis: { autoRangeHint: { [axis]: config.axis.autoRangeHint[axis] } } } : {})
+          });
+          const accepted = Shared.undoManager.presentation.commitOwnedConfigFields({
+            tab, reason, label: 'box:' + key, scope: 'boxGraphPanel',
+            isLive: () => boxSessionsByTabId.get(session.tabId) === session,
+            read, next, selectConfig,
+            configChange: { [key]: next.limit, ...(disableLog ? { logScale: false } : {}),
+              axis: { autoRangeHint: { [axis]: next.hint } } },
+            captureInitialPayload: () => getPayload({ tab, tabId: session.tabId }),
+            project(snapshot){
+              const prior = session.state.controls;
+              session.state.controls = { ...prior, [key]: snapshot.limit,
+                ...(Object.hasOwn(snapshot, 'logScale') ? { logScale: snapshot.logScale } : {}) };
+              const settings = session.state.layout.axisSettings;
+              session.state.layout.axisSettings = { ...settings, [axis]: { ...settings[axis], autoRangeHint: snapshot.hint } };
+              session.updatedAt = Date.now();
+              if(isBoxSessionActiveForModuleState(session)){
+                state.axisSettings = cloneSimple(session.state.layout.axisSettings);
+                const control = key === 'yMin' ? els.boxYMin : els.boxYMax;
+                control.value = snapshot.limit;
+                if(Object.hasOwn(snapshot, 'logScale')){
+                  els.boxLogScale.checked = snapshot.logScale;
+                  syncBoxLogBaseControl(snapshot.logScale, session.state.controls.logBase);
+                  const policyRow = els.boxLogDisplayPolicy?.closest('[data-log-display-policy-row]');
+                  if(policyRow) policyRow.hidden = !snapshot.logScale;
+                  if(snapshot.logScale) clearBoxLogWarning();
+                }
+              }
+            },
+            afterCommit(){
+              Shared.componentLifecycle.clearPostRestoreDrawSuppression('box', { tabId: session.tabId, reason });
+              if(isBoxSessionActiveForModuleState(session)){
+                scheduleBoxDrawForSession(session, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+              }
+            }
+          });
+          if(!accepted) input.value = previousLimit;
+          else if(disableLog){
+            showBoxLogWarning('Cannot enable log scale because the ' + endpoint + 'imum (' + value + ') is not positive.');
+          }else if(!els.boxLogScale.checked && validateBoxLogScale().allowed){
+            clearBoxLogWarning();
           }
-          scheduleBoxViewRefresh('axis-max-input', { renderImpact: 'layout' });
-          return;
         }
-        if(!revalidateActiveBoxLogScale('axis-max-input')){
-          return;
-        }
-      }
-      if(!els.boxLogScale?.checked){
-        const validation=validateBoxLogScale();
-        if(validation.allowed){
-          clearBoxLogWarning();
-        }
-      }
-      scheduleBoxViewRefresh('axis-limit-change', { renderImpact: 'layout' });
-    };
-    bindBoxControlHandler(els.boxYMin, 'input', 'axis-min', handleBoxAxisLimitInput);
-    bindBoxControlHandler(els.boxYMax, 'input', 'axis-max', handleBoxAxisLimitInput);
-    bindBoxControlHandler(els.boxYMin, 'change', 'axis-min', handleBoxAxisLimitInput);
-    bindBoxControlHandler(els.boxYMax, 'change', 'axis-max', handleBoxAxisLimitInput);
+      });
+    }
     if(els.boxFlipAxes){
       const initialSession = getActiveBoxSessionForState();
       const initialFlip = resolveBoxOwnedFlipAxes(initialSession?.state, false);
@@ -21644,24 +22340,11 @@
       transition.active = { orientation: initialOrientation, reason: 'init-ui', at: Date.now() };
       commitBoxFlipTransitionToSession('init-ui', initialSession);
       bindBoxControlHandler(els.boxFlipAxes, 'change', 'flip-axes', ()=>{
-        const ownerSession = getActiveBoxSessionForState();
-        const previousFlip = resolveBoxOwnedFlipAxes(ownerSession?.state, state.flipAxes);
-        const nextFlip = !!els.boxFlipAxes.checked;
-        commitBoxFlipAxesStateToSession(nextFlip, 'flip-axes-change', ownerSession);
-        syncAxisRoleSettingsAcrossFlip(previousFlip, nextFlip, ownerSession);
-        const transitionResult = runBoxFlipTransition(previousFlip, nextFlip, { reason: 'flip-axes-change' });
-        try{
-          getBoxSessionLayoutManager(getActiveBoxSessionForState())?.syncPanels?.({ skipSchedule: true });
-        }catch(err){
-          boxDebug('Debug: box flip-axes syncPanels failed', { message: err?.message || String(err) });
-        }
-        boxLog('Debug: box flipAxes toggled',{
-          flipAxes: state.flipAxes,
-          transitionPhase: state.flipTransition?.phase || null,
-          transitionId: state.flipTransition?.transitionId || 0,
-          transitionResult
-        }); // Debug: flip axis change trace
-        scheduleBoxViewRefresh('flip-axes-change', { renderImpact: 'structural' });
+        const owner = getActiveBoxSessionForState();
+        const control = els.boxFlipAxes;
+        requestBoxOrientationEdit(owner, control.checked).then(accepted => {
+          if(!accepted && !boxOrientationRequests.has(owner)) control.checked = resolveBoxOwnedFlipAxes(owner?.state, false);
+        });
       });
     }
     updateGraphTypeControls();
@@ -22327,8 +23010,8 @@
       ? sanitizeStatsReportPScientific(options.preferenceOverride)
       : getStatsPValueScientificPreference();
     state.statsReportPScientific=preference;
-    if(panel && Shared.statsReporting && typeof Shared.statsReporting.setPanelPValueFormatScientific === 'function'){
-      Shared.statsReporting.setPanelPValueFormatScientific(panel, preference, {
+    if(panel && Shared.statsReporting && typeof Shared.statsReporting.projectPanelPValueFormatScientific === 'function'){
+      Shared.statsReporting.projectPanelPValueFormatScientific(panel, preference, {
         source: 'box',
         tabId: getBoxProjectionTabId() || null
       });
@@ -22436,6 +23119,7 @@
     return sanitizeStatsAlpha(sharedTarget, Shared.statsInference?.DEFAULT_TARGET_FDR || 0.05);
   }
   function resolveBoxComparisonInferenceMethod(options = {}){
+    if(isBoxSummaryInferenceUnavailable()) return 'none';
     if(state.tableFormat==='grouped'){
       const data=options.groupedData||prepareGroupedStatsData([],{axisLabels:state.lastAxisLabels});
       return callBoxStatsModel('resolveGroupedAnalysisPlan',state.groupedStats,data,
@@ -23022,7 +23706,7 @@
       const pCell=document.createElement('td');
       const pValue=normalizeBoxAnnotationPValue(group.normality?.pValue ?? group.pValue);
       pCell.className='stats-table__cell stats-table__cell--left stats-assumption__pvalue';
-      pCell.textContent=pValue != null ? Shared.statsReporting?.formatPValueNumber?.(pValue, { scientific:getStatsPValueScientificPreference() }) ?? formatP(pValue) : '—';
+      chartStyle.setHtmlMathText(pCell, pValue != null ? Shared.statsReporting?.formatPValueNumber?.(pValue, { scientific:getStatsPValueScientificPreference() }) ?? formatP(pValue) : '—');
       if(pValue != null && pCell.dataset){
         pCell.dataset.statsPvalueRaw=String(pValue);
         pCell.dataset.statsPvalueOperator='=';
@@ -23048,7 +23732,7 @@
       varianceRow.appendChild(createAssumptionBadge(diagnostics.variance.passed));
       const detail=document.createElement('span');
       const pValue=normalizeBoxAnnotationPValue(diagnostics.variance?.pValue);
-      detail.textContent=pValue != null ? ` ${formatBoxPExpression(pValue, { target: detail })}` : ' p = —';
+      chartStyle.setHtmlMathText(detail, pValue != null ? ` ${formatBoxPExpression(pValue, { target: detail })}` : ' p = —');
       detail.className='assumption-variance-detail';
       if(pValue != null && detail.dataset){
         detail.dataset.statsPvalueRaw=String(pValue);
@@ -23456,7 +24140,14 @@
     ensureGroupedStatsDefaults();
     const hotInstance = state.hot;
     const summarySnapshot=hotInstance?.getSummarySourceSnapshot?.();
-    if(summarySnapshot) return Shared.summaryData.groupedMeanInput(summarySnapshot);
+    if(summarySnapshot){
+      const schema = summarySnapshot.schema;
+      if(!Shared.summaryData.supportsIndependentMeanInference('box',schema)){
+        return {inputKind:'summary',ok:false,message:BOX_SUMMARY_STATS_NOTICE,
+          groupsCount:schema.datasets/schema.conditionsPerGroup,conditionsCount:schema.conditionsPerGroup};
+      }
+      return Shared.summaryData.groupedMeanInput(summarySnapshot);
+    }
     const conditionsCount = getBoxGroupedReplicateCount();
     const fallbackConditionLabels = Array.from({ length: conditionsCount }, (_, i) => `Condition ${i + 1}`);
     const dataStartRow = getBoxDataStartRow({ forceGrouped: true });
@@ -23487,21 +24178,8 @@
     const usedValueCols = Math.max(getBoxUsedValueColumnCount(sourceData, { headerRows: dataStartRow }),
       getBoxUsedValueColumnCount(tableData, { headerRows: dataStartRow }), getBoxGroupedHeaderColumnCount(sourceData));
     const effectiveCols = Math.max(conditionsCount * 2, usedValueCols);
-    const groupedHeaders = getBoxGroupedHeaderEntries(hotInstance, {
-      replicates: conditionsCount,
-      colCount: effectiveCols || colCount,
-      dataMatrix: sourceData,
-      minGroupCount: getBoxGroupedGroupCount(effectiveCols || colCount, conditionsCount)
-    });
-    const conditionLabels = getBoxGroupedConditionLabels(hotInstance, {
-      replicates: conditionsCount,
-      colCount: effectiveCols || colCount,
-      dataMatrix: sourceData,
-      groupEntries: groupedHeaders,
-      minGroupCount: groupedHeaders.length,
-      fillDefaults: true
-    });
-    const normalizedGroups = groupedHeaders.map(entry => entry.label || `Group ${entry.groupIndex + 1}`);
+    const { groupNames: normalizedGroups, conditionLabels } =
+      describeBoxGroupedRawSource(sourceData, conditionsCount, effectiveCols || colCount);
     const groupsCount = normalizedGroups.length;
     if(!groupsCount){
       return { ok: false, message: 'Add at least one group to run grouped analyses.', groupsCount, conditionsCount, groupLabels: normalizedGroups, conditionLabels, rows: [], cellData: [], rowsWithData: 0, totalRows: 0, partialRowsSkipped: 0 };
@@ -23677,7 +24355,7 @@
       const pCell=document.createElement('td');
       pCell.style.textAlign='right';
       const pValue = normalizeBoxAnnotationPValue(group.normality?.pValue);
-      pCell.textContent=pValue != null ? formatP(pValue) : '-';
+      chartStyle.setHtmlMathText(pCell, pValue != null ? formatP(pValue) : '-');
       tr.appendChild(pCell);
       if(showDistributionFit){
         const fitCell=document.createElement('td');
@@ -23743,7 +24421,7 @@
     const pCell=document.createElement('td');
     pCell.style.textAlign='right';
     const pValue = normalizeBoxAnnotationPValue(variance.pValue);
-    pCell.textContent=pValue != null ? formatP(pValue) : '-';
+    chartStyle.setHtmlMathText(pCell, pValue != null ? formatP(pValue) : '-');
     tr.appendChild(pCell);
     tbody.appendChild(tr);
     table.appendChild(tbody);
@@ -23810,8 +24488,6 @@
         if(answers.groupedRowFactor===undefined){
           answers.groupedRowFactor=analysis==='threeWayAnova'?'yes':'no';
         }
-      }else if(answers.groupedRowFactor!==undefined){
-        delete answers.groupedRowFactor;
       }
       return answers;
     }
@@ -23930,7 +24606,7 @@
     const readCurrentContext = () => {
       if(advisorSession.managers.hot && state.tableFormat!=='grouped'){
         const matrix=getBoxAnalysis(advisorSession.managers.hot).data;
-        const fresh=buildBoxStatsTracesFromMatrix(matrix);
+        const fresh=buildBoxStatsTracesFromMatrix(matrix, { tabId: advisorSession.tabId });
         const byColumn=new Map(fresh.map(trace=>[trace.columnIndex,trace]));
         traces=Array.from({length:matrix.reduce((n,row)=>Math.max(n,row.length),0)},(_,index)=>byColumn.get(index) || {rawY:[],y:[]});
       }
@@ -24157,6 +24833,8 @@
       actions.className='stats-advisor__actions';
       const applyBtn=document.createElement('button');
       applyBtn.type='button';
+      applyBtn.dataset.undoIgnore='1';
+      applyBtn.dataset.sessionIgnoreDirty='1';
       applyBtn.textContent='Apply recommendation';
       applyBtn.disabled=!recommendation.ready || recommendation.canApply===false;
       if(recommendation.canApply===false && recommendation.applyDisabledReason){
@@ -24178,18 +24856,7 @@
               }
               const patch={groupedStats:next};
               if(recommendation.recommendedCorrection){ patch.statsCorrection=ensureValidCorrectionValue(recommendation.recommendedCorrection); }
-              commitBoxStatsStateToSession(patch,advisorSession,{reason:'box-advisor-grouped'});
-              advisorState.lastApplied={ ...recommendation };
-              setAdvisorState(advisorState, advisorSession, 'box-stats-advisor-apply-grouped');
-              boxLog('Debug: box grouped statsAdvisor applied',{
-                analysis: state.groupedStats.analysis,
-                statsCorrection: state.statsCorrection,
-                answers:{ ...answers }
-              });
-              renderStatsControls(controlTraces, advisorSession);
-              persistBoxStatsTabState('stats-advisor-apply-grouped', advisorSession);
-              requestStatsContextRefresh('stats-advisor-apply-grouped', advisorSession);
-              return;
+              return commitBoxScientificSettings(advisorSession,patch,'box-advisor-grouped',{recommendation});
             }
             const patch={statsTest:recommendation.statsTest, statsPaired:recommendation.paired};
             if(recommendation.statsTest==='parametric'){
@@ -24217,21 +24884,7 @@
               patch.statsCorrection=ensureValidCorrectionValue(recommendation.recommendedCorrection);
               patch.statsCorrectionExplicit=true;
             }
-            commitBoxStatsStateToSession(patch,advisorSession,{reason:'box-advisor-apply'});
-            advisorState.lastApplied={ ...recommendation };
-            setAdvisorState(advisorState, advisorSession, 'box-stats-advisor-apply');
-            boxLog('Debug: box statsAdvisor applied',{
-              statsTest: state.statsTest,
-              statsPaired: state.statsPaired,
-              statsPostHoc: state.statsPostHoc,
-              statsVariant: resolveStatsParametricVariant({ mode: state.statsMode, selectedCount: context.groupCount }),
-              statsNonParametricVariant: state.statsNonParametricVariant,
-              statsCorrection: state.statsCorrection,
-              answers:{ ...answers }
-            });
-            renderStatsControls(controlTraces, advisorSession);
-            persistBoxStatsTabState('stats-advisor-apply', advisorSession);
-            requestStatsContextRefresh('stats-advisor-apply', advisorSession);
+            return commitBoxScientificSettings(advisorSession,patch,'box-advisor-apply',{recommendation});
           }
         });
       });
@@ -24290,16 +24943,6 @@
         error: err?.message || String(err)
       });
     }
-  }
-
-  function scheduleBoxStatsViewRefresh(reason, session = null){
-    const owner = (session || getActiveBoxSessionForState());
-    return scheduleBoxViewRefresh(reason || 'stats-control-change', {
-      tabId: owner?.tabId || null,
-      silentOverlay: true,
-      userInitiated: true,
-      renderImpact: 'analysis'
-    });
   }
 
   function readBoxStatsNumericDraft(rawValue, options = {}){
@@ -24366,7 +25009,7 @@
         return { changed: false, valid: false, value: null };
       }
       const patch = binding.buildPatch(parsed.value, phase) || {};
-      const result = commitBoxStatsStateToSession(patch, binding.owner, { reason: binding.reason });
+      const result = {owner:binding.owner,changed:commitBoxScientificSettings(binding.owner,patch,binding.reason,{rerender:false})};
       const ownerIsActive = !result.owner || isBoxSessionActiveForModuleState(result.owner);
       if(phase === 'change' && Object.prototype.hasOwnProperty.call(parsed, 'displayValue')){
         input.value = String(parsed.displayValue);
@@ -24375,7 +25018,6 @@
         if(typeof binding.onCommit === 'function'){
           binding.onCommit(parsed.value, phase, result.owner);
         }
-        requestStatsContextRefresh(binding.reason);
       }
       return { ...result, valid: true, value: parsed.value, ownerIsActive };
     };
@@ -24385,7 +25027,6 @@
     });
     input.addEventListener('change', () => {
       applyValue('change');
-      persistBoxStatsTabState(binding.reason, binding.owner);
     });
     boxStatsEditableInputBindings.set(input, binding);
     return owner;
@@ -24448,6 +25089,8 @@
     checkbox.dataset.index = index;
     const sourceIndex = boxTraceSourceColumnIndex(trace, index);
     checkbox.dataset.sourceColumnIndex = String(sourceIndex);
+    checkbox.dataset.undoIgnore='1';
+    checkbox.dataset.sessionIgnoreDirty='1';
     checkbox.checked = state.selectedCols.has(sourceIndex);
     const owner = getBoxProjectionSession({ reason: 'box-stats-condition-selector' });
     checkbox.addEventListener('change', () => {
@@ -24455,13 +25098,9 @@
       const requested = new Set(owner.state.selection.selectedCols);
       if(checkbox.checked) requested.add(sourceIndex);
       else requested.delete(sourceIndex);
-      commitBoxSelectionStateToSession({ selectedCols: requested }, owner);
-      normalizeBoxStatsSelectionForContext(traces, owner);
-      boxLog('boxplot column toggle', {index, checked: checkbox.checked});
-      requestStatsContextRefresh('stats-column-toggle');
-      persistBoxStatsTabState('stats-column-toggle');
-      renderStatsControls(traces);
-      scheduleBoxStatsViewRefresh('stats-column-toggle');
+      if(!commitBoxScientificSettings(owner,{},'stats-column-toggle',{selectedColumns:requested})){
+        checkbox.checked=state.selectedCols.has(sourceIndex);
+      }
     });
     const label = document.createElement('label');
     label.setAttribute('for', id);
@@ -24487,6 +25126,8 @@
     const designColumn=column('primary'),testColumn=column('secondary');
     let sequence=0;
     function appendInline(label,input,destination=designColumn){
+      input.dataset.undoIgnore='1';
+      input.dataset.sessionIgnoreDirty='1';
       label.classList.add('stats-analysis-field-label');
       if(!input.id)input.id='boxStatsOption-'+(++sequence);
       label.htmlFor=input.id;
@@ -24520,11 +25161,11 @@
 
     function commitStatsControl(patch, reason, { rerender = false, afterCommit } = {}){
       if(!controlsOwnerSession?.state || !isBoxSessionActiveForModuleState(controlsOwnerSession)) return;
-      if(!commitBoxStatsStateToSession(patch, controlsOwnerSession, { reason }).changed) return;
+      if(!commitBoxScientificSettings(controlsOwnerSession,patch,reason,{rerender})){
+        renderStatsControls(traces,controlsOwnerSession);
+        return;
+      }
       afterCommit?.();
-      requestStatsContextRefresh(reason, controlsOwnerSession);
-      persistBoxStatsTabState(reason, controlsOwnerSession);
-      if(rerender) renderStatsControls(traces, controlsOwnerSession);
     }
 
     const testLabel=document.createElement('label');
@@ -25421,6 +26062,7 @@
     if(isBoxEnteredSummaryOwner(statsOwnerSession) && !supportsBoxSummaryInference(statsOwnerSession)){
       controls.textContent = BOX_SUMMARY_STATS_NOTICE;
       suppressBoxObservationStatistics(statsOwnerSession);
+      ensureBoxStatsInferenceControls();
       return;
     }
     normalizeBoxStatsSelectionForContext(traces, statsOwnerSession);
@@ -25440,6 +26082,7 @@
         else if(advisorHost!==controls)advisorHost.replaceChildren();
       }else renderStatsAdvisor(traces,advisorHost,statsOwnerSession);
       renderGroupedStatsControls(traces,controls,prepareGroupedStatsData(traces,{axisLabels:state.lastAxisLabels}));
+      ensureBoxStatsInferenceControls();
       return;
     }
     const model=buildBoxStatsControlsModel(traces);
@@ -25473,6 +26116,7 @@
       preservedCustomPairsInput
     });
     updateStatsCorrectionSummary(comparisonCount);
+    ensureBoxStatsInferenceControls();
     if(preservedCustomPairsInput?.focused && preservedCustomPairsInput.input.isConnected){
       preservedCustomPairsInput.input.focus();
       if(preservedCustomPairsInput.selectionStart != null
@@ -25503,10 +26147,7 @@
     const {optionWrap,designColumn,testColumn,appendInline}=createBoxStatsForm();
     function commit(next,reason,extra={}){
       if(!owner?.state||!isBoxSessionActiveForModuleState(owner))return;
-      if(!commitBoxStatsStateToSession({groupedStats:next,...extra},owner,{reason}).changed)return;
-      requestStatsContextRefresh(reason,owner);
-      persistBoxStatsTabState(reason,owner);
-      renderStatsControls(traces,owner);
+      commitBoxScientificSettings(owner,{groupedStats:next,...extra},reason);
     }
     function changeModel(modelId,design,requestedScope){
       const candidate={...settings,analysis:modelId};
@@ -25845,69 +26486,80 @@
 		    return line;
 		  }
 
-		  function syncBoxFrameToSignificanceBounds(svg, orientation, options = {}){
-		    if(!svg || typeof svg.querySelector !== 'function'){
-		      return { applied: false, reason: 'missing-svg' };
+		  function projectBoxSignificanceFrame(frameGroup, orientation, annotationBounds, padding = 0){
+		    // Use the canonical roles emitted by the shared Cartesian painter. The
+		    // stored base is its painted rectangle, not a second allocation model.
+		    const topLine = frameGroup.querySelector('[data-presentation-part="frame"][data-frame-edge="top"]');
+		    const rightLine = frameGroup.querySelector('[data-presentation-part="frame"][data-frame-edge="right"]');
+		    if(!topLine || !rightLine){
+		      return { applied: false, reason: 'missing-frame-sides' };
 		    }
-		    const frameGroup = svg.querySelector('g[data-box-frame="1"]');
-		    const significanceLayer = svg.querySelector('[data-box-significance-layer="1"]');
-		    if(!frameGroup || !significanceLayer || typeof significanceLayer.getBBox !== 'function'){
-		      return { applied: false, reason: 'missing-frame-or-significance-layer' };
-		    }
-		    if(!significanceLayer.querySelector?.('.box-significance-annotation')){
-		      return { applied: false, reason: 'missing-annotations' };
-		    }
-		    const baseLeft = Number(frameGroup.getAttribute('data-box-frame-base-left'));
-		    const baseTop = Number(frameGroup.getAttribute('data-box-frame-base-top'));
-		    const baseRight = Number(frameGroup.getAttribute('data-box-frame-base-right'));
-		    const baseBottom = Number(frameGroup.getAttribute('data-box-frame-base-bottom'));
+		    const baseLeft = Number(frameGroup.dataset.boxFrameBaseLeft);
+		    const baseTop = Number(frameGroup.dataset.boxFrameBaseTop);
+		    const baseRight = Number(frameGroup.dataset.boxFrameBaseRight);
+		    const baseBottom = Number(frameGroup.dataset.boxFrameBaseBottom);
 		    if(![baseLeft, baseTop, baseRight, baseBottom].every(Number.isFinite)){
 		      return { applied: false, reason: 'missing-base-frame-geometry' };
 		    }
-		    let annotationBounds = null;
+		    const desiredTop = annotationBounds && orientation === 'vertical'
+		      ? annotationBounds.y - padding : baseTop;
+		    const desiredRight = annotationBounds && orientation === 'horizontal'
+		      ? annotationBounds.x + annotationBounds.width + padding : baseRight;
+		    // The same threshold governs edge movement, extension and reset.
+		    const extendsTop = desiredTop < baseTop - 0.01;
+		    const extendsRight = desiredRight > baseRight + 0.01;
+		    const frameTop = extendsTop ? desiredTop : baseTop;
+		    const frameRight = extendsRight ? desiredRight : baseRight;
+		    setBoxFrameLineGeometry(topLine, baseLeft, frameTop, frameRight, frameTop);
+		    setBoxFrameLineGeometry(rightLine, frameRight, frameTop, frameRight, baseBottom);
+		    // Opposite-side ticks follow their frame edge; their along-axis
+		    // positions remain those of the original primary plot.
+		    frameGroup.querySelectorAll('[data-presentation-part="mirror-tick"], [data-presentation-part="mirror-minor-tick"]').forEach(tick => {
+		      const dx = tick.dataset.frameEdge === 'right' ? frameRight - baseRight : 0;
+		      const dy = tick.dataset.frameEdge === 'top' ? frameTop - baseTop : 0;
+		      if(dx || dy) tick.setAttribute('transform', `translate(${dx} ${dy})`);
+		      else tick.removeAttribute('transform');
+		    });
+		    frameGroup.querySelectorAll('[data-box-frame-extension]').forEach(node => node.remove());
+		    if(extendsRight){
+		      createBoxFrameExtensionLine(frameGroup, 'bottom', baseRight, baseBottom, frameRight, baseBottom);
+		    }
+		    if(extendsTop){
+		      createBoxFrameExtensionLine(frameGroup, 'left', baseLeft, frameTop, baseLeft, baseTop);
+		    }
+		    const edge = orientation === 'horizontal' ? frameRight : frameTop;
+		    if(extendsRight || extendsTop){
+		      frameGroup.setAttribute('data-box-frame-significance-edge', String(edge));
+		    }else{
+		      frameGroup.removeAttribute('data-box-frame-significance-edge');
+		    }
+		    return { applied: true, orientation, edge, bounds: annotationBounds };
+		  }
+
+		  function syncBoxFrameToSignificanceBounds(svg, orientation, options = {}){
+		    const frameGroup = svg?.querySelector?.('g[data-box-frame="1"]');
+		    const significanceLayer = svg?.querySelector?.('[data-box-significance-layer="1"]');
+		    if(!frameGroup || !significanceLayer || typeof significanceLayer.getBBox !== 'function'){
+		      return { applied: false, reason: 'missing-frame-or-significance-layer' };
+		    }
+		    if(!significanceLayer.querySelector('.box-significance-annotation')){
+		      return { applied: false, reason: 'missing-annotations' };
+		    }
+		    let annotationBounds;
 		    try{
 		      annotationBounds = significanceLayer.getBBox();
 		    }catch(_err){
 		      return { applied: false, reason: 'unmeasurable-annotations' };
 		    }
-		    if(
-		      !annotationBounds
-		      || !Number.isFinite(annotationBounds.x)
-		      || !Number.isFinite(annotationBounds.y)
-		      || !Number.isFinite(annotationBounds.width)
-		      || !Number.isFinite(annotationBounds.height)
-		    ){
+		    if(!annotationBounds || ![annotationBounds.x, annotationBounds.y, annotationBounds.width,
+		      annotationBounds.height].every(Number.isFinite)){
 		      return { applied: false, reason: 'invalid-annotation-bounds' };
 		    }
 		    const strokeWidth = Number(frameGroup.getAttribute('stroke-width'));
 		    const paddingCandidate = Number(options.padding);
 		    const padding = Number.isFinite(paddingCandidate)
-		      ? Math.max(0, paddingCandidate)
-		      : Math.max(4, (Number.isFinite(strokeWidth) ? strokeWidth : 1) * 2);
-		    const topLine = frameGroup.querySelector('[data-box-frame-side="top"]');
-		    const rightLine = frameGroup.querySelector('[data-box-frame-side="right"]');
-		    if(!topLine || !rightLine){
-		      return { applied: false, reason: 'missing-frame-sides' };
-		    }
-		    frameGroup.querySelectorAll('[data-box-frame-extension]').forEach(node => node.remove());
-		    if(orientation === 'horizontal'){
-		      const frameRight = Math.max(baseRight, annotationBounds.x + annotationBounds.width + padding);
-		      setBoxFrameLineGeometry(topLine, baseLeft, baseTop, frameRight, baseTop);
-		      setBoxFrameLineGeometry(rightLine, frameRight, baseTop, frameRight, baseBottom);
-		      if(frameRight > baseRight + 0.01){
-		        createBoxFrameExtensionLine(frameGroup, 'bottom', baseRight, baseBottom, frameRight, baseBottom);
-		      }
-		      frameGroup.setAttribute('data-box-frame-significance-edge', String(frameRight));
-		      return { applied: true, orientation: 'horizontal', edge: frameRight, bounds: annotationBounds };
-		    }
-		    const frameTop = Math.min(baseTop, annotationBounds.y - padding);
-		    setBoxFrameLineGeometry(topLine, baseLeft, frameTop, baseRight, frameTop);
-		    setBoxFrameLineGeometry(rightLine, baseRight, frameTop, baseRight, baseBottom);
-		    if(frameTop < baseTop - 0.01){
-		      createBoxFrameExtensionLine(frameGroup, 'left', baseLeft, frameTop, baseLeft, baseTop);
-		    }
-		    frameGroup.setAttribute('data-box-frame-significance-edge', String(frameTop));
-		    return { applied: true, orientation: 'vertical', edge: frameTop, bounds: annotationBounds };
+		      ? Math.max(0, paddingCandidate) : Math.max(4, (Number.isFinite(strokeWidth) ? strokeWidth : 1) * 2);
+		    return projectBoxSignificanceFrame(frameGroup, orientation, annotationBounds, padding);
 		  }
 
 		  const significanceLabelInkOffsetCache = new Map();
@@ -26643,7 +27295,7 @@
     if(Number.isFinite(opts.fontSize)){
       txt.setAttribute('font-size',opts.fontSize);
     }
-    txt.textContent=labelText;
+    chartStyle.setSvgMathText(txt, labelText);
     if(fontControls && typeof fontControls.markText === 'function'){
       fontControls.markText(txt, { scopeId: 'box', role: 'significance-label', key: 'significance-label' });
     }
@@ -26742,7 +27394,7 @@
     if(Number.isFinite(fontSize)){
       txt.setAttribute('font-size',fontSize);
     }
-    txt.textContent=labelText;
+    chartStyle.setSvgMathText(txt, labelText);
     if(fontControls && typeof fontControls.markText === 'function'){
       fontControls.markText(txt, { scopeId: 'box', role: 'significance-label', key: 'significance-label' });
     }
@@ -26768,62 +27420,12 @@
     }
     boxLog('Debug: box annotateOverall scaling',{baseOffset,levelGap,fontSize,orientation,color});
   }
-  function buildBoxStatsSummaryTableModel(traces, session = null){
-    const sourceTraces = Array.isArray(traces) ? traces : [];
-    if(sourceTraces.some(trace=>trace.enteredSummary)){
-      const format=value=>Number.isFinite(value)?String(Number(value.toPrecision(8))):'—';
-      return createDefaultBoxStatsTableModel({
-        columns:createBoxStatsTableColumns().filter(column=>['name','n','mean','sd'].includes(column.key)),
-        rows:sourceTraces.map(trace=>({name:trace.name,n:format(trace.enteredSummary.sampleCount),
-          mean:trace.enteredSummary.centerKind==='mean'?format(trace.enteredSummary.centerValue):'—',
-          sd:trace.summaryMoments?format(Math.sqrt(trace.summaryMoments.M2/(trace.summaryMoments.n-1))):'—'})),
-        footnotes:['Entered means and sample sizes; sample SD obtained directly or calculated from SEM and N. No observation-level distribution statistics inferred.']
-      });
-    }
-    const quartileMethod = session?.state?.quartileMethod === 'prism' ? 'prism' : 'linear';
-    const rows = sourceTraces.map(t=>{
-      const summary = quartileMethod === 'prism'
-        ? computeTraceSummary(Array.isArray(t.rawY) ? t.rawY : [], { requireSorted: false, quartileMethod })
-        : (t.summary && Number.isFinite(t.summary.count))
-        ? t.summary
-        : (t.summary = computeTraceSummary(Array.isArray(t.rawY) ? t.rawY : [], { requireSorted: false }));
-      if(!summary.count){
-        return {
-          name:t.name,
-          n:'0',
-          mean:'—',
-          median:'—',
-          sd:'—',
-          min:'—',
-          q1:'—',
-          q3:'—',
-          max:'—'
-        };
-      }
-      const mean = summary.mean;
-      const med = summary.median;
-      const sd = summary.sd;
-      const min = summary.min;
-      const q1 = summary.q1;
-      const q3 = summary.q3;
-      const max = summary.max;
-      return {
-        name:t.name,
-        n:String(summary.count),
-        mean:Number.isFinite(mean)?mean.toFixed(2):'—',
-        median:Number.isFinite(med)?med.toFixed(2):'—',
-        sd:Number.isFinite(sd)?sd.toFixed(2):'—',
-        min:Number.isFinite(min)?min.toFixed(2):'—',
-        q1:Number.isFinite(q1)?q1.toFixed(2):'—',
-        q3:Number.isFinite(q3)?q3.toFixed(2):'—',
-        max:Number.isFinite(max)?max.toFixed(2):'—'
-      };
-    });
+  function buildBoxStatsSummaryTableModel(traces, quartileMethod, sourceSignature = null){
+    const { columnKeys, ...model } = callBoxStatsModel('buildDescriptiveSummary', traces, quartileMethod);
     return createDefaultBoxStatsTableModel({
-      rows,
-      footnotes: [quartileMethod === 'prism'
-        ? 'Quartiles and IQR use Hyndman–Fan type 6 (Prism compatibility; plotting positions k/(n + 1)).'
-        : 'Quartiles and IQR use Hyndman–Fan type 7 (linear interpolation; plotting positions (k − 1)/(n − 1)).']
+      ...model,
+      sourceSignature,
+      columns: columnKeys ? createBoxStatsTableColumns().filter(column => columnKeys.includes(column.key)) : undefined
     });
   }
 
@@ -26857,11 +27459,12 @@
     return true;
   }
 
-  function renderBoxStatsTableModel(tableModel, options = {}){
-    const tableDiv = options.target || els.statsTable || getBoxNodeById('statsTable');
-    if(!tableDiv){
-      return false;
-    }
+  // Project only onto the currently mounted owner. Restoring a saved model
+  // is a read operation, never another publication of scientific results.
+  function renderBoxStatsTableModel(tableModel, owner){
+    if(!owner || !isBoxSessionActiveForModuleState(owner) || !owner.root) return false;
+    const tableDiv = getBoxNodeById('statsTable', { root: owner.root, tabLike: owner.tabId });
+    if(!tableDiv || !owner.root.contains(tableDiv)) return false;
     const model = normalizeBoxStatsTableModel(tableModel);
     if(Shared.statsTable && typeof Shared.statsTable.render==='function'){
       Shared.statsTable.render({
@@ -26873,23 +27476,88 @@
       renderBoxStatsTableFallback(tableDiv, model);
       boxLog('Debug: box renderStatsTable fallback',{rowCount:model.rows.length});
     }
-    if(options.persist !== false){
-      setBoxStatsTableModelState(model, options.session || getBoxProjectionSession({ reason: 'box-projection-mutation' }), {
-        mirrorActive: options.mirrorActive !== false
-      });
-    }
     return true;
   }
 
-  function renderStatsTableForSession(session, traces, options = {}){
-    const model = buildBoxStatsSummaryTableModel(traces, session || getActiveBoxSessionForState());
-    return renderBoxStatsTableModel(model, {
-      ...options,
-      session: session || getActiveBoxSessionForState()
-    });
+  // The admitted calculation context belongs to a specific owner and
+  // version. Commit the descriptive model before projecting it; neither
+  // the DOM nor an active-session fallback may become its source of truth.
+  function buildBoxRawDescriptiveSignature(traces, method, viewId){
+    if(!Array.isArray(traces) || !traces.length || !viewId || traces.some(trace =>
+      !Number.isInteger(trace.columnIndex) || !Array.isArray(trace.rawY)
+      || !Array.isArray(trace.rowIndices) || trace.rawY.length !== trace.rowIndices.length)) return null;
+    return Shared.hot.computeExactMatrixContentSignature([
+      ['box-raw-descriptive-v1', viewId, method],
+      ...traces.map(trace => [trace.columnIndex, trace.name, trace.groupIndex ?? null,
+        trace.replicateIndex ?? null, trace.rawY, trace.rowIndices])
+    ]);
   }
 
+  function resolveBoxCommittedRawDescriptiveSource(owner){
+    const api = global.Main?.session;
+    const tab = resolveBoxWorkspaceTabForSession(owner);
+    const receipt = tab && api?.captureDerivedPublicationOwner?.(tab);
+    if(!receipt || receipt.tab !== tab || tab.payloadDirty || tab.linkedDatasetProjectionPending) return null;
+    const method = tab.payload?.config?.quartileMethod === 'prism' ? 'prism' : 'linear';
+    const source = Shared.dataViewPersistence.resolveSavedAnalysisSource(tab.payload);
+    const options = { tabId: owner.tabId, committedOnly: true };
+    const matrix = getBoxStatsMatrixForTab(tab, options);
+    const traces = buildBoxStatsTracesFromMatrix(matrix, options);
+    const signature = buildBoxRawDescriptiveSignature(traces, method, source?.viewId);
+    if(!signature || !api.isDerivedPublicationCurrent(receipt)) return null;
+    return { api, tab, receipt, method, viewId: source.viewId, traces, signature };
+  }
 
+  function buildBoxRawDescriptiveModel(source, method = source.method){
+    const signature = method === source.method ? source.signature
+      : buildBoxRawDescriptiveSignature(source.traces,method,source.viewId);
+    return signature ? buildBoxStatsSummaryTableModel(source.traces,method,signature) : null;
+  }
+
+  function publishBoxRawDescriptiveModel(source, model){
+    const { api, tab, receipt } = source;
+    if(tab.payloadDirty || tab.linkedDatasetProjectionPending || !api.isDerivedPublicationCurrent(receipt)) return false;
+    const saved = tab.payload?.config?.stats?.tableModel;
+    return JSON.stringify(saved) === JSON.stringify(model) || api.publishDerivedTabPayload(receipt, {
+      'config.stats.tableModel': model
+    }, { reason: 'box-descriptive-publication', renderEquivalent: true });
+  }
+
+  function admitBoxRestoredDescriptiveModel(model, owner){
+    if(!boxStatsTableModelHasContent(model) || isBoxEnteredSummaryOwner(owner)) return model;
+    const source = resolveBoxCommittedRawDescriptiveSource(owner);
+    if(!source) return createDefaultBoxStatsTableModel();
+    const matches = Shared.componentLifecycle.matchesComputedResultSignature;
+    if(matches(model.sourceSignature, source.signature)) return model;
+    const saved = source.tab.payload?.config?.stats?.tableModel;
+    if(matches(saved?.sourceSignature, source.signature)) return normalizeBoxStatsTableModel(saved);
+    // Recompute from the admitted observations. Never give an old report a
+    // new signature merely because it was present in the archive.
+    const rebuilt = buildBoxRawDescriptiveModel(source);
+    return publishBoxRawDescriptiveModel(source, rebuilt) ? rebuilt : createDefaultBoxStatsTableModel();
+  }
+
+  function commitBoxStatsSummaryTableForSession(owner, context = null){
+    if(!owner || getBoxSession(owner.tabId, {}, { create: false }) !== owner
+      || (context && context.tabId !== owner.tabId)) return false;
+    const current = context && getBoxStatsContextState(owner, { mirrorActive: false });
+    if(context && (!current || current.signature !== context.signature || current.version !== context.version)) return false;
+    let model;
+    if(isBoxEnteredSummaryOwner(owner)){
+      if(!current) return false;
+      model = buildBoxStatsSummaryTableModel(current.traces, owner.state.quartileMethod);
+    }else{
+      const source = resolveBoxCommittedRawDescriptiveSource(owner);
+      if(!source || source.method !== owner.state.quartileMethod) return false;
+      if(!context && !boxStatsTableModelHasContent(source.tab.payload?.config?.stats?.tableModel)) return false;
+      if(current && source.signature !== buildBoxRawDescriptiveSignature(current.traces, source.method, source.viewId)) return false;
+      model = buildBoxRawDescriptiveModel(source);
+      if(!publishBoxRawDescriptiveModel(source, model)) return false;
+    }
+    const results = setBoxStatsTableModelState(model, owner, { mirrorActive: false });
+    renderBoxStatsTableModel(results.tableModel, owner);
+    return true;
+  }
 
   const STALE_BOX_STATS_STATUS = 'Saved statistics need recalculation before they can be treated as current.';
   const STALE_BOX_CALCULATION_STATUS = 'Saved statistics use an earlier calculation. Recalculate them to update the results.';
@@ -27114,9 +27782,9 @@
     let cachedTraces = Array.isArray(state.cachedDrawInput?.traces)
       ? state.cachedDrawInput.traces.filter(trace => Array.isArray(trace?.rawY) && trace.rawY.length)
       : [];
-    if(!cachedTraces.length){
+    if(!cachedTraces.length && tab?.payload?.config?.tableFormat !== 'grouped'){
       const dataMatrix = getBoxStatsMatrixForTab(tab, { tabId: tab?.id || null });
-      cachedTraces = buildBoxStatsTracesFromMatrix(dataMatrix, { tabId: tab?.id || null });
+      cachedTraces = buildBoxStatsTracesFromMatrix(dataMatrix, { forceGrouped: false });
       if(!cachedTraces.length){
         boxLog('Debug: box stats context hydrate skipped - missing matrix', {
           tabId: tab?.id || null,
@@ -27158,10 +27826,10 @@
       ...options,
       sourceSelector: `g[data-export-layer="box-points"][data-trace="${traceIndex}"]`,
       metricKeys: {
-        left: 'boxPlotLeft',
-        top: 'boxPlotTop',
-        width: 'boxPlotW',
-        height: 'boxPlotH'
+        left: 'boxAllocationLeft',
+        top: 'boxAllocationTop',
+        width: 'boxAllocationW',
+        height: 'boxAllocationH'
       }
     });
   }
@@ -27175,10 +27843,10 @@
       ...options,
       sourceSelector: `g[data-summary][data-trace="${traceIndex}"]`,
       metricKeys: {
-        left: 'boxPlotLeft',
-        top: 'boxPlotTop',
-        width: 'boxPlotW',
-        height: 'boxPlotH'
+        left: 'boxAllocationLeft',
+        top: 'boxAllocationTop',
+        width: 'boxAllocationW',
+        height: 'boxAllocationH'
       }
     });
     if(!reused && options.targetGroup?.parentNode){
@@ -27202,8 +27870,8 @@
   }
 
   function resolveBoxPointResizeSpreadScale(previousSvg, orientation, nextPlotW, nextPlotH){
-    const prevPlotW = Number(previousSvg?.dataset?.boxPlotW);
-    const prevPlotH = Number(previousSvg?.dataset?.boxPlotH);
+    const prevPlotW = Number(previousSvg?.dataset?.boxAllocationW);
+    const prevPlotH = Number(previousSvg?.dataset?.boxAllocationH);
     const nextWidth = Number(nextPlotW);
     const nextHeight = Number(nextPlotH);
     if(orientation === 'horizontal'){
@@ -27219,8 +27887,8 @@
   }
 
   function resolveBoxPointResizeRadiusScale(previousSvg, nextPlotW, nextPlotH){
-    const prevPlotW = Number(previousSvg?.dataset?.boxPlotW);
-    const prevPlotH = Number(previousSvg?.dataset?.boxPlotH);
+    const prevPlotW = Number(previousSvg?.dataset?.boxAllocationW);
+    const prevPlotH = Number(previousSvg?.dataset?.boxAllocationH);
     const nextWidth = Number(nextPlotW);
     const nextHeight = Number(nextPlotH);
     const scaleW = Number.isFinite(prevPlotW) && prevPlotW > 0 && Number.isFinite(nextWidth) && nextWidth > 0
@@ -27358,6 +28026,7 @@ ${report.resultsText}` : '');
   }
 
   function boxStatsHasOverallInference(options = {}){
+    if(isBoxSummaryInferenceUnavailable()) return false;
     if(state.tableFormat === 'grouped'){
       const groupedAnalysis = normalizeGroupedAnalysisId(state.groupedStats?.analysis) || 'twoWayAnova';
       return groupedAnalysis === 'twoWayAnova' || groupedAnalysis === 'twoWayAnovaPostHoc'
@@ -27370,6 +28039,7 @@ ${report.resultsText}` : '');
   }
 
   function boxStatsHasComparisonInference(options = {}){
+    if(isBoxSummaryInferenceUnavailable()) return false;
     if(state.tableFormat === 'grouped'){
       const groupedAnalysis = normalizeGroupedAnalysisId(state.groupedStats?.analysis) || 'twoWayAnova';
       return groupedAnalysis === 'rowTTests' || groupedAnalysis === 'multipleComparisons' || groupedAnalysis === 'twoWayAnovaPostHoc' || groupedAnalysis==='mixedEffectsREMLPostHoc';
@@ -27388,12 +28058,10 @@ ${report.resultsText}` : '');
       includeOverall: () => boxStatsHasOverallInference(),
       includeComparisons: () => boxStatsHasComparisonInference(),
       source: 'box-stats-inference',
-      onChange: ({ key, tabId }) => {
+      commit: ({ next, tabId, reason }) => {
         const owner = getActiveBoxSessionForState();
-        if(owner?.tabId !== tabId || !isBoxSessionActiveForModuleState(owner)) return;
-        if(recordBoxNativeAnalysisEdit(owner)) projectBoxAnalysisRecipeControls(owner);
-        requestStatsContextRefresh(`stats-inference-${key}-change`, owner);
-        persistBoxStatsTabState(`stats-inference-${key}-change`, owner);
+        if(owner?.tabId !== tabId || !isBoxSessionActiveForModuleState(owner)) return false;
+        return commitBoxScientificSettings(owner,{},reason,{inference:next});
       }
     });
     return controller;
@@ -27407,7 +28075,6 @@ ${report.resultsText}` : '');
     const help = els.statsPostHocHelp || getBoxNodeById('statsPostHocHelp');
     const controls = els.statsControls || getBoxNodeById('statsControls');
     const inferenceHost = getBoxNodeById('boxStatsInferenceControls');
-    ensureBoxStatsInferenceControls();
     if(!actionRow || !actionRow.parentNode){
       return false;
     }
@@ -27539,30 +28206,52 @@ ${report.resultsText}` : '');
     projectBoxAnalysisRecipeControls(owner);
   }
 
+  function resolveBoxRawStatsSource(options){
+    // Explicit Single is used by legacy physical-column index migrations.
+    if(options.forceGrouped === false) return { tableFormat: 'single' };
+    const tabId = resolveBoxExplicitOrBoundTabId(options);
+    if(!tabId) return null;
+    const owner = getBoxSession(tabId, { reason: 'box-raw-stats-source' }, { create: false });
+    const config = resolveBoxWorkspaceTab(tabId)?.payload?.config;
+    if((!owner && !config) || isBoxEnteredSummaryOwner(owner)
+      || config?.inputData?.format?.kind === 'summary') return null;
+    if(options.committedOnly && !config) return null;
+    const controls = options.committedOnly ? null : owner?.state?.controls;
+    const visual = options.committedOnly ? null : owner?.state?.visual;
+    const tableFormat = options.forceGrouped === true ? 'grouped' :
+      normalizeBoxTableFormat(controls?.tableFormat ?? visual?.tableFormat ?? config?.tableFormat);
+    if(tableFormat === 'single') return { tableFormat };
+    const replicates = getBoxGroupedReplicateCount({ replicates: controls?.groupedReplicates
+      ?? visual?.grouped?.replicatesPerGroup ?? visual?.groupedHeaders?.replicatesPerGroup
+      ?? config?.grouped?.replicatesPerGroup ?? 3 });
+    const graphType = normalizeBoxGraphType(controls?.graphType ?? config?.graphType ?? 'strip');
+    const layoutMode = resolveBoxGroupLayout(visual?.groupLayout ?? config?.groupLayout, graphType);
+    return { tableFormat, replicates, layoutMode };
+  }
+
   function buildBoxStatsTracesFromMatrix(matrix, options = {}){
-    const grouped = options.forceGrouped === true
-      || (options.forceGrouped !== false && state.tableFormat === 'grouped');
-    if(grouped || !Array.isArray(matrix)){
-      return [];
-    }
+    const source = resolveBoxRawStatsSource(options);
+    if(!source || !Array.isArray(matrix)) return [];
     const startRow = Number.isInteger(options.startRow)
       ? Math.max(0, options.startRow)
-      : getBoxDataStartRow({ forceGrouped: false });
+      : source.tableFormat === 'grouped' ? BOX_GROUPED_HEADER_ROW_COUNT : 1;
     const colCount = matrix.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 0);
-    if(!colCount){
-      return [];
+    if(!colCount) return [];
+    if(source.tableFormat === 'grouped'){
+      const { columns } = describeBoxGroupedRawPlotSource(matrix, source.replicates, colCount);
+      const entries = columns.map(column => {
+        const { rawY, rowIndices } = callBoxStatsModel('collectRawColumnObservations', matrix, column.columnIndex, {
+          startRow, endRow: matrix.length, parseValue: Shared.dataTransforms.toFiniteNumber
+        });
+        return { ...column, rawY, rowIndices };
+      });
+      return callBoxStatsModel('projectGroupedRawTraces', entries, source.layoutMode).traces;
     }
     return Array.from({ length: colCount }, (_, colIndex) => {
       const header = matrix[0]?.[colIndex];
-      const rawY = [];
-      const rowIndices = [];
-      for(let rowIndex = startRow; rowIndex < matrix.length; rowIndex += 1){
-        const value = Shared.dataTransforms.toFiniteNumber(matrix[rowIndex]?.[colIndex]);
-        if(Number.isFinite(value)){
-          rawY.push(value);
-          rowIndices.push(rowIndex);
-        }
-      }
+      const { rawY, rowIndices } = callBoxStatsModel('collectRawColumnObservations', matrix, colIndex, {
+        startRow, endRow: matrix.length, parseValue: Shared.dataTransforms.toFiniteNumber
+      });
       return {
         name: (header && String(header).trim()) || `Col ${colIndex + 1}`,
         rawY,
@@ -27601,33 +28290,40 @@ ${report.resultsText}` : '');
 
   function getBoxStatsMatrixForTab(tab, options = {}){
     const ownerId = resolveBoxTabId(options.tabId || tab || null);
+    if(tab?.id && tab.id !== ownerId) return null;
+    const workspaceTab = ownerId ? resolveBoxWorkspaceTab(ownerId) : null;
+    if(tab?.id && workspaceTab && tab !== workspaceTab) return null;
     const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : null;
-    if(isBoxEnteredSummaryOwner(owner) || tab?.payload?.config?.inputData?.format?.kind === 'summary') return null;
+    const payload = workspaceTab?.payload || tab?.payload;
+    if(options.committedOnly && (!workspaceTab || workspaceTab !== tab || !payload || options.matrix)) return null;
+    if(isBoxEnteredSummaryOwner(owner) || payload?.config?.inputData?.format?.kind === 'summary') return null;
     // An explicit matrix is a caller-owned snapshot, including during payload
     // hydration. Do not replace it with the active tab's table.
     if(Array.isArray(options.matrix)){
       return getBoxIncludedStatsMatrix(options.matrix, options.exclusions);
     }
-    const requestedTabId = resolveBoxTabId(options.tabId || tab || null);
+    const requestedTabId = ownerId;
     const activeTabId = getActiveBoxWorkspaceTabId();
     // Following hydration, the owning HOT/DataView is canonical and can be
     // newer than tab.payload.data. Never read a different Box owner's HOT.
-    if(requestedTabId && activeTabId === requestedTabId){
-      const owner = getBoxSession(requestedTabId, {
-        tabId: requestedTabId, reason: 'box-stats-live-matrix'
-      }, { create: false });
+    if(!options.committedOnly && requestedTabId && activeTabId === requestedTabId){
       const liveHot = owner?.managers?.hot || null;
       if(liveHot && isBoxHotOwnedBySession(liveHot, owner)
         && typeof liveHot.getData === 'function'){
         return getBoxAnalysis(liveHot).data;
       }
     }
-    if(Array.isArray(tab?.payload?.data)){
-      const payload = tab.payload;
+    if(payload){
+      const projection = {
+        pinnedRowCount: payload.config?.tableFormat === 'grouped' ? BOX_GROUPED_HEADER_ROW_COUNT : 1
+      };
+      const analysis = workspaceTab
+        ? Shared.hot.readSavedOwnerAnalysis(workspaceTab, projection)
+        : Shared.hot.projectSavedAnalysisView(payload, tab?.uiState?.component?.table, projection);
+      if(!analysis) return null;
       return payload.config?.prismGraphPresentation
-        ? Shared.tableImport.projectPrismCategoricalAnalysis({ data: payload.data,
-          excluded: payload.exclusions }, payload.config.prismGraphPresentation).data
-        : getBoxIncludedStatsMatrix(payload.data, payload.exclusions);
+        ? Shared.tableImport.projectPrismCategoricalAnalysis(analysis, payload.config.prismGraphPresentation).data
+        : analysis.data;
     }
     // Legacy calls without a workspace still support an explicitly owner-
     // stamped HOT. An inactive owner must never see the active tab's grid.
@@ -27666,8 +28362,10 @@ ${report.resultsText}` : '');
   function primeBoxStatsContextFromMatrix(matrix, options = {}){
     const ownerId = resolveBoxExplicitOrBoundTabId(options) || resolveBoxTabId(options.tabId || null);
     const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : null;
-    if(isBoxEnteredSummaryOwner(owner)) return false;
-    const traces = buildBoxStatsTracesFromMatrix(matrix, options);
+    // Grouped scientific context is still published by the owner draw.
+    // Preserve the Single bootstrap until result publication is migrated.
+    if(state.tableFormat === 'grouped' || isBoxEnteredSummaryOwner(owner)) return false;
+    const traces = buildBoxStatsTracesFromMatrix(matrix, { ...options, forceGrouped: false });
     if(!traces.length){
       return false;
     }
@@ -27750,7 +28448,7 @@ ${report.resultsText}` : '');
   function isPairwiseSignificanceSupported(session = getActiveBoxSessionForState()){
     if(isBoxEnteredSummaryOwner(session)&&!supportsBoxSummaryInference(session))return false;
     if(state.tableFormat!=='grouped')return true;
-    if(state.groupLayout==='stacked')return false;
+    if(['stacked','superimposed'].includes(state.groupLayout))return false;
     const analysis=state.groupedStats?.analysis;
     if(analysis==='rowTTests')return true;
     return ['multipleComparisons','twoWayAnovaPostHoc','mixedEffectsREMLPostHoc'].includes(analysis)
@@ -27773,7 +28471,7 @@ ${report.resultsText}` : '');
     }
     if(!significanceSupported){
       const msg = state.tableFormat === 'grouped'
-        ? (state.groupLayout==='stacked'?'Significance brackets require distinct plotted cells; use interleaved or separated bars.':'Select a cell-wise comparison analysis to display significance brackets.')
+        ? (['stacked','superimposed'].includes(state.groupLayout)?'Significance brackets require distinct plotted cells; use interleaved or separated layouts.':'Select a cell-wise comparison analysis to display significance brackets.')
         : BOX_SUMMARY_STATS_NOTICE;
       els.boxShowSignificance.title = msg;
       if(label){ label.title = msg; }
@@ -28114,19 +28812,35 @@ ${report.resultsText}` : '');
     return resolved.effective;
   }
 
+  function normalizeBoxStatsInputsForContext(traces, owner){
+    normalizeBoxStatsSelectionForContext(traces, owner);
+    if(supportsBoxSummaryInference(owner) && state.tableFormat==='grouped'){
+      ensureGroupedStatsDefaults();
+      const policy=resolveBoxStatsModel();
+      if(!policy.summaryGroupedAnalyses.includes(state.groupedStats.analysis)) state.groupedStats.analysis='twoWayAnova';
+      if(!policy.summaryGroupedScopes.includes(state.groupedStats.comparisonScope)) state.groupedStats.comparisonScope='groupsWithinCondition';
+    }
+  }
+
   function primeStatsComputation(traces, svg, helpers, options = {}){
+    prepareBoxStatsComputation(traces, svg, helpers, options)();
+  }
+
+  function prepareBoxStatsComputation(traces, svg, helpers, options = {}){
     const ownerId = resolveBoxExplicitOrBoundTabId(options);
     const owner = ownerId ? getBoxSession(ownerId, { reason: 'box-stats-schema' }, { create: false }) : getActiveBoxSessionForState();
     if((isBoxEnteredSummaryOwner(owner) || traces?.some(trace => trace.enteredSummary)) && !supportsBoxSummaryInference(owner)){
-      suppressBoxObservationStatistics(owner);
-      return;
+      return () => suppressBoxObservationStatistics(owner);
     }
-    normalizeBoxStatsSelectionForContext(traces, owner);
+    const stagedFrame = options.stagedFrame === true;
+    if(owner && !isBoxSessionActiveForModuleState(owner)) return () => {};
+    if(!stagedFrame) normalizeBoxStatsInputsForContext(traces, owner);
     const hasTraces = Array.isArray(traces) && traces.length > 0;
     if(!hasTraces){
-      setBoxStatsAssumptionDiagnosticsState(null, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-      resetStatsComputationState({ placeholder: 'Add data to enable statistics.' });
-      return;
+      return () => {
+        setBoxStatsAssumptionDiagnosticsState(null, owner);
+        resetStatsComputationState({ session: owner, placeholder: 'Add data to enable statistics.' });
+      };
     }
     const requestedReason = typeof options?.reason === 'string' ? options.reason : '';
     const requestedResizePhase = typeof options?.resizePhase === 'string' ? options.resizePhase : '';
@@ -28136,13 +28850,7 @@ ${report.resultsText}` : '');
       ? svg
       : resolveActiveBoxSvg(options?.tabId || null);
     const contextTabId = resolveBoxExplicitOrBoundTabId(options) || resolveBoxTabId(options?.tabId || null);
-    if(supportsBoxSummaryInference(owner) && state.tableFormat==='grouped'){
-      ensureGroupedStatsDefaults();
-      const policy=resolveBoxStatsModel();
-      if(!policy.summaryGroupedAnalyses.includes(state.groupedStats.analysis)) state.groupedStats.analysis='twoWayAnova';
-      if(!policy.summaryGroupedScopes.includes(state.groupedStats.comparisonScope)) state.groupedStats.comparisonScope='groupsWithinCondition';
-    }
-    const previousContext = getBoxStatsContextState(getActiveBoxSessionForState());
+    const previousContext = owner ? owner.cache?.statsContext : state.statsContext;
     const signatureParts = buildBoxStatsSignatureParts(traces);
     if(options.restoreCustomPairs === true){
       const restored = readLegacyBoxStatsCustomPairs(options.legacyCustomPairsSignature, signatureParts);
@@ -28190,31 +28898,35 @@ ${report.resultsText}` : '');
       && Number(state.statsLastRunVersion) > 0
       && state.statsContextSignature
     ){
-      let renderedTransientAnnotations = false;
-      if(annotationGeometryReady && state.showSignificanceBars && state.statsLastAnnotationModel){
-        renderedTransientAnnotations = tryApplyStoredBoxStatsAnnotations({
-          traces,
-          svg: effectiveSvg || null,
-          helpers,
-          version: state.statsContextVersion || state.statsLastRunVersion || 1,
-          signature,
-          tabId: contextTabId || null
-        }, {
-          reason: 'resize-move-transient',
-          transient: true
-        });
-      }
-      if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-        boxLog('Debug: box stats prime skipped during resize move', {
-          version: state.statsLastRunVersion,
-          reason: requestedReason,
-          resizePhase: requestedResizePhase,
-          significance: !!state.showSignificanceBars,
-          renderedTransientAnnotations
-        });
-      }
-      boxStatsResizeMovePrimeSkipCount += 1;
-      return;
+      const context = {
+        traces,
+        svg: annotationGeometryReady ? effectiveSvg : null,
+        helpers,
+        version: state.statsContextVersion || state.statsLastRunVersion || 1,
+        signature,
+        tabId: contextTabId || null
+      };
+      const render = () => annotationGeometryReady && state.showSignificanceBars
+        ? projectStoredBoxStatsAnnotations(normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel, {
+          signature: state.statsContextSignature, version: state.statsContextVersion
+        }), context, { reason: 'resize-move-transient' }) : null;
+      const stagedProjection = stagedFrame ? render() : null;
+      return () => {
+        const projection = stagedFrame ? stagedProjection : render();
+        if(stagedFrame && signature === state.statsContextSignature){
+          setBoxStatsContextState(context, owner);
+        }
+        if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
+          boxLog('Debug: box stats prime skipped during resize move', {
+            version: state.statsLastRunVersion,
+            reason: requestedReason,
+            resizePhase: requestedResizePhase,
+            significance: !!state.showSignificanceBars,
+            renderedTransientAnnotations: projection?.rendered === true
+          });
+        }
+        boxStatsResizeMovePrimeSkipCount += 1;
+      };
     }
     const svgChanged = !!(
       annotationGeometryReady
@@ -28226,8 +28938,8 @@ ${report.resultsText}` : '');
     const rawContextChanged = signature !== state.statsContextSignature;
     const hasResults = !stalePresentationPending
       && !!(els.statsResults && els.statsResults.childNodes && els.statsResults.childNodes.length);
-    const statsOwnerSession = getBoxSession(contextTabId || null, { reason: 'box-stats-context-owner' }, { create: false }) || getActiveBoxSessionForState();
-    const storedResults = getBoxStatsResultsState(statsOwnerSession);
+    const statsOwnerSession = owner;
+    const storedResults = ensureBoxStatsResultsState(owner?.state?.results || boxFallbackStatsResultsState);
     const legacyRowRandomResults=isLegacyRowRandomStatsResult(storedResults,state.groupedStats?.analysis);
     const hasStoredResults = storedResults.hasResults === true && (
       boxStatsPanelModelHasContent(storedResults.panelModel)
@@ -28259,198 +28971,138 @@ ${report.resultsText}` : '');
       && !canPreserveAnnotationsForViewRedraw
       && !canPreserveStoredResults
       && !preserveHydratedResults;
-    let version = state.statsContextVersion || 0;
-    if(contextChanged){
-      version += 1;
-      state.statsLastRunVersion = 0;
-      if(preserveHistoricalResults){
-        updateBoxStatsResultsFields(statsOwnerSession, results => {
-          results.lastRunVersion = 0;
-          results.status = STALE_BOX_CALCULATION_STATUS;
-          if(legacyRowRandomResults){
-            results.rowRandomMethodStale=true;
-            results.analysisId='rowRandomMixed';
-          }
-        });
-        updateBoxSignificanceResultsState(statsOwnerSession, next => {
-          next.statsLastSignificanceEnabled = false;
-          next.storedSignificanceLayoutReapplyPending = false;
-          next.suppressNextStatsSvgReapply = false;
-        });
-        clearBoxSignificanceAnnotations(effectiveSvg);
-      }else{
-        setBoxStatsAnnotationModelState(null, statsOwnerSession);
-        setBoxStatsAssumptionDiagnosticsState(null, statsOwnerSession);
-      }
-      clearBoxStatsRuntimeState(statsOwnerSession, 'box-stats-context-changed');
-    }else if(!version){
-      version = 1;
-    }
-    if(canPreserveStoredResults){
-      state.statsLastRunVersion = version;
-      storedResults.version = version;
-      storedResults.lastRunVersion = version;
-      setBoxStatsResultsState(storedResults, statsOwnerSession, { mirrorActive: false });
-    }
-    if(canPreserveAnnotationsForViewRedraw){
-      const preservedModel = normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel, {
-        signature,
-        version
-      });
-      if(preservedModel){
-        preservedModel.signature = signature;
-        preservedModel.version = Number.isFinite(Number(version)) && Number(version) > 0 ? Number(version) : preservedModel.version;
-        setBoxStatsAnnotationModelState(preservedModel, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
-        boxLog('Debug: box stats context signature updated for view redraw',{
-          previous: state.statsContextSignature,
-          next: signature,
-          version,
-          reason: options?.reason || null
-        });
-      }
-    }
-    const contextSession = statsOwnerSession;
-    const primedContext = setBoxStatsContextState({
-      traces: traces.slice(),
+    const version = contextChanged ? (state.statsContextVersion || 0) + 1 : state.statsContextVersion || 1;
+    const lastRunVersion = canPreserveStoredResults ? version : contextChanged ? 0 : state.statsLastRunVersion;
+    const freshResults = lastRunVersion === version && (hasResults || hasStoredResults);
+    const preserveResults = freshResults || preserveHistoricalResults;
+    const context = {
+      traces,
       svg: annotationGeometryReady ? effectiveSvg : null,
       helpers,
       version,
       signature,
       tabId: contextTabId || null
-    }, contextSession);
-    if(state.statsLastRunVersion === version && (hasResults || hasStoredResults)){
-      setStatsStatus('Statistics up to date.');
-      updateStatsButtonState({ disabled: false, phase: 'current' });
-      updateSignificanceControlState({ statsReady: true });
-    }else if(preserveHistoricalResults){
-      setStatsStatus(STALE_BOX_CALCULATION_STATUS);
-      updateStatsButtonState({ disabled: false });
-      updateSignificanceControlState({ statsReady: false });
-    }else{
-      clearStatsOutputs('Statistics will appear after calculation.', {
-        preservePresentation: options.preserveStalePresentation === true || stalePresentationPending
-      });
-      setStatsStatus(options.preserveStalePresentation === true || stalePresentationPending
-        ? Shared.componentLifecycle.statsCalculation.invalidationMessage('box', contextSession)
-        : 'Statistics ready to calculate.');
-      updateStatsButtonState({ disabled: false });
-      updateSignificanceControlState({ statsReady: false });
+    };
+    let annotationModel = preserveResults && (!contextChanged || preserveHistoricalResults)
+      ? normalizeBoxStatsAnnotationModel(storedResults.annotationModel, { signature, version }) : null;
+    if(canPreserveAnnotationsForViewRedraw && annotationModel){
+      annotationModel = { ...annotationModel, signature, version };
     }
-    const significanceState = getBoxSignificanceResultsState(getBoxSession(contextTabId || null, { reason: 'box-significance-state-context-refresh' }, { create: false }) || getActiveBoxSessionForState());
-    const suppressSvgReapply = !!significanceState.suppressNextStatsSvgReapply;
-    const hasLiveSignificanceAnnotations = !!(
-      annotationGeometryReady
-      && effectiveSvg?.querySelector?.('.box-significance-annotation')
-    );
-    const statsPending = isBoxStatsComputationPending(getBoxSession(contextTabId || null, { reason: 'box-stats-context-pending-read' }, { create: false }) || getActiveBoxSessionForState());
-    const significanceSupported=isPairwiseSignificanceSupported(statsOwnerSession);
-    const needsSvgReapply = significanceSupported&&annotationGeometryReady
-      && svgChanged
-      && !deferAnnotationReapplyForResizeMove
-      && (state.showSignificanceBars || significanceState.statsLastSignificanceEnabled)
-      && !statsPending
-      && !suppressSvgReapply;
-    const needsMissingStoredAnnotationReapply = significanceSupported&&annotationGeometryReady
-      && !svgChanged
-      && !deferAnnotationReapplyForResizeMove
-      && !!state.showSignificanceBars
-      && !!state.statsLastAnnotationModel
-      && !hasLiveSignificanceAnnotations
-      && !statsPending
-      && state.statsLastRunVersion === version
-      && hasResults;
-    const needsViewRedrawAnnotationReapply = significanceSupported&&annotationGeometryReady
-      && !svgChanged
-      && !deferAnnotationReapplyForResizeMove
-      && options?.viewOnly === true
-      && !!state.showSignificanceBars
-      && !!state.statsLastAnnotationModel
-      && !statsPending
-      && (
-        requestedReason === 'resize'
-        || requestedReason === 'show-significance-change'
-        || requestedReason === 'significance-viewport-extension'
-        || requestedReason === 'box-style-payload'
-        || requestedReason === 'significance-tab-activation-layout'
-      );
-    if(deferAnnotationReapplyForResizeMove && (state.showSignificanceBars || significanceState.statsLastSignificanceEnabled)){
-      boxLog('Debug: box stats annotation reapply deferred during resize move', {
-        svgChanged,
-        significance: state.showSignificanceBars,
-        version
-      });
-    }else if(annotationGeometryReady && svgChanged && suppressSvgReapply){
-      updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-        next.suppressNextStatsSvgReapply = false;
-      });
-      boxLog('Debug: box stats svg reapply suppressed',{ significance: state.showSignificanceBars, version });
-    }else if(needsSvgReapply){
-      if(
-        options?.viewOnly === true
-        && requestedReason !== 'significance-tab-activation-layout'
-        && isBoxActivationLayoutRebindReason(requestedReason)
-        && requestBoxStoredSignificanceLayoutReapply(primedContext, 'svg-reapply-layout-settle')
-      ){
-        boxLog('Debug: box stats svg reapply deferred until layout settles',{ requestedReason, significance: state.showSignificanceBars, version });
-      }else if(tryApplyStoredBoxStatsAnnotations(primedContext, { reason: 'svg-reapply' })){
-        boxLog('Debug: box stats annotations restored for new svg',{ svgChanged, significance: state.showSignificanceBars, version });
-        setStatsStatus('Statistics up to date.');
-        updateStatsButtonState({ disabled: false, phase: 'current' });
-        updateSignificanceControlState({ statsReady: true });
-      }else{
-        boxLog('Debug: box stored significance annotations could not be projected for new svg',{ svgChanged, significance: state.showSignificanceBars, version });
-        setStatsStatus(storedResults.hasResults
-          ? 'Saved statistics are available. Recalculate them to restore significance bars.'
-          : 'Calculate statistics to show significance bars.');
-        updateStatsButtonState({ disabled: false });
-        updateSignificanceControlState({ statsReady: false });
-      }
-    }else if(needsViewRedrawAnnotationReapply || needsMissingStoredAnnotationReapply){
-      const reapplyReason = requestedReason || (needsMissingStoredAnnotationReapply ? 'missing-annotation-reapply' : 'view-redraw-reapply');
-      if(tryApplyStoredBoxStatsAnnotations(primedContext, { reason: reapplyReason })){
-        boxLog('Debug: box stats annotations restored for same svg redraw', {
-          reason: reapplyReason || null,
-          significance: state.showSignificanceBars,
-          version
-        });
-        setStatsStatus('Statistics up to date.');
-        updateStatsButtonState({ disabled: false, phase: 'current' });
-        updateSignificanceControlState({ statsReady: true });
-      }else{
-        boxLog('Debug: box stored significance annotations could not be projected for same svg redraw', {
-          reason: reapplyReason || null,
-          significance: state.showSignificanceBars,
-          version
-        });
-        setStatsStatus(storedResults.hasResults
-          ? 'Saved statistics are available. Recalculate them to restore significance bars.'
-          : 'Calculate statistics to show significance bars.');
-        updateStatsButtonState({ disabled: false });
-        updateSignificanceControlState({ statsReady: false });
-      }
-    }
-    consumeBoxStatsComputeAfterContextReady(primedContext);
-    const refreshedSignificanceState = getBoxSignificanceResultsState(getActiveBoxSessionForState());
-    if(
-      annotationGeometryReady
-      && refreshedSignificanceState.statsRestoredNeedsSignificanceReapply
-      && significanceSupported
-      && state.showSignificanceBars
-      && !statsPending
-    ){
-      const restoredAnnotationsApplied = tryApplyStoredBoxStatsAnnotations(primedContext, { reason: 'restored-significance-reapply' });
-      if(restoredAnnotationsApplied){
-        const ownerSession = getBoxSession(contextTabId || null, { reason: 'box-stats-restored-reapply-owner' }, { create: false });
-        if(ownerSession && isBoxSessionActiveForModuleState(ownerSession)){
-          updateBoxSignificanceResultsState(ownerSession, next => {
-            next.statsRestoredNeedsSignificanceReapply = false;
+    const significanceState = normalizeBoxSignificanceResultsState(storedResults.significance);
+    const historicalInvalidation = contextChanged && preserveHistoricalResults;
+    const suppressSvgReapply = !historicalInvalidation && significanceState.suppressNextStatsSvgReapply;
+    const statsPending = !contextChanged && preserveResults && storedResults.runtime?.pending === true;
+    const significanceSupported = isPairwiseSignificanceSupported(statsOwnerSession);
+    const hasLiveSignificanceAnnotations = !!(annotationGeometryReady && effectiveSvg?.querySelector?.('.box-significance-annotation'));
+    const needsSvgReapply = significanceSupported && annotationGeometryReady && svgChanged
+      && !deferAnnotationReapplyForResizeMove && (state.showSignificanceBars || (!historicalInvalidation && significanceState.statsLastSignificanceEnabled))
+      && !statsPending && !suppressSvgReapply;
+    const needsMissingStoredAnnotationReapply = significanceSupported && annotationGeometryReady && !svgChanged
+      && !deferAnnotationReapplyForResizeMove && !!state.showSignificanceBars && !!annotationModel
+      && !hasLiveSignificanceAnnotations && !statsPending && lastRunVersion === version && hasResults;
+    const needsViewRedrawAnnotationReapply = significanceSupported && annotationGeometryReady && !svgChanged
+      && !deferAnnotationReapplyForResizeMove && options.viewOnly === true && !!state.showSignificanceBars
+      && !!annotationModel && !statsPending && ['resize', 'show-significance-change', 'significance-viewport-extension',
+        'box-style-payload', 'significance-tab-activation-layout'].includes(requestedReason);
+    const deferLayoutReapply = needsSvgReapply && options.viewOnly === true
+      && requestedReason !== 'significance-tab-activation-layout' && isBoxActivationLayoutRebindReason(requestedReason)
+      && ((!historicalInvalidation && significanceState.storedSignificanceLayoutReapplyPending)
+        || (state.showSignificanceBars && annotationModel && typeof state.scheduleDraw === 'function' && contextTabId));
+    const normalReapplyReason = needsSvgReapply && !deferLayoutReapply ? 'svg-reapply'
+      : needsViewRedrawAnnotationReapply || needsMissingStoredAnnotationReapply
+        ? requestedReason || (needsMissingStoredAnnotationReapply ? 'missing-annotation-reapply' : 'view-redraw-reapply') : null;
+    const restoreReapply = annotationGeometryReady && preserveResults && significanceState.statsRestoredNeedsSignificanceReapply
+      && significanceSupported && state.showSignificanceBars && !statsPending;
+    const reapplyReason = normalReapplyReason || (restoreReapply ? 'restored-significance-reapply' : null);
+    const render = () => reapplyReason ? projectStoredBoxStatsAnnotations(annotationModel, context, { reason: reapplyReason }) : null;
+    // Candidate annotations are measured before publication; owner context and
+    // annotation metadata are committed only after the scene has been admitted.
+    const stagedProjection = stagedFrame ? render() : null;
+    return () => {
+      if(statsOwnerSession && !isBoxSessionActiveForModuleState(statsOwnerSession)) return;
+      if(contextChanged){
+        state.statsLastRunVersion = 0;
+        if(preserveHistoricalResults){
+          updateBoxStatsResultsFields(statsOwnerSession, results => {
+            results.lastRunVersion = 0;
+            results.status = STALE_BOX_CALCULATION_STATUS;
+            if(legacyRowRandomResults){
+              results.rowRandomMethodStale = true;
+              results.analysisId = 'rowRandomMixed';
+            }
           });
+          updateBoxSignificanceResultsState(statsOwnerSession, next => {
+            next.statsLastSignificanceEnabled = false;
+            next.storedSignificanceLayoutReapplyPending = false;
+            next.suppressNextStatsSvgReapply = false;
+          });
+          if(!stagedFrame) clearBoxSignificanceAnnotations(effectiveSvg);
+        }else{
+          setBoxStatsAnnotationModelState(null, statsOwnerSession);
+          setBoxStatsAssumptionDiagnosticsState(null, statsOwnerSession);
         }
-      }else{
-        setStatsStatus('Saved statistics are available. Recalculate them to restore significance bars.');
-        updateStatsButtonState({ disabled: false });
+        clearBoxStatsRuntimeState(statsOwnerSession, 'box-stats-context-changed');
       }
-    }
+      if(canPreserveStoredResults){
+        state.statsLastRunVersion = version;
+        storedResults.version = version;
+        storedResults.lastRunVersion = version;
+        setBoxStatsResultsState(storedResults, statsOwnerSession, { mirrorActive: false });
+      }
+      if(canPreserveAnnotationsForViewRedraw && annotationModel){
+        setBoxStatsAnnotationModelState(annotationModel, statsOwnerSession);
+      }
+      const primedContext = setBoxStatsContextState(context, statsOwnerSession);
+      if(freshResults){
+        setStatsStatus('Statistics up to date.');
+        updateStatsButtonState({ disabled: false, phase: 'current' });
+        updateSignificanceControlState({ statsReady: true });
+      }else if(preserveHistoricalResults){
+        setStatsStatus(STALE_BOX_CALCULATION_STATUS);
+        updateStatsButtonState({ disabled: false });
+        updateSignificanceControlState({ statsReady: false });
+      }else{
+        clearStatsOutputs('Statistics will appear after calculation.', {
+          session: statsOwnerSession,
+          preservePresentation: options.preserveStalePresentation === true || stalePresentationPending
+        });
+        setStatsStatus(options.preserveStalePresentation === true || stalePresentationPending
+          ? Shared.componentLifecycle.statsCalculation.invalidationMessage('box', statsOwnerSession)
+          : 'Statistics ready to calculate.');
+        updateStatsButtonState({ disabled: false });
+        updateSignificanceControlState({ statsReady: false });
+      }
+      if(!deferAnnotationReapplyForResizeMove && annotationGeometryReady && svgChanged && suppressSvgReapply){
+        updateBoxSignificanceResultsState(statsOwnerSession, next => { next.suppressNextStatsSvgReapply = false; });
+      }
+      if(deferLayoutReapply) requestBoxStoredSignificanceLayoutReapply(primedContext, 'svg-reapply-layout-settle');
+      if(reapplyReason){
+        const projection = stagedFrame ? stagedProjection : render();
+        const rendered = commitBoxStatsAnnotationProjection(projection, statsOwnerSession);
+        if(normalReapplyReason){
+          if(rendered){
+            setStatsStatus('Statistics up to date.');
+            updateStatsButtonState({ disabled: false, phase: 'current' });
+            updateSignificanceControlState({ statsReady: true });
+          }else{
+            setStatsStatus(storedResults.hasResults
+              ? 'Saved statistics are available. Recalculate them to restore significance bars.'
+              : 'Calculate statistics to show significance bars.');
+            updateStatsButtonState({ disabled: false });
+            updateSignificanceControlState({ statsReady: false });
+          }
+        }
+        if(restoreReapply){
+          if(rendered){
+            updateBoxSignificanceResultsState(statsOwnerSession, next => { next.statsRestoredNeedsSignificanceReapply = false; });
+          }else{
+            setStatsStatus('Saved statistics are available. Recalculate them to restore significance bars.');
+            updateStatsButtonState({ disabled: false });
+          }
+        }
+      }
+      consumeBoxStatsComputeAfterContextReady(primedContext);
+    };
   }
 
   function resolveBoxStatsAnnotationTraceMaxValue(context, traceIndex){
@@ -28963,7 +29615,7 @@ ${report.resultsText}` : '');
         (tableModel.columns || []).forEach(col => {
           const td = document.createElement('td');
           const value = Array.isArray(row) ? row[col.index] : (row?.[col.key]);
-          td.textContent = value ?? '';
+          chartStyle.setHtmlMathText(td, value != null ? String(value) : '');
           tr.appendChild(td);
         });
         tbody.appendChild(tr);
@@ -28974,7 +29626,7 @@ ${report.resultsText}` : '');
         const list = document.createElement('div');
         tableModel.footnotes.forEach(note => {
           const item = document.createElement('div');
-          item.textContent = note;
+          chartStyle.setHtmlMathText(item, String(note ?? ''));
           list.appendChild(item);
         });
         wrapper.appendChild(list);
@@ -29416,7 +30068,11 @@ ${report.resultsText}` : '');
   }
 
   function estimateBoxStatsAnnotationMaxLevel(input, options = {}){
-    const model = options.traces ? projectBoxStatsAnnotationModel(input,options.traces).model : normalizeBoxStatsAnnotationModel(input);
+    const center = options.categoryCenter;
+    const projection = options.traces
+      ? projectBoxStatsAnnotationModel(input, options.traces, center)
+      : { model: normalizeBoxStatsAnnotationModel(input), order: null };
+    const model = projection.model;
     if(!model){
       return null;
     }
@@ -29428,18 +30084,10 @@ ${report.resultsText}` : '');
       if(!sorted.length){
         return null;
       }
-      const categoryCount = sorted.reduce(
-        (count, pair) => Math.max(count, pair.ai + 1, pair.bi + 1),
-        Number(model.groupCount) || 0
-      );
-      const pitch = Number.isFinite(options.categoryPitch) && options.categoryPitch > 0
-        ? options.categoryPitch
-        : null;
       assignPairAnnotationLevels(sorted, {
         orientation: options.orientation === 'horizontal' ? 'horizontal' : 'vertical',
-        categoryCenter: pitch && categoryCount > 0
-          ? index => Number(index) * pitch
-          : null,
+        categoryCenter: projection.order && typeof center === 'function'
+          ? index => center(projection.order[index]) : center,
         fontSize: options.fontSize,
         labelMode: options.labelMode,
         pScientific: options.pScientific,
@@ -29465,10 +30113,44 @@ ${report.resultsText}` : '');
     return model;
   }
 
-  function serializeBoxStatsAnnotationModel(model){
-    return normalizeBoxStatsAnnotationModel(model, {
-      signature: model?.signature || state.statsContextSignature,
-      version: model?.version || state.statsContextVersion
+  function serializeBoxDeferredStatsResult(results){
+    return {
+      deferredModel: cloneSimple(results.deferredModel) || null,
+      deferredContextSignature: results.deferredContextSignature || null,
+      deferredContextVersion: Number(results.deferredContextVersion) || 0,
+      deferredAutoShowSignificance: results.deferredAutoShowSignificance === true
+    };
+  }
+
+  function serializeBoxStatsResultPayload(results, {
+    lastRunVersion = results.lastRunVersion, contextSignature = results.signature
+  } = {}){
+    return {
+      rowRandomMethodStale: results.rowRandomMethodStale === true,
+      assumptions: serializeAssumptions(results.assumptions),
+      ...normalizeBoxStatsPanelModel(results.panelModel),
+      tableModel: normalizeBoxStatsTableModel(results.tableModel),
+      ...serializeBoxDeferredStatsResult(results),
+      lastRunVersion: Number(lastRunVersion) || 0,
+      contextSignature: (results.hasResults && results.signature) || contextSignature || null,
+      annotationModel: normalizeBoxStatsAnnotationModel(results.annotationModel, {
+        signature: results.signature || contextSignature,
+        version: results.version || lastRunVersion
+      }),
+      report: cloneSimple(results.report) || null
+    };
+  }
+
+  function publishBoxStatsResultPayload(owner, receipt, values, {
+    reason, autoShowSignificance = false, renderEquivalent = false
+  } = {}){
+    if(!owner || !receipt || receipt.tab.id !== owner.tabId
+      || getBoxSession(owner.tabId, {}, { create: false }) !== owner) return false;
+    const fields = Object.fromEntries(Object.entries(values)
+      .map(([key, value]) => ['config.stats.' + key, value]));
+    if(autoShowSignificance) fields['config.showSignificanceBars'] = true;
+    return global.Main.session.publishDerivedTabPayload(receipt, fields, {
+      reason, renderEquivalent, acceptUnchanged: true
     });
   }
 
@@ -29485,6 +30167,8 @@ ${report.resultsText}` : '');
         node.parentNode.removeChild(node);
       }
     });
+    const expandedFrame = svg.querySelector('g[data-box-frame="1"][data-box-frame-significance-edge]');
+    if(expandedFrame) projectBoxSignificanceFrame(expandedFrame, null, null);
   }
 
   function resolveBoxStatsAnnotationRenderContext(context){
@@ -29535,12 +30219,12 @@ ${report.resultsText}` : '');
     return hasFreshResults;
   }
 
-  function applyBoxStatsAnnotationsFromModel(model, context, options = {}){
+  function projectBoxStatsAnnotations(model, context, options = {}){
     if(!model || model.mode!==state.tableFormat || !isPairwiseSignificanceSupported()){
-      return false;
+      return null;
     }
     if(model.message){
-      return false;
+      return null;
     }
     const renderContext = resolveBoxStatsAnnotationRenderContext(context);
     if(!renderContext){
@@ -29548,24 +30232,18 @@ ${report.resultsText}` : '');
         reason: options.reason || null,
         tabId: context?.tabId || null
       });
-      return false;
+      return null;
     }
     const {svg,valueToCoord}=renderContext;
     const projection=projectBoxStatsAnnotationModel(model,context?.traces,renderContext.categoryCenter);
-    if(!projection.model)return false;
+    if(!projection.model)return null;
     model=projection.model;
     const categoryCenter=projection.order ? index=>renderContext.categoryCenter(projection.order[index]) : renderContext.categoryCenter;
     const helpers=projection.order ? {...renderContext.helpers,
       annotationMaxByTrace:projection.order.map(i=>renderContext.helpers.annotationMaxByTrace?.[i])}
       : renderContext.helpers;
-    const transient = options.transient === true;
     const significanceEnabled = !!state.showSignificanceBars || !!helpers?.significance?.enabled;
-    const currentSignificanceState = transient ? null : getBoxSignificanceResultsState(getActiveBoxSessionForState());
-    if(!transient && !!currentSignificanceState.statsLastSignificanceEnabled !== !!significanceEnabled){
-      updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-        next.statsLastSignificanceEnabled = !!significanceEnabled;
-      });
-    }
+    const result = { enabled: significanceEnabled, rendered: false, maxLevel: null };
     const annotationOpts = { ...helpers?.annotationStyle,
       ...(model.mode === 'grouped' ? { comparisonMethod: model.effectiveComparisonMethod ?? resolveBoxComparisonInferenceMethod() } : {}) };
     const orientation = annotationOpts.orientation === 'horizontal' ? 'horizontal' : 'vertical';
@@ -29600,54 +30278,56 @@ ${report.resultsText}` : '');
     if(pairs.length){
       const renderResult = annotationRuntime.renderPairs(pairs, { reason: 'model-pairs' });
       if(renderResult?.rendered){
-        const current = transient ? null : getBoxSignificanceResultsState(getActiveBoxSessionForState());
-        const currentMaxLevel = normalizeBoxSignificanceMaxLevel(current?.significanceMaxLevel);
-        const renderedMaxLevel = normalizeBoxSignificanceMaxLevel(renderResult.maxLevel);
-        if(!transient && currentMaxLevel !== renderedMaxLevel){
-          updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-            next.significanceMaxLevel = renderedMaxLevel;
-          });
-        }
         syncBoxFrameToSignificanceBounds(svg, orientation);
-        return true;
+        return { ...result, rendered: true, maxLevel: normalizeBoxSignificanceMaxLevel(renderResult.maxLevel) };
       }
-      return false;
+      return result;
     }
-    if(model.mode==='grouped')return false;
+    if(model.mode==='grouped')return result;
     const overallRangeMax = resolveBoxStatsAnnotationRangeMax(context, model.indices);
     if(significanceEnabled && !state.statsPaired && model.groupCount > 2 && model.overall && Number.isFinite(overallRangeMax)){
       const indices = Array.isArray(model.indices) ? model.indices : [];
       const xs = indices.map(idx => categoryCenter(idx));
       annotateOverall(svg, xs, valueToCoord, overallRangeMax, model.overall.p, 0, helpers.annotationStyle);
       syncBoxFrameToSignificanceBounds(svg, orientation);
-      const current = transient ? null : getBoxSignificanceResultsState(getActiveBoxSessionForState());
-      if(!transient && normalizeBoxSignificanceMaxLevel(current?.significanceMaxLevel) !== 0){
-        updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-          next.significanceMaxLevel = 0;
-        });
-      }
-      return true;
+      return { ...result, rendered: true, maxLevel: 0 };
     }else if(!significanceEnabled){
       boxLog('Debug: box overall significance annotation skipped',{ significanceEnabled, groupCount: model.groupCount, overallP: model.overall?.p });
     }
-    return false;
+    return result;
   }
 
-  function tryApplyStoredBoxStatsAnnotations(context, options = {}){
+  function commitBoxStatsAnnotationProjection(projection, owner, options = {}){
+    if(!projection) return false;
+    if(options.transient !== true){
+      const current = getBoxSignificanceResultsState(owner);
+      if(current.statsLastSignificanceEnabled !== projection.enabled
+        || (projection.rendered && normalizeBoxSignificanceMaxLevel(current.significanceMaxLevel) !== projection.maxLevel)){
+        updateBoxSignificanceResultsState(owner, next => {
+          next.statsLastSignificanceEnabled = projection.enabled;
+          if(projection.rendered) next.significanceMaxLevel = projection.maxLevel;
+        });
+      }
+    }
+    return projection.rendered;
+  }
+
+  function applyBoxStatsAnnotationsFromModel(model, context, options = {}){
+    return commitBoxStatsAnnotationProjection(projectBoxStatsAnnotations(model, context, options),
+      getBoxProjectionSession({ reason: 'box-projection-mutation' }), options);
+  }
+
+  function projectStoredBoxStatsAnnotations(model, context, options = {}){
     const contextTabId = context?.tabId || state.statsContextTabId || resolveBoxExplicitOrBoundTabId() || null;
-    const model = normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel, {
-      signature: state.statsContextSignature,
-      version: state.statsContextVersion
-    });
     if(!model || !state.showSignificanceBars || !isPairwiseSignificanceSupported()){
-      return false;
+      return null;
     }
     if(!resolveBoxStatsAnnotationRenderContext(context)){
       boxLog('Debug: box stored significance annotations deferred until graph geometry is ready', {
         reason: options.reason || 'unknown',
         contextTabId
       });
-      return false;
+      return null;
     }
     const svgTabId = context.svg?.dataset?.boxTabId || context.svg?.closest?.('[data-workspace-tab-id]')?.dataset?.workspaceTabId || null;
     if(svgTabId && contextTabId && String(svgTabId) !== String(contextTabId)){
@@ -29656,7 +30336,7 @@ ${report.resultsText}` : '');
         svgTabId,
         contextTabId
       });
-      return false;
+      return null;
     }
     const currentSignature = context.signature || state.statsContextSignature || null;
     if(model.signature && currentSignature && model.signature !== currentSignature){
@@ -29665,26 +30345,19 @@ ${report.resultsText}` : '');
         stored: model.signature,
         current: currentSignature
       });
-      return false;
+      return null;
     }
-    const rendered = applyBoxStatsAnnotationsFromModel(model, context, {
-      transient: options.transient === true,
-      reason: options.reason || null
+    return projectBoxStatsAnnotations(model, context, options);
+  }
+
+  function tryApplyStoredBoxStatsAnnotations(context, options = {}){
+    const model = normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel, {
+      signature: state.statsContextSignature,
+      version: state.statsContextVersion
     });
-    if(rendered){
-      const currentSignificanceState = options.transient === true ? null : getBoxSignificanceResultsState(getActiveBoxSessionForState());
-      if(options.transient !== true && currentSignificanceState.statsLastSignificanceEnabled !== true){
-        updateBoxSignificanceResultsState(getBoxProjectionSession({ reason: 'box-projection-mutation' }), next => {
-          next.statsLastSignificanceEnabled = true;
-        });
-      }
-      boxLog('Debug: box stored significance annotations applied',{
-        reason: options.reason || 'unknown',
-        pairCount: model.pairs.length,
-        version: model.version
-      });
-    }
-    return rendered;
+    const projection = projectStoredBoxStatsAnnotations(model, context, options);
+    return commitBoxStatsAnnotationProjection(projection,
+      getBoxProjectionSession({ reason: 'box-projection-mutation' }), options);
   }
 
   function rejectUnavailableBoxStatsResult(model, owner){
@@ -29709,13 +30382,98 @@ ${report.resultsText}` : '');
       updateStatsCorrectionSummary(model.correctionCount,model);
     }
     const annotationModel=storeBoxStatsAnnotationModel(model);
-    renderBoxStatsFromModel(model, context);
+    if(!renderBoxStatsFromModel(model, context)) return false;
     Shared.statsReporting?.markPanelCurrent?.(els.statsResults);
     Shared.statsReporting?.markPanelCurrent?.(els.statsTable);
     if(annotationModel)applyBoxStatsAnnotationsFromModel(annotationModel, context);
     else clearBoxSignificanceAnnotations(context?.svg);
     refreshSharedStatsReportingPanels('box-stats-model', { synchronous: true });
     return true;
+  }
+
+  function commitBoxMaterializedStatsModel(owner, model, context, receipt, {
+    reason, autoShowSignificance = false
+  } = {}){
+    const api = global.Main.session;
+    if(!isBoxSessionActiveForModuleState(owner) || receipt?.tab.id !== owner.tabId
+      || !api.isDerivedPublicationCurrent(receipt)) return null;
+    const current = getBoxStatsContextState(owner);
+    if(!current || current.signature !== context.signature || current.version !== context.version) return null;
+    const computedSignature = buildStatsSignature(current.traces, model?.postHocResolution, {
+      varianceConcern: model?.assumptionDiagnostics?.varianceConcern === true
+    });
+    const projectionContext = { ...current, signature: computedSignature || current.signature };
+    const previousResults = { ...getBoxStatsResultsState(owner) };
+    const previousVisibility = state.showSignificanceBars;
+    const show = autoShowSignificance && isPairwiseSignificanceSupported(owner)
+      && !receipt.tab.prismBinding?.graphId && !previousVisibility;
+    setBoxStatsContextState(projectionContext, owner);
+    if(show){
+      state.showSignificanceBars = true;
+      if(els.boxShowSignificance) els.boxShowSignificance.checked = true;
+    }
+    state.pendingAutoShowSignificance = false;
+    updateBoxSignificanceResultsState(owner, next => {
+      next.suppressNextStatsSvgReapply = false;
+    });
+    let committed = false;
+    try{
+      if(!applyBoxStatsModel(model, projectionContext)) return null;
+      // The descriptive model has an independent committed-source admission
+      // contract; keep it, and include its admitted result in this publication.
+      commitBoxStatsSummaryTableForSession(owner, projectionContext);
+      refreshSharedStatsReportingPanels(reason || 'box-stats-computed', { synchronous: true });
+      const panelModel = captureBoxStatsPanelModel(owner);
+      if(!panelModel) return null;
+      const results = ensureBoxStatsResultsState({
+        ...getBoxStatsResultsState(owner),
+        analysisId: state.tableFormat === 'grouped' ? normalizeGroupedAnalysisId(state.groupedStats?.analysis) : null,
+        rowRandomMethodStale: false,
+        signature: projectionContext.signature,
+        version: projectionContext.version,
+        lastRunVersion: projectionContext.version,
+        hasResults: true,
+        panelModel,
+        deferredModel: null,
+        deferredContextSignature: null,
+        deferredContextVersion: 0,
+        deferredAutoShowSignificance: false,
+        status: 'Statistics up to date.'
+      });
+      if(!publishBoxStatsResultPayload(owner, receipt, serializeBoxStatsResultPayload(results), {
+        reason, autoShowSignificance: show
+      })) return null;
+      committed = true;
+      setBoxStatsResultsState(results, owner);
+      Object.assign(owner.state.stats, {
+        statsContextVersion: projectionContext.version,
+        statsLastRunVersion: projectionContext.version,
+        statsContextSignature: projectionContext.signature
+      });
+      owner.state.significance.showSignificanceBars = state.showSignificanceBars;
+      state.statsLastRunVersion = projectionContext.version;
+      setStatsStatus(results.status);
+      updateStatsButtonState({ disabled: false, phase: 'current' });
+      updateSignificanceControlState({ statsReady: true });
+      return projectionContext;
+    }finally{
+      if(!committed && api.isDerivedPublicationCurrent(receipt) && isBoxSessionActiveForModuleState(owner)){
+        // Roll back only the unpublished projection, not newer owner edits.
+        previousResults.tableModel = getBoxStatsResultsState(owner).tableModel;
+        setBoxStatsResultsState(previousResults, owner);
+        setBoxStatsContextState(current, owner);
+        state.statsLastRunVersion = previousResults.lastRunVersion;
+        state.showSignificanceBars = previousVisibility;
+        if(els.boxShowSignificance) els.boxShowSignificance.checked = previousVisibility;
+        owner.cache.statsSurfaceRestoreKey = null;
+        if(!restoreBoxStatsResultsState(previousResults, { session: owner, reason: 'box-stats-publication-rejected' })){
+          Shared.statsReporting.markPanelStale(els.statsResults);
+          clearBoxSignificanceAnnotations(current.svg);
+        }
+        setStatsStatus('Statistics could not be published. Recalculate to retry.');
+        updateStatsButtonState({ disabled: false });
+      }
+    }
   }
 
   function normalizeBoxStatsContextState(context){
@@ -30013,6 +30771,12 @@ ${report.resultsText}` : '');
         reason: 'compute-signature-refresh'
       });
     }
+    if(!isBoxEnteredSummaryOwner(statsSession)
+      && !Shared.componentLifecycle.statsCalculation.prepareCommittedSource('box', statsSession)){
+      state.pendingAutoShowSignificance = false;
+      setStatsStatus('Statistics could not be calculated from the committed data.');
+      return false;
+    }
     const previousSignificanceState = getBoxSignificanceResultsState(statsSession);
     const previousSignificanceMaxLevel = normalizeBoxSignificanceMaxLevel(previousSignificanceState.significanceMaxLevel);
     // An immediate invocation supersedes the same owner's deferred request.
@@ -30140,94 +30904,44 @@ ${report.resultsText}` : '');
           values: statsValueCount
         });
       }
-      // Persist the tab payload immediately if the computed results belong to the current context
-      try{
-        if(ownerActive && stillCurrent && state.statsLastRunVersion === context.version){
-          if(userInitiated){
-            persistBoxStatsTabState('stats-computed', statsSession);
-          }else{
-            // Derived import results do not advance the genuine user revision.
-            global.Main?.session?.persistActiveTabState?.(statsSession.tabId, {
-              reason:'stats-computed', origin:'lifecycle',
-              snapshotIntent:{captureLivePayload:true,allowSkipLivePayloadCapture:false}
-            });
-          }
-        }
-      }catch(e){
-        boxLog('Debug: persistActiveTabState after stats compute failed', { err: e?.message || String(e) });
-      }
       if(statsOutcome === 'error'){
         state.pendingAutoShowSignificance = false;
       }
     };
 
     const publishStatsSuccess = (model, refreshReason) => {
-      if(rejectUnavailableBoxStatsResult(model, statsSession)){
-        statsOutcome='unavailable';
+      if(!isCurrentStatsComputationOwner()){
+        statsOutcome = 'cancelled';
         return;
       }
-      const computedSignature = buildStatsSignature(context.traces, model?.postHocResolution, {
-        varianceConcern: model?.assumptionDiagnostics?.varianceConcern === true
-      });
-      if(computedSignature && computedSignature !== context.signature){
-        context = { ...context, signature: computedSignature };
-        setBoxStatsContextState(context, statsSession);
+      if(rejectUnavailableBoxStatsResult(model, statsSession)){
+        statsOutcome = 'unavailable';
+        return;
       }
-      if(canShowSignificance && state.pendingAutoShowSignificance){
-        state.showSignificanceBars = true;
-        if(els.boxShowSignificance){
-          els.boxShowSignificance.checked = true;
-        }
-      }
-      state.pendingAutoShowSignificance = false;
-      updateBoxSignificanceResultsState(statsSession, next => {
-        next.suppressNextStatsSvgReapply = false;
+      const committedContext = commitBoxMaterializedStatsModel(statsSession, model, context, publicationOwner, {
+        reason: refreshReason || 'box-stats-computed',
+        autoShowSignificance: canShowSignificance && state.pendingAutoShowSignificance
       });
-      const latestContext = getBoxStatsContextState(statsSession);
-      const projectionContext = latestContext
-        && latestContext.signature === context.signature
-        && latestContext.version === context.version
-        ? latestContext
-        : context;
-      applyBoxStatsModel(model, projectionContext);
-      renderStatsTableForSession(statsSession, projectionContext.traces);
-      refreshSharedStatsReportingPanels(refreshReason || 'box-stats-computed', { synchronous: true });
-      state.statsLastRunVersion = context.version;
-      setStatsStatus('Statistics up to date.');
-      updateSignificanceControlState({ statsReady: true });
-      refreshSharedStatsReportingPanels('box-stats-before-capture', { synchronous: true });
-      captureBoxStatsResultsState('box-stats-success', statsSession, { captureLivePanel: true, computed: true });
-    };
-
-    const persistDeferredStatsToOwnerPayload = (ownerSession, deferredState, reason = 'box-stats-deferred') => {
-      if(!ownerSession || !publicationOwner || publicationOwner.tab.id !== ownerSession.tabId) return false;
-      return publicationApi.publishDerivedTabPayload(publicationOwner, {
-        'config.stats.deferredModel': cloneSimple(deferredState.deferredModel) || null,
-        'config.stats.deferredContextSignature': deferredState.deferredContextSignature || null,
-        'config.stats.deferredContextVersion': Number(deferredState.deferredContextVersion) || 0,
-        'config.stats.deferredAutoShowSignificance': deferredState.deferredAutoShowSignificance === true
-      }, { reason, renderEquivalent: true });
+      if(committedContext) context = committedContext;
+      else statsOutcome = 'publication-rejected';
     };
 
     const storeDeferredStatsModel = model => {
-      const owner = (statsSession);
-      if(!owner || !model || typeof model !== 'object'){
-        return false;
-      }
-      const results = getBoxStatsResultsState(owner);
-      results.deferredModel = cloneSimple(model) || null;
-      results.deferredContextSignature = context.signature || null;
-      results.deferredContextVersion = Number(context.version) || 0;
-      results.deferredAutoShowSignificance = autoShowSignificanceRequested;
-      setBoxStatsResultsState(results, owner, { mirrorActive: false });
-      if(persistDeferredStatsToOwnerPayload(owner, results, 'box-stats-worker-deferred')){
-        Shared.componentLifecycle?.statsCalculation?.succeeded('box', owner);
-      }
-      boxLog('Debug: box stats worker result stored for inactive owner', {
-        ownerTabId: owner.tabId || null,
-        contextSignature: results.deferredContextSignature,
-        contextVersion: results.deferredContextVersion
-      });
+      const owner = statsSession;
+      if(!owner || !model || typeof model !== 'object') return false;
+      const deferred = {
+        deferredModel: model,
+        deferredContextSignature: context.signature,
+        deferredContextVersion: context.version,
+        deferredAutoShowSignificance: autoShowSignificanceRequested
+      };
+      if(!publishBoxStatsResultPayload(owner, publicationOwner, serializeBoxDeferredStatsResult(deferred), {
+        reason: 'box-stats-worker-deferred', renderEquivalent: true
+      })) return false;
+      updateBoxStatsResultsFields(owner, results => {
+        Object.assign(results, deferred);
+      }, { mirrorActive: false });
+      Shared.componentLifecycle?.statsCalculation?.succeeded('box', owner);
       return true;
     };
 
@@ -30368,10 +31082,14 @@ ${report.resultsText}` : '');
       return false;
     }
     const results = getBoxStatsResultsState(owner);
-    const model = cloneSimple(results.deferredModel) || null;
-    if(!model){
-      return false;
-    }
+    const model = results.deferredModel;
+    if(!model) return false;
+    const api = global.Main.session;
+    const receipt = api.captureDerivedPublicationOwner(owner.tabId);
+    const saved = receipt?.tab.payload?.config?.stats;
+    const deferred = serializeBoxDeferredStatsResult(results);
+    if(!receipt || !Object.entries(deferred).every(([key, value]) =>
+      JSON.stringify(saved?.[key]) === JSON.stringify(value))) return false;
     if(isLegacyRowRandomStatsResult(model,model.analysisId)){
       updateBoxStatsResultsFields(owner,next=>{
         next.deferredModel=null;
@@ -30385,7 +31103,10 @@ ${report.resultsText}` : '');
       },{mirrorActive:false});
       setStatsStatus(STALE_BOX_CALCULATION_STATUS);
       updateSignificanceControlState({statsReady:false});
-      persistBoxStatsTabState(`${reason}-discard-old-row-random-method`,owner);
+      publishBoxStatsResultPayload(owner, receipt, {
+        ...serializeBoxDeferredStatsResult(getBoxStatsResultsState(owner)),
+        rowRandomMethodStale: true, lastRunVersion: 0
+      }, { reason: 'box-deferred-old-method-discarded' });
       return false;
     }
     let context = getBoxStatsContextState(owner);
@@ -30411,56 +31132,35 @@ ${report.resultsText}` : '');
         next.deferredContextVersion = 0;
         next.deferredAutoShowSignificance = false;
       }, { mirrorActive: false });
-      persistBoxStatsTabState(`${reason}-discard-stale`, owner);
+      publishBoxStatsResultPayload(owner, receipt, serializeBoxDeferredStatsResult(getBoxStatsResultsState(owner)), {
+        reason: 'box-deferred-context-discarded'
+      });
       return false;
     }
     if(rejectUnavailableBoxStatsResult(model, owner)) return false;
-    const computedSignature = buildStatsSignature(context.traces, model?.postHocResolution, {
-      varianceConcern: model?.assumptionDiagnostics?.varianceConcern === true
+    return !!commitBoxMaterializedStatsModel(owner, model, context, receipt, {
+      reason, autoShowSignificance: results.deferredAutoShowSignificance
     });
-    if(computedSignature && computedSignature !== context.signature){
-      context = { ...context, signature: computedSignature };
-      setBoxStatsContextState(context, owner);
-    }
-    if(results.deferredAutoShowSignificance === true && isPairwiseSignificanceSupported()){
-      state.showSignificanceBars = true;
-      if(els.boxShowSignificance){
-        els.boxShowSignificance.checked = true;
-      }
-    }
-    state.pendingAutoShowSignificance = false;
-    applyBoxStatsModel(model, context);
-    renderStatsTableForSession(owner, context.traces);
-    refreshSharedStatsReportingPanels('box-stats-deferred-materialized', { synchronous: true });
-    state.statsLastRunVersion = context.version;
-    state.statsContextVersion = context.version;
-    state.statsContextSignature = context.signature || null;
-    setStatsStatus('Statistics up to date.');
-    updateStatsButtonState({ disabled: false, phase: 'current' });
-    updateSignificanceControlState({ statsReady: true });
-    const captured = captureBoxStatsResultsState(reason, owner, { captureLivePanel: true, computed: true });
-    updateBoxStatsResultsFields(owner, next => {
-      next.deferredModel = null;
-      next.deferredContextSignature = null;
-      next.deferredContextVersion = 0;
-      next.deferredAutoShowSignificance = false;
-      next.lastRunVersion = Number(context.version) || next.lastRunVersion || 0;
-      next.version = Number(context.version) || next.version || 0;
-      next.signature = context.signature || next.signature || null;
-      next.hasResults = !!captured?.hasResults || boxStatsPanelModelHasContent(next.panelModel) || boxStatsTableModelHasContent(next.tableModel);
-      next.status = 'Statistics up to date.';
-    }, { mirrorActive: true });
-    persistBoxStatsTabState(reason, owner);
-    boxLog('Debug: deferred box stats model materialized', {
-      tabId: owner.tabId || null,
-      contextSignature: context.signature || null,
-      contextVersion: context.version || 0,
-      reason
-    });
-    return true;
   }
 
-  function requestStatsContextRefresh(reason, session = null){
+  function invalidateBoxScientificResults(reason,owner){
+    if(isBoxSessionActiveForModuleState(owner)) state.statsLastRunVersion = 0;
+    clearBoxStatsResultsState(reason,owner,{preserveSignificance:false});
+    setBoxStatsLastReportState(null,owner);
+    setBoxStatsAnnotationModelState(null,owner);
+    setBoxStatsAssumptionDiagnosticsState(null,owner);
+    updateBoxSignificanceResultsState(owner,next=>{
+      next.statsLastSignificanceEnabled=false;
+      next.storedSignificanceLayoutReapplyPending=false;
+      next.suppressNextStatsSvgReapply=false;
+    });
+    if(isBoxSessionActiveForModuleState(owner)){
+      const svg=resolveActiveBoxSvg(owner.tabId);
+      if(svg) clearBoxSignificanceAnnotations(svg);
+    }
+  }
+
+  function requestStatsContextRefresh(reason, session = null, {settingsPrepared=false}={}){
     const requestedOwner = (session || getActiveBoxSessionForState());
     if(requestedOwner && !isBoxSessionActiveForModuleState(requestedOwner)){ return false; }
     const reasonText = typeof reason === 'string' ? reason : '';
@@ -30470,26 +31170,13 @@ ${report.resultsText}` : '');
         'stats-report-format',
         'stats-advanced-toggle'
       ]).has(reasonText);
-    if(statsConfigChanged){
+    if(statsConfigChanged && !settingsPrepared){
       Shared.componentLifecycle?.statsCalculation?.settingsChanged('box', requestedOwner);
-      state.statsLastRunVersion = 0;
       const ownerSession = requestedOwner || getBoxProjectionSession({ reason: 'box-projection-mutation' }) || getActiveBoxSessionForState();
       // Analysis settings define the result model. Invalidate the durable result snapshot
       // immediately so a view-only redraw cannot resurrect results computed under an old
       // test, multiplicity rule, α/FDR level, or confidence setting.
-      clearBoxStatsResultsState(reasonText || 'stats-config-change', ownerSession, { preserveSignificance: false });
-      setBoxStatsLastReportState(null, ownerSession);
-      setBoxStatsAnnotationModelState(null, ownerSession);
-      setBoxStatsAssumptionDiagnosticsState(null, ownerSession);
-      updateBoxSignificanceResultsState(ownerSession, next => {
-        next.statsLastSignificanceEnabled = false;
-        next.storedSignificanceLayoutReapplyPending = false;
-        next.suppressNextStatsSvgReapply = false;
-      });
-      const activeSvg = resolveActiveBoxSvg(ownerSession?.tabId || getBoxProjectionTabId() || null);
-      if(activeSvg){
-        clearBoxSignificanceAnnotations(activeSvg);
-      }
+      invalidateBoxScientificResults(reasonText || 'stats-config-change',ownerSession);
     }
     const ctx = getBoxStatsContextState(requestedOwner || getActiveBoxSessionForState());
     const hasContext = ctx && Array.isArray(ctx.traces) && ctx.traces.length > 0;
@@ -30560,15 +31247,16 @@ ${report.resultsText}` : '');
 
 
   function renderBoxDraggableAxisTitle({
-    axis, semanticAxis = axis, text, fontSize, defaultPosition, storedPosition, metrics, svg, addAxisElement, drawSession
+    axis, semanticAxis = axis, text, fontSize, defaultPosition, storedPosition, metrics, svg, addAxisElement, drawSession, axisStrokeWidth, positionPlotRect
   }){
     const key = `${axis}Label`;
     const role = `${semanticAxis}Title`;
     let { x, y } = defaultPosition;
-    if(storedPosition?.relX !== undefined && storedPosition?.relY !== undefined){
+    const distancePosition = Shared.cartesianAxisPresentation?.isTitleDistance?.(storedPosition) === true;
+    if(!distancePosition && storedPosition?.relX !== undefined && storedPosition?.relY !== undefined){
       x = metrics.xOrigin + storedPosition.relX * metrics.xScale;
       y = metrics.yOrigin + storedPosition.relY * metrics.yScale;
-    }else if(storedPosition?.x !== undefined && storedPosition?.y !== undefined){
+    }else if(!distancePosition && storedPosition?.x !== undefined && storedPosition?.y !== undefined){
       ({ x, y } = storedPosition);
     }
     const element = addAxisElement('text', {
@@ -30577,22 +31265,19 @@ ${report.resultsText}` : '');
     });
     element.setAttribute('data-box-axis-title', axis);
     element.textContent = text;
+    if(distancePosition){ Shared.cartesianAxisPresentation.positionTitle(element, axis === 'x' ? 'xLabel' : 'yLabel', storedPosition, positionPlotRect, axisStrokeWidth); }
     markFontEditable(element, role, role);
     bindBoxInlineTextInteraction(element, drawSession, semanticAxis + 'Label');
+    const projectPosition = pos => ({
+      x: pos.x, y: pos.y,
+      relX: (pos.x - metrics.xOrigin) / metrics.xScale,
+      relY: (pos.y - metrics.yOrigin) / metrics.yScale
+    });
     const commit = pos => {
       const labels = normalizeBoxLabelState(drawSession.state.labels, drawSession.state);
-      const positions = {
-        ...labels.labelPositions,
-        [key]: {
-          x: pos.x, y: pos.y,
-          relX: (pos.x - metrics.xOrigin) / metrics.xScale,
-          relY: (pos.y - metrics.yOrigin) / metrics.yScale
-        }
-      };
+      const positions = { ...labels.labelPositions, [key]: projectPosition(pos) };
       commitBoxLabelStateToSession({ labelPositions: positions }, drawSession);
-      if(isBoxSessionActiveForModuleState(drawSession)){
-        state.labelPositions = positions;
-      }
+      if(isBoxSessionActiveForModuleState(drawSession)) state.labelPositions = positions;
     };
     Shared.enableLabelDrag?.(element, svg, {
       owner: drawSession,
@@ -30603,7 +31288,7 @@ ${report.resultsText}` : '');
       deferInitialConstraint: true,
       onDragEnd: commit
     });
-    return { element, commit, requiresBoundaryConstraint: hasBoxExplicitLabelPosition(storedPosition) };
+    return { element, key, projectPosition, requiresBoundaryConstraint: hasBoxExplicitLabelPosition(storedPosition) };
   }
 
   async function renderBoxVerticalFrame(context = {}){
@@ -30614,16 +31299,12 @@ ${report.resultsText}` : '');
       addGrid,
       addShade,
       addReference,
-      annotationBaseOffset,
-      annotationBracketSize,
       annotationDataObstaclePadding,
-      annotationLabelFontSize,
-      annotationLevelGap,
-      annotationStrokeWidth,
       applyLogTickOverride,
       axisControlConfig,
       axisLabels,
       axisMetrics,
+      axisRenderInputs,
       axisStroke,
       axisStrokeWidth,
       borderWidthPx,
@@ -30664,7 +31345,6 @@ ${report.resultsText}` : '');
       logBase,
       manualYMaxValue,
       manualYMinValue,
-      maxLevelEstimate,
       overlayPointRadius: fallbackOverlayPointRadius,
       pointMode,
       pointRadius: fallbackPointRadius,
@@ -30680,15 +31360,13 @@ ${report.resultsText}` : '');
       resolveAnnotationDisplayedMaxValue,
       resolveConfiguredPointRadiusForAnnotation,
       resolveDisplayedPointRadiusFallback,
+      resolveCategoryLabelMetrics,
       resolveOrientationRenderRuntime,
       scaleDataMax,
       scaleDataMin,
       shouldRenderZeroReferenceLine,
-      showFrame,
       axisPresentation2d,
       showGrid,
-      showSignificance,
-      significanceStyle,
       svg,
       token,
       traces,
@@ -30696,12 +31374,15 @@ ${report.resultsText}` : '');
       xTitleMeasureProfile,
       yTickMeasureProfile,
     } = context;
+    const { settings: drawAxisSettings, flipped, flipTarget, autoZeroAxes } = axisRenderInputs;
+    const valueBrokenAxis = resolveBoxBrokenAxis('y', drawAxisSettings, flipped);
+    const valueBrokenSegments = chartStyle.normalizeBrokenAxisSegments(valueBrokenAxis?.segments);
     const tickFont = yTickMeasureProfile.fontSpec;
     const xTickFontSize = Number.isFinite(Number(xTickMeasureProfile.fontSizePx)) ? Number(xTickMeasureProfile.fontSizePx) : fs;
     const hasYTitle = String(state.yLabelText == null ? '' : state.yLabelText).trim().length > 0;
     const tickLen = axisMetrics.tickLength;
-    const xMajorTickLength = getAxisMajorTickLength('x') ?? tickLen;
-    const yMajorTickLength = getAxisMajorTickLength('y') ?? tickLen;
+    const xMajorTickLength = getAxisMajorTickLength('x', drawAxisSettings) ?? tickLen;
+    const yMajorTickLength = getAxisMajorTickLength('y', drawAxisSettings) ?? tickLen;
     const tickGap = axisMetrics.tickLabelGap;
     // Cartesian layout owns the canonical drawable frame. Automatic label and
     // significance reserves are presentation geometry and must never be
@@ -30709,33 +31390,16 @@ ${report.resultsText}` : '');
     const existingViewportExtension = 0;
     const baseCanvasWidth = Math.max(50, W);
     const baseCanvasHeight = Math.max(40, H);
-    const verticalLevelStep = resolveSignificanceLevelStepPx(annotationLevelGap, annotationLabelFontSize, 'vertical', annotationStrokeWidth, {
-      labelMode: state.significanceLabelMode,
-      scientific: sanitizeSignificancePScientific(significanceStyle.pScientific),
-      decimals: sanitizeSignificancePDecimals(significanceStyle.pDecimals),
-      bracketSize: annotationBracketSize
-    });
-    const annotationLabelClearance = showSignificance && maxLevelEstimate >= 0
-      ? Math.max(6, (annotationLabelFontSize || 12) * 0.65 + annotationBracketSize * 0.15, annotationStrokeWidth * 2)
-      : 0;
-    // Significance annotations occupy an outward band above the canonical plot.
-    // Keep the plot and bottom label rail unchanged; finalization anchors the
-    // automatic title to the top of the solved envelope above this band.
-    const topExtra = showSignificance && maxLevelEstimate >= 0
-      ? Math.ceil(annotationBaseOffset + Math.max(0, maxLevelEstimate) * verticalLevelStep + annotationLabelClearance)
-      : 0;
-    const significanceDownShiftTarget = showSignificance && maxLevelEstimate >= 0 && Number.isFinite(topExtra) && topExtra > 0
-      ? topExtra
-      : 0;
     let titleBaselineY = null;
-    const resolveBottomLayoutForVerticalShift = (plotWidth, baseBottom) => {
+    let xTickRotateVertical = state.xTickRotateVertical;
+    const resolveCategoryBottomLayout = (plotWidth, baseBottom) => {
       const compactLabelMargin = Math.max(8, Math.round(xTickFontSize * 0.5));
-      const compactBaseBottom = Math.ceil(xMajorTickLength + tickGap + xTickFontSize + compactLabelMargin);
+      const compactBaseBottom = Math.ceil(tickLen + axisMetrics.baselineTickLabelGap + xTickFontSize + compactLabelMargin);
       const requestedBaseBottom = Number.isFinite(Number(baseBottom)) ? Number(baseBottom) : compactBaseBottom;
       const safeBaseBottom = Math.min(Math.max(0, requestedBaseBottom), compactBaseBottom);
-      const manualXAxisLabelAngle = getXAxisTickLabelAngle(drawSession);
-      const previousRotate = manualXAxisLabelAngle === null && state.xTickRotateVertical === true;
-      const categoricalLabelBandWidth = resolveCategoricalLabelBandWidth(plotWidth, labelTexts.length, 'x');
+      const manualXAxisLabelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(drawAxisSettings.x?.labelAngle);
+      const previousRotate = manualXAxisLabelAngle === null && xTickRotateVertical === true;
+      const categoricalLabelBandWidth = resolveCategoryLabelMetrics(plotWidth).band;
       const nextBottomLayout = chartStyle.computeBottomLayout({
         labels: labelTexts,
         fontSize: fs,
@@ -30759,34 +31423,17 @@ ${report.resultsText}` : '');
         }
       });
       if(manualXAxisLabelAngle === null){
-        state.xTickRotateVertical = nextBottomLayout.shouldRotate === true;
+        xTickRotateVertical = nextBottomLayout.shouldRotate === true;
       }
       const xLabelReserve = Math.max(0, Number(nextBottomLayout.requiredBottom ?? nextBottomLayout.bottom) - safeBaseBottom);
       const bottomViewportExtension = Math.ceil(xLabelReserve);
-      const appliedDownShift = 0;
-      const unresolvedDownShift = Math.ceil(significanceDownShiftTarget);
-      if(significanceDownShiftTarget > 0 && debugEnabled){
-        boxLog('Debug: box significance vertical shift allocation',{
-          topExtra: significanceDownShiftTarget,
-          baseBottom: safeBaseBottom,
-          appliedDownShift,
-          unresolvedDownShift,
-          bottomViewportExtension,
-          xLabelReserve,
-          computedBottom: nextBottomLayout.bottom,
-          plotWidth,
-          categoricalLabelBandWidth
-        });
-      }
       return {
         bottomLayout: nextBottomLayout,
         bottomViewportExtension,
-        xLabelReserve,
-        appliedDownShift,
-        unresolvedDownShift
+        xLabelReserve
       };
     };
-    let marginLocal = chartStyle.computeBaseMargins({ fontSize: fs, maxYLabelWidth: 0, hasYTitle, axisMetrics, legendWidth: 0, yTickFontSize: yTickMeasureProfile.fontSizePx, xTickFontSize: xTickMeasureProfile.fontSizePx });
+    let marginLocal = chartStyle.computeBaselineMargins({ fontSize: fs, hasYTitle, axisMetrics, legendWidth: 0, yTickFontSize: yTickMeasureProfile.fontSizePx, xTickFontSize: xTickMeasureProfile.fontSizePx });
     marginLocal.left = Math.max(marginLocal.left, fs * 0.5);
     if(cartesianRenderGeometry?.valid === true){
       marginLocal = { ...cartesianRenderGeometry.margins };
@@ -30799,7 +31446,7 @@ ${report.resultsText}` : '');
     let plotHLocal = Math.max(20, baseCanvasHeight - marginLocal.top - marginLocal.bottom);
     let canvasWidthLocal = baseCanvasWidth;
     let canvasHeightLocal = baseCanvasHeight;
-    let flipAxisLayout = resolveBoxFlipTargetLayout('vertical', marginLocal, {
+    let flipAxisLayout = resolveBoxFlipTargetLayout(flipTarget, marginLocal, {
       plotWidth: plotWLocal,
       plotHeight: plotHLocal,
       canvasWidth: canvasWidthLocal,
@@ -30809,17 +31456,16 @@ ${report.resultsText}` : '');
     plotHLocal = flipAxisLayout.plotHeight;
     canvasWidthLocal = flipAxisLayout.canvasWidth;
     canvasHeightLocal = flipAxisLayout.canvasHeight;
-    let bottomLayoutResult = resolveBottomLayoutForVerticalShift(plotWLocal, marginLocal.bottom);
+    let bottomLayoutResult = resolveCategoryBottomLayout(plotWLocal, marginLocal.bottom);
     let bottomLayout = bottomLayoutResult.bottomLayout;
     let bottomViewportExtension = bottomLayoutResult.bottomViewportExtension;
-    let unresolvedDownShift = bottomLayoutResult.unresolvedDownShift;
     requiredMargins.bottom = Math.max(requiredMargins.bottom, Number(bottomLayout.requiredBottom ?? bottomLayout.bottom) || marginLocal.bottom);
     // Automatic category-label and significance space extend the content
     // envelope. They never alter the canonical user frame or the plot rail.
     canvasHeightLocal = baseCanvasHeight;
     plotWLocal = Math.max(20, baseCanvasWidth - marginLocal.left - marginLocal.right);
     plotHLocal = Math.max(20, canvasHeightLocal - marginLocal.top - marginLocal.bottom);
-    flipAxisLayout = resolveBoxFlipTargetLayout('vertical', marginLocal, {
+    flipAxisLayout = resolveBoxFlipTargetLayout(flipTarget, marginLocal, {
       plotWidth: plotWLocal,
       plotHeight: plotHLocal,
       canvasWidth: baseCanvasWidth,
@@ -30829,7 +31475,7 @@ ${report.resultsText}` : '');
     plotHLocal = flipAxisLayout.plotHeight;
     canvasWidthLocal = flipAxisLayout.canvasWidth;
     canvasHeightLocal = flipAxisLayout.canvasHeight;
-    const yIntervalSetting = getAxisTickInterval('y');
+    const yIntervalSetting = getAxisTickInterval('y', drawAxisSettings, flipped);
     const resolveYTickTargetHeight = () => Math.max(20, plotHLocal);
     let yTickTarget = chartStyle.estimateTickCount(resolveYTickTargetHeight(), { axis: 'y', fallback: 6 });
     let yScale = buildAxisScale({
@@ -30846,7 +31492,7 @@ ${report.resultsText}` : '');
     ensureNegativeAutoAxisLowerPadding(yScale);
     let manualYScale = null;
     if(yIntervalSetting){
-      const rawTickStart = ensureAxisSettings().y?.tickStart;
+      const rawTickStart = drawAxisSettings.y?.tickStart;
       const tickStart = Number.isFinite(rawTickStart)
         ? (logScale ? (rawTickStart > 0 ? transformBoxLogValue(rawTickStart, logBase) : null) : rawTickStart)
         : null;
@@ -30891,15 +31537,16 @@ ${report.resultsText}` : '');
         applyLogTickOverride(yScale);
         ensureNegativeAutoAxisLowerPadding(yScale);
       }
-      if(getBrokenAxisEnabled('y',drawSession)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',drawSession));
+      chartStyle.axisTicks.applyMajorTickOrigin(yScale,drawAxisSettings.y,logScale);
+      if((valueBrokenAxis?.enabled === true)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,valueBrokenSegments);
       updateAxisTickFormatter(yScale.ticks.map(t => logScale ? invertBoxLogValue(t, logBase) : t));
-      tickLabels = getBrokenAxisEnabled('y',drawSession)&&!logScale
-        ?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('y',drawSession),getAxisAdditionalTicks('y',drawSession),formatTick,Number)
+      tickLabels = (valueBrokenAxis?.enabled === true)&&!logScale
+        ?chartStyle.resolveBrokenAxisTickLabels(yScale,valueBrokenSegments,projectBoxAxisAdditionalTicks(drawAxisSettings.y, autoZeroAxes.y),formatTick,Number)
         :yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
       tickWidths = tickLabels.map(lbl => chartStyle.measureText(lbl, tickFont));
       maxTickWidth = Math.max(...tickWidths, 0);
       yLabelGap = maxTickWidth + yMajorTickLength + tickGap;
-      const categoryEndpointInset = resolveCategoricalLabelBandWidth(plotWLocal, labelTexts.length, 'x') * BOX_CATEGORY_EDGE_PITCH_FRACTION;
+      const categoryEndpointInset = resolveCategoryLabelMetrics(plotWLocal).inset;
       const measuredMargins = chartStyle.computeCartesianMarginRequirements({
         fontSize: fs,
         maxYLabelWidth: maxTickWidth,
@@ -30924,7 +31571,7 @@ ${report.resultsText}` : '');
       };
       plotWLocal = Math.max(20, baseCanvasWidth - marginLocal.left - marginLocal.right);
       plotHLocal = Math.max(20, baseCanvasHeight - marginLocal.top - marginLocal.bottom);
-      flipAxisLayout = resolveBoxFlipTargetLayout('vertical', marginLocal, {
+      flipAxisLayout = resolveBoxFlipTargetLayout(flipTarget, marginLocal, {
         plotWidth: plotWLocal,
         plotHeight: plotHLocal,
         canvasWidth: baseCanvasWidth,
@@ -30932,15 +31579,14 @@ ${report.resultsText}` : '');
       });
       plotWLocal = flipAxisLayout.plotWidth;
       plotHLocal = flipAxisLayout.plotHeight;
-      bottomLayoutResult = resolveBottomLayoutForVerticalShift(plotWLocal, marginLocal.bottom);
+      bottomLayoutResult = resolveCategoryBottomLayout(plotWLocal, marginLocal.bottom);
       bottomLayout = bottomLayoutResult.bottomLayout;
       bottomViewportExtension = bottomLayoutResult.bottomViewportExtension;
-      unresolvedDownShift = bottomLayoutResult.unresolvedDownShift;
       requiredMargins.bottom = Math.max(requiredMargins.bottom, Number(bottomLayout.requiredBottom ?? bottomLayout.bottom) || marginLocal.bottom);
       canvasHeightLocal = baseCanvasHeight;
       plotWLocal = Math.max(20, baseCanvasWidth - marginLocal.left - marginLocal.right);
       plotHLocal = Math.max(20, canvasHeightLocal - marginLocal.top - marginLocal.bottom);
-      flipAxisLayout = resolveBoxFlipTargetLayout('vertical', marginLocal, {
+      flipAxisLayout = resolveBoxFlipTargetLayout(flipTarget, marginLocal, {
         plotWidth: plotWLocal,
         plotHeight: plotHLocal,
         canvasWidth: baseCanvasWidth,
@@ -30964,7 +31610,6 @@ ${report.resultsText}` : '');
     const rotatedXLabelLeadingInsetPx = 0;
     const categoricalPlotStart = marginLocal.left;
     const categoricalPlotSpan = Math.max(20, plotWLocal);
-    setBoxHorizontalSpanTarget(null, drawSession, 'vertical-layout-clear-horizontal-span-target');
     const xLabelReservePx = Number.isFinite(Number(bottomLayoutResult?.xLabelReserve))
       ? Math.max(0, Number(bottomLayoutResult.xLabelReserve))
       : 0;
@@ -30976,7 +31621,6 @@ ${report.resultsText}` : '');
       reserves: {
         topPx: topReservePx,
         bottomPx: bottomReservePx,
-        significancePx: Math.max(0, Number(topExtra) || 0),
         xLabelPx: xLabelReservePx,
         leftPx: 0,
         rightPx: 0
@@ -30993,11 +31637,6 @@ ${report.resultsText}` : '');
         leadingInsetPx: rotatedXLabelLeadingInsetPx,
         requiredBottomPx: bottomReservePx,
         maxLabelWidthPx: Number.isFinite(Number(bottomLayout?.maxLabelWidth)) ? Number(bottomLayout.maxLabelWidth) : 0
-      },
-      significance: {
-        enabled: showSignificance,
-        maxLevel: Number.isFinite(Number(maxLevelEstimate)) ? Number(maxLevelEstimate) : null,
-        requiredTopPx: Math.max(0, Number(topExtra) || 0)
       }
     };
     boxLog('Debug: box layout',{
@@ -31005,17 +31644,13 @@ ${report.resultsText}` : '');
       baselineMargins,
       requiredMargins,
       semanticReserves: {
-        categoryLabelPx: Math.max(0, Number(bottomViewportExtension) || 0),
-        significancePx: Math.max(0, Number(unresolvedDownShift) || 0)
+        categoryLabelPx: Math.max(0, Number(bottomViewportExtension) || 0)
       },
       plotW: plotWLocal,
       plotH: plotHLocal,
       rotate: bottomLayout.shouldRotate,
       yTickTarget,
       manualTicks: !!manualYScale,
-      significanceTopReserve: topExtra,
-      significanceDownShiftTarget,
-      significanceDownShiftUnresolved: unresolvedDownShift,
       bottomViewportExtension,
       inlineBottomViewportReserve: false,
       xLabelReservePx,
@@ -31040,11 +31675,11 @@ ${report.resultsText}` : '');
       categoricalMarginStart: categoricalPlotStart,
       linearProjector: ({ value, marginStart, plotLength, scale, valueRange }) => marginStart + plotLength * (1 - (value - scale.min) / valueRange),
       brokenProjector: ({ value, brokenScale, marginStart, plotLength }) => brokenScale.valueToPixel(value, marginStart, plotLength),
-      resolveDisplayedPointMaxHalfWidth: ({ trace, traceIndex, localBand, boxThickness, requestedHalfWidth, pointRadius: localBaseRadius, categoricalLayout }) => {
+      resolveDisplayedPointMaxHalfWidth: ({ trace, traceIndex, localBand, bodyBand, boxThickness, requestedHalfWidth, pointRadius: localBaseRadius, categoricalLayout }) => {
         const sideSlot = resolveVerticalSideDisplaySlot({
           cx: categoricalLayout.resolveCenter(trace, traceIndex),
           localBand,
-          summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, localBand, boxThickness),
+          summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, bodyBand, boxThickness),
           pointRadius: localBaseRadius,
           requestedHalfWidth,
           plotLeft: yAxisX,
@@ -31063,6 +31698,7 @@ ${report.resultsText}` : '');
       ? Number(runtime.overlayPointRadius)
       : fallbackOverlayPointRadius;
     const categoricalLayout = runtime.categoricalLayout;
+    stampBoxGroupSpacing(svg,categoricalLayout);
 
     const bandW = categoricalLayout.bandSize;
     const separatedSpacing = categoricalLayout.separatedSpacing;
@@ -31092,10 +31728,15 @@ ${report.resultsText}` : '');
     const xCenter = categoricalLayout.resolveCenter;
     const stripMinCenterPitch = runtime.stripMinCenterPitch;
     let axisDrawingRole = 'y';
+    const renderedGeometry = {
+      allocationRect: { x: categoricalPlotStart, y: marginLocal.top, width: categoricalPlotSpan, height: plotHLocal },
+      plotRect: { x: yAxisX, y: marginLocal.top, width: plotWUsed, height: plotHLocal }
+    };
     const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
-      plotRect: { x: yAxisX, y: marginLocal.top, width: plotRightX - yAxisX, height: plotHLocal },
+      plotRect: renderedGeometry.plotRect,
       xTicks: categoricalLayout.tickCenters,
       yTicks: yScale.ticks.map(y2px),
+      yUnitPx: !logScale && !brokenScale?.isBroken ? Shared.cartesianAxisPresentation.linearUnitPixels(yScale, renderedGeometry.plotRect.height) : null,
       xMinorTicks: [], yMinorTicks: minorTicksY.map(y2px),
       xMinorTickLength: 0, yMinorTickLength: minorTickStyle.length,
       numericX: false, numericY: true,
@@ -31103,10 +31744,9 @@ ${report.resultsText}` : '');
     });
     const axisRoleGroups = Shared.cartesianAxisPresentation.createRoleGroups(axisLayer || svg, axisPresentation2d,
       { gap: axisPresentationPlan?.offsets.x });
-    const addAxisElement = buildAxisElementAppender(axisStrokeWidth, () => axisRoleGroups?.[axisDrawingRole]);
+    const addAxisElement = buildAxisElementAppender(() => axisRoleGroups?.[axisDrawingRole]);
     const shouldAutoRenderZeroReferenceLine = shouldRenderZeroReferenceLine(yScale) && isYValueVisible(0);
-    const additionalYTicks = syncAutoZeroAxisAdditionalTick('y', shouldAutoRenderZeroReferenceLine,drawSession);
-    syncAutoZeroAxisAdditionalTick('x', false,drawSession);
+    const additionalYTicks = projectBoxAxisAdditionalTicks(drawAxisSettings.y, shouldAutoRenderZeroReferenceLine);
     const showZeroReferenceLine = additionalYTicks.some(entry => isAxisValueNearZero(entry?.value) && entry?.showLine !== false);
     let stackOffsets = null;
     // Keep categorical and value axes joined at the lower plot boundary for every
@@ -31278,7 +31918,7 @@ ${report.resultsText}` : '');
       yMajorTick?.setAttribute?.('data-box-major-tick-axis', 'y');
       const txt = addAxisElement('text',{ x: yAxisX - (yMajorTickLength + tickGap), y, 'font-size': fs, 'text-anchor': 'end', 'dominant-baseline': 'middle', fill: chartStyle.TEXT_COLOR });
       txt.setAttribute('data-box-axis-tick', 'y');
-      txt.textContent = formatTick(logScale ? invertBoxLogValue(t, logBase) : t);
+      chartStyle.setSvgMathText(txt, formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
       markFontEditable(txt,'yTick');
       yTickFontCount += 1;
       yMajorTickLabels.push({ pixel: y, node: txt });
@@ -31372,13 +32012,13 @@ ${report.resultsText}` : '');
       }
     }
     axisDrawingRole = 'x';
-    const xIntervalSetting = getAxisTickInterval('x');
+    const xIntervalSetting = getAxisTickInterval('x', drawAxisSettings, flipped);
     const xInterval = Number.isFinite(xIntervalSetting) && xIntervalSetting > 1 ? Math.max(1, Math.round(xIntervalSetting)) : null;
     const axisXEnd = plotRightX;
     addAxisElement('line',{ x1: yAxisX, y1: xAxisY, x2: axisXEnd, y2: xAxisY, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth, 'data-box-primary-axis': 'x' });
     registerAxisHitLine(addAxisElement, { x1: yAxisX, y1: xAxisY, x2: axisXEnd, y2: xAxisY }, axisControlConfig('x'));
     boxLog('Debug: box axes stroke scaled',{ axisStrokeWidth });
-    renderSharedPlotFrame({ margin: { ...marginLocal, left: yAxisX }, plotW: plotWUsed, plotH: plotHLocal, showFrame, sides: ['top', 'right'], presentationPlan: axisPresentationPlan });
+    renderSharedPlotFrame(axisPresentationPlan);
     const xLabelOffset = xMajorTickLength + tickGap;
     const xLabels = [];
     let xTickFontCount = 0;
@@ -31440,11 +32080,12 @@ ${report.resultsText}` : '');
     boxLog('Debug: box ticks stroke scaled',{ yTickCount: yScale.ticks.length, xTickCount: renderedXTicks, axisStrokeWidth });
     chartStyle.applyLabelOrientation(xLabels, chartStyle.resolveXAxisLabelOrientation(
       bottomLayout,
-      getXAxisTickLabelAngle(drawSession)
+      chartStyle.normalizeOptionalXAxisLabelAngle(drawAxisSettings.x?.labelAngle)
     ));
     if(xInterval && axisLabels.length){
       boxLog('Debug: box x-axis tick filter',{ interval: xInterval, rendered: renderedXTicks, total: axisLabels.length });
     }
+    axisDrawingRole = 'xTitle';
     if(String(state.xLabelText || '').trim()){
       const xTitle = addAxisElement('text', {
         x: yAxisX + plotWLocal / 2,
@@ -31455,16 +32096,18 @@ ${report.resultsText}` : '');
       });
       xTitle.setAttribute('data-box-axis-title', 'x');
       xTitle.textContent = state.xLabelText;
+      Shared.cartesianAxisPresentation?.positionTitle?.(xTitle, 'xLabel', state.labelPositions?.xLabel, { x: yAxisX, y: marginLocal.top, width: plotWLocal, height: plotHLocal }, axisStrokeWidth);
       markFontEditable(xTitle, 'xTitle', 'xTitle');
       bindBoxInlineTextInteraction(xTitle, drawSession, 'xLabel');
     }
     const yLabelOffsetSpan = maxTickWidth + yMajorTickLength + tickGap + axisMetrics.axisTitleGap + fs * 0.5;
-    axisDrawingRole = 'y';
+    axisDrawingRole = 'yTitle';
     const axisTitleBinding = renderBoxDraggableAxisTitle({
       axis: 'y', text: state.yLabelText, fontSize: fs,
       defaultPosition: { x: yAxisX - yLabelOffsetSpan, y: marginLocal.top + plotHLocal / 2 },
       storedPosition: state.labelPositions?.yLabel,
       metrics: { xOrigin: yAxisX, xScale: yLabelOffsetSpan, yOrigin: marginLocal.top, yScale: plotHLocal },
+      positionPlotRect: { x: yAxisX, y: marginLocal.top, width: plotWLocal, height: plotHLocal }, axisStrokeWidth,
       svg, addAxisElement, drawSession
     });
     const renderSwarmPointsVertical = createOrientationSwarmRenderer({
@@ -31507,6 +32150,7 @@ ${report.resultsText}` : '');
         traceIndex: i,
         resolveCenter: xCenter,
         resolveLocalBand: localBandWidthForTrace,
+        bodyBand: runtime.bodyBand,
         valueToPixel: dataValueToPixel
       });
       if(!traceContext){
@@ -31524,6 +32168,7 @@ ${report.resultsText}` : '');
         tooltipGroupName,
         centerCoord: cx,
         localBand,
+        bodyBand,
         boxSpan: boxW,
         spanStart: x0,
         spanEnd: x1,
@@ -31624,7 +32269,7 @@ ${report.resultsText}` : '');
           summary,
           valueList,
           whiskerInfo,
-          localBand,
+          localBand: bodyBand,
           sampleCount,
           wMax,
           outliers,
@@ -31759,7 +32404,7 @@ ${report.resultsText}` : '');
             const sideSlot = resolveVerticalSideDisplaySlot({
               cx,
               localBand,
-              summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, localBand, boxW),
+              summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, bodyBand, boxW),
               pointRadius: resolvedSlotRadius,
               requestedHalfWidth: requestedHalfSpan,
               plotLeft: yAxisX,
@@ -31802,7 +32447,9 @@ ${report.resultsText}` : '');
     finalizeOrientationTraceLayers({
       orientation: 'vertical',
       stackedErrorQueue,
-      connectionMapsByTrace
+      connectionMapsByTrace,
+      resolveCenter:xCenter,
+      valueToPixel:dataValueToPixel
     });
     const traceCenter = idx => {
       const trace = traces[idx];
@@ -31817,27 +32464,25 @@ ${report.resultsText}` : '');
       baselineMargins,
       requiredMargins,
       semanticReserves: {
-        categoryLabelPx: Math.max(0, Number(bottomViewportExtension) || 0),
-        significancePx: Math.max(0, Number(unresolvedDownShift) || 0)
+        categoryLabelPx: Math.max(0, Number(bottomViewportExtension) || 0)
       },
       minimumPlotWidth: Math.max(20, Math.round((fs || 12) * 8)),
       minimumPlotHeight: minPlotHeightPx,
-      plotW: plotWUsed,
-      plotH: plotHLocal,
-      axisFrameSpans: { x: { axis: plotWUsed, frame: plotWLocal }, y: { axis: plotHLocal, frame: plotHLocal } },
+      renderedGeometry,
       categoryCenter: traceCenter,
       valueToCoord: y2px,
       annotationMaxByTrace,
       annotationObstaclePaddingPx,
-      titleX: categoricalPlotStart + plotWUsed / 2,
       titleY: Number.isFinite(titleBaselineY) ? titleBaselineY : (marginLocal.top / 2),
       boundaryLabelBindings: [axisTitleBinding],
+      xTickRotateVertical,
+      autoZeroAxes: { x: false, y: shouldAutoRenderZeroReferenceLine },
+      pointSizingBaseline: runtime.pointSizingProfile.initialized ? runtime.pointSizingProfile.baseline : null,
       flipAxisTargetApplied: flipAxisLayout.applied,
+      flipFrameSize: flipAxisLayout.frameSize,
       baseCanvasHeight,
-      significanceViewportExtension: unresolvedDownShift,
       bottomViewportExtension,
       leftViewportExtension: 0,
-      rightViewportExtension: 0,
       baseCanvasWidth,
       canvasWidth: canvasWidthLocal,
       canvasHeight: canvasHeightLocal
@@ -31852,16 +32497,12 @@ ${report.resultsText}` : '');
       addGrid,
       addShade,
       addReference,
-      annotationBaseOffset,
-      annotationBracketSize,
       annotationDataObstaclePadding,
-      annotationLabelFontSize,
-      annotationLevelGap,
-      annotationStrokeWidth,
       applyLogTickOverride,
       axisControlConfig,
       axisLabels,
       axisMetrics,
+      axisRenderInputs,
       axisStroke,
       axisStrokeWidth,
       borderWidthPx,
@@ -31903,7 +32544,6 @@ ${report.resultsText}` : '');
       logBase,
       manualYMaxValue,
       manualYMinValue,
-      maxLevelEstimate,
       overlayPointRadius: fallbackOverlayPointRadius,
       pointMode,
       pointRadius: fallbackPointRadius,
@@ -31923,11 +32563,8 @@ ${report.resultsText}` : '');
       scaleDataMax,
       scaleDataMin,
       shouldRenderZeroReferenceLine,
-      showFrame,
       axisPresentation2d,
       showGrid,
-      showSignificance,
-      significanceStyle,
       svg,
       token,
       traces,
@@ -31935,6 +32572,9 @@ ${report.resultsText}` : '');
       yTickMeasureProfile,
       yTitleMeasureProfile,
     } = context;
+    const { settings: drawAxisSettings, flipped, flipTarget, autoZeroAxes } = axisRenderInputs;
+    const valueBrokenAxis = resolveBoxBrokenAxis('x', drawAxisSettings, flipped);
+    const valueBrokenSegments = chartStyle.normalizeBrokenAxisSegments(valueBrokenAxis?.segments);
 
     // Flipping changes screen orientation, not the semantic ownership of font styles.
     // Categories remain x-axis data and values remain y-axis data, so their saved
@@ -31952,39 +32592,14 @@ ${report.resultsText}` : '');
     const categoryWidths = labelTexts.map(lbl => chartStyle.measureText(lbl, categoryTickFont));
     const maxCategoryWidth = Math.max(...categoryWidths, 0);
     const tickLen = axisMetrics.tickLength;
-    const xMajorTickLength = getAxisMajorTickLength('x') ?? tickLen;
-    const yMajorTickLength = getAxisMajorTickLength('y') ?? tickLen;
+    const xMajorTickLength = getAxisMajorTickLength('x', drawAxisSettings) ?? tickLen;
+    const yMajorTickLength = getAxisMajorTickLength('y', drawAxisSettings) ?? tickLen;
     const tickGap = axisMetrics.tickLabelGap;
     const baseCanvasWidth = Math.max(50, W);
     const baseCanvasHeight = Math.max(40, H);
     let canvasHeightLocal = baseCanvasHeight;
-    const horizontalLevelStep = resolveSignificanceLevelStepPx(annotationLevelGap, annotationLabelFontSize, 'horizontal', annotationStrokeWidth, {
-      labelMode: state.significanceLabelMode,
-      scientific: sanitizeSignificancePScientific(significanceStyle.pScientific),
-      decimals: sanitizeSignificancePDecimals(significanceStyle.pDecimals),
-      bracketSize: annotationBracketSize
-    });
-    const horizontalLabelClearance = showSignificance && maxLevelEstimate >= 0
-      ? resolveHorizontalSignificanceTerminalClearancePx(
-          annotationLabelFontSize,
-          annotationStrokeWidth,
-          {
-            labelMode: state.significanceLabelMode,
-            scientific: sanitizeSignificancePScientific(significanceStyle.pScientific),
-            decimals: sanitizeSignificancePDecimals(significanceStyle.pDecimals),
-            bracketSize: annotationBracketSize
-          }
-        )
-      : 0;
-    const rightExtra = showSignificance && maxLevelEstimate >= 0
-      ? (annotationBaseOffset + Math.max(0, maxLevelEstimate) * horizontalLevelStep + horizontalLabelClearance)
-      : 0;
-    const rightSignificanceReservePx = showSignificance && maxLevelEstimate >= 0 && Number.isFinite(rightExtra) && rightExtra > 0
-      ? Math.ceil(rightExtra)
-      : 0;
-    let marginLocal = chartStyle.computeBaseMargins({
+    let marginLocal = chartStyle.computeBaselineMargins({
       fontSize: fs,
-      maxYLabelWidth: 0,
       hasYTitle: false,
       axisMetrics,
       legendWidth: 0
@@ -32002,40 +32617,31 @@ ${report.resultsText}` : '');
       tickFontSize: categoryTickFontSize
     });
     const leftLabelReservePx = categoryMargin.extensionPx;
-    const valueTitleRail = xMajorTickLength
-      + tickGap
-      + valueTickFontSize
+    const valueTitleReserve = valueTickFontSize
       + axisMetrics.axisTitleGap
       + valueTitleFontSize
       + axisMetrics.outerPadding;
     marginLocal.top = Math.max(marginLocal.top, fs * 2);
     marginLocal.left = Math.max(baseMarginLeft, fs * 0.5);
     marginLocal.right = Math.max(baseMarginRight, fs);
-    marginLocal.bottom = Math.max(marginLocal.bottom, valueTitleRail);
+    marginLocal.bottom = Math.max(marginLocal.bottom, tickLen + axisMetrics.baselineTickLabelGap + valueTitleReserve);
     if(cartesianRenderGeometry?.valid === true){
       marginLocal = { ...cartesianRenderGeometry.margins };
     }
-    marginLocal.bottom = Math.max(marginLocal.bottom, valueTitleRail);
     const baselineMargins = { ...marginLocal };
     let requiredMargins = {
       ...baselineMargins,
-      left: Math.max(baselineMargins.left, categoryMargin.marginLeft)
+      left: Math.max(baselineMargins.left, categoryMargin.marginLeft),
+      bottom: Math.max(baselineMargins.bottom, xMajorTickLength + tickGap + valueTitleReserve)
     };
-    const flipAxisSpanTarget = getBoxFlipAxisSpanTarget('horizontal');
+    const flipAxisSpanTarget = flipTarget;
     let canvasWidthLocal = baseCanvasWidth;
     let plotWLocal = Math.max(20, canvasWidthLocal - marginLocal.left - marginLocal.right);
     let plotHLocal = Math.max(20, baseCanvasHeight - marginLocal.top - marginLocal.bottom);
-    if(flipAxisSpanTarget){
-      const committedTarget = setBoxHorizontalSpanTarget(flipAxisSpanTarget.plotWidthPx, drawSession, 'horizontal-axis-span-target');
-      updateBoxSignificanceResultsState(drawSession, next => {
-        next.horizontalSignificancePlotWidthTargetPx = committedTarget;
-        next.horizontalSignificanceBaseFrameWidthPx = baseCanvasWidth;
-      });
-    }
     // Significance is derived outward content. Only an explicit flip transition
     // may request a transposed plot span; prior significance reserves never cap
     // the next canonical plot width.
-    let flipAxisLayout = resolveBoxFlipTargetLayout('horizontal', marginLocal, {
+    let flipAxisLayout = resolveBoxFlipTargetLayout(flipTarget, marginLocal, {
       plotWidth: plotWLocal,
       plotHeight: plotHLocal,
       canvasWidth: canvasWidthLocal,
@@ -32045,8 +32651,9 @@ ${report.resultsText}` : '');
     plotHLocal = flipAxisLayout.plotHeight;
     canvasWidthLocal = flipAxisLayout.canvasWidth;
     canvasHeightLocal = flipAxisLayout.canvasHeight;
-    state.xTickRotateVertical = false;
-    const xIntervalSetting = getAxisTickInterval('x');
+    const xIntervalSetting = getAxisTickInterval('x', drawAxisSettings, flipped);
+    const sharedInterval = xIntervalSetting > 0 && (
+      Number.isFinite(manualYMinValue) || Number.isFinite(manualYMaxValue) || !!boxAutoRangeHint);
     const buildHorizontalValueScale = () => {
       let nextScale = buildAxisScale({
         dataMin: scaleDataMin,
@@ -32057,12 +32664,19 @@ ${report.resultsText}` : '');
         manualMin: manualYMinValue,
         manualMax: manualYMaxValue,
         tickStart: boxAutoRangeTickStart,
+        fixedStep: sharedInterval ? xIntervalSetting : null,
         targetTickCount: chartStyle.estimateTickCount(Math.max(plotWLocal, 40), { axis: 'x', fallback: 6 })
       });
-      if(xIntervalSetting){
+      if(sharedInterval){
+        ensureNegativeAutoAxisLowerPadding(nextScale);
+      }else if(xIntervalSetting){
         const manual = buildManualTicks(nextScale.min, nextScale.max, xIntervalSetting);
         if(manual){
           ensureNegativeAutoAxisLowerPadding(manual);
+          if(Number.isFinite(boxAutoRangeTickStart)){
+            manual.ticks = chartStyle.axisTicks.buildAnchoredMajorTicks(
+              manual.min, manual.max, xIntervalSetting, boxAutoRangeTickStart);
+          }
           nextScale = manual;
           boxLog('Debug: box x-axis manual override',{ step: manual.step, tickCount: manual.ticks.length });
         }
@@ -32070,13 +32684,14 @@ ${report.resultsText}` : '');
         applyLogTickOverride(nextScale);
         ensureNegativeAutoAxisLowerPadding(nextScale);
       }
-      if(getBrokenAxisEnabled('x',drawSession)) nextScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(nextScale,getBrokenAxisSegments('x',drawSession));
+      chartStyle.axisTicks.applyMajorTickOrigin(nextScale,drawAxisSettings.x,logScale);
+      if((valueBrokenAxis?.enabled === true)) nextScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(nextScale,valueBrokenSegments);
       return nextScale;
     };
     let yScale = buildHorizontalValueScale();
     updateAxisTickFormatter(yScale.ticks.map(t => logScale ? invertBoxLogValue(t, logBase) : t));
-    const horizontalValueTickLabels = getBrokenAxisEnabled('x',drawSession)&&!logScale
-      ?chartStyle.resolveBrokenAxisTickLabels(yScale,getBrokenAxisSegments('x',drawSession),getAxisAdditionalTicks('x',drawSession),formatTick,Number)
+    const horizontalValueTickLabels = (valueBrokenAxis?.enabled === true)&&!logScale
+      ?chartStyle.resolveBrokenAxisTickLabels(yScale,valueBrokenSegments,projectBoxAxisAdditionalTicks(drawAxisSettings.x, autoZeroAxes.x),formatTick,Number)
       :yScale.ticks.map(t => formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
     const horizontalEndpointMargins = chartStyle.computeXAxisEndpointLabelMargins({
       labels: horizontalValueTickLabels,
@@ -32088,7 +32703,7 @@ ${report.resultsText}` : '');
       left: Math.max(requiredMargins.left, horizontalEndpointMargins.left),
       right: Math.max(requiredMargins.right, horizontalEndpointMargins.right)
     };
-    const manualXAxisLabelAngle = getXAxisTickLabelAngle(drawSession);
+    const manualXAxisLabelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(drawAxisSettings.x?.labelAngle);
     const horizontalBottomLayout = chartStyle.computeBottomLayout({
       labels: horizontalValueTickLabels,
       fontSize: valueTitleFontSize,
@@ -32109,8 +32724,8 @@ ${report.resultsText}` : '');
     const importedMinimumHeight = Number(getBoxGraphGeometryForOwner(drawSession)?.plot?.importedMinimumPlotPx?.y);
     const minPlotHeightPx = flipAxisLayout.applied
       ? Math.max(40, Number.isFinite(importedMinimumHeight) && importedMinimumHeight > 0
-        ? Math.min(Math.round(plotHLocal), importedMinimumHeight)
-        : Math.round(plotHLocal))
+        ? Math.min(plotHLocal, importedMinimumHeight)
+        : plotHLocal)
       : plotMinimum.height;
     const minPlotWidthPx = plotMinimum.width;
     const measuredGeometry = {
@@ -32118,10 +32733,8 @@ ${report.resultsText}` : '');
       reserves: {
         topPx: topReservePx,
         bottomPx: bottomReservePx,
-        significancePx: 0,
         xLabelPx: 0,
-        leftPx: leftLabelReservePx,
-        rightPx: rightSignificanceReservePx
+        leftPx: leftLabelReservePx
       },
       plot: {
         x: marginLocal.left,
@@ -32135,11 +32748,6 @@ ${report.resultsText}` : '');
         rotated: false,
         requiredBottomPx: bottomReservePx,
         maxLabelWidthPx: maxCategoryWidth
-      },
-      significance: {
-        enabled: showSignificance,
-        maxLevel: Number.isFinite(Number(maxLevelEstimate)) ? Number(maxLevelEstimate) : null,
-        requiredTopPx: 0
       }
     };
     if(debugEnabled){
@@ -32147,7 +32755,6 @@ ${report.resultsText}` : '');
         baseCanvasWidth,
         canvasWidthLocal,
         leftLabelReservePx,
-        rightSignificanceReservePx,
         flipAxisTarget: flipAxisSpanTarget,
         topReservePx,
         bottomReservePx,
@@ -32189,15 +32796,15 @@ ${report.resultsText}` : '');
         }
         return marginStart + plotLength / 2;
       },
-      resolveDisplayedPointMaxHalfWidth: ({ trace, traceIndex, localBand, boxThickness, requestedHalfWidth, pointRadius: localBaseRadius, categoricalLayout }) => {
+      resolveDisplayedPointMaxHalfWidth: ({ trace, traceIndex, localBand, bodyBand, boxThickness, requestedHalfWidth, pointRadius: localBaseRadius, categoricalLayout }) => {
         const sideSlot = resolveHorizontalSideDisplaySlot({
           cy: categoricalLayout.resolveCenter(trace, traceIndex),
           localBand,
-          summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, localBand, boxThickness),
+          summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, bodyBand, boxThickness),
           pointRadius: localBaseRadius,
           requestedHalfHeight: requestedHalfWidth,
           plotTop: marginLocal.top,
-          plotBottom: marginLocal.top + plotHLocal
+          plotBottom: categoricalLayout.plotEnd
         });
         return sideSlot.halfHeight;
       }
@@ -32239,6 +32846,7 @@ ${report.resultsText}` : '');
       ]
     });
     const categoricalLayout = runtime.categoricalLayout;
+    stampBoxGroupSpacing(svg,categoricalLayout);
 
     const plotTopY = marginLocal.top;
     const plotBottomY = categoricalLayout.plotEnd;
@@ -32254,10 +32862,15 @@ ${report.resultsText}` : '');
     const displayedPointSharedRadiusProfile = runtime.displayedPointSharedRadiusProfile;
     const displayedPointSharedRadius = runtime.displayedPointSharedRadius;
     let axisDrawingRole = 'y';
+    const renderedGeometry = {
+      allocationRect: { x: marginLocal.left, y: plotTopY, width: plotWLocal, height: plotHLocal },
+      plotRect: { x: marginLocal.left, y: plotTopY, width: plotWLocal, height: categoricalLayout.plotUsed }
+    };
     const axisPresentationPlan = Shared.cartesianAxisPresentation.plan(axisPresentation2d, {
-      plotRect: { x: marginLocal.left, y: plotTopY, width: plotWLocal, height: plotBottomY - plotTopY },
+      plotRect: renderedGeometry.plotRect,
       xTicks: yScale.ticks.map(valueToX),
       yTicks: categoricalLayout.tickCenters,
+      xUnitPx: !logScale && !brokenScaleX?.isBroken ? Shared.cartesianAxisPresentation.linearUnitPixels(yScale, renderedGeometry.plotRect.width) : null,
       xMinorTicks: minorTicksX.map(valueToX), yMinorTicks: [],
       xMinorTickLength: minorTickStyle.length, yMinorTickLength: 0,
       numericX: true, numericY: false,
@@ -32265,10 +32878,9 @@ ${report.resultsText}` : '');
     });
     const axisRoleGroups = Shared.cartesianAxisPresentation.createRoleGroups(axisLayer || svg, axisPresentation2d,
       { gap: axisPresentationPlan?.offsets.x });
-    const addAxisElement = buildAxisElementAppender(axisStrokeWidth, () => axisRoleGroups?.[axisDrawingRole]);
+    const addAxisElement = buildAxisElementAppender(() => axisRoleGroups?.[axisDrawingRole]);
     const shouldAutoRenderZeroReferenceLine = shouldRenderZeroReferenceLine(yScale) && isXValueVisible(0);
-    const additionalXTicks = syncAutoZeroAxisAdditionalTick('x', shouldAutoRenderZeroReferenceLine,drawSession);
-    syncAutoZeroAxisAdditionalTick('y', false,drawSession);
+    const additionalXTicks = projectBoxAxisAdditionalTicks(drawAxisSettings.x, shouldAutoRenderZeroReferenceLine);
     const showZeroReferenceLine = additionalXTicks.some(entry => isAxisValueNearZero(entry?.value) && entry?.showLine !== false);
     let stackOffsets = null;
     if(gridLayer){
@@ -32296,7 +32908,7 @@ ${report.resultsText}` : '');
     const yAxisLeft = marginLocal.left;
     addAxisElement('line',{ x1: yAxisLeft, y1: plotTopY, x2: yAxisLeft, y2: plotBottomY, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth, 'data-box-primary-axis': 'y' });
     registerAxisHitLine(addAxisElement, { x1: yAxisLeft, y1: plotTopY, x2: yAxisLeft, y2: plotBottomY }, axisControlConfig('y'));
-    const yIntervalSetting = getAxisTickInterval('y');
+    const yIntervalSetting = getAxisTickInterval('y', drawAxisSettings, flipped);
     const yInterval = Number.isFinite(yIntervalSetting) && yIntervalSetting > 1 ? Math.max(1, Math.round(yIntervalSetting)) : null;
     let renderedYTicks = 0;
     const categoryTickCenters = categoricalLayout.tickCenters;
@@ -32388,7 +33000,7 @@ ${report.resultsText}` : '');
       const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(valueTickFontSize, xMajorTickLength, tickGap) : 0;
       const txt = addAxisElement('text',{ x, y: xAxisBottom + xMajorTickLength + tickGap + extra, 'font-size': valueTickFontSize, 'text-anchor': 'middle', fill: chartStyle.TEXT_COLOR });
       txt.setAttribute('data-box-axis-tick', 'x');
-      txt.textContent = formatTick(logScale ? invertBoxLogValue(t, logBase) : t);
+      chartStyle.setSvgMathText(txt, formatTick(logScale ? invertBoxLogValue(t, logBase) : t));
       markFontEditable(txt, 'yTick');
       Shared.applyTextBaseline && Shared.applyTextBaseline(txt, 'hanging', valueTickFontSize);
       xMajorTickLabels.push({ pixel: x, node: txt });
@@ -32555,7 +33167,7 @@ ${report.resultsText}` : '');
       addAxisElement('line',{ x1: yAxisLeft, y1: xAxisBottom, x2: marginLocal.left + plotWLocal, y2: xAxisBottom, stroke: axisStroke, 'stroke-linecap': 'square', 'stroke-width': axisStrokeWidth, 'data-box-primary-axis': 'x' });
       registerAxisHitLine(addAxisElement, { x1: yAxisLeft, y1: xAxisBottom, x2: marginLocal.left + plotWLocal, y2: xAxisBottom }, axisControlConfig('x', { min: yScale.min, max: yScale.max, step: yScale.step }));
     }
-    renderSharedPlotFrame({ margin: marginLocal, plotW: plotWLocal, plotH: plotHLocal, showFrame, sides: ['top', 'right'], presentationPlan: axisPresentationPlan });
+    renderSharedPlotFrame(axisPresentationPlan);
     const defaultXLabelX = marginLocal.left + plotWLocal / 2;
     const defaultXLabelY = horizontalBottomLayout
       ? xAxisBottom + horizontalBottomLayout.titleOffset
@@ -32565,11 +33177,13 @@ ${report.resultsText}` : '');
         + valueTickFontSize
         + axisMetrics.axisTitleGap
         + valueTitleFontSize;
+    axisDrawingRole = 'xTitle';
     const axisTitleBinding = renderBoxDraggableAxisTitle({
       axis: 'x', semanticAxis: 'y', text: state.yLabelText, fontSize: valueTitleFontSize,
       defaultPosition: { x: defaultXLabelX, y: defaultXLabelY },
       storedPosition: state.labelPositions?.xLabel,
       metrics: { xOrigin: marginLocal.left, xScale: plotWLocal, yOrigin: xAxisBottom, yScale: plotHLocal + marginLocal.top },
+      positionPlotRect: { x: marginLocal.left, y: plotTopY, width: plotWLocal, height: plotHLocal }, axisStrokeWidth,
       svg, addAxisElement, drawSession
     });
     const stackedErrorQueue = [];
@@ -32596,6 +33210,7 @@ ${report.resultsText}` : '');
         traceIndex: i,
         resolveCenter: categoryCenter,
         resolveLocalBand: localBandHeightForTrace,
+        bodyBand: runtime.bodyBand,
         valueToPixel: dataValueToPixel
       });
       if(!traceContext){
@@ -32613,6 +33228,7 @@ ${report.resultsText}` : '');
         tooltipGroupName,
         centerCoord: cy,
         localBand,
+        bodyBand,
         boxSpan: boxH,
         spanStart: y0,
         spanEnd: y1,
@@ -32712,7 +33328,7 @@ ${report.resultsText}` : '');
           summary,
           valueList,
           whiskerInfo,
-          localBand,
+          localBand: bodyBand,
           sampleCount,
           wMax,
           outliers,
@@ -32858,11 +33474,11 @@ ${report.resultsText}` : '');
             const sideSlot = resolveHorizontalSideDisplaySlot({
               cy,
               localBand,
-              summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, localBand, boxH),
+              summaryHalfSpan: resolveBoxSideSummaryHalfSpan(graphTypeRaw, bodyBand, boxH),
               pointRadius: resolvedSlotRadius,
               requestedHalfHeight: requestedHalfSpan,
               plotTop: marginLocal.top,
-              plotBottom: marginLocal.top + plotHLocal
+              plotBottom: categoricalLayout.plotEnd
             });
             return sideSlot
               ? { centerCoord: sideSlot.centerY, halfSpan: sideSlot.halfHeight }
@@ -32901,7 +33517,9 @@ ${report.resultsText}` : '');
     finalizeOrientationTraceLayers({
       orientation: 'horizontal',
       stackedErrorQueue,
-      connectionMapsByTrace
+      connectionMapsByTrace,
+      resolveCenter:categoryCenter,
+      valueToPixel:dataValueToPixel
     });
     const traceCenter = idx => {
       const trace = traces[idx];
@@ -32916,26 +33534,25 @@ ${report.resultsText}` : '');
       baselineMargins,
       requiredMargins,
       semanticReserves: {
-        categoryLabelPx: Math.max(0, Number(leftLabelReservePx) || 0),
-        significancePx: Math.max(0, Number(rightSignificanceReservePx) || 0)
+        categoryLabelPx: Math.max(0, Number(leftLabelReservePx) || 0)
       },
       minimumPlotWidth: minPlotWidthPx,
       minimumPlotHeight: minPlotHeightPx,
-      plotW: plotWLocal,
-      plotH: plotHLocal,
-      axisFrameSpans: { x: { axis: plotWLocal, frame: plotWLocal }, y: { axis: categoricalLayout.plotUsed, frame: plotHLocal } },
+      renderedGeometry,
       categoryCenter: traceCenter,
       valueToCoord: valueToX,
       annotationMaxByTrace,
       annotationObstaclePaddingPx,
       flipAxisTargetApplied: flipAxisLayout.applied,
-      titleX: marginLocal.left + plotWLocal / 2,
+      flipFrameSize: flipAxisLayout.frameSize,
       titleY: marginLocal.top / 2,
       boundaryLabelBindings: [axisTitleBinding],
-      significanceViewportExtension: 0,
+      xTickRotateVertical: false,
+      autoZeroAxes: { x: shouldAutoRenderZeroReferenceLine, y: false },
+      pointSizingBaseline: runtime.pointSizingProfile.initialized ? runtime.pointSizingProfile.baseline : null,
+      horizontalSpanTarget: flipAxisSpanTarget,
       bottomViewportExtension: 0,
       leftViewportExtension: leftLabelReservePx,
-      rightViewportExtension: rightSignificanceReservePx,
       baseCanvasWidth,
       baseCanvasHeight,
       canvasWidth: canvasWidthLocal,
@@ -32989,8 +33606,8 @@ ${report.resultsText}` : '');
       annotationLevelGap,
       annotationBracketSize,
       axisMetrics,
+      axisRenderInputs,
       showGrid,
-      showFrame,
       axisPresentation2d,
       logScale,
       logBase,
@@ -33041,6 +33658,7 @@ ${report.resultsText}` : '');
       checkpoint = null,
       finalizationContext = null
     } = context;
+    const { settings: drawAxisSettings } = axisRenderInputs;
     const axisFormatOptions = {
       notation: numericAxisKey === 'x' ? boxAxisNotationX : boxAxisNotationY,
       maxDecimals: 2,
@@ -33067,6 +33685,16 @@ ${report.resultsText}` : '');
     const addGrid = (tag, attrs) => appendToLayer(gridLayer || svg, tag, attrs);
     const addShade = (tag, attrs) => appendToLayer(shadeLayer || svg, tag, attrs);
     const addReference = (tag, attrs) => appendToLayer(referenceLayer || dataLayer || svg, tag, attrs);
+    const connectionStrokeAttrs=(style,defaultColor,defaultOpacity,context)=>{
+      const configured=Number(style?.thickness);
+      const width=Number.isFinite(configured)&&configured>0?Math.max(0.2,configured)
+        :chartStyle.scaleStrokeWidth(0.9,styleScaleInfo,{context,min:0.2});
+      const pattern=getSummaryStrokePatternAttrs(width,sanitizeSummaryLinePattern(style?.pattern??style?.linePattern));
+      return {fill:'none',stroke:style?.color||defaultColor||chartStyle.TEXT_COLOR||'#2d2d2d',
+        'stroke-width':width,'stroke-linecap':pattern['stroke-linecap']||'round','stroke-linejoin':'round',
+        'stroke-opacity':clampSummaryOpacity(style?.opacity)??defaultOpacity,
+        ...(pattern['stroke-dasharray']?{'stroke-dasharray':pattern['stroke-dasharray']}:{})};
+    };
     const drawBoxPointConnectionsFromTraceMaps = (tracePointMaps, options = {}) => {
       if(!connectPointsActive){
         return { drawn: false, segmentCount: 0, rowCount: 0 };
@@ -33081,28 +33709,10 @@ ${report.resultsText}` : '');
         'data-orientation': options.orientation === 'horizontal' ? 'horizontal' : 'vertical'
       });
       lineLayer.setAttribute('fill', 'none');
-      const connectionStyle = normalizeStyleObject(state.connectionLineStyle) || null;
-      const connectionStrokeWidthConfigured = Number(connectionStyle?.thickness);
-      const connectionStrokeWidth = Number.isFinite(connectionStrokeWidthConfigured) && connectionStrokeWidthConfigured > 0
-        ? Math.max(0.2, connectionStrokeWidthConfigured)
-        : chartStyle.scaleStrokeWidth(0.9, styleScaleInfo, { context: 'box-point-connection', min: 0.2 });
-      const connectionPattern = sanitizeSummaryLinePattern(connectionStyle?.pattern ?? connectionStyle?.linePattern);
-      const connectionPatternAttrs = getSummaryStrokePatternAttrs(connectionStrokeWidth, connectionPattern);
-      const connectionOpacity = clampSummaryOpacity(connectionStyle?.opacity);
-      const connectionStrokeColor = connectionStyle?.color || chartStyle.TEXT_COLOR || '#2d2d2d';
-      const connectionPath = appendToLayer(lineLayer, 'path', {
-        d: pathInfo.d,
-        fill: 'none',
-        stroke: connectionStrokeColor,
-        'stroke-width': connectionStrokeWidth,
-        'stroke-linecap': connectionPatternAttrs['stroke-linecap'] || 'round',
-        'stroke-linejoin': 'round',
-        'stroke-opacity': connectionOpacity == null ? 0.8 : connectionOpacity,
-        'data-box-point-connections': '1'
+      const connectionPath = appendToLayer(lineLayer,'path',{
+        d:pathInfo.d,...connectionStrokeAttrs(drawSession.state.visual.connectionLineStyle,null,0.8,'box-point-connection'),
+        'data-box-point-connections':'1'
       });
-      if(connectionPatternAttrs['stroke-dasharray']){
-        connectionPath.setAttribute('stroke-dasharray', connectionPatternAttrs['stroke-dasharray']);
-      }
       attachBoxConnectionHandler(connectionPath);
       const pointGroups = Array.from((dataLayer || svg).querySelectorAll('g[data-export-layer="box-points"]'));
       pointGroups.forEach(group => {
@@ -33163,51 +33773,6 @@ ${report.resultsText}` : '');
       userFrame: { width: W, height: H },
       transaction: cartesianTransaction
     }) || null;
-    let maxLevelEstimate = 0;
-    if(showSignificance){
-      const annotationMargins = cartesianRenderGeometry?.valid === true
-        ? cartesianRenderGeometry.margins
-        : chartStyle.computeBaseMargins({
-            fontSize: fs,
-            maxYLabelWidth: 0,
-            hasYTitle: String(state.yLabelText == null ? '' : state.yLabelText).trim().length > 0,
-            axisMetrics,
-            legendWidth: 0,
-            yTickFontSize: yTickMeasureProfile.fontSizePx,
-            xTickFontSize: xTickMeasureProfile.fontSizePx
-          });
-      if(cartesianRenderGeometry?.valid !== true){
-        annotationMargins.left = Math.max(annotationMargins.left, fs * 0.5);
-      }
-      const annotationModel = normalizeBoxStatsAnnotationModel(state.statsLastAnnotationModel);
-      const annotationCategoryCount = Math.max(1, annotationModel?.mode==='grouped'?traces.length:Number(annotationModel?.groupCount) || selectionCount);
-      const annotationCategoryPitch = Math.max(
-        20,
-        W - (Number(annotationMargins.left) || 0) - (Number(annotationMargins.right) || 0)
-      ) / annotationCategoryCount;
-      const annotationModelMaxLevel = estimateBoxStatsAnnotationMaxLevel(state.statsLastAnnotationModel, {
-        orientation: isFlipped ? 'horizontal' : 'vertical',
-        traces,
-        categoryPitch: annotationCategoryPitch,
-        fontSize: annotationLabelFontSize,
-        labelMode: state.significanceLabelMode,
-        pScientific: significanceStyle.pScientific,
-        pDecimals: significanceStyle.pDecimals
-      });
-      const significanceMaxLevel = Number(activeSignificanceState.significanceMaxLevel);
-      if(Number.isFinite(annotationModelMaxLevel) && annotationModelMaxLevel >= 0){
-        maxLevelEstimate = annotationModelMaxLevel;
-      }else if(Number.isFinite(significanceMaxLevel) && significanceMaxLevel >= 0){
-        maxLevelEstimate = significanceMaxLevel;
-      }else if(selectionCount > 1){
-          if(selectionCount === 2){
-            maxLevelEstimate = 0;
-          }else{
-            maxLevelEstimate = Math.min(selectionCount - 1, 3);
-          }
-      }
-    }
-
     function buildManualTicks(minVal, maxVal, step){
       const safeStep = Number(step);
       if(!Number.isFinite(minVal) || !Number.isFinite(maxVal)){
@@ -33326,6 +33891,7 @@ ${report.resultsText}` : '');
         hasExplicitSize = () => false,
         projectPointCoord = value => value,
         resolveLocalBand = () => 0,
+        bodyBand,
         resolveMaxHalfWidth = ({ requestedHalfWidth }) => requestedHalfWidth,
         tokenGuard = null
       } = config || {};
@@ -33349,7 +33915,7 @@ ${report.resultsText}` : '');
           pointCoords[idx] = projectPointCoord(values[idx], trace, i);
         }
         const localBand = resolveLocalBand(trace, i);
-        const boxThickness = resolveBoxCategoricalBodySpan(localBand, pointMode);
+        const boxThickness = resolveBoxCategoricalBodySpan(bodyBand, pointMode);
         const requestedHalfWidth = overlayMode
           ? Math.max(requestedPointRadius * 1.1, boxThickness * 0.3)
           : Math.max(requestedPointRadius * 1.1, boxThickness * 0.1);
@@ -33357,6 +33923,7 @@ ${report.resultsText}` : '');
           trace,
           traceIndex: i,
           localBand,
+          bodyBand,
           boxThickness,
           requestedHalfWidth,
           pointRadius: baseRadius
@@ -33558,6 +34125,12 @@ ${report.resultsText}` : '');
       }
       return { pts, maxOffsetUsed };
     }
+    const legendPointSamples = new Map();
+    function recordLegendPointSample(index, shape, halfExtent, paint){
+      if(!finalizationContext?.matchLegendMarkers || legendPointSamples.has(index)) return;
+      legendPointSamples.set(index, { ...paint, shape,
+        radius: halfExtent / symbolGeometry.resolveEqualAreaHalfExtent(shape, 1) });
+    }
     async function renderSwarmPointsShared(config = {}){
       const sourceValues = Array.isArray(config.valueList) ? config.valueList : [];
       const visibleIndices = sourceValues.flatMap((value, index) => Number.isFinite(value) ? [index] : []);
@@ -33664,6 +34237,9 @@ ${report.resultsText}` : '');
               : fallbackPreviewRadius;
           }
           recordBoxSymbolClipPadding(group, scaledEffectiveRadius, Number(previousRenderState?.strokeWidth) || 0);
+          if(debugLabel === 'individual' && valueList?.length && previousRenderState){
+            recordLegendPointSample(styleTraceIndex, fallbackPreviewShape, scaledEffectiveRadius, previousRenderState.style);
+          }
           if(debugEnabled && debugLabel === 'individual'){
             boxLog('Debug: box resize canvas preview reused during move', {
               orientation,
@@ -33841,6 +34417,12 @@ ${report.resultsText}` : '');
       const multiplier = opacityMultiplier ?? 1;
       const effectiveOpacity = Math.max(0, Math.min(1, paint.fillOpacity * multiplier));
       const effectiveOutlineOpacity = Math.max(0, Math.min(1, paint.strokeOpacity * multiplier));
+      if(debugLabel === 'individual' && pointCount > 0){
+        recordLegendPointSample(styleTraceIndex, effectiveShape, effectiveRadius, {
+          fill: effectiveFill, stroke: effectiveStroke, strokeWidth: effectiveStrokeWidth,
+          fillOpacity: effectiveOpacity, strokeOpacity: effectiveOutlineOpacity
+        });
+      }
       const spreadScale = !approximateLayout && useStrictStripSpacing
         ? computeStripSpreadScale({
             minCenterPitch,
@@ -33853,7 +34435,7 @@ ${report.resultsText}` : '');
       const useBatchPath = !approximateLayout
         && !disableBatchPath
         && pointCount > BOX_POINT_BATCH_THRESHOLD
-        && BATCHABLE_POINT_SHAPES.has(effectiveShape);
+        && BOX_POINT_SHAPE_VALUES.has(effectiveShape);
       const useResizeCanvasPreview = !approximateLayout && canvasPointLayerEnabled;
       if(debugEnabled && debugLabel === 'individual'){
         boxLog('Debug: box strip point render resolved',{
@@ -34078,21 +34660,12 @@ ${report.resultsText}` : '');
       return { swarm, maxOffsetUsed: Math.max(maxOffsetUsed, swarm?.maxOffsetUsed || 0), effectiveRadius, collectPointsByRow };
     }
 
-    const buildAxisElementAppender = (axisStrokeWidthLocal, resolveRoleGroup = null) => (tag, attrs) => {
+    const buildAxisElementAppender = (resolveRoleGroup = null) => (tag, attrs) => {
       const attrMap = attrs && typeof attrs === 'object' ? attrs : {};
       const node = appendToLayer(resolveRoleGroup?.() || axisLayer || svg, tag, attrMap);
       const strokeValue = typeof attrMap.stroke === 'string' ? attrMap.stroke : '';
-      if(strokeValue && strokeValue !== 'transparent'){
-        if(strokeValue === axisStroke){
-          node.setAttribute('data-box-axis-color-target', '1');
-        }
-        const strokeWidthRaw = Number(attrMap['stroke-width']);
-        if(Number.isFinite(strokeWidthRaw) && strokeWidthRaw > 0){
-          node.setAttribute('data-box-axis-stroke-target', '1');
-          if(Number.isFinite(axisStrokeWidthLocal) && axisStrokeWidthLocal > 0){
-            node.setAttribute('data-box-axis-width-factor', String(strokeWidthRaw / axisStrokeWidthLocal));
-          }
-        }
+      if(strokeValue && strokeValue !== 'transparent' && strokeValue === axisStroke){
+        node.setAttribute('data-box-axis-color-target', '1');
       }
       return node;
     };
@@ -34109,48 +34682,27 @@ ${report.resultsText}` : '');
       axisControls.registerAxisElement(hitLine, config);
       return hitLine;
     };
-    const renderSharedPlotFrame = (config = {}) => {
-      const margin = config?.margin || {};
-      const plotW = Number(config?.plotW);
-      const plotH = Number(config?.plotH);
-      const sides = Array.isArray(config?.sides) ? config.sides : ['top', 'right'];
-      const presentationPlan = config?.presentationPlan || null;
-      const frameVisible = presentationPlan
-        ? presentationPlan.frameSides.length > 0 || presentationPlan.scaleBars.x > 0 || presentationPlan.scaleBars.y > 0
-        : config?.showFrame !== false;
-      boxLog('Debug: box frame request',{ stroke: axisStroke, showFrame: frameVisible, axisStrokeWidth });
-      const doc = svg.ownerDocument || global.document;
-      const frameGroup = doc?.createElementNS ? doc.createElementNS(NS, 'g') : null;
-      if(frameGroup){
-        frameGroup.setAttribute('stroke-width', axisStrokeWidth);
-        frameGroup.setAttribute('fill', 'none');
-        frameGroup.setAttribute('stroke', axisStroke);
-        frameGroup.setAttribute('data-box-frame', '1');
-        frameGroup.setAttribute('data-box-axis-color-target', '1');
-        frameGroup.setAttribute('data-box-axis-stroke-target', '1');
-        frameGroup.setAttribute('data-box-axis-width-factor', '1');
-        frameGroup.setAttribute('data-box-frame-base-left', String(Number(margin.left)));
-        frameGroup.setAttribute('data-box-frame-base-top', String(Number(margin.top)));
-        frameGroup.setAttribute('data-box-frame-base-right', String(Number(margin.left) + plotW));
-        frameGroup.setAttribute('data-box-frame-base-bottom', String(Number(margin.top) + plotH));
-        frameGroup.style.display = frameVisible ? '' : 'none';
-        (axisLayer || svg).appendChild(frameGroup);
-        if(presentationPlan){
-          Shared.cartesianAxisPresentation.paint(presentationPlan, {
-            parent: frameGroup, stroke: axisStroke, strokeWidth: axisStrokeWidth
-          });
-        }else{
-          const previousChildCount = frameGroup.children.length;
-          chartStyle.drawPlotFrame({ svg, group: frameGroup, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides });
-          Array.from(frameGroup.children).slice(previousChildCount).forEach((line, index) => {
-            if(sides[index]) line.setAttribute('data-box-frame-side', sides[index]);
-          });
-        }
-        boxLog('Debug: box frame stroke scaled',{ axisStrokeWidth, visible: frameVisible });
-      }else if(frameVisible){
-        chartStyle.drawPlotFrame({ svg, margin, plotW, plotH, stroke: axisStroke, strokeWidth: axisStrokeWidth, sides, group: axisLayer || svg });
-        boxLog('Debug: box frame group fallback used');
-      }
+    const renderSharedPlotFrame = presentationPlan => {
+      if(!presentationPlan) return;
+      const frameVisible = presentationPlan.frameSides.length > 0
+        || presentationPlan.scaleBars.x > 0 || presentationPlan.scaleBars.y > 0;
+      const frameGroup = svg.ownerDocument.createElementNS(NS, 'g');
+      frameGroup.setAttribute('stroke-width', axisStrokeWidth);
+      frameGroup.setAttribute('fill', 'none');
+      frameGroup.setAttribute('stroke', axisStroke);
+      frameGroup.setAttribute('data-box-frame', '1');
+      frameGroup.setAttribute('data-box-axis-color-target', '1');
+      const rect = presentationPlan.rect;
+      frameGroup.dataset.boxFrameBaseLeft = String(rect.x);
+      frameGroup.dataset.boxFrameBaseTop = String(rect.y);
+      frameGroup.dataset.boxFrameBaseRight = String(rect.right);
+      frameGroup.dataset.boxFrameBaseBottom = String(rect.bottom);
+      frameGroup.style.display = frameVisible ? '' : 'none';
+      (axisLayer || svg).appendChild(frameGroup);
+      Shared.cartesianAxisPresentation.paint(presentationPlan, {
+        parent: frameGroup, stroke: axisStroke, strokeWidth: axisStrokeWidth
+      });
+      boxLog('Debug: box frame stroke scaled',{ axisStrokeWidth, visible: frameVisible });
     };
     const computeMinTraceCenterPitchShared = (traceList, centerResolver) => {
       if(!Array.isArray(traceList) || traceList.length < 2 || typeof centerResolver !== 'function'){
@@ -34170,65 +34722,6 @@ ${report.resultsText}` : '');
       }
       return Number.isFinite(minPitch) ? minPitch : null;
     };
-    const computeCategoricalBandLayoutShared = (config = {}) => {
-      const plotSpan = Math.max(0, Number(config?.plotSpan) || 0);
-      const marginStart = Number.isFinite(Number(config?.marginStart)) ? Number(config.marginStart) : 0;
-      const axisCountLocal = Math.max(Number(config?.axisCount) || 0, 1);
-      const categoricalAxis = config?.categoricalAxis === 'y' ? 'y' : 'x';
-      const grouped = config?.usesGroupedSpacing === true;
-      // Only groups with plotted traces occupy categorical slots. Grouped
-      // tables may retain empty placeholder groups for editing; reserving a
-      // bar slot for one of those shifts the visible bars off their ticks.
-      const activeGroupIndices = Array.isArray(config?.activeGroupIndices)
-        ? config.activeGroupIndices : [];
-      const groupSlots = new Map(activeGroupIndices.map((groupIndex, index) => [groupIndex, index]));
-      const separatedUnits = config?.separatedCategoryUnits || null;
-      // A category pitch owns both edge reserves and symbol widths. No pixel
-      // caps: these proportions must survive every resize and orientation.
-      const datasetSpacingScale = sanitizeXAxisDatasetSpacing(getAxisDatasetSpacing(categoricalAxis));
-      const plotUsed = plotSpan * datasetSpacingScale;
-      const separatedSpacing = separatedUnits
-        ? scaleSeparatedCategoryUnits(separatedUnits, plotUsed, marginStart)
-        : null;
-      const bandSize = separatedSpacing
-        ? separatedSpacing.bandWidth
-        : plotUsed / (axisCountLocal - 1 + 2 * BOX_CATEGORY_EDGE_PITCH_FRACTION);
-      const edgeInset = bandSize * BOX_CATEGORY_EDGE_PITCH_FRACTION;
-      const plotEnd = marginStart + plotUsed;
-      const toScreen = config.bottomUp ? center => marginStart + plotEnd - center : center => center;
-      const groupCountLocal = grouped ? Math.max(1, groupSlots.size) : 1;
-      // A single plotted group uses the identical pitch and body width as
-      // Single mode. Multiple groups share the band with consistent spacing.
-      const multipleGroups = grouped && groupCountLocal > 1;
-      const clusterGap = multipleGroups ? bandSize * 0.25 : 0;
-      const perGroupBand = multipleGroups ? (bandSize - clusterGap) / groupCountLocal : bandSize;
-      const resolveNativeCenter = (trace, traceIndex) => {
-        const categoryIdx = Number.isFinite(trace?.categoryIndex) ? trace.categoryIndex : traceIndex;
-        if(grouped){
-          const groupIdx = Number.isInteger(trace?.groupIndex) ? trace.groupIndex : 0;
-          const groupSlot = groupSlots.get(groupIdx) ?? 0;
-          const categoryCenter = marginStart + edgeInset + categoryIdx * bandSize;
-          return categoryCenter + (groupSlot - (groupCountLocal - 1) / 2) * perGroupBand;
-        }
-        if(separatedSpacing && categoryIdx >= 0 && categoryIdx < separatedSpacing.centers.length){
-          return separatedSpacing.centers[categoryIdx];
-        }
-        return marginStart + edgeInset + categoryIdx * bandSize;
-      };
-      const resolveLocalBandSize = () => grouped ? perGroupBand : bandSize;
-      const tickCenters = separatedSpacing
-        ? separatedSpacing.centers.slice()
-        : Array.from({ length: axisCountLocal }, (_, i) => marginStart + edgeInset + i * bandSize);
-      return {
-        bandSize,
-        separatedSpacing,
-        plotUsed,
-        plotEnd,
-        resolveCenter: (trace, index) => toScreen(resolveNativeCenter(trace, index)),
-        resolveLocalBandSize,
-        tickCenters: tickCenters.map(toScreen)
-      };
-    };
     const buildValueAxisProjectionShared = (config = {}) => {
       const axis = config?.axis === 'x' ? 'x' : 'y';
       const scale = config?.scale || {};
@@ -34236,8 +34729,9 @@ ${report.resultsText}` : '');
       const marginStart = Number.isFinite(Number(config?.marginStart)) ? Number(config.marginStart) : 0;
       const dataMin = Number.isFinite(Number(config?.dataMin)) ? Number(config.dataMin) : Number(scale?.min);
       const dataMax = Number.isFinite(Number(config?.dataMax)) ? Number(config.dataMax) : Number(scale?.max);
-      const brokenAxisEnabledLocal = getBrokenAxisEnabled(axis,drawSession);
-      const brokenAxisSegmentsLocal = brokenAxisEnabledLocal ? getBrokenAxisSegments(axis,drawSession) : [];
+      const brokenAxis = resolveBoxBrokenAxis(axis, drawAxisSettings, isFlipped);
+      const brokenAxisEnabledLocal = brokenAxis?.enabled === true;
+      const brokenAxisSegmentsLocal = brokenAxisEnabledLocal ? chartStyle.normalizeBrokenAxisSegments(brokenAxis.segments) : [];
       const brokenScaleLocal = brokenAxisEnabledLocal && brokenAxisSegmentsLocal.length > 0
         ? chartStyle.computeBrokenAxisScale({
             dataMin: scale.min,
@@ -34293,9 +34787,10 @@ ${report.resultsText}` : '');
           valueRange
         });
       };
-      const minorSettings=getOwnedMinorTickSettings(axis,drawSession);
+      const minorSettings=drawAxisSettings[axis];
       const minorTicks = minorSettings?.minorTicks===true
         ? chartStyle.computeBrokenAxisMinorTicks({
+            axisLengthPx: plotLength,
             majorTicks: scale.ticks,
             min: Number.isFinite(scale.min) ? scale.min : dataMin,
             max: Number.isFinite(scale.max) ? scale.max : dataMax,
@@ -34303,7 +34798,10 @@ ${report.resultsText}` : '');
             domainMin: logScale ? dataMin : null,
             domainMax: logScale ? dataMax : null,
             logBase,
-            subdivisions: clampMinorTickSubdivisions(minorSettings.minorTickSubdivisions),
+            majorStep: scale.step,
+            majorOrigin: chartStyle.axisTicks.resolveMajorTickOrigin(scale,minorSettings,logScale) ?? (brokenScaleLocal?.isBroken ? minorSettings?.tickStart : scale.ticks[0] ?? minorSettings?.tickStart),
+            extent: minorSettings?.minorTickExtent,
+            subdivisions: chartStyle.normalizeMinorTickCount(minorSettings.minorTickSubdivisions),
             spacing: minorSettings.minorTickSpacing,
             notation: minorSettings.notation
           },brokenScaleLocal).filter(value => isValueVisible(value))
@@ -34318,22 +34816,30 @@ ${report.resultsText}` : '');
         valueRange
       };
     };
+    const categoricalAxis = isFlipped ? 'y' : 'x';
+    const activeGroupIndices = usesGroupedSpacing
+      ? [...new Set(traces.map(trace => trace.groupIndex).filter(Number.isInteger))].sort((a, b) => a - b)
+      : [];
+    const groupSpacing = normalizeBoxGroupSpacing(drawSession?.state?.controls?.groupSpacing);
+    const resolveCategoricalPlan = (plotSpan, marginStart, bottomUp = false) => planBoxCategoricalLayout({
+      plotSpan, marginStart, axisCount:axisLabels.length,
+      datasetSpacing:getAxisDatasetSpacing(categoricalAxis, drawAxisSettings),
+      bottomUp, separatedCategoryUnits, usesGroupedSpacing, activeGroupIndices, groupSpacing
+    });
+    const resolveCategoryLabelMetrics = plotSpan => {
+      // Preserve historical measurement for automatic and other arrangements.
+      if(!boxGroupSpacingChangesPlacement(groupSpacing) || activeGroupIndices.length <= 1 || separatedCategoryUnits){
+        const band = resolveCategoricalLabelBandWidth(plotSpan, labelTexts.length, getAxisDatasetSpacing(categoricalAxis, drawAxisSettings));
+        return {band,inset:band * BOX_CATEGORY_EDGE_PITCH_FRACTION};
+      }
+      const plan = resolveCategoricalPlan(Math.max(20,plotSpan),0);
+      return {band:plan.bandSize,inset:plan.tickCenters[0]};
+    };
     const resolveOrientationRenderRuntime = async (config = {}) => {
       const orientation = config?.orientation === 'horizontal' ? 'horizontal' : 'vertical';
       const valueAxisId = config?.valueAxis === 'x' ? 'x' : 'y';
-      const categoricalAxis = state.flipAxes ? 'y' : 'x';
-      const categoricalLayout = computeCategoricalBandLayoutShared({
-        plotSpan: config?.categoricalPlotSpan,
-        marginStart: config?.categoricalMarginStart,
-        axisCount: axisLabels.length,
-        categoricalAxis,
-        bottomUp: orientation === 'horizontal' && drawSession?.state?.layout?.axisSettings?.categoriesBottomUp === true,
-        separatedCategoryUnits,
-        usesGroupedSpacing,
-        activeGroupIndices: usesGroupedSpacing
-          ? [...new Set(traces.map(trace => trace.groupIndex).filter(Number.isInteger))].sort((a, b) => a - b)
-          : []
-      });
+      const categoricalLayout = resolveCategoricalPlan(config?.categoricalPlotSpan,config?.categoricalMarginStart,
+        orientation === 'horizontal' && drawAxisSettings.categoriesBottomUp === true);
       const valueAxis = buildValueAxisProjectionShared({
         axis: valueAxisId,
         scale: config?.valueScale,
@@ -34353,16 +34859,10 @@ ${report.resultsText}` : '');
       if(!isBoxDrawTokenCurrent(drawSession, token)){
         return null;
       }
-      if(pointSizingProfile.initialized && pointSizingProfile.baseline){
-        updateBoxGraphGeometry({ pointSizing: pointSizingProfile.baseline }, {
-          session: drawSession,
-          svgBox: els.svgBox,
-          reason: 'box-point-sizing-baseline'
-        });
-      }
       const resolvedPointRadius = Math.max(0.75, BOX_POINT_AUTO_BASE_RADIUS * pointSizingProfile.scale);
       const resolvedOverlayPointRadius = Math.max(0.5, BOX_POINT_AUTO_OVERLAY_BASE_RADIUS * pointSizingProfile.scale);
       const localBandForTrace = categoricalLayout.resolveLocalBandSize;
+      const bodyBand = resolveBoxBodyBandForPresentation(categoricalLayout,graphTypeRaw,pointMode);
       const categoryCenter = categoricalLayout.resolveCenter;
       const stripMinCenterPitch = graphTypeRaw === 'strip'
         ? computeMinTraceCenterPitchShared(traces, categoryCenter)
@@ -34422,6 +34922,7 @@ ${report.resultsText}` : '');
           hasExplicitSize: traceIndex => hasExplicitPointSize(traceIndex),
           projectPointCoord: value => valueAxis.projectValue(value),
           resolveLocalBand: () => localBandForTrace(),
+          bodyBand,
           resolveMaxHalfWidth: args => {
             if(overlayMode){
               return args.requestedHalfWidth;
@@ -34447,6 +34948,7 @@ ${report.resultsText}` : '');
         orientation,
         valueAxis,
         categoricalLayout,
+        bodyBand,
         stripMinCenterPitch,
         stripAutoSizeRadiusConstrained,
         stripAutoSizeHalfWidthConstrained,
@@ -34540,6 +35042,31 @@ ${report.resultsText}` : '');
       if(connectPointsActive && config?.connectionMapsByTrace){
         drawBoxPointConnectionsFromTraceMaps(config.connectionMapsByTrace, { orientation });
       }
+      const controls=drawSession.state.controls;
+      if(!isBoxSummaryConnectionEligible(drawSession)||controls.pointPlot?.connectSummaries!==true) return;
+      const paths=buildBoxSummaryConnectionPaths(traces,{
+        grouped:isGroupedMode,columnOrder:state.colOrder,
+        project:(trace,value,traceIndex)=>{
+          if(logScale&&chartStyle.projectLogCoordinate(value,logBase,getBoxLogDisplayPolicy(drawSession))==null) return null;
+          const category=config.resolveCenter(trace,traceIndex);
+          const numeric=config.valueToPixel(value);
+          return orientation==='horizontal'?{x:numeric,y:category}:{x:category,y:numeric};
+        }
+      });
+      if(!paths.length) return;
+      const layer=appendToLayer(dataLayer||svg,'g',{'data-export-layer':'box-summary-connections',
+        'data-orientation':orientation,fill:'none'});
+      for(const path of paths){
+        const traceIndex=path.firstTraceIndex;
+        const color=traceIndex>=0?resolveTraceColor(traces[traceIndex],traceIndex).borderColor:chartStyle.TEXT_COLOR;
+        const node=appendToLayer(layer,'path',{d:path.d,
+          ...connectionStrokeAttrs(controls.pointPlot.connectionStyle,color,1,'box-summary-connection'),
+          'data-box-summary-connections':'1','data-series-group':path.groupIndex,
+          ...(path.plotObjectId?{'data-plot-object-id':path.plotObjectId}:{})});
+        attachBoxConnectionHandler(node);
+      }
+      // Connections are behind observation marks, interval strokes and symbols.
+      layer.parentNode.insertBefore(layer,layer.parentNode.firstChild);
     };
     const buildOrientationTraceRenderContext = (config = {}) => {
       const orientation = config?.orientation === 'horizontal' ? 'horizontal' : 'vertical';
@@ -34564,7 +35091,8 @@ ${report.resultsText}` : '');
       const tooltipGroupName = trace?.groupName || null;
       const centerCoord = resolveCenter(trace, traceIndex);
       const localBand = resolveLocalBand(trace, traceIndex);
-      const boxSpan = resolveBoxCategoricalBodySpan(localBand, pointMode);
+      const bodyBand = config.bodyBand;
+      const boxSpan = resolveBoxCategoricalBodySpan(bodyBand, pointMode);
       const spanStart = centerCoord - boxSpan / 2;
       const spanEnd = centerCoord + boxSpan / 2;
       const q1 = summary?.q1;
@@ -34664,6 +35192,7 @@ ${report.resultsText}` : '');
         tooltipGroupName,
         centerCoord,
         localBand,
+        bodyBand,
         boxSpan,
         spanStart,
         spanEnd,
@@ -35328,21 +35857,16 @@ ${report.resultsText}` : '');
     const orientationFrameContext = {
       H,
       W,
-      activeSignificanceState,
       add,
       addGrid,
       addShade,
       addReference,
-      annotationBaseOffset,
-      annotationBracketSize,
       annotationDataObstaclePadding,
-      annotationLabelFontSize,
-      annotationLevelGap,
-      annotationStrokeWidth,
       applyLogTickOverride,
       axisControlConfig,
       axisLabels,
       axisMetrics,
+      axisRenderInputs,
       axisStroke,
       axisStrokeWidth,
       borderWidthPx,
@@ -35385,7 +35909,6 @@ ${report.resultsText}` : '');
       manualYMinValue,
       boxAutoRangeHint,
       boxAutoRangeTickStart,
-      maxLevelEstimate,
       overlayPointRadius,
       pointMode,
       pointRadius,
@@ -35401,15 +35924,13 @@ ${report.resultsText}` : '');
       resolveAnnotationDisplayedMaxValue,
       resolveConfiguredPointRadiusForAnnotation,
       resolveDisplayedPointRadiusFallback,
+      resolveCategoryLabelMetrics,
       resolveOrientationRenderRuntime,
       scaleDataMax,
       scaleDataMin,
       shouldRenderZeroReferenceLine,
-      showFrame,
       axisPresentation2d,
       showGrid,
-      showSignificance,
-      significanceStyle,
       svg,
       token,
       traces,
@@ -35418,11 +35939,24 @@ ${report.resultsText}` : '');
       yTickMeasureProfile,
       yTitleMeasureProfile,
     };
-    const orientationResult = isFlipped
+    const significanceGeometryOptions = {
+      enabled: showSignificance,
+      annotationModel: state.statsLastAnnotationModel,
+      storedMaxLevel: activeSignificanceState.significanceMaxLevel,
+      selectionCount,
+      traces,
+      style: annotationStyle,
+      labelMode: state.significanceLabelMode
+    };
+    const orientationGeometry = isFlipped
       ? await renderBoxHorizontalFrame(orientationFrameContext)
       : await renderBoxVerticalFrame(orientationFrameContext);
+    const orientationResult = orientationGeometry && isBoxDrawTokenCurrent(drawSession, token)
+      ? prepareBoxSignificanceGeometry(orientationGeometry, significanceGeometryOptions)
+      : null;
     const finalization = finalizeBoxRenderedFrame({
       ...(finalizationContext || {}),
+      ...finalizationContext?.resolveLegendFrame?.(legendPointSamples),
       orientationResult,
       add,
       annotationDataObstaclePadding,
@@ -35434,6 +35968,45 @@ ${report.resultsText}` : '');
       annotationDataObstaclePadding,
       annotationStyle,
       finalization
+    };
+  }
+
+  // Significance is outward content, derived from the exact rendered category
+  // centers, including transposed, grouped and nonuniform category layouts.
+  function prepareBoxSignificanceGeometry(result, options){
+    const { enabled, annotationModel, storedMaxLevel, selectionCount, traces, style, labelMode } = options;
+    const horizontal = style.orientation === 'horizontal';
+    const level = enabled ? estimateBoxStatsAnnotationMaxLevel(annotationModel, {
+      traces,
+      categoryCenter: result.categoryCenter,
+      orientation: style.orientation,
+      fontSize: style.fontSize,
+      labelMode,
+      pScientific: style.pScientific,
+      pDecimals: style.pDecimals
+    }) : null;
+    const maxLevel = !enabled ? 0
+      : Number.isFinite(level) && level >= 0 ? level
+        : Number.isFinite(Number(storedMaxLevel)) && Number(storedMaxLevel) >= 0 ? Number(storedMaxLevel)
+          : selectionCount > 2 ? Math.min(selectionCount - 1, 3) : 0;
+    const labelOptions = { labelMode, scientific: style.pScientific, decimals: style.pDecimals, bracketSize: style.bracketSize };
+    const step = resolveSignificanceLevelStepPx(style.levelGap, style.fontSize, style.orientation, style.strokeWidth, labelOptions);
+    const clearance = horizontal
+      ? resolveHorizontalSignificanceTerminalClearancePx(style.fontSize, style.strokeWidth, labelOptions)
+      : Math.max(6, (style.fontSize || 12) * 0.65 + style.bracketSize * 0.15, style.strokeWidth * 2);
+    const reserve = enabled ? Math.ceil(style.baseOffset + maxLevel * step + clearance) : 0;
+    const significanceViewportExtension = horizontal ? 0 : reserve;
+    const rightViewportExtension = horizontal ? reserve : 0;
+    return {
+      ...result,
+      semanticReserves: { ...result.semanticReserves, significancePx: reserve },
+      significanceViewportExtension,
+      rightViewportExtension,
+      measuredGeometry: {
+        ...result.measuredGeometry,
+        reserves: { ...result.measuredGeometry.reserves, significancePx: significanceViewportExtension, rightPx: rightViewportExtension },
+        significance: { enabled, maxLevel, requiredTopPx: significanceViewportExtension }
+      }
     };
   }
 
@@ -35451,18 +36024,9 @@ ${report.resultsText}` : '');
     const importedFrameLayout = Shared.cartesianLayout?.resolveEditableFrameLayout?.(
       options.cartesianFrameLayout || options.prismFrameGeometry
     );
-    // The native frame describes Prism's text rails; Graphitix paints its axes
-    // using the current renderer's rails. Derive the frame-to-axis relationship
-    // from that same renderer so the plan and the published SVG agree.
-    const renderedAxisFrameModel = importedFrameLayout && orientationResult.axisFrameSpans
-      ? Object.fromEntries(['x', 'y'].map(axis => {
-        const span = orientationResult.axisFrameSpans[axis];
-        const length = Number(span?.axis);
-        const frameSpan = Number(span?.frame);
-        const frameSize = Number(options.userFrame?.[axis === 'x' ? 'width' : 'height']);
-        return [axis, { count: length > 0 ? frameSpan / length : 1,
-          fixed: Math.max(0, frameSize - frameSpan), minimum: 20 }];
-      })) : null;
+    // The orientation renderer owns both its allocation and its painted rails.
+    // Imported text margins remain reserve inputs, not a second plot rectangle.
+    const renderedGeometry = orientationResult.renderedGeometry;
     const baselineMargins = {
       ...(orientationResult.baselineMargins || orientationResult.margin || {}),
       ...(importedFrameLayout?.baselineMargins || {})
@@ -35493,9 +36057,7 @@ ${report.resultsText}` : '');
       component: 'box'
     }) || null;
     const lockEnabled = els.svgBox?.dataset?.resizerAspectLocked === 'true';
-    const fallbackRatio = Number(orientationResult.plotW) > 0 && Number(orientationResult.plotH) > 0
-      ? Number(orientationResult.plotW) / Number(orientationResult.plotH)
-      : null;
+    const fallbackRatio = renderedGeometry.plotRect.width / renderedGeometry.plotRect.height;
     const targetRatio = lockEnabled
       ? (Number(els.svgBox?.dataset?.resizerCartesianPlotRatio)
         || Number(currentPublished?.lock?.targetRatio)
@@ -35512,7 +36074,7 @@ ${report.resultsText}` : '');
       // Box's variable bands are represented above with semantic composition;
       // do not also stack the same deltas through requiredMargins.
       requiredMargins: baselineMargins,
-      axisFrameModel: renderedAxisFrameModel || undefined,
+      renderedGeometry,
       auxiliaryReserves,
       titleBlocks: options.titleBlocks || null,
       externalExtensions: {
@@ -35531,8 +36093,12 @@ ${report.resultsText}` : '');
         // override Box's readability minimum so narrow native categorical
         // plots can retain their axis length; labels are measured separately
         // and extend the frame as needed.
-        width: resolveImportedBoxPlotMinimum(orientationResult?.minimumPlotWidth, importedMinimumPlotPx?.x, prismAxisTargetPx?.x),
-        height: resolveImportedBoxPlotMinimum(orientationResult?.minimumPlotHeight, importedMinimumPlotPx?.y, prismAxisTargetPx?.y)
+        width: resolveImportedBoxPlotMinimum(
+          orientationResult.minimumPlotWidth * renderedGeometry.plotRect.width / renderedGeometry.allocationRect.width,
+          importedMinimumPlotPx?.x, prismAxisTargetPx?.x),
+        height: resolveImportedBoxPlotMinimum(
+          orientationResult.minimumPlotHeight * renderedGeometry.plotRect.height / renderedGeometry.allocationRect.height,
+          importedMinimumPlotPx?.y, prismAxisTargetPx?.y)
       },
       contentBounds: options.contentBounds || null,
       rounding: { mode: 'none', precision: 6 }
@@ -35691,25 +36257,18 @@ ${report.resultsText}` : '');
     return true;
   }
 
-  function applyBoxCartesianPlotTranslation(svg, plan, isFlipped, renderedFrame){
-    if(!svg || !plan?.plotTranslation || !renderedFrame) return false;
+  function applyBoxCartesianPlotTranslation(svg, plan, isFlipped){
+    if(!svg || !plan?.plotTranslation) return false;
     const dx = Number(plan.plotTranslation.x) || 0;
     const dy = Number(plan.plotTranslation.y) || 0;
-    // The axes and bars were drawn using the orientation frame. The Cartesian
-    // plan owns viewport reserves/translation, not the painted data boundary.
-    // Clipping against its independently solved plotRect can erase the bottom
-    // of bars when the two geometries differ (for example after Prism import).
-    const plotRect = {
-      x: renderedFrame.margin.left + dx,
-      y: renderedFrame.margin.top + dy,
-      width: renderedFrame.plotW,
-      height: renderedFrame.plotH
-    };
-    svg.dataset.boxPlotLeft = String(plotRect.x);
-    svg.dataset.boxPlotTop = String(plotRect.y);
-    svg.dataset.boxPlotW = String(plotRect.width);
-    svg.dataset.boxPlotH = String(plotRect.height);
-    applyBoxDataClip(svg, plotRect, dx, dy);
+    // Live-resize clones contain unshifted layer coordinates. Their transform
+    // uses allocation-to-allocation metrics, before the shared translation.
+    const allocation = plan.allocationRect;
+    svg.dataset.boxAllocationLeft = String(allocation.x);
+    svg.dataset.boxAllocationTop = String(allocation.y);
+    svg.dataset.boxAllocationW = String(allocation.width);
+    svg.dataset.boxAllocationH = String(allocation.height);
+    applyBoxDataClip(svg, plan.plotRect, dx, dy);
     if(dx === 0 && dy === 0) return true;
     // Every plotted layer shares the same Cartesian translation, including the
     // two reference backgrounds created by axisExtras. Excluding the shading
@@ -35888,6 +36447,67 @@ ${report.resultsText}` : '');
     return hasRelativePosition || hasAbsolutePosition;
   }
 
+  const BOX_GRAPH_TITLE_REFERENCE = 'cartesian-plot-v1';
+
+  function projectBoxAllocationGeometry(rect){
+    return { x: rect.x, y: rect.y, widthPx: rect.width, heightPx: rect.height };
+  }
+
+  function commitBoxLegendLayout(owner, value){
+    if(!owner?.state) return;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    if(!tab) return;
+    const reason = 'box-legend-layout';
+    const read = () => owner.state.controls.legendLayout;
+    Shared.styleUndo.commitLegendLayout({ tab, value, read,
+      isLive: () => boxSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => getPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        owner.state.controls = { ...owner.state.controls, legendLayout: next };
+        owner.updatedAt = Date.now();
+        if(isBoxSessionActiveForModuleState(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('box', { tabId: owner.tabId, reason });
+        if(isBoxSessionActiveForModuleState(owner)) scheduleBoxViewRefresh(reason, { tabId: owner.tabId, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
+
+  function captureBoxGraphTitlePosition(position, plotRect){
+    return {
+      x: position.x,
+      y: position.y,
+      relX: (position.x - plotRect.x) / plotRect.width,
+      relY: (position.y - plotRect.y) / plotRect.height,
+      reference: BOX_GRAPH_TITLE_REFERENCE
+    };
+  }
+
+  function resolveBoxGraphTitlePosition(stored, fallback, plotRect, allocationRect, plan){
+    if(!stored) return fallback;
+    if(stored.relX !== undefined && stored.relY !== undefined){
+      if(stored.reference === BOX_GRAPH_TITLE_REFERENCE){
+        return {
+          x: plotRect.x + stored.relX * plotRect.width,
+          y: plotRect.y + stored.relY * plotRect.height
+        };
+      }
+      // Old Box archives used the independently planned origin, the painted
+      // X span and the allocated Y span. Reconstruct the old display first:
+      // saved absolute coordinates can predate the most recent resize.
+      const legacyOrigin = plan?.basePlotRect || allocationRect;
+      return {
+        x: legacyOrigin.x + (plan?.plotTranslation?.x || 0) + stored.relX * plotRect.width,
+        y: legacyOrigin.y + (plan?.plotTranslation?.y || 0) + stored.relY * allocationRect.height,
+        migrate: true
+      };
+    }
+    // Preserve the semantics of absolute-only legacy placements until edited.
+    return stored.x !== undefined && stored.y !== undefined
+      ? { x: stored.x, y: stored.y } : fallback;
+  }
+
   function finalizeBoxRenderedFrame(context = {}){
     let {
       drawOpts,
@@ -35899,6 +36519,7 @@ ${report.resultsText}` : '');
       svg,
       debugEnabled,
       showSignificance,
+      fontInfo,
       fs,
       axisStrokeBase,
       showGrid,
@@ -35918,7 +36539,9 @@ ${report.resultsText}` : '');
       add,
       annotationDataObstaclePadding,
       annotationStyle,
-      orientationResult
+      orientationResult,
+      orientationRequest,
+      canPublishFrame = () => isBoxDrawTokenCurrent(drawSession, token)
     } = context;
     if(!orientationResult || !isBoxDrawTokenCurrent(drawSession, token)){
       boxLog('boxplot draw cancelled before finalize',{ token });
@@ -35930,21 +36553,24 @@ ${report.resultsText}` : '');
     const viewportHeight = Number.isFinite(orientationResult?.canvasHeight) && orientationResult.canvasHeight > 0
       ? orientationResult.canvasHeight
       : H;
-    const frameSizeBeforeLayoutSync = resolveBoxSvgBoxBaseSize(els.svgBox);
-    const frameChromeWidth = Math.max(0, (Number(frameSizeBeforeLayoutSync?.width) || W) - W);
-    const frameChromeHeight = Math.max(0, (Number(frameSizeBeforeLayoutSync?.height) || H) - H);
     // A flip transition may establish the orientation-specific user frame, but
     // automatic reserves never participate in that frame update.
-    const flipFrameUpdate = synchronizeBoxFlipFrameToLayout({
-      orientationResult,
-      viewportWidth,
-      viewportHeight,
-      frameChromeWidth,
-      frameChromeHeight,
-      svgBox: els.svgBox,
-      session: drawSession,
-      reason: 'box-flip-layout-frame'
-    });
+    let flipFrameUpdate = null;
+    const admitFlipFrame = () => {
+      if(!canPublishFrame()) return false;
+      if(orientationRequest && !global.Main.session.canPublishTabPresentation(orientationRequest.canonicalReceipt)) return false;
+      if(orientationResult.flipAxisTargetApplied !== true) return true;
+      if(flipFrameUpdate?.alreadyCorrect) return true;
+      if(!flipFrameUpdate?.receipt) return false;
+      const { api, receipt, targetWidth, targetHeight } = flipFrameUpdate;
+      const resizeResult = api.publishExactSize(receipt);
+      if(!resizeResult) return false;
+      if(resizeResult.baseWidth !== targetWidth || resizeResult.baseHeight !== targetHeight){
+        throw new Error('Prepared Box frame did not realize its exact dimensions');
+      }
+      flipFrameUpdate = { ...flipFrameUpdate, applied: true, changed: true, resizeResult };
+      return true;
+    };
     const boxCartesianOwner = {
       tabId: execution?.tabId || drawSession?.tabId || drawOpts?.tabId || null,
       component: 'box',
@@ -35968,6 +36594,7 @@ ${report.resultsText}` : '');
       titleBlocks
     });
     if(importedAxisTarget){
+      if(orientationRequest) return;
       const resize = applyBoxPrismAxisLengthTarget({
         session: drawSession,
         plan: boxCartesianPlan,
@@ -35980,92 +36607,78 @@ ${report.resultsText}` : '');
         return { traceCount: traces.length, axisLengthResizeQueued: true };
       }
     }
-    applyBoxCartesianPlotTranslation(svg, boxCartesianPlan, isFlipped, orientationResult);
+    applyBoxCartesianPlotTranslation(svg, boxCartesianPlan, isFlipped);
     const boxPlotShiftX = Number(boxCartesianPlan?.plotTranslation?.x) || 0;
     const boxPlotShiftY = Number(boxCartesianPlan?.plotTranslation?.y) || 0;
 
-    const defaultTitleX = orientationResult.titleX + boxPlotShiftX;
-    // The automatic title belongs to the visible graph's top rail. A vertical
-    // significance stack extends that rail into negative SVG coordinates, so
-    // anchor from the solved envelope rather than from asynchronously rendered
-    // comparison nodes.
+    const plotRect = boxCartesianPlan?.plotRect || orientationResult.renderedGeometry.plotRect;
+    const allocationRect = boxCartesianPlan?.allocationRect || orientationResult.renderedGeometry.allocationRect;
+    const defaultTitleX = plotRect.x + plotRect.width / 2;
+    // The automatic title belongs to the visible graph's top rail.
     const defaultTitleY = orientationResult.titleY
       - Math.max(0, Number(boxCartesianPlan?.contentEnvelope?.extensionTop) || 0);
     const titlePos = state.labelPositions?.title;
-
-    // Convert relative positions to absolute if needed
-    let absoluteTitleX = defaultTitleX;
-    let absoluteTitleY = defaultTitleY;
-    if (titlePos) {
-      if (titlePos.relX !== undefined && titlePos.relY !== undefined) {
-        // Use relative positioning
-        absoluteTitleX = (boxCartesianPlan?.plotRect?.x ?? orientationResult.margin.left)
-          + titlePos.relX * orientationResult.plotW;
-        absoluteTitleY = (boxCartesianPlan?.plotRect?.y ?? orientationResult.margin.top)
-          + titlePos.relY * orientationResult.plotH;
-      } else if (titlePos.x !== undefined && titlePos.y !== undefined) {
-        // Use absolute positioning (backward compatibility)
-        absoluteTitleX = titlePos.x;
-        absoluteTitleY = titlePos.y;
-      }
-    }
+    const titleIsDistance = Shared.cartesianAxisPresentation?.isTitleDistance?.(titlePos) === true;
+    const resolvedTitle = titleIsDistance ? { x: defaultTitleX, y: defaultTitleY } : resolveBoxGraphTitlePosition(titlePos, {
+      x: defaultTitleX, y: defaultTitleY
+    }, plotRect, allocationRect, boxCartesianPlan);
+    const absoluteTitleX = resolvedTitle.x;
+    const absoluteTitleY = resolvedTitle.y;
+    const pendingLabelPositions = {};
+    if(resolvedTitle.migrate) pendingLabelPositions.title = captureBoxGraphTitlePosition(resolvedTitle, plotRect);
 
     const titleText = add('text',{ x: absoluteTitleX, y: absoluteTitleY, 'text-anchor': 'middle', 'font-size': fs, fill: chartStyle.TEXT_COLOR });
     titleText.textContent = state.titleText;
     markFontEditable(titleText,'graphTitle','graphTitle');
-    counterShiftBoxGraphTitle(titleText, boxPlotShiftY);
+    if(!titleIsDistance) counterShiftBoxGraphTitle(titleText, boxPlotShiftY);
+    if(titleIsDistance) Shared.cartesianAxisPresentation.positionTitle(titleText, 'title', titlePos, plotRect, 0);
     bindBoxInlineTextInteraction(titleText, drawSession, 'title');
     const commitTitlePosition = pos => {
-      const plotOriginX = Number(boxCartesianPlan?.plotRect?.x) || orientationResult.margin.left;
-      const plotOriginY = Number(boxCartesianPlan?.plotRect?.y) || orientationResult.margin.top;
-      const relX = (pos.x - plotOriginX) / orientationResult.plotW;
-      const relY = (pos.y - plotOriginY) / orientationResult.plotH;
-      state.labelPositions.title = {
-        x: pos.x,
-        y: pos.y,
-        relX: relX,
-        relY: relY
-      };
+      state.labelPositions.title = captureBoxGraphTitlePosition(pos, plotRect);
       commitBoxLabelStateToSession({ labelPositions: state.labelPositions }, drawSession);
-      boxLog('Debug: box title position saved', { absolute: pos, relative: { relX, relY } });
+      boxLog('Debug: box title position saved', { position: state.labelPositions.title });
     };
-    // Enable drag for title
     if(typeof Shared.enableLabelDrag === 'function'){
       Shared.enableLabelDrag(titleText, svg, {
         deferInitialConstraint: true,
         positionMetrics: {
-          xOrigin: Number(boxCartesianPlan?.plotRect?.x) || orientationResult.margin.left,
-          xScale: orientationResult.plotW,
-          yOrigin: Number(boxCartesianPlan?.plotRect?.y) || orientationResult.margin.top,
-          yScale: orientationResult.plotH
+          xOrigin: plotRect.x,
+          xScale: plotRect.width,
+          yOrigin: plotRect.y,
+          yScale: plotRect.height
         },
         onDragEnd: commitTitlePosition
       });
     }
     const boundaryLabelBindings = [
-      ...(Array.isArray(orientationResult.boundaryLabelBindings) ? orientationResult.boundaryLabelBindings : []),
+      ...(Array.isArray(orientationResult.boundaryLabelBindings) ? orientationResult.boundaryLabelBindings : [])
+        .map(binding => ({ ...binding, commit: pos => {
+          pendingLabelPositions[binding.key] = binding.projectPosition(pos);
+        } })),
       {
         element: titleText,
-        commit: commitTitlePosition,
+        commit: pos => { pendingLabelPositions.title = captureBoxGraphTitlePosition(pos, plotRect); },
         requiresBoundaryConstraint: hasBoxExplicitLabelPosition(titlePos)
       }
     ];
     if(showLegend && legendRenderer.entries.length){
-      const plotRight = orientationResult.margin.left + boxPlotShiftX + orientationResult.plotW;
-      const defaultLegendY = orientationResult.margin.top + boxPlotShiftY;
+      const plotRight = plotRect.x + plotRect.width;
+      const defaultLegendY = plotRect.y;
       const legendPos = state.labelPositions?.legend;
       const legendReserveOriginX = (Number(boxCartesianPlan?.userFrame?.width) || W) + boxPlotShiftX;
       const legendPosition = chartStyle.resolveLegendPosition(legendPos, {
         defaultX: legendReserveOriginX + legendGapPx,
         defaultY: defaultLegendY,
         reserveOriginX: legendReserveOriginX,
-        reserveOriginY: orientationResult.margin.top,
+        // Legend offsets are outer-reserve coordinates, whose vertical unit
+        // has always been the allocated height (including nonunit spacing).
+        reserveOriginY: allocationRect.y,
         reserveScaleX: legendGapPx,
-        reserveScaleY: orientationResult.plotH,
+        reserveScaleY: allocationRect.height,
         legacyOriginX: plotRight,
-        legacyOriginY: orientationResult.margin.top,
+        legacyOriginY: allocationRect.y,
         legacyScaleX: legendGapPx,
-        legacyScaleY: orientationResult.plotH
+        legacyScaleY: allocationRect.height
       });
 
       const legendGroup = legendRenderer.draw(svg, {
@@ -36115,7 +36728,9 @@ ${report.resultsText}` : '');
       significance: { enabled: showSignificance }
     };
     boxLog('Debug: box annotation style forwarded', { annotationStyle: helpers.annotationStyle, significance: helpers.significance });
-    primeStatsComputation(traces, svg, helpers, {
+    const commitStatsContext = prepareBoxStatsComputation(traces, svg, helpers, {
+      tabId: drawSession?.tabId,
+      stagedFrame: true,
       viewOnly,
       reason: drawOpts?.reason || null,
       resizePhase: drawOpts?.resizePhase || null
@@ -36182,37 +36797,81 @@ ${report.resultsText}` : '');
       rightPx: normalizeBoxViewportExtensionPx(orientationResult.rightViewportExtension)
     };
     svg.dataset.boxViewportReserves = JSON.stringify(viewportReserves);
+    if(orientationResult.flipAxisTargetApplied === true){
+      flipFrameUpdate = prepareBoxFlipFrameToLayout({ orientationResult,
+        svgBox: els.svgBox, reason: 'box-flip-layout-frame' });
+      if(!flipFrameUpdate.alreadyCorrect && !flipFrameUpdate.receipt) return;
+    }
+    const candidateGeometry = mergeBoxGraphGeometry(getBoxGraphGeometryForOwner(drawSession), {
+      ...orientationResult.measuredGeometry,
+      ...(orientationResult.pointSizingBaseline ? { pointSizing: orientationResult.pointSizingBaseline } : {}),
+      plot: {
+        ...orientationResult.measuredGeometry.plot,
+        ...projectBoxAllocationGeometry(allocationRect)
+      },
+      reserves: { ...orientationResult.measuredGeometry.reserves, ...viewportReserves }
+    });
+    const prepareOrientationAdmission = plan => !orientationRequest || prepareBoxCanonicalOrientation(
+      drawSession, orientationRequest, candidateGeometry,
+      { ...state.labelPositions, ...pendingLabelPositions }, flipFrameUpdate, plan, svg, fontInfo);
     const boxLayoutPublished = boxCartesianPlan
       ? Shared.cartesianLayout?.publishCartesianLayout?.(els.svgBox, boxCartesianPlan, {
           tabId: boxCartesianOwner.tabId,
           component: 'box',
           generation: boxCartesianOwner.generation,
           resizePhase: drawOpts?.resizePhase || null,
-          canCommit: () => isBoxDrawTokenCurrent(drawSession, token),
+          canCommit: canPublishFrame,
           projectionTarget: svg,
-          commitFrame: commitPendingPlotFrame,
-          commitPresentation: plan => boxViewportProjection?.commit?.(plan)
+          canonicalPresentationPrepared: !!orientationRequest,
+          commitFrame: plan => prepareOrientationAdmission(plan) && commitPendingPlotFrame(admitFlipFrame),
+          presentation: boxViewportProjection
         })
       : false;
     if(boxCartesianPlan && !boxLayoutPublished){
       return;
     }
     if(!boxCartesianPlan){
-      if(!commitPendingPlotFrame()) return;
+      if(!prepareOrientationAdmission(null) || !commitPendingPlotFrame(admitFlipFrame)) return;
       applyBoxCanvasViewport(svg, viewportWidth + Math.max(0, Number(legendViewportExtension) || 0), viewportHeight, { baseWidth: viewportWidth });
     }
+    publishBoxPlotResizeZone(drawOpts);
+    chartStyle.publishPreparedFontSize(fontInfo, els.boxFontSizeVal);
+    if(orientationRequest) publishBoxOrientationRequest(drawSession, orientationRequest);
+    commitStatsContext();
+    commitBoxAutoZeroAxes(drawSession, orientationResult.autoZeroAxes);
     // The previous frame remains authoritative until the replacement publishes.
     // Neither an asynchronous measurement nor a cancelled draw may replace its geometry.
-    updateBoxGraphGeometry({
-      ...orientationResult.measuredGeometry,
-      reserves: { ...orientationResult.measuredGeometry.reserves, ...viewportReserves }
-    }, { session: drawSession, reason: 'box-frame-published' });
+    setBoxGraphGeometryState(candidateGeometry, drawSession, 'box-frame-published');
+    state.xTickRotateVertical = orientationResult.xTickRotateVertical;
+    updateBoxSignificanceResultsState(drawSession, next => {
+      next.significanceBasePlotHeightPx = H;
+      next.significanceBasePlotWidthPx = W;
+      if(!isFlipped){
+        next.horizontalSignificancePlotWidthTargetPx = null;
+        next.horizontalSignificanceBaseFrameWidthPx = null;
+      }else if(orientationResult.horizontalSpanTarget){
+        const width = orientationResult.horizontalSpanTarget.plotWidthPx;
+        next.horizontalSignificancePlotWidthTargetPx = width > 20 ? width : null;
+        next.horizontalSignificanceBaseFrameWidthPx = orientationResult.baseCanvasWidth;
+      }
+    });
+    // Do not migrate owner state from a cancelled or rejected replacement.
+    if(Object.keys(pendingLabelPositions).length && isBoxDrawTokenCurrent(drawSession, token)){
+      state.labelPositions = { ...state.labelPositions, ...pendingLabelPositions };
+      commitBoxLabelStateToSession({ labelPositions: state.labelPositions }, drawSession);
+    }
     // Plot overlays can be larger than the graph on compact imports. Keep the
     // full title hit box above them so the SVG text remains directly editable.
     titleText.setAttribute('pointer-events', 'bounding-box');
     svg.appendChild(titleText);
     state.layout?.syncPanels?.({ skipSchedule: true });
     if(orientationResult.flipAxisTargetApplied === true){
+      // Remember the accepted canonical frame only after its scene and
+      // Cartesian geometry have been published by this owner.
+      rememberBoxOrientationResetFrame(resolveBoxOrientationFromFlipFlag(isFlipped), {
+        widthPx: flipFrameUpdate.targetWidth,
+        heightPx: flipFrameUpdate.targetHeight
+      }, 'box-flip-layout-reset-frame');
       // The orientation renderer already drew against the target transposed
       // frame. Once that frame commits, settle the transition immediately; a
       // second corrective draw would reintroduce the delayed-layout loop this
@@ -36222,6 +36881,7 @@ ${report.resultsText}` : '');
         flipFrameUpdate?.changed ? 'flip-layout-frame-committed' : 'flip-layout-settled'
       );
     }
+    if(orientationRequest) publishBoxCanonicalOrientation(drawSession, orientationRequest);
     traceCount = traces.length;
     boxLog('boxplot render complete');
     return { traceCount };
@@ -36302,6 +36962,10 @@ ${report.resultsText}` : '');
     return !!session?.managers?.hot?.getSummarySourceSchema?.();
   }
 
+  function isBoxSummaryInferenceUnavailable(session = getActiveBoxSessionForState()){
+    return isBoxEnteredSummaryOwner(session) && !supportsBoxSummaryInference(session);
+  }
+
   const BOX_SUMMARY_STATS_NOTICE = 'Independent mean inference requires a row-oriented summary table with Mean, SD or SEM, and N.';
 
   function suppressBoxObservationStatistics(session){
@@ -36316,7 +36980,12 @@ ${report.resultsText}` : '');
       preserveCurrent: true,
       applyEphemera: true
     }) || invocation.session || getActiveBoxSessionForState();
+    const orientationRequest = drawOpts.boxOrientationRequestId ? boxOrientationRequests.get(drawSession) : null;
+    if(drawOpts.boxOrientationRequestId && (orientationRequest?.id !== drawOpts.boxOrientationRequestId
+      || !isBoxOrientationRequestCurrent(drawSession, orientationRequest))) return false;
     const token = bumpBoxDrawToken(drawSession);
+    const canPublishFrame = () => isBoxDrawTokenCurrent(drawSession, token)
+      && (!orientationRequest || isBoxOrientationRequestCurrent(drawSession, orientationRequest));
     const execution = Shared.jobs?.createExecutionContext?.({
       component: 'box',
       tabId: drawSession?.tabId || getBoxProjectionTabId() || null,
@@ -36345,7 +37014,7 @@ ${report.resultsText}` : '');
     const viewOnly = renderImpact === 'paint' || renderImpact === 'layout';
     const perfApi = Shared.Performance;
     const drawPerf = perfApi?.start('box.draw', { component: 'box', token, renderImpact, viewOnly });
-    let drawOutcome = 'success';
+    let drawOutcome = 'cancelled';
     let nRows = 0;
     let nCols = 0;
     let traceCount = 0;
@@ -36386,7 +37055,7 @@ ${report.resultsText}` : '');
     const effectiveContainerHeightForScale = Number.isFinite(Number(containerRect?.height))
       ? Math.max(40, Number(containerRect.height))
       : containerRect?.height;
-    const fontInfo = chartStyle.resolveScaledFontSize({
+    const fontInfo = chartStyle.prepareScaledFontSize({
       rawSize: els.boxFontSize?.value || state.fontSize || '12',
       width: containerRect?.width,
       height: effectiveContainerHeightForScale,
@@ -36444,7 +37113,15 @@ ${report.resultsText}` : '');
         fontWeight: xTickMeasureProfile.fontWeight
       });
     }
-    const axisSettings = ensureAxisSettings();
+    const isFlipped = orientationRequest?.nextFlip ?? resolveBoxOwnedFlipAxes(drawSession?.state, false);
+    if(!orientationRequest){
+      state.flipAxes = isFlipped;
+      syncBoxFlipTransitionOrientationFromState('draw-orientation-sync');
+    }
+    const axisRenderInputs = prepareBoxAxisRenderInputs(orientationRequest?.settings || ensureAxisSettings(), isFlipped,
+      orientationRequest?.transition || ensureBoxFlipTransitionState(), drawSession?.state?.layout?.autoZeroAxes);
+    const drawAxisSettings = axisRenderInputs.settings;
+    const axisSettings = drawAxisSettings;
     boxLog('Debug: box axis settings current',{
       strokeWidth: axisSettings.strokeWidth,
       color: axisSettings.color,
@@ -36455,9 +37132,9 @@ ${report.resultsText}` : '');
       datasetSpacingX: axisSettings.x?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING,
       datasetSpacingY: axisSettings.y?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING
     });
-    const axisStrokeBase = getAxisStrokeWidthBase();
+    const axisStrokeBase = getAxisStrokeWidthBase(drawAxisSettings);
     const axisStrokeWidth = chartStyle.scaleStrokeWidth(axisStrokeBase, styleScaleInfo, { context: 'box-axis', min: 0, exact: true });
-    const axisStrokeColor = getAxisColor();
+    const axisStrokeColor = getAxisColor(drawAxisSettings);
     const gridStyleBase = getGridStyle(axisStrokeBase);
     const gridStrokeStyle = Object.assign({}, gridStyleBase, {
       thickness: chartStyle.scaleStrokeWidth(gridStyleBase.thickness, styleScaleInfo, { context: 'box-grid', min: 0 })
@@ -36467,7 +37144,7 @@ ${report.resultsText}` : '');
       : { stroke: DEFAULT_GRID_COLOR, 'stroke-width': axisStrokeWidth };
     const borderWidthPx = chartStyle.scaleStrokeWidth(borderWidthRaw, styleScaleInfo, { context: 'box-border', min: 0 });
     const errorBarWidthPx = chartStyle.scaleStrokeWidth(errorBarWidthRaw, styleScaleInfo, { context: 'box-errorbar', min: 0 });
-    const plotResizeZone = syncBoxPlotResizeZone(drawOpts);
+    const plotResizeZone = prepareBoxPlotResizeZone(drawOpts);
     const pointFrameScaleInfo = buildBoxPointFrameScaleInfo(styleScaleInfo, {
       width: plotResizeZone?.width || containerRect?.width,
       height: plotResizeZone?.height || containerRect?.height
@@ -36476,7 +37153,7 @@ ${report.resultsText}` : '');
     const overlayPointRadius = resolveResponsivePointRadius(BOX_POINT_AUTO_OVERLAY_BASE_RADIUS, pointFrameScaleInfo, { context: 'box-point-overlay', min: 0.5 });
     const resolvePointSizeSpecForTrace = (traceIndex) => {
       const styleIndex = traceIndex == null ? null : resolveBoxTraceStyleIndex(traces?.[traceIndex], traceIndex);
-      const localStyle = styleIndex != null ? getPointStyle(styleIndex, traces?.[traceIndex], drawSession) : null;
+      const localStyle = styleIndex != null ? getBoxLocalPointStyle(styleIndex,traces?.[traceIndex],drawSession) : null;
       return resolveBoxPointSizeSpec(state.pointGlobalStyle, localStyle);
     };
     const hasExplicitPointSize = (traceIndex) => {
@@ -36535,7 +37212,7 @@ ${report.resultsText}` : '');
 	    const annotationLevelGap = chartStyle.scaleLength(ANN_LEVEL_GAP, styleScaleInfo, { context: 'box-annotation-gap', min: 8 });
 	    const annotationBracketSize = chartStyle.scaleLength(12, styleScaleInfo, { context: 'box-annotation-bracket', min: 8 });
     if(debugEnabled){ boxLog('Debug: box showSignificance flag',{ showSignificance }); }
-    chartStyle.renderFontSizeLabel({ element: els.boxFontSizeVal, fontInfo, input: els.boxFontSize });
+
     if(debugEnabled){
       boxLog('Debug: box font scaling applied',{
         input: els.boxFontSize?.value || state.fontSize || '12',
@@ -36567,12 +37244,11 @@ ${report.resultsText}` : '');
       annotationBracketSize,
       styleScale: styleScaleInfo?.styleScale
     });
-    const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
+    const axisMetrics = chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo, axisStrokeWidth);
     if(debugEnabled){ boxLog('Debug: box axis metrics', axisMetrics); }
     const showGrid = !!els.boxShowGrid?.checked;
     const axisPresentation2d = resolveBoxAxisPresentation(drawSession);
-    const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
-    if(debugEnabled){ boxLog('Debug: box showFrame state',{ showFrame }); }
+    if(debugEnabled){ boxLog('Debug: box frame style',{ frameStyle: axisPresentation2d.frameStyle }); }
     const showLegend = !!els.boxShowLegend?.checked;
     if(debugEnabled){ boxLog('Debug: box showLegend state',{ showLegend }); }
     const logScale = !!els.boxLogScale?.checked;
@@ -36584,7 +37260,10 @@ ${report.resultsText}` : '');
       Shared.renderPlotNotice(els.plotDiv || getBoxNodeById('boxPlot'),
         'Entered summaries require a bar or categorical point plot with non-stacked layout.');
       suppressBoxObservationStatistics(drawSession);
-      return;
+      publishBoxPlotResizeZone(drawOpts);
+      chartStyle.publishPreparedFontSize(fontInfo, els.boxFontSizeVal);
+      drawOutcome = 'success';
+      return true;
     }
     const annotationClearanceMin = Math.max(
       6,
@@ -36627,15 +37306,8 @@ ${report.resultsText}` : '');
     }
     const showCaps = els.boxShowCaps?.checked !== false;
     const errorMode = els.boxErrorMode?.value || state.errorMode || 'sem';
-    const isFlipped = resolveBoxOwnedFlipAxes(drawSession?.state, false);
-    state.flipAxes = isFlipped;
-    syncBoxFlipTransitionOrientationFromState('draw-orientation-sync');
+
     boxLog('Debug: box draw orientation',{ isFlipped });
-    let legendRenderer = chartStyle.createLegendRenderer({ entries: [], fontSize: chartStyle.resolveLegendFontSize ? chartStyle.resolveLegendFontSize(fs, styleScaleInfo) : fs, strokeWidth: borderWidthPx });
-    let legendLayout = null;
-    let legendGapPx = 0;
-    let legendWidthForMargin = 0;
-    boxLog('Debug: box legend initial state',{ legendWidthForMargin, legendGapPx, entryCount: legendRenderer.entries.length });
     const traces = [];
     const prismDatasetPresentation = normalizeBoxPrismDatasetPresentation(
       drawSession?.state?.prismDatasetPresentation
@@ -36784,13 +37456,7 @@ ${report.resultsText}` : '');
     if(isGroupedMode && !summarySnapshot){
       ensureGroupedDefaults();
     }
-    let layoutMode = typeof state.groupLayout === 'string' ? state.groupLayout : 'interleaved';
-    if(layoutMode !== 'interleaved' && layoutMode !== 'separated' && layoutMode !== 'stacked'){
-      layoutMode = 'interleaved';
-    }
-    if(graphTypeRaw !== 'bar' && layoutMode === 'stacked'){
-      layoutMode = 'interleaved';
-    }
+    const layoutMode=resolveBoxGroupLayout(state.groupLayout,graphType,!!summarySnapshot);
     if(!summarySnapshot && layoutMode !== state.groupLayout){
       boxLog('Debug: box layout normalized',{ previous: state.groupLayout, applied: layoutMode, graphType: graphTypeRaw });
       state.groupLayout = layoutMode;
@@ -36800,6 +37466,7 @@ ${report.resultsText}` : '');
     }
     const isStackedLayout = layoutMode === 'stacked';
     const usesGroupedSpacing = isGroupedMode && layoutMode === 'interleaved';
+    projectBoxGroupSpacingControls(drawSession,usesGroupedSpacing);
     let groupedGroups = [];
     let groupedReplicates = 1;
     let groupedHeaderEntries = [];
@@ -36868,33 +37535,36 @@ ${report.resultsText}` : '');
         if(Shared.isDebugEnabled?.()){
           boxLog('Debug: box draw skipped (hot unavailable)', { token });
         }
-        return;
+        return false;
       }
       const analysis = getBoxAnalysis(hot);
       const dataMatrix = analysis.data || [];
       nCols = analysis.colCount || hot.countCols?.() || (dataMatrix[0]?.length || 0);
       nRows = analysis.rowCount || hot.countRows?.() || dataMatrix.length;
+      let groupedColumns = [];
       if(isGroupedMode){
         groupedReplicates = getBoxGroupedReplicateCount();
-        const groupedDataStartRow = getBoxDataStartRow({ forceGrouped: true });
-        const usedValueCols = getBoxUsedValueColumnCount(dataMatrix, { headerRows: groupedDataStartRow });
-        const effectiveCols = Math.max(groupedReplicates * 2, usedValueCols || 0);
-        groupedHeaderEntries = getBoxGroupedHeaderEntries(hot, {
-          replicates: groupedReplicates,
-          colCount: effectiveCols || nCols,
-          dataMatrix,
-          minGroupCount: getBoxGroupedGroupCount(effectiveCols || nCols, groupedReplicates)
-        });
-        groupedGroups = groupedHeaderEntries.map(entry => entry.label || `Group ${entry.groupIndex + 1}`);
-        groupedConditionLabels = getBoxGroupedConditionLabels(hot, {
-          replicates: groupedReplicates,
-          colCount: effectiveCols || nCols,
-          dataMatrix,
-          groupEntries: groupedHeaderEntries,
-          minGroupCount: groupedHeaderEntries.length,
-          fillDefaults: true
-        });
+        ({ headerEntries: groupedHeaderEntries, groupNames: groupedGroups,
+          conditionLabels: groupedConditionLabels, columns: groupedColumns } =
+          describeBoxGroupedRawPlotSource(dataMatrix, groupedReplicates, nCols));
       }
+      const collectionChunkSize = 1024;
+      const collectColumnRange = (columnIndex, startRow, endRow, details, observations) =>
+        callBoxStatsModel('collectRawColumnObservations', dataMatrix, columnIndex, {
+          startRow, endRow, parseValue: Shared.dataTransforms.toFiniteNumber,
+          onProgress: debugEnabled ? row => boxLog('boxplot collect progress', {
+            component: 'box', col: columnIndex, row, token, ...details
+          }) : undefined
+        }, observations);
+      const collectLongColumn = async (columnIndex, startRow, mode, details) => {
+        let observations;
+        for(let start = startRow; start < nRows; start += collectionChunkSize){
+          const end = Math.min(start + collectionChunkSize, nRows);
+          observations = collectColumnRange(columnIndex, start, end, details, observations);
+          if(end < nRows && !(await checkpoint('collect-' + mode))) return null;
+        }
+        return observations;
+      };
       boxLog('Debug: box analysis snapshot',{ nCols, nRows, excludedCols: analysis.excluded?.cols?.length || 0, excludedRows: analysis.excluded?.rows?.length || 0 });
       if(!isGroupedMode){
         const collectPerf = perfApi?.start('box.data.collect', {
@@ -36930,30 +37600,17 @@ ${report.resultsText}` : '');
           }
           const headerCell = dataMatrix?.[0]?.[i];
           const label = (headerCell && String(headerCell).trim()) || `Col ${i + 1}`;
-          const col = [];
-          const rowIndices = [];
           if(debugEnabled){ console.time(`boxColCollect_${i}_${token}`); }
-          for(let r = dataStartRow; r < nRows; r++){
-            const rawValue = dataMatrix?.[r]?.[i];
-            if(rawValue === null || typeof rawValue === 'undefined'){
-              continue;
-            }
-            const v = Shared.dataTransforms.toFiniteNumber(rawValue);
-            if(Number.isFinite(v)){
-              col.push(v);
-              rowIndices.push(r);
-              if(v <= 0){
-                hasNonPositiveRaw = true;
-              }
-            }
-            if(r % 10000 === 0 && Shared.isDebugEnabled?.()){
-              boxLog('boxplot collect progress',{ component: 'box', col: i, row: r, token });
-            }
-            if((r - dataStartRow) > 0 && (r - dataStartRow) % 1024 === 0 && !(await checkpoint('collect-single'))){
-              finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
-              return;
-            }
+          const observations = nRows - dataStartRow > collectionChunkSize
+            ? await collectLongColumn(i, dataStartRow, 'single')
+            : collectColumnRange(i, dataStartRow, nRows);
+          if(!observations){
+            if(debugEnabled){ console.timeEnd(`boxColCollect_${i}_${token}`); }
+            finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
+            return;
           }
+          const { rawY: col, rowIndices } = observations;
+          hasNonPositiveRaw ||= observations.hasNonPositiveRaw;
           if(debugEnabled){ console.timeEnd(`boxColCollect_${i}_${token}`); }
           boxLog('boxplot collected column',{ index: i, values: col.length });
           if(!isBoxDrawTokenCurrent(drawSession, token)){
@@ -36992,118 +37649,40 @@ ${report.resultsText}` : '');
         };
         const dataStartRow = getBoxDataStartRow({ forceGrouped: true });
         state.colOrder = Array.from({ length: nCols }, (_, i) => i);
-        const replicateEntries = [];
-        const groupEntries = groupedGroups.map((groupName, gIdx)=>({ groupName, groupIndex: gIdx, replicates: [] }));
-        const conditionLabels = Array.from({ length: groupedReplicates }, (_, idx) =>
-          normalizeBoxGroupedConditionLabel(groupedConditionLabels[idx], idx, { fillDefault: true })
-        );
-        for(let repIdx = 0; repIdx < groupedReplicates; repIdx++){
-          const replicateBucket = [];
-          for(let gIdx = 0; gIdx < groupedGroups.length; gIdx++){
-            const groupName = groupedGroups[gIdx];
-            const colIndex = getBoxGroupedSeriesStartCol(gIdx, { replicates: groupedReplicates }) + repIdx;
-            if(colIndex >= nCols){
-              boxLog('Debug: grouped column missing',{ colIndex, gIdx, repIdx, nCols });
-              continue;
-            }
-            if(analysis.isColumnExcluded?.(colIndex)){
-              boxLog('Debug: grouped column excluded',{ colIndex, gIdx, repIdx });
-              continue;
-            }
-            const values = [];
-            const rowIndices = [];
-            if(debugEnabled){ console.time(`boxColCollect_${colIndex}_${token}`); }
-            for(let r = dataStartRow; r < nRows; r++){
-              const rawValue = dataMatrix?.[r]?.[colIndex];
-              if(rawValue === null || typeof rawValue === 'undefined'){
-                continue;
-              }
-              const v = Shared.dataTransforms.toFiniteNumber(rawValue);
-              if(Number.isFinite(v)){
-                values.push(v);
-                rowIndices.push(r);
-                if(v <= 0){
-                  hasNonPositiveRaw = true;
-                }
-              }
-              if(r % 10000 === 0 && Shared.isDebugEnabled?.()){
-                boxLog('boxplot collect progress',{ component: 'box', col: colIndex, row: r, token, groupIndex: gIdx, replicate: repIdx });
-              }
-              if((r - dataStartRow) > 0 && (r - dataStartRow) % 1024 === 0 && !(await checkpoint('collect-grouped'))){
-                finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
-                return;
-              }
-            }
-            if(debugEnabled){ console.timeEnd(`boxColCollect_${colIndex}_${token}`); }
-            boxLog('boxplot collected column',{ index: colIndex, values: values.length, groupIndex: gIdx, replicate: repIdx });
-            if(!isBoxDrawTokenCurrent(drawSession, token)){
-              finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
-              drawOutcome = 'cancelled';
-              boxLog('boxplot draw cancelled after grouped collect',{ token });
-              return;
-            }
-            if(values.length){
-              const entry = { groupName, groupIndex: gIdx, rawY: values, rowIndices, columnIndex: colIndex, replicateIndex: repIdx };
-              replicateBucket.push(entry);
-              groupEntries[gIdx].replicates.push(entry);
-            }
-          }
-          if(!replicateBucket.length){
-            if(debugEnabled){ boxLog('Debug: grouped replicate without data',{ replicateIndex: repIdx }); }
+        const groupedEntries = [];
+        for(const column of groupedColumns){
+          const { columnIndex: colIndex, groupIndex: gIdx, replicateIndex: repIdx } = column;
+          if(analysis.isColumnExcluded?.(colIndex)){
+            boxLog('Debug: grouped column excluded',{ colIndex, gIdx, repIdx });
             continue;
           }
-          const finalCategoryName = conditionLabels[repIdx] || `Condition ${repIdx + 1}`;
-          replicateBucket.forEach(entry => { entry.replicateName = finalCategoryName; });
-          replicateEntries.push({ name: finalCategoryName, replicateIndex: repIdx, traces: replicateBucket });
+          if(debugEnabled){ console.time(`boxColCollect_${colIndex}_${token}`); }
+          const details = { groupIndex: gIdx, replicate: repIdx };
+          const observations = nRows - dataStartRow > collectionChunkSize
+            ? await collectLongColumn(colIndex, dataStartRow, 'grouped', details)
+            : collectColumnRange(colIndex, dataStartRow, nRows, details);
+          if(!observations){
+            if(debugEnabled){ console.timeEnd(`boxColCollect_${colIndex}_${token}`); }
+            finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
+            return;
+          }
+          const { rawY: values, rowIndices } = observations;
+          hasNonPositiveRaw ||= observations.hasNonPositiveRaw;
+          if(debugEnabled){ console.timeEnd(`boxColCollect_${colIndex}_${token}`); }
+          boxLog('boxplot collected column',{ index: colIndex, values: values.length, groupIndex: gIdx, replicate: repIdx });
+          if(!isBoxDrawTokenCurrent(drawSession, token)){
+            finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'cancelled' });
+            drawOutcome = 'cancelled';
+            boxLog('boxplot draw cancelled after grouped collect',{ token });
+            return;
+          }
+          if(values.length) groupedEntries.push({ ...column, rawY: values, rowIndices });
         }
-        if(layoutMode === 'separated'){
-          groupEntries.forEach(groupEntry => {
-            groupEntry.replicates.forEach(entry => {
-              const replicateLabel = entry.replicateName || `Category ${axisLabels.length + 1}`;
-              const categoryIndex = axisLabels.length;
-              axisLabels.push(replicateLabel);
-              axisGroupIndices.push(Number.isFinite(entry.groupIndex) ? entry.groupIndex : null);
-              const trace = {
-                name: replicateLabel,
-                rawY: entry.rawY,
-                rowIndices: entry.rowIndices,
-                groupName: entry.groupName,
-                groupIndex: entry.groupIndex,
-                categoryName: replicateLabel,
-                categoryIndex,
-                replicateIndex: entry.replicateIndex,
-                columnIndex: entry.columnIndex
-              };
-              traces.push(trace);
-              traceLabels.push(replicateLabel);
-            });
-          });
-        }else{
-          axisLabels = replicateEntries.map(rep => rep.name);
-          axisGroupIndices = replicateEntries.map(() => null);
-          replicateEntries.forEach((rep, catIdx) => {
-            rep.traces.forEach(entry => {
-              const label = `${entry.groupName} – ${rep.name}`;
-              const trace = {
-                name: label,
-                rawY: entry.rawY,
-                rowIndices: entry.rowIndices,
-                groupName: entry.groupName,
-                groupIndex: entry.groupIndex,
-                categoryName: rep.name,
-                categoryIndex: catIdx,
-                replicateIndex: entry.replicateIndex,
-                columnIndex: entry.columnIndex
-              };
-              traces.push(trace);
-              traceLabels.push(label);
-            });
-          });
-        }
-        if(!axisLabels.length && traceLabels.length){
-          axisLabels = traceLabels.slice();
-          axisGroupIndices = traceLabels.map(() => null);
-        }
+        const projection = callBoxStatsModel('projectGroupedRawTraces', groupedEntries, layoutMode);
+        traces.push(...projection.traces);
+        axisLabels = projection.axisLabels;
+        axisGroupIndices = projection.axisGroupIndices;
+        traceLabels = projection.traceLabels;
         finalizeCollect({ traces: traces.length, labels: axisLabels.length, outcome: 'success' });
       }
       traces.forEach(trace => {
@@ -37155,13 +37734,16 @@ ${report.resultsText}` : '');
     });
     if(!isBoxDrawTokenCurrent(drawSession, token)){
       boxLog('boxplot draw cancelled before traces ready',{ token });
-      return;
+      return false;
     }
     if(!(await checkpoint('traces-ready'))){
-      return;
+      return false;
     }
-    if(!summarySnapshot || supportsBoxSummaryInference(drawSession)) normalizeBoxStatsSelectionForContext(traces, drawSession);
+    if(!summarySnapshot || supportsBoxSummaryInference(drawSession)) normalizeBoxStatsInputsForContext(traces, drawSession);
     if(!traces.length){
+      if(!canPublishFrame()) return false;
+      if(orientationRequest && !prepareBoxCanonicalOrientation(drawSession, orientationRequest,
+        getBoxGraphGeometryForOwner(drawSession), state.labelPositions)) return false;
       state.lastAxisLabels = [];
       updateBoxSummaryNotice(drawSession, '');
       drawSession.cache.categoricalSeparatorCategories = [];
@@ -37179,7 +37761,15 @@ ${report.resultsText}` : '');
       else resetStatsComputationState({ placeholder: 'Add data to enable statistics.' });
       applyBoxViewportExtensions({ significance: 0, bottom: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'no-traces', resizeContainer: false });
       applyBoxHorizontalViewportExtensions({ left: 0, right: 0 }, { session: drawSession, svgBox: els.svgBox, reason: 'no-traces', resizeContainer: false });
-      return;
+      publishBoxPlotResizeZone(drawOpts);
+      chartStyle.publishPreparedFontSize(fontInfo, els.boxFontSizeVal);
+      if(orientationRequest){
+        publishBoxOrientationRequest(drawSession, orientationRequest);
+        settleBoxFlipTransition(resolveBoxOrientationFromFlipFlag(isFlipped), 'flip-empty-owner');
+        publishBoxCanonicalOrientation(drawSession, orientationRequest);
+      }
+      drawOutcome = 'success';
+      return true;
     }
     const colorPrimeSample = [];
     traces.forEach((trace, index) => {
@@ -37227,7 +37817,7 @@ ${report.resultsText}` : '');
       });
     }
     if(!(await checkpoint('supporting-ui'))){
-      return;
+      return false;
     }
     const needSortedValues = graphTypeRaw === 'violin';
     const logDisplayPolicy = getBoxLogDisplayPolicy(drawSession);
@@ -37236,40 +37826,38 @@ ${report.resultsText}` : '');
       : 'linear';
     traces.forEach(trace => { trace.y = Array.isArray(trace.rawY) ? trace.rawY : []; });
     if(!(await checkpoint('data-transform'))){
-      return;
+      return false;
     }
     syncBoxThemeSurfaceForCurrentScheme();
     const plotDiv = els.plotDiv || getBoxNodeById('boxPlot');
-    if(plotDiv){
-      els.plotDiv = plotDiv;
+    if(!plotDiv || plotDiv.isConnected === false){
+      // A stale owner draw must not publish into a detached tab root.
+      return false;
     }
-    if(!plotDiv){
-      return;
-    }
+    els.plotDiv = plotDiv;
     const renderTabId = resolveBoxExplicitOrBoundTabId(drawOpts || {});
+    const boxGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('box', {
+      tabId: renderTabId || drawSession?.tabId || null
+    }) === true;
     const previousBoxSvg2d = isBoxLiveResize(drawOpts, { includeEnd: false })
       ? resolveCommittedBoxFrame(plotDiv, renderTabId)
       : null;
-    let W = Math.max(50, Math.floor(plotResizeZone.width || plotDiv.clientWidth || 50));
-    let H = Math.max(40, Math.floor(plotResizeZone.height || plotDiv.clientHeight || 40));
-    const significanceBasePlotHeight = H;
-    const significanceBasePlotWidth = W;
+    let W = Math.max(50, plotResizeZone.width || plotDiv.clientWidth || 50);
+    let H = Math.max(40, plotResizeZone.height || plotDiv.clientHeight || 40);
     const previousBoxFrameHasCanvasPoints = !!previousBoxSvg2d?.querySelector?.('g[data-export-layer="box-points"] canvas');
     const isResizeLiveCanvasPreview = isBoxLiveResize(drawOpts, { includeEnd: false })
       && !drawOpts?.forceCanvasRecompute
       && previousBoxFrameHasCanvasPoints;
-    updateBoxSignificanceResultsState(drawSession, next => {
-      next.significanceBasePlotHeightPx = significanceBasePlotHeight;
-      next.significanceBasePlotWidthPx = significanceBasePlotWidth;
-    });
     if(debugEnabled){
       boxLog('Debug: box significance baseline height', {
         showSignificance,
-        resolvedBase: significanceBasePlotHeight,
+        resolvedBase: H,
         plotHeight: H,
       });
     }
-    els.plotDiv.style.position = 'relative';
+    if(!boxGraphHidden){
+      els.plotDiv.style.position = 'relative';
+    }
     svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('data-box-category-anchors',JSON.stringify(getBoxCategoricalCategories(drawSession)));
     if(renderTabId){
@@ -37300,26 +37888,27 @@ ${report.resultsText}` : '');
       publishedId: 'boxSvg',
       component: 'box',
       tabId: renderTabId,
-      canCommit: () => isBoxDrawTokenCurrent(drawSession, token)
+      canCommit: canPublishFrame
     });
     pendingPlotFrameCommitted = false;
     cleanupPendingPlotFrame = () => {
-      if(pendingPlotFrameCommitted || !pendingPlotFramePublication){
+      if(!pendingPlotFramePublication
+        || (pendingPlotFrameCommitted && pendingPlotFramePublication.suppressed !== true)){
         return false;
       }
       return pendingPlotFramePublication.cleanup();
     };
-    const commitPendingPlotFrame = () => {
+    const commitPendingPlotFrame = admit => {
       if(pendingPlotFrameCommitted || !svg || !pendingPlotFramePublication){
         return false;
       }
-      if(pendingPlotFramePublication.commit() !== true){
+      if(pendingPlotFramePublication.commit({ admit }) !== true){
         return false;
       }
       svg.removeAttribute('data-box-pending-render');
       pendingPlotFrameCommitted = true;
       const committedTabId = svg?.dataset?.boxTabId || resolveBoxExplicitOrBoundTabId(drawOpts || {});
-      if(els.plotDiv?.dataset){
+      if(els.plotDiv?.dataset && !boxGraphHidden){
         if(committedTabId){
           els.plotDiv.dataset.boxRenderedTabId = committedTabId;
         }else{
@@ -37444,10 +38033,10 @@ ${report.resultsText}` : '');
     }
     if(!isBoxDrawTokenCurrent(drawSession, token)){
       boxLog('boxplot draw cancelled after range calc',{ token });
-      return;
+      return false;
     }
     if(!(await checkpoint('range-ready'))){
-      return;
+      return false;
     }
     boxLog('boxplot ymin/ymax',{ ymin, ymax });
     const computeStackedErrorExtents = (baseValue, centerValue, lowerErrorValue, upperErrorValue, mode) => {
@@ -37563,8 +38152,8 @@ ${report.resultsText}` : '');
       ymin = summaryDomain.min;
       ymax = summaryDomain.max;
     }
-    const userYMin = parseFloat(els.boxYMin?.value || '');
-    const userYMax = parseFloat(els.boxYMax?.value || '');
+    const userYMin = parseFloat(drawSession?.state?.controls?.yMin || '');
+    const userYMax = parseFloat(drawSession?.state?.controls?.yMax || '');
     if(graphTypeRaw === 'violin'){
       const beforeYMin = ymin;
       const beforeYMax = ymax;
@@ -37607,7 +38196,7 @@ ${report.resultsText}` : '');
             valueList: trace.y,
             pointMode,
             label: trace?.name || `Trace ${traceIndex + 1}`,
-            orientation: state.flipAxes ? 'horizontal' : 'vertical',
+            orientation: isFlipped ? 'horizontal' : 'vertical',
             token,
             debugEnabled,
             whiskerRule: whiskerRuleCurrent,
@@ -37630,7 +38219,7 @@ ${report.resultsText}` : '');
           pointMode,
           previousYMax,
           visibleAutoYMax,
-          orientation: state.flipAxes ? 'horizontal' : 'vertical'
+          orientation: isFlipped ? 'horizontal' : 'vertical'
         });
       }
     }
@@ -37648,7 +38237,7 @@ ${report.resultsText}` : '');
     if(isFinite(userYMax)) ymax = projectDisplayValue(userYMax) ?? ymax;
     boxLog('boxplot axis override',{ userYMin, userYMax, ymin, ymax });
     boxLog('boxplot range',{ ymin, ymax });
-    const clippedObservationAxisLabel = resolveBoxOwnedFlipAxes(drawSession?.state, state.flipAxes) ? 'Values' : 'Y';
+    const clippedObservationAxisLabel = isFlipped ? 'Values' : 'Y';
     updateBoxClippedObservationsWarning(traces, {
       lower: userYMin,
       upper: userYMax,
@@ -37665,7 +38254,6 @@ ${report.resultsText}` : '');
     }
     const manualYMinValue = Number.isFinite(userYMin) ? projectDisplayValue(userYMin) : null;
     const manualYMaxValue = Number.isFinite(userYMax) ? projectDisplayValue(userYMax) : null;
-    const drawAxisSettings = drawSession?.state?.layout?.axisSettings || ensureAxisSettings();
     const valueAxisSettings = drawAxisSettings[isFlipped ? 'x' : 'y'];
     const savedAutoRangeHint = chartStyle.axisTicks?.normalizeAutoRangeHint?.(valueAxisSettings?.autoRangeHint);
     const normalizedAutoRangeHint = savedAutoRangeHint?.logBase == null
@@ -37682,7 +38270,8 @@ ${report.resultsText}` : '');
         : normalizedAutoRangeHint)
       : null;
     const configuredBoxTickStart = normalizeBoxAxisTickStart(valueAxisSettings?.tickStart);
-    const boxAutoRangeTickStart = configuredBoxTickStart ?? boxAutoRangeHint?.tickStart;
+    const boxAutoRangeTickStart = configuredBoxTickStart ?? (
+      chartStyle.axisTicks.isSpacingOnlyAutoRangeHint(boxAutoRangeHint) ? null : boxAutoRangeHint?.tickStart);
     const shouldAutoClampPositiveNonBarAxisToZero = (
       graphTypeRaw !== 'bar'
       && !logScale
@@ -37702,7 +38291,7 @@ ${report.resultsText}` : '');
     if(shouldAutoClampPositiveNonBarAxisToZero){
       boxDebug('Debug: box non-bar axis zero clamp', {
         graphType: graphTypeRaw,
-        orientation: state.flipAxes ? 'horizontal' : 'vertical',
+        orientation: isFlipped ? 'horizontal' : 'vertical',
         beforeMin: ymin,
         beforeMax: ymax,
         clampedMin: scaleDataMin
@@ -37731,7 +38320,7 @@ ${report.resultsText}` : '');
         fallbackMax: ymax
       });
       if(applied && Shared.isDebugEnabled?.()){
-        boxLog('Debug: box log tick override',{ tickCount: scale.ticks.length, orientation: state.flipAxes ? 'horizontal' : 'vertical' });
+        boxLog('Debug: box log tick override',{ tickCount: scale.ticks.length, orientation: isFlipped ? 'horizontal' : 'vertical' });
       }
       return applied;
     };
@@ -37783,10 +38372,12 @@ ${report.resultsText}` : '');
       nextTicks.unshift(nextMin);
       nextTicks.sort((a, b) => a - b);
       scale.min = nextMin;
-      scale.ticks = nextTicks.filter((value, index, arr) => index === 0 || Math.abs(value - arr[index - 1]) > tolerance);
+      scale.ticks = !logScale && Number.isFinite(configuredBoxTickStart)
+        ? chartStyle.axisTicks.buildAnchoredMajorTicks(nextMin, scale.max, step, configuredBoxTickStart)
+        : nextTicks.filter((value, index, arr) => index === 0 || Math.abs(value - arr[index - 1]) > tolerance);
       boxDebug('Debug: box negative lower axis padding applied', {
         graphType: graphTypeRaw,
-        orientation: state.flipAxes ? 'horizontal' : 'vertical',
+        orientation: isFlipped ? 'horizontal' : 'vertical',
         dataMin: ymin,
         dataMax: ymax,
         previousMin: currentMin,
@@ -37803,6 +38394,8 @@ ${report.resultsText}` : '');
     const separatedCategoryUnits = (isGroupedMode && layoutMode === 'separated' && axisLabels.length)
       ? computeSeparatedCategoryUnits(axisGroupIndices)
       : null;
+    const legendPreferences = chartStyle.normalizeLegendLayout(drawSession?.state?.controls?.legendLayout);
+    const resolveLegendFrame = samples => {
     if(groupColorAssignments.size && showLegend){
       const legendStrokeWidth = Math.max(0, borderWidthPx);
       const showFillPattern = ['bar', 'box', 'notched'].includes(graphTypeRaw);
@@ -37848,34 +38441,33 @@ ${report.resultsText}` : '');
               shape: pointStyle?.shape || 'circle', fill: pointStyle?.fill || defaultPaint.fill,
               stroke: pointStyle?.stroke || pointStyle?.borderColor || defaultPaint.stroke,
               strokeWidth: Math.max(0, Number(pointStyle?.borderWidth ?? pointStyle?.strokeWidth) || 0),
-              ...resolveBoxPointPaint(pointStyle)
+              ...resolveBoxPointPaint(pointStyle),
+              ...samples.get(colors.styleIndex)
             }
           } } : {})
         };
       });
-      legendLayout = chartStyle.computeLegendLayout({
+      const legendLayout = chartStyle.computeLegendLayout({
         entries: legendEntries,
         fontSize: fs,
         viewportHeight: H,
         scaleInfo: styleScaleInfo,
         strokeWidth: legendStrokeWidth,
-        swatchShape: 'rectangle'
+        swatchShape: 'rectangle',
+        legendLayout: legendPreferences,
+        fontStyles: scopedFontStyles,
+        svgBox: els.svgBox
       });
-      legendRenderer = legendLayout.renderer;
-      legendGapPx = legendLayout.legendGapPx;
-      legendWidthForMargin = legendLayout.legendWidthForMargin;
-      boxLog('Debug: box legend metrics',{ legendWidthForMargin, legendGapPx, entryCount: legendRenderer.entries.length, showLegend });
-    }else{
-      legendLayout = chartStyle.computeLegendLayout({ entries: [], fontSize: fs, viewportHeight: H, scaleInfo: styleScaleInfo, strokeWidth: borderWidthPx });
-      legendRenderer = legendLayout.renderer;
-      legendGapPx = 0;
-      legendWidthForMargin = 0;
-      boxLog('Debug: box legend disabled',{ grouped: isGroupedMode, groupCount: groupColorAssignments.size, showLegend });
+      return { legendRenderer: legendLayout.renderer, legendGapPx: legendLayout.legendGapPx,
+        legendViewportExtension: Math.max(0, legendLayout.legendWidthForMargin) };
     }
-    const legendViewportExtension = showLegend ? Math.max(0, Number(legendWidthForMargin) || 0) : 0;
-    const boxAxisNotationX = getAxisNotation('x');
-    const boxAxisNotationY = getAxisNotation('y');
-    const numericAxisKey = state.flipAxes ? 'x' : 'y';
+    return { legendRenderer: chartStyle.computeLegendLayout({ entries: [], fontSize: fs,
+      viewportHeight: H, scaleInfo: styleScaleInfo, strokeWidth: borderWidthPx }).renderer,
+      legendGapPx: 0, legendViewportExtension: 0 };
+    };
+    const boxAxisNotationX = getAxisNotation('x', drawAxisSettings);
+    const boxAxisNotationY = getAxisNotation('y', drawAxisSettings);
+    const numericAxisKey = isFlipped ? 'x' : 'y';
     const summaryNotice = ['bar','strip'].includes(graphTypeRaw) ? buildBoxSummaryNotice(categorySummaryTraces || traces) : '';
     const renderedFrame = await renderBoxPreparedFrame({
       drawOpts,
@@ -37922,8 +38514,8 @@ ${report.resultsText}` : '');
       annotationLevelGap,
       annotationBracketSize,
       axisMetrics,
+      axisRenderInputs,
       showGrid,
-      showFrame,
       axisPresentation2d,
       logScale,
       logBase,
@@ -37976,6 +38568,8 @@ ${report.resultsText}` : '');
       finalizationContext: {
         drawOpts,
         drawSession,
+        orientationRequest,
+        canPublishFrame,
         execution,
         token,
         viewOnly,
@@ -37983,6 +38577,7 @@ ${report.resultsText}` : '');
         svg,
         debugEnabled,
         showSignificance,
+        fontInfo,
         fs,
         axisStrokeBase,
         showGrid,
@@ -37992,14 +38587,11 @@ ${report.resultsText}` : '');
         isFlipped,
         logScale,
         logBase,
-        legendRenderer,
-        legendGapPx,
+        resolveLegendFrame,
+        matchLegendMarkers: legendPreferences?.matchMarkers === true,
         traces,
         W,
         H,
-        significanceBasePlotHeight,
-        significanceBasePlotWidth,
-        legendViewportExtension,
         titleBlocks: {
           graphTitle: chartStyle.resolveTitleBlockLayout({
             text: state.titleText,
@@ -38041,7 +38633,8 @@ ${report.resultsText}` : '');
     if(Number.isFinite(Number(renderedFrame?.finalization?.traceCount))){
       traceCount = Number(renderedFrame.finalization.traceCount);
     }
-    return;
+    drawOutcome = 'success';
+    return true;
     }catch(err){
       if(Shared.Workers?.isCancellationError?.(err) || execution?.signal?.aborted){
         drawOutcome = 'cancelled';
@@ -38054,7 +38647,8 @@ ${report.resultsText}` : '');
       if(!isBoxDrawTokenCurrent(drawSession, token) && staleSvgParent){
         staleSvgParent.removeChild(svg);
       }
-      if(!pendingPlotFrameCommitted && typeof cleanupPendingPlotFrame === 'function'){
+      if((!pendingPlotFrameCommitted || pendingPlotFramePublication?.suppressed === true)
+        && typeof cleanupPendingPlotFrame === 'function'){
         cleanupPendingPlotFrame();
       }
       if(drawOutcome === 'success'){
@@ -38139,6 +38733,65 @@ ${report.resultsText}` : '');
     };
   }
 
+  function serializeBoxAxisSettings(axisSnapshot, capturedBoxGraphGeometry, categoricalSeparators){
+    return {
+      strokeWidth: axisSnapshot.strokeWidth,
+      categoriesBottomUp: axisSnapshot.categoriesBottomUp === true,
+      color: axisSnapshot.color,
+      categoricalSeparators,
+      ...serializeBoxCartesianFrameSettings(capturedBoxGraphGeometry),
+      tickInterval: {
+        x: axisSnapshot.x?.tickInterval ?? null,
+        y: axisSnapshot.y?.tickInterval ?? null
+      },
+      tickStart: {
+        x: axisSnapshot.x?.tickStart ?? null,
+        y: axisSnapshot.y?.tickStart ?? null
+      },
+      autoRangeHint: {
+        x: axisSnapshot.x?.autoRangeHint ?? null,
+        y: axisSnapshot.y?.autoRangeHint ?? null
+      },
+      majorTickLength: {
+        x: axisSnapshot.x?.majorTickLength ?? null,
+        y: axisSnapshot.y?.majorTickLength ?? null
+      },
+      xLabelAngle: axisSnapshot.x?.labelAngle ?? null,
+      datasetSpacing: {
+        x: axisSnapshot.x?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING,
+        y: axisSnapshot.y?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING
+      },
+      minorTicks: {
+        x: axisSnapshot.x?.minorTicks ?? false,
+        y: axisSnapshot.y?.minorTicks ?? false
+      },
+      ...chartStyle.serializeMinorTickExtent(axisSnapshot,true),
+      ...chartStyle.serializeTickOriginPolicy(axisSnapshot,true),
+      minorTickSubdivisions: {
+        x: chartStyle.normalizeMinorTickCount(axisSnapshot.x?.minorTickSubdivisions),
+        y: chartStyle.normalizeMinorTickCount(axisSnapshot.y?.minorTickSubdivisions)
+      },
+      minorTickSpacing:{
+        x:chartStyle.normalizeMinorTickSpacing(axisSnapshot.x?.minorTickSpacing),
+        y:chartStyle.normalizeMinorTickSpacing(axisSnapshot.y?.minorTickSpacing)
+      },
+      notation: {
+        x: axisSnapshot.x?.notation ?? 'auto',
+        y: axisSnapshot.y?.notation ?? 'auto'
+      },
+      additionalTicks: {
+        x: sanitizeAxisAdditionalTicksList(axisSnapshot.x?.additionalTicks),
+        y: sanitizeAxisAdditionalTicksList(axisSnapshot.y?.additionalTicks)
+      },
+      brokenAxis: {
+        y: {
+          enabled: axisSnapshot.y?.brokenAxis?.enabled ?? false,
+          segments: axisSnapshot.y?.brokenAxis?.segments ?? []
+        }
+      }
+    };
+  }
+
   function getPayload(context = {}){
     const captureContext = Shared.componentLifecycle?.resolvePayloadCaptureContext?.('box', context, {
       component: box,
@@ -38193,7 +38846,6 @@ ${report.resultsText}` : '');
     const payloadNotes = captureBoxNotesForSession(payloadSession);
     const payloadStatsResults = getBoxStatsResultsState(payloadSession);
     const payloadStatsAdvisor = getAdvisorState(payloadSession);
-    const payloadStatsPanelModel = normalizeBoxStatsPanelModel(payloadStatsResults.panelModel);
     if(!summaryInput && state.tableFormat === 'grouped'){
       commitBoxGroupedHeaderStateToSession(activeHot, payloadSession, {
         reason: 'box-payload-grouped-header-capture',
@@ -38202,7 +38854,8 @@ ${report.resultsText}` : '');
     }
     const payloadData = summaryInput?.matrix || (includeDataViews
       ? payloadSourceData
-      : Shared.hot.trimTrailingEmptyCols(payloadSourceData));
+      : (Shared.hot.resolveCommittedRawPayloadMatrix(activeHot, payloadSourceData)
+        || Shared.hot.trimTrailingEmptyCols(payloadSourceData)));
     if (Array.isArray(payloadData) && payloadData.length > 0) {
       payloadData.__graphitixMatrixSignature = computeBoxDataSignature(payloadData);
     }
@@ -38247,6 +38900,7 @@ ${report.resultsText}` : '');
         showFrame: controlSnapshot.showFrame,
         axisPresentation2d: controlSnapshot.axisPresentation2d,
         showLegend: els.boxShowLegend ? controlSnapshot.showLegend : getDefaultBoxShowLegend(state.tableFormat),
+        ...(controlSnapshot.legendLayout ? { legendLayout: controlSnapshot.legendLayout } : {}),
         logScale: controlSnapshot.logScale,
         logBase: controlSnapshot.logBase,
         logDisplayPolicy: { y: payloadSession?.state?.visual?.logDisplayPolicy?.y ?? null },
@@ -38258,6 +38912,7 @@ ${report.resultsText}` : '');
         summaryScope: controlSnapshot.summaryScope,
         stripObservations: controlSnapshot.stripObservations,
         pointPlot: controlSnapshot.pointPlot,
+        ...(controlSnapshot.groupSpacing ? {groupSpacing:controlSnapshot.groupSpacing} : {}),
         barSummary: state.barSummary,
         borderWidths: ensureBoxBorderWidthState(),
         pointMode: controlSnapshot.pointMode,
@@ -38315,123 +38970,23 @@ ${report.resultsText}` : '');
           extentMode: sanitizeViolinExtentMode(violinState.extentMode),
           lastUsedBandwidth: violinState.lastUsedBandwidth
         },
-        axis: {
-          strokeWidth: axisSnapshot.strokeWidth,
-          categoriesBottomUp: axisSnapshot.categoriesBottomUp === true,
-          color: axisSnapshot.color,
-          categoricalSeparators: getBoxCategoricalSeparators(payloadSession),
-          ...serializeBoxCartesianFrameSettings(capturedBoxGraphGeometry),
-          tickInterval: {
-            x: axisSnapshot.x?.tickInterval ?? null,
-            y: axisSnapshot.y?.tickInterval ?? null
-          },
-          tickStart: {
-            x: axisSnapshot.x?.tickStart ?? null,
-            y: axisSnapshot.y?.tickStart ?? null
-          },
-        autoRangeHint: {
-          x: axisSnapshot.x?.autoRangeHint ?? null,
-          y: axisSnapshot.y?.autoRangeHint ?? null
-        },
-          majorTickLength: {
-            x: axisSnapshot.x?.majorTickLength ?? null,
-            y: axisSnapshot.y?.majorTickLength ?? null
-          },
-          xLabelAngle: axisSnapshot.x?.labelAngle ?? null,
-          datasetSpacing: {
-            x: axisSnapshot.x?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING,
-            y: axisSnapshot.y?.datasetSpacing ?? DEFAULT_X_DATASET_SPACING
-          },
-          minorTicks: {
-            x: axisSnapshot.x?.minorTicks ?? false,
-            y: axisSnapshot.y?.minorTicks ?? false
-          },
-          minorTickSubdivisions: {
-            x: clampMinorTickSubdivisions(axisSnapshot.x?.minorTickSubdivisions),
-            y: clampMinorTickSubdivisions(axisSnapshot.y?.minorTickSubdivisions)
-          },
-          minorTickSpacing:{
-            x:chartStyle.normalizeMinorTickSpacing(axisSnapshot.x?.minorTickSpacing),
-            y:chartStyle.normalizeMinorTickSpacing(axisSnapshot.y?.minorTickSpacing)
-          },
-          notation: {
-            x: axisSnapshot.x?.notation ?? 'auto',
-            y: axisSnapshot.y?.notation ?? 'auto'
-          },
-          additionalTicks: {
-            x: sanitizeAxisAdditionalTicksList(axisSnapshot.x?.additionalTicks),
-            y: sanitizeAxisAdditionalTicksList(axisSnapshot.y?.additionalTicks)
-          },
-          brokenAxis: {
-            y: {
-              enabled: axisSnapshot.y?.brokenAxis?.enabled ?? false,
-              segments: axisSnapshot.y?.brokenAxis?.segments ?? []
-            }
-          }
-        },
+        axis: serializeBoxAxisSettings(axisSnapshot, capturedBoxGraphGeometry, getBoxCategoricalSeparators(payloadSession)),
         stats: {
-          test: state.statsTest,
-          paired: state.statsPaired,
-          mode: state.statsMode,
-          oneSampleNullValue: sanitizeOneSampleNullValue(state.statsOneSampleValue),
-          referenceIndex: state.statsRef,
+          ...serializeBoxScientificSettings(state,state.selectedCols?.size||0),
           referenceIndexing: 'source-column-v1',
-          pairsText: state.statsPairsText,
-          customPairs: normalizeBoxStatsCustomPairs(state.statsCustomPairs),
           customPairIndexing: 'source-column-v1',
-          contrastColumns: normalizeBoxContrastColumns(state.statsContrastColumns),
-          postHoc: state.statsPostHoc,
-          correction: state.statsCorrection,
-          correctionExplicit: !!state.statsCorrectionExplicit,
           advancedOpen: !!state.statsAdvancedOpen,
-          ciLevel: state.statsCiLevel,
-          alternative: state.statsAlternative,
-          ciAlternative: state.statsCiAlternative,
-          normalityMethod: state.statsNormalityMethod,
-          varianceMethod: sanitizeVarianceMethod(state.statsVarianceMethod),
-          distributionDiagnostic: sanitizeDistributionDiagnostic(state.statsDistributionDiagnostic),
-          trendTest: resolveTrendTestEnabled(),
-          seed: state.statsSeed,
-          resamplingMode: state.statsResamplingMode,
-          monteCarloIterations: state.statsMonteCarloIterations,
-          outlierMode: state.statsOutlierMode,
-          outlierAlpha: state.statsOutlierAlpha,
-          outlierQ: state.statsOutlierQ,
-          effectParametric: state.statsEffectParametric,
-          effectNonParametric: state.statsEffectNonParametric,
-          parametricVariant: resolveStatsParametricVariant(),
-          runOmnibus:state.statsRunOmnibus,
-          runPairwise:state.statsRunPairwise,
-          omnibusParametricVariant: sanitizeStatsParametricVariant(state.statsOmnibusParametricVariant, 'classic'),
-          sphericityCorrection: sanitizeBoxSphericityCorrection(state.statsSphericityCorrection),
-          pairwiseParametricVariant: sanitizeStatsParametricVariant(state.statsPairwiseParametricVariant, 'classic'),
-          nonParametricVariant: resolveStatsNonParametricVariant(),
           reportPScientific: getStatsPValueScientificPreference(),
           advisor: cloneSimple(payloadStatsAdvisor) || { open: false, answers: {} },
           resultsTab: state.statsResultsTab==='comparisons' ? 'comparisons' : 'overall',
-          groupedAnalysis: state.groupedStats?.analysis,
-          rowRandomMethodStale: payloadStatsResults.rowRandomMethodStale===true,
-          groupedComparisonScope: sanitizeGroupedComparisonScope(state.groupedStats?.comparisonScope),
-          groupedMultiplicityFamily: sanitizeGroupedMultiplicityFamily(state.groupedStats?.multiplicityFamily),
-          ...(state.groupedStats?.comparisonDesign?{groupedComparisonDesign:state.groupedStats.comparisonDesign}:{}),
           selectedColumns,
           selectionInitialized: requestedSelection.selectionInitialized === true,
           selectedColumnIndexing: 'source-column-v1',
-          assumptions: serializeAssumptions(state.assumptionDiagnostics),
-          // The owner session is canonical after statistics computation. Do not walk and
-          // serialize the live results DOM during routine payload capture or tab switching.
-          ...payloadStatsPanelModel,
-          tableModel: normalizeBoxStatsTableModel(payloadStatsResults.tableModel),
-          deferredModel: cloneSimple(payloadStatsResults.deferredModel) || null,
-          deferredContextSignature: payloadStatsResults.deferredContextSignature || null,
-          deferredContextVersion: Number(payloadStatsResults.deferredContextVersion) || 0,
-          deferredAutoShowSignificance: payloadStatsResults.deferredAutoShowSignificance === true,
-          lastRunVersion: Number.isFinite(Number(state.statsLastRunVersion)) ? Number(state.statsLastRunVersion) : 0,
-          contextSignature: payloadStatsResults.hasResults
-            ? (payloadStatsResults.signature || state.statsContextSignature || null)
-            : (state.statsContextSignature || null),
-          annotationModel: serializeBoxStatsAnnotationModel(state.statsLastAnnotationModel),
-          report: cloneSimple(payloadStatsResults.report) || null
+          // Ordinary capture and direct publication share the owner result serializer.
+          ...serializeBoxStatsResultPayload(payloadStatsResults, {
+            lastRunVersion: state.statsLastRunVersion,
+            contextSignature: state.statsContextSignature
+          })
         },
         notes: payloadNotes,
         labelPositions: state.labelPositions || null
@@ -38467,7 +39022,7 @@ ${report.resultsText}` : '');
   }
   box.getPayload = getPayload;
 
-  box.applyTablePayloadChanges = function applyBoxTablePayloadChanges(payload, changes, meta = {}){
+  box.applyTablePayloadChanges = function applyBoxTablePayloadChanges(payload, changes){
     const normalizedChanges = Array.isArray(changes) ? changes.filter(change => (
       change
       && Number.isInteger(Number(change.row))
@@ -38506,57 +39061,61 @@ ${report.resultsText}` : '');
       }
       nextPayload.data[rowIndex][colIndex] = change.value;
     });
-    const hot = meta.hotInstance || getBoxActiveHotManager();
-    const matrix = hot && typeof hot.getData === 'function'
-      ? hot.getData()
-      : nextPayload.data;
-    const replicates = Number(config.grouped?.replicatesPerGroup);
-    const headerState = captureBoxGroupedHeaderStateFromHot(hot, {
-      dataMatrix: matrix,
-      replicates: Number.isFinite(replicates) && replicates > 0 ? Math.round(replicates) : 3,
-      minGroupCount: 2
-    });
-    config.tableFormat = 'grouped';
-    config.grouped = {
-      ...(config.grouped && typeof config.grouped === 'object' ? config.grouped : {}),
-      replicatesPerGroup: headerState.replicatesPerGroup,
-      groups: headerState.groups.slice(),
-      conditions: headerState.conditions.slice()
-    };
-    commitBoxGroupedHeaderStateToSession(hot, null, {
-      reason: meta.reason || 'box-table-payload-grouped-header-sync'
-    });
-    return nextPayload;
+    return prepareBoxGroupedTablePayload(nextPayload);
   };
-  box.applyTablePayloadData = function applyBoxTablePayloadData(payload, matrix, meta = {}){
+  box.requiresTablePayloadDataProjection = function(payload, {before, after} = {}){
+    if(normalizeBoxTableFormat(payload?.config?.tableFormat || 'single') !== 'grouped') return false;
+    const grouped = payload.config.grouped;
+    const replicates = grouped?.replicatesPerGroup;
+    if(!before || !after || !Number.isInteger(replicates) || replicates < 1
+      || !Array.isArray(grouped.groups) || grouped.groups.length < 2
+      || !Array.isArray(grouped.conditions) || grouped.conditions.length !== replicates
+      || before.cells[0] !== after.cells[0] || before.cells[1] !== after.cells[1]
+      || Shared.linkedDatasets.sourceAxisChanged(before, after, 'column')) return true;
+    const width = grouped.groups.length * replicates;
+    // A fully declared physical header fixes the group extent independently
+    // of which observations are populated. Prove the existing role labels
+    // from those same headers; never infer identity from label equality.
+    if(width !== after.columnIds.length || getBoxGroupedHeaderColumnCount(after.cells) !== width) return true;
+    const header = captureBoxGroupedHeaderStateFromHot(null, {
+      dataMatrix: after.cells.slice(0, BOX_GROUPED_HEADER_ROW_COUNT), replicates, colCount: width
+    });
+    return header.groups.some((label, index) => label !== grouped.groups[index])
+      || header.conditions.some((label, index) => label !== grouped.conditions[index]);
+  };
+
+  box.applyTablePayloadData = function applyBoxTablePayloadData(payload, matrix){
     const nextPayload = payload && typeof payload === 'object'
       ? payload
       : box.createEmptyPayload();
     nextPayload.data = Array.isArray(matrix) ? matrix.slice() : [];
-    const config = nextPayload.config && typeof nextPayload.config === 'object'
-      ? nextPayload.config
-      : (nextPayload.config = {});
-    if(normalizeBoxTableFormat(config.tableFormat || 'single') !== 'grouped'){
+    if(!nextPayload.config || typeof nextPayload.config !== 'object') nextPayload.config = {};
+    if(!box.requiresTablePayloadDataProjection(nextPayload)){
       return nextPayload;
     }
-    const hot = meta.hotInstance || getBoxActiveHotManager();
+    return prepareBoxGroupedTablePayload(nextPayload);
+  };
+
+  function prepareBoxGroupedTablePayload(nextPayload){
+    const config = nextPayload.config;
     const replicates = Number(config.grouped?.replicatesPerGroup);
-    const headerState = captureBoxGroupedHeaderStateFromHot(hot, {
+    const headerState = captureBoxGroupedHeaderStateFromHot(null, {
       dataMatrix: nextPayload.data,
       replicates: Number.isFinite(replicates) && replicates > 0 ? Math.round(replicates) : 3,
       minGroupCount: 2
     });
     config.tableFormat = 'grouped';
-    config.grouped = {
-      ...(config.grouped && typeof config.grouped === 'object' ? config.grouped : {}),
-      replicatesPerGroup: headerState.replicatesPerGroup,
-      groups: headerState.groups.slice(),
-      conditions: headerState.conditions.slice()
-    };
-    commitBoxGroupedHeaderStateToSession(hot, null, {
-      reason: meta.reason || 'box-table-payload-grouped-data-sync'
-    });
+    config.grouped = { ...(config.grouped || {}), ...headerState };
     return nextPayload;
+  }
+
+  box.projectTableSourcePayload = function projectBoxTableSourcePayload(tab, table){
+    const config = tab.payload?.config;
+    if(config?.tableFormat !== 'grouped' || !config.grouped || table.getSummarySourceSchema?.()) return;
+    const owner = getBoxSessionForHot(table, { reason: 'box-table-source-accepted' },
+      { create: false, fallbackActive: false });
+    if(!owner?.state || owner.tabId !== tab.id) return;
+    projectBoxGroupedHeaderState(owner, normalizeBoxGroupedHeaderState(config.grouped));
   };
   {
     const tableUiHooks = Shared.hot?.makeTableUiStateHooks?.(
@@ -38689,17 +39248,46 @@ ${report.resultsText}` : '');
   box.save = () => global.Main?.fileActions?.save?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   box.saveAs = () => global.Main?.fileActions?.saveAs?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   box.open = () => global.Main?.fileActions?.open?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
+
+  function restoreBoxPayloadGeometrySettings(config, savedLayout, owner, restoreLegacyFrame){
+    const savedGraphGeometry = savedLayout?.graphGeometry || config.stats?.graphGeometry || null;
+    // Shared layout owns the physical frame; the payload owns semantic geometry.
+    updateBoxGraphGeometry(resolveBoxSavedGeometrySettings(config, savedGraphGeometry), {
+      session: owner, reason: 'payload-box-geometry-settings'
+    });
+    if(!restoreLegacyFrame) return;
+    const savedViewportGeometry = savedLayout?.viewportGeometry || config.stats?.viewportGeometry || null;
+    const ownerTab = resolveBoxWorkspaceTabForSession(owner);
+    if(!ownerTab?.layoutState?.svgBox && (savedViewportGeometry || savedGraphGeometry?.frame)){
+      restoreBoxSignificanceGeometryFromSaved(savedViewportGeometry || {
+        userFrameWidthPx: savedGraphGeometry.frame.widthPx,
+        userFrameHeightPx: savedGraphGeometry.frame.heightPx
+      }, 'legacy-payload-user-frame', owner);
+    }
+  }
+
   function applyBoxPayload(obj, meta = {}){
+    const styleOnly = meta?.styleOnly === true || meta?.colorSchemeOnly === true;
+    const targetedStyle = styleOnly && meta?.colorSchemeOnly === true;
     const payloadTabLike = meta?.tab || meta?.tabId || getBoxProjectionTabId() || null;
     // Payload hydration is an owner entrypoint. Bind the requested owner before
     // touching compatibility helpers that still resolve through the current Box
     // projection. Line and Pie already follow this owner-first contract.
-    const payloadSession = payloadTabLike
+    const payloadSession = styleOnly
+      ? getBoxSession(payloadTabLike, meta, { create: false })
+      : payloadTabLike
       ? bindBoxSessionForTab(payloadTabLike, {
           ...(meta || {}),
           reason: meta?.reason || 'box-payload-bind-session'
         })
       : getActiveBoxSessionForState();
+    // Presentation commands operate on an already mounted owner, never on a
+    // newly rebound tab or another owner's table.
+    if(styleOnly && (!isBoxSessionActiveForModuleState(payloadSession) || meta.canCommit?.() === false)){
+      return false;
+    }
+    const presentationHot = styleOnly ? getBoxActiveHotManager(payloadSession) : null;
+    if(styleOnly && !targetedStyle && !presentationHot) return false;
     bumpBoxDrawToken(payloadSession);
     const overlayReason = meta?.overlayReason || (typeof meta?.source === 'string' ? `payload-${meta.source}` : 'payload');
     const overlayMessage = meta?.overlayMessage || (meta?.source === 'file' ? 'Loading saved box graph...' : 'Loading box data...');
@@ -38728,7 +39316,6 @@ ${report.resultsText}` : '');
       return false;
     }
     const suppressDraw = meta?.skipDraw === true;
-    const styleOnly = meta?.styleOnly === true || meta?.colorSchemeOnly === true;
     const skipDataLoad = meta?.skipDataLoad === true || styleOnly;
     if(!styleOnly){
       resetBoxViewportRuntimeState(meta?.reason || meta?.source || 'payload-load', payloadSession);
@@ -38751,12 +39338,13 @@ ${report.resultsText}` : '');
     try{
     const version=Number.isFinite(obj?.version)?Number(obj.version):Number(obj?.version)||Number(obj?.configVersion)||1;
     boxLog('Debug: box.applyPayload version parse',{ version, hasStats:!!obj?.config?.stats, hasEffectOptions:!!obj?.config?.stats?.effectParametric });
-    const hot = state.ensureHotForActiveTab?.() || getBoxActiveHotManager();
+    const hot = styleOnly ? presentationHot
+      : state.ensureHotForActiveTab?.() || getBoxActiveHotManager();
     if(hot){
-      setBoxSessionHotManager(getBoxProjectionSession({ reason: 'box-projection-mutation' }), hot);
+      if(!styleOnly) setBoxSessionHotManager(payloadSession, hot);
       suppressPayloadSyncForHot(hot);
     }
-    if(state.hot){
+    if(!styleOnly && state.hot){
       suppressPayloadSyncForHot(state.hot);
     }
     let c=obj.config||{};
@@ -38765,9 +39353,8 @@ ${report.resultsText}` : '');
       payloadSession.state.prismGraphPresentation = cloneSimple(c.prismGraphPresentation) || null;
       payloadSession.state.quartileMethod = c.quartileMethod === 'prism' ? 'prism' : 'linear';
     }
-    if(styleOnly){
-      const applied = applyBoxStyleOnlyPayload(c, {
-        publicationStyle: meta?.publicationStyle === true,
+    if(targetedStyle){
+      const applied = applyBoxTargetedStylePayload(c, {
         payloadSession,
         tabId: meta?.tabId || null,
         sessionGeneration: meta?.sessionGeneration || 0,
@@ -38780,27 +39367,40 @@ ${report.resultsText}` : '');
       return applied;
     }
     const rawDataMatrix = Array.isArray(obj.data) ? obj.data : [];
-    const summarySchema = !skipDataLoad ? Shared.hot.validateOwnerSourcePayload(hot || state.hot, obj, 'box') : null;
+    const summarySchema = styleOnly ? hot?.getSummarySourceSchema?.() || null
+      : !skipDataLoad ? Shared.hot.validateOwnerSourcePayload(hot || state.hot, obj, 'box') : null;
     if(!skipDataLoad && payloadSession?.state){
       payloadSession.state.summaryDisplay = summarySchema
         ? Shared.summaryData.normalizeDisplaySettings(c.summaryDisplay, summarySchema.format) : undefined;
     }
-    const incomingTableFormat = summarySchema ? (summarySchema.layout === 'grouped' ? 'grouped' : 'single')
+    const incomingTableFormat = styleOnly ? normalizeBoxTableFormat(payloadSession.state.controls.tableFormat)
+      : summarySchema ? (summarySchema.layout === 'grouped' ? 'grouped' : 'single')
       : resolveBoxPayloadTableFormat(obj, rawDataMatrix, meta, hot || state.hot || null);
-    c = summarySchema ? { ...c, tableFormat: incomingTableFormat, styleIndexing: 'column-v1' }
-      : boxIndexedStylesModel.normalizePayloadConfig({ ...c, tableFormat: incomingTableFormat }, rawDataMatrix, obj.exclusions);
-    commitBoxTableFormatStateToSession(incomingTableFormat, getBoxProjectionSession({ reason: 'box-projection-mutation' }), {
-      hotInstance: hot || state.hot || null,
-      reason: 'payload-load-table-format-prebind'
-    });
-    state.tableFormat = incomingTableFormat;
-    if(hot){
-      hot.__boxTableFormat = incomingTableFormat;
-      hot.__boxTableFormatTabId = hot.__boxTabId || getActiveBoxSessionForState()?.tabId || null;
+    // Full loads admit and hydrate the source. Presentation transactions already
+    // carry the current owner's canonical, column-indexed configuration.
+    if(!styleOnly){
+      c = summarySchema ? { ...c, tableFormat: incomingTableFormat, styleIndexing: 'column-v1' }
+        : boxIndexedStylesModel.normalizePayloadConfig({ ...c, tableFormat: incomingTableFormat }, rawDataMatrix, obj.exclusions);
+      commitBoxTableFormatStateToSession(incomingTableFormat, payloadSession, {
+        hotInstance: hot || state.hot || null,
+        reason: 'payload-load-table-format-prebind'
+      });
+      // The loadData header hook reads owner roles. Bind the incoming span
+      // before that hook can normalize the matrix using the old owner's span.
+      if(incomingTableFormat === 'grouped' && payloadSession?.state){
+        const grouped = summarySchema ? boxSummaryHeaderState(summarySchema, rawDataMatrix)
+          : normalizeBoxGroupedHeaderState(c.grouped);
+        if(grouped) projectBoxGroupedHeaderState(payloadSession, grouped);
+      }
+      state.tableFormat = incomingTableFormat;
+      if(hot){
+        hot.__boxTableFormat = incomingTableFormat;
+        hot.__boxTableFormatTabId = hot.__boxTabId || getActiveBoxSessionForState()?.tabId || null;
+      }
     }
     const serializedViews = (obj.dataViews && typeof obj.dataViews === 'object') ? obj.dataViews : null;
     const requestedActiveViewId = obj.activeDataViewId || serializedViews?.activeViewId || null;
-    const dataManager = state.hot
+    const dataManager = !styleOnly && state.hot
       ? ensureBoxDataViewsForHot(state.hot, {
           wrapper: getBoxNodeById('hotWrapper') || null,
           container: state.hot.__boxHostContainer || els.hotContainer || getBoxNodeById('hot') || null
@@ -38856,14 +39456,9 @@ ${report.resultsText}` : '');
         notesState.control.setOpen(restoredNotes.open);
       }
     }
-    if(!styleOnly){
-      importFontStyles('box', c.fontStyles || null, {
-        tabId: getBoxSession(meta?.tab || meta?.tabId || getBoxProjectionTabId() || null, meta, { create: false })?.tabId
-          || getBoxProjectionTabId()
-          || getActiveBoxSessionForState()?.tabId
-          || null
-      });
-    }
+    // Both full restore and ordinary presentation changes project the complete
+    // configuration through the same normalization and control path.
+    importFontStyles('box', c.fontStyles || null, { tabId: payloadSession?.tabId || null });
     const payloadGraphType = normalizeBoxGraphType(c.graphType || els.boxGraphType?.value || 'box');
     if(Object.prototype.hasOwnProperty.call(c, 'title') && typeof c.title === 'string'){
       state.titleText = c.title;
@@ -38915,6 +39510,8 @@ ${report.resultsText}` : '');
       payloadSession.state.controls.summaryScope = normalizeBoxSummaryScope((meta?.unmergedConfig ?? c).summaryScope,c.prismGraphPresentation);
       payloadSession.state.controls.stripObservations = c.stripObservations !== false;
       payloadSession.state.controls.pointPlot = normalizeBoxPointPlot(c.pointPlot);
+      payloadSession.state.controls.groupSpacing = normalizeBoxGroupSpacing((meta?.unmergedConfig ?? c).groupSpacing);
+      payloadSession.state.controls.legendLayout = chartStyle.normalizeLegendLayout(c.legendLayout);
       payloadSession.state.controls.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(c.axisPresentation2d, {
         showFrame: !!c.showFrame
       });
@@ -38922,7 +39519,8 @@ ${report.resultsText}` : '');
     }
     if(els.boxShowFrame) els.boxShowFrame.checked = !!payloadSession?.state?.controls?.showFrame;
     Shared.cartesianAxisPresentationControls.project(getBoxAxisPresentationHost(payloadSession?.tabId),
-      payloadSession?.state?.controls?.axisPresentation2d, { showFrame: c.showFrame });
+      payloadSession?.state?.controls?.axisPresentation2d, { showFrame: c.showFrame, numericX: !!c.flipAxes, numericY: !c.flipAxes });
+    Shared.graphPresentationToolbar?.refresh?.();
     if(els.boxShowLegend){
       els.boxShowLegend.checked = Object.prototype.hasOwnProperty.call(c, 'showLegend')
         ? c.showLegend !== false
@@ -38942,25 +39540,13 @@ ${report.resultsText}` : '');
     if(typeof els.updateGraphTypeControls === 'function'){
       els.updateGraphTypeControls();
     }
-    state.groupLayout = normalizeBoxGroupLayout(c.groupLayout);
+    const entered=isBoxEnteredSummaryOwner(payloadSession);
+    state.groupLayout=resolveBoxGroupLayout(c.groupLayout,state.currentGraphType,entered);
     if(els.boxLayoutMode){
-      let uiLayout = state.groupLayout;
-      if(uiLayout === 'stacked' && els.boxGraphType.value !== 'bar'){
-        uiLayout = 'interleaved';
-        state.groupLayout = uiLayout;
-      }
-      const allowedLayouts = new Set(['interleaved','separated','stacked']);
-      if(!allowedLayouts.has(uiLayout)){
-        uiLayout = 'interleaved';
-        state.groupLayout = uiLayout;
-      }
-      els.boxLayoutMode.value = uiLayout;
-      Array.from(els.boxLayoutMode.options || []).forEach(option => {
-        if(option.value === 'stacked'){
-          option.disabled = els.boxGraphType.value !== 'bar';
-        }
-      });
+      els.boxLayoutMode.value=state.groupLayout;
+      projectBoxGroupLayoutOptions(state.currentGraphType,entered);
     }
+    projectBoxGroupSpacingControls(payloadSession);
     const restoredSummary = typeof c.individualSummary === 'string'
       ? normalizeIndividualSummaryValue(c.individualSummary)
       : getBoxSummaryForGraphType('strip', payloadSession);
@@ -38992,7 +39578,6 @@ ${report.resultsText}` : '');
     }
     els.boxPointMode.value=c.pointMode||els.boxPointMode.value;
     els.boxShowCaps.checked = c.showCaps !== false;
-    if(!styleOnly){
       state.showSignificanceBars = !!c.showSignificanceBars;
       state.significanceLabelMode = sanitizeSignificanceLabelMode(c.significanceLabelMode);
       const significanceConfig = c.significance && typeof c.significance === 'object' ? c.significance : null;
@@ -39028,12 +39613,6 @@ ${report.resultsText}` : '');
           pDecimals: significanceStyle.pDecimals
         });
       }
-    }else if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-      boxLog('Debug: box style-only payload preserved significance state', {
-        showSignificanceBars: state.showSignificanceBars,
-        significanceColor: state.significanceStyle?.color || DEFAULT_SIGNIFICANCE_COLOR
-      });
-    }
     if(els.boxShowSignificance){
       els.boxShowSignificance.checked = !!state.showSignificanceBars;
     }
@@ -39045,9 +39624,6 @@ ${report.resultsText}` : '');
       boxLog('Debug: box whisker config restored',{ rule: state.whiskerRule, multiplier: state.whiskerCustomMultiplier });
     }
     const graphTypeValue = els.boxGraphType.value;
-    if(els.boxErrorModeCtl){
-      els.boxErrorModeCtl.hidden = graphTypeValue !== 'bar';
-    }
     if(els.boxIndividualSummaryCtl){
       els.boxIndividualSummaryCtl.hidden = !(boxUsesStripRenderer(graphTypeValue) || graphTypeValue==='bar');
     }
@@ -39113,7 +39689,7 @@ ${report.resultsText}` : '');
       }
     }
     toggleColorMode();
-    if(summarySchema){
+    if(summarySchema && !styleOnly){
       const grouped = boxSummaryHeaderState(summarySchema, dataToLoad);
       if(grouped){
         state.grouped = cloneSimple(grouped);
@@ -39214,8 +39790,13 @@ ${report.resultsText}` : '');
         }
       }
     }
-    els.boxYMin.value=c.yMin||'';
-    els.boxYMax.value=c.yMax||'';
+    const restoredYMin = c.yMin == null ? '' : String(c.yMin);
+    const restoredYMax = c.yMax == null ? '' : String(c.yMax);
+    if(payloadSession?.state){
+      Object.assign(payloadSession.state.controls, { yMin: restoredYMin, yMax: restoredYMax });
+    }
+    els.boxYMin.value = restoredYMin;
+    els.boxYMax.value = restoredYMax;
     const restoredFlipAxes = commitBoxFlipAxesStateToSession(!!c.flipAxes, 'config-load', payloadSession, {
       projectControl: true
     });
@@ -39268,17 +39849,19 @@ ${report.resultsText}` : '');
         axisState.y.minorTicks = !!axisState.y.minorTicks;
       }
       if(axisCfg.minorTickSubdivisions){
-        axisState.x.minorTickSubdivisions = clampMinorTickSubdivisions(
+        axisState.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(
           axisCfg.minorTickSubdivisions.x ?? axisCfg.minorTickSubdivisionsX ?? axisCfg.minorSubdivisionsX ?? axisCfg.minorTickSubdivisions
         );
-        axisState.y.minorTickSubdivisions = clampMinorTickSubdivisions(
+        axisState.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(
           axisCfg.minorTickSubdivisions.y ?? axisCfg.minorTickSubdivisionsY ?? axisCfg.minorSubdivisionsY ?? axisCfg.minorTickSubdivisions
         );
       }else{
-        axisState.x.minorTickSubdivisions = clampMinorTickSubdivisions(axisState.x.minorTickSubdivisions);
-        axisState.y.minorTickSubdivisions = clampMinorTickSubdivisions(axisState.y.minorTickSubdivisions);
+        axisState.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(axisState.x.minorTickSubdivisions);
+        axisState.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(axisState.y.minorTickSubdivisions);
       }
       for(const axis of ['x','y']) axisState[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(axisCfg.minorTickSpacing?.[axis]);
+      for(const axis of ['x','y']) axisState[axis].minorTickExtent=chartStyle.readMinorTickExtent((meta?.unmergedConfig??c).axis,axis,true);
+      for(const axis of ['x','y']) axisState[axis].tickOriginPolicy=chartStyle.readTickOriginPolicy((meta?.unmergedConfig??c).axis,axis,true);
       if(axisCfg.additionalTicks !== undefined){
         if(Array.isArray(axisCfg.additionalTicks)){
           axisState.x.additionalTicks = sanitizeAxisAdditionalTicksList(axisCfg.additionalTicksX);
@@ -39552,6 +40135,7 @@ ${report.resultsText}` : '');
       };
       commitBoxLabelStateToSession({ labelPositions: state.labelPositions }, getBoxProjectionSession({ reason: 'box-projection-mutation' }));
     }
+    if(styleOnly) restoreBoxPayloadGeometrySettings(c, savedBoxLayoutGeometry, payloadSession, false);
     // Restore previously computed statistics results (if present in payload).
     // If stats metadata is missing, reset execution state so a new tab
     // cannot inherit another tab's calculation state.
@@ -39629,29 +40213,7 @@ ${report.resultsText}` : '');
             restoredComputedStats = true;
           }
         }
-        const savedGraphGeometry = savedBoxLayoutGeometry?.graphGeometry
-          || ((c.stats && typeof c.stats === 'object') ? c.stats.graphGeometry : null)
-          || null;
-        const savedViewportGeometry = savedBoxLayoutGeometry?.viewportGeometry
-          || ((c.stats && typeof c.stats === 'object') ? c.stats.viewportGeometry : null)
-          || null;
-        // Restore only semantic settings from the payload. Shared layout and
-        // the committed Cartesian plan own physical frame and derived geometry.
-        const geometrySettings = resolveBoxSavedGeometrySettings(c, savedGraphGeometry);
-        updateBoxGraphGeometry(geometrySettings, {
-          session: payloadSession, reason: 'payload-box-geometry-settings'
-        });
-        // Legacy payload-only snapshots may lack the shared layout record.
-        const ownerTab = resolveBoxWorkspaceTabForSession(payloadSession);
-        if(!ownerTab?.layoutState?.svgBox && (savedViewportGeometry || savedGraphGeometry?.frame)){
-          restoreBoxSignificanceGeometryFromSaved(
-            savedViewportGeometry || {
-              userFrameWidthPx: savedGraphGeometry.frame.widthPx,
-              userFrameHeightPx: savedGraphGeometry.frame.heightPx
-            },
-            'legacy-payload-user-frame', payloadSession
-          );
-        }
+        restoreBoxPayloadGeometrySettings(c, savedBoxLayoutGeometry, payloadSession, true);
         if(!restoredComputedStats){
           const hasDeferredModel = !!getBoxStatsResultsState(payloadSession)?.deferredModel;
           resetStatsComputationState({
@@ -39681,15 +40243,6 @@ ${report.resultsText}` : '');
       boxLog('Debug: box restore stats results failed', { err: err?.message || String(err) });
       resetStatsComputationState({ placeholder: 'Statistics will appear after calculation.' });
     }
-    let stylePayloadAppliedLive = false;
-    if(styleOnly){
-      try{
-        stylePayloadAppliedLive = tryApplyBoxStylePayloadLive(c);
-      }catch(styleErr){
-        stylePayloadAppliedLive = false;
-        console.warn('box live style payload apply failed', styleErr);
-      }
-    }
     // Payload hydration must publish the fully applied owner state before any
     // deferred draw or activation rebind can restore from the session record.
     // Otherwise a freshly created/reopened Box tab keeps its canonical payload
@@ -39703,7 +40256,7 @@ ${report.resultsText}` : '');
       });
       // Native selection depends on the complete hydrated statistical state.
       // Validate it after the canonical settings/inputs commit, before projection.
-      Object.assign(payloadSession.state, normalizeBoxPrismAnalysisSelection({
+      if(!styleOnly) Object.assign(payloadSession.state, normalizeBoxPrismAnalysisSelection({
         ...payloadSession.state,
         prismAnalyses: c.prismAnalyses,
         prismAnalysisSource: c.prismAnalysisSource,
@@ -39733,58 +40286,11 @@ ${report.resultsText}` : '');
         sessionGeneration: meta?.sessionGeneration || 0,
         __workspaceSessionMeta: meta?.__workspaceSessionMeta || null
       };
-      if(styleOnly){
-        if(!stylePayloadAppliedLive){
-          scheduleOriginal({
-            ...scheduleMeta,
-            renderImpact: 'paint',
-            reason: meta?.reason || 'box-style-payload'
-          });
-        }else if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-          boxLog('Debug: box style payload applied live without redraw', {
-            source: meta?.source || 'unknown'
-          });
-        }
-      }else{
-        scheduleOriginal({
-          ...scheduleMeta,
-          force: true,
-          renderImpact: 'structural',
-          reason: meta?.reason || (meta?.source ? `payload-${meta.source}` : 'payload')
-        });
-      }
-    }
-    const payloadReason = String(meta?.reason || meta?.source || '').toLowerCase();
-    if(!suppressDraw && payloadReason.includes('publication-style')){
-      const scheduledTabId = getBoxProjectionTabId() || meta?.tabId || null;
-      const runPublicationStyleRedraw = () => {
-        if(scheduledTabId && getBoxProjectionTabId() && getBoxProjectionTabId() !== scheduledTabId){
-          if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
-            boxLog('Debug: box publication-style resize redraw skipped for inactive tab', {
-              scheduledTabId,
-              activeTabId: getBoxProjectionTabId() || null
-            });
-          }
-          return;
-        }
-        scheduleBoxViewRefresh('resize', {
-          force: true,
-          silentOverlay: true,
-          resizePhase: 'programmatic',
-          forceCanvasRecompute: true,
-          userInitiated: false,
-          renderImpact: 'layout'
-        });
-      };
-      [60, 180].forEach(delay => {
-        if(scheduledTabId && Shared.componentLifecycle?.scheduleComponentTimeout){
-          Shared.componentLifecycle.scheduleComponentTimeout(box, 'box', {
-            tabId: scheduledTabId,
-            reason: 'box-publication-style-redraw'
-          }, runPublicationStyleRedraw, delay);
-        }else{
-          runPublicationStyleRedraw();
-        }
+      scheduleOriginal({
+        ...scheduleMeta,
+        force: !styleOnly,
+        renderImpact: styleOnly ? 'layout' : 'structural',
+        reason: meta?.reason || (meta?.source ? `payload-${meta.source}` : 'payload')
       });
     }
     boxLog('Debug: box payload applied', { source: meta.source || 'unknown', rows: obj.data?.length || 0 });
@@ -39847,6 +40353,8 @@ ${report.resultsText}` : '');
           reason: drawOptions?.reason || null
         });
       }
+      const request = boxOrientationRequests.get(drawSession);
+      if(request && request.id === guardedOptions.boxOrientationRequestId) finishBoxOrientationRequest(drawSession, request, false);
       resolveBoxLoading({ reason: 'stale-session', tabId: sessionMeta?.tabId || null });
       return false;
     }
@@ -39867,11 +40375,20 @@ ${report.resultsText}` : '');
     updateBoxDrawRuntime(drawSession, runtime => {
       runtime.inProgress = true;
     });
-    let status = 'complete';
+    const orientationRequest = guardedOptions.boxOrientationRequestId ? boxOrientationRequests.get(drawSession) : null;
+    const publication = Shared.componentLifecycle.beginOwnerDrawPublication('box', drawSession?.tabId,
+      orientationRequest ? { frame: drawSession.root?.querySelector('.svgbox'), plot: drawSession.root?.querySelector('#boxPlot') } : null);
+    if(orientationRequest) orientationRequest.drawPublication = publication;
+    let status = 'cancelled';
     try{
       const drawResult = await drawBoxSession(drawSession, guardedOptions);
-      if(drawResult === false){
-        status = 'cancelled';
+      if(drawResult === true){
+        persistBoxPointSizingBaselineAfterResize(drawSession, guardedOptions);
+        status = 'complete';
+      }
+      if(!orientationRequest || orientationRequest.admitted){
+        captureBoxSessionState(drawSession, { tabId: drawSession?.tabId || null,
+          reason: drawOptions.reason || 'box-draw-cycle-state-capture' });
       }
     }catch(err){
       status = 'error';
@@ -39881,36 +40398,26 @@ ${report.resultsText}` : '');
       updateBoxDrawRuntime(drawSession, runtime => {
         runtime.inProgress = false;
         runtime.lastDrawAt = (global.performance && typeof global.performance.now === 'function')
-          ? global.performance.now()
-          : Date.now();
+          ? global.performance.now() : Date.now();
         pending = runtime.pendingOptions;
         runtime.pendingOptions = null;
       });
       resolveBoxLoading({ reason: status, status, tabId: drawSession?.tabId || null });
-      if(pending){
-        scheduleBoxDrawForSession(drawSession, { ...pending, raw: true });
-      }else{
-        Shared.componentLifecycle?.emitLifecycleEvent?.({
-          componentKey: 'box',
-          tabId: drawSession?.tabId || null,
-          action: 'draw-settled',
-          reason: drawOptions.reason || 'box-draw',
-          phase: status,
-          details: {
-            source: 'box.draw',
-            renderImpact: guardedOptions.renderImpact || resolveBoxRenderImpact(guardedOptions),
-            viewOnly: guardedOptions.viewOnly === true
-          }
-        });
+      if(pending) scheduleBoxDrawForSession(drawSession, { ...pending, raw: true });
+      Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
+        componentKey: 'box', tabId: drawSession?.tabId || null,
+        action: pending ? 'draw-attempt-settled' : 'draw-settled',
+        reason: drawOptions.reason || 'box-draw', phase: status,
+        details: { source: 'box.draw', renderImpact: guardedOptions.renderImpact || resolveBoxRenderImpact(guardedOptions),
+          viewOnly: guardedOptions.viewOnly === true }
+      }, { presentation: orientationRequest?.canonicalReceipt,
+        retainPrevious: !!orientationRequest && !orientationRequest.admitted && isBoxSessionActiveForModuleState(drawSession)
+          && JSON.stringify(readBoxOrientationEndpoint(drawSession)) === JSON.stringify(orientationRequest.before) });
+      if(orientationRequest?.id === guardedOptions.boxOrientationRequestId && orientationRequest){
+        if(orientationRequest.admitted) completeBoxOrientationEdit(drawSession, orientationRequest);
+        else finishBoxOrientationRequest(drawSession, orientationRequest, false);
       }
     }
-    if(status === 'complete'){
-      persistBoxPointSizingBaselineAfterResize(drawSession, guardedOptions);
-    }
-    captureBoxSessionState(drawSession, {
-      tabId: drawSession?.tabId || null,
-      reason: drawOptions.reason || 'box-draw-cycle-state-capture'
-    });
     return status === 'complete';
   }
 
@@ -39927,43 +40434,18 @@ ${report.resultsText}` : '');
   box.loadFromPayload = function loadBoxFromPayload(payload, options = {}){
     if(!applyBoxPayload(payload, { source: 'payload', ...options })){
       console.warn('box payload application failed', { source: 'payload' });
+      return false;
     }
+    return true;
   };
 
-  function applyBoxStyleOnlyPayload(config, context = {}){
+  function applyBoxTargetedStylePayload(config, context = {}){
     const c = config && typeof config === 'object' ? config : {};
     const owner = (context.payloadSession || getActiveBoxSessionForState());
     if(!owner?.tabId || !isBoxSessionActiveForModuleState(owner)) return false;
     const schemeId = typeof c.colorScheme === 'string' && c.colorScheme.trim()
       ? c.colorScheme.trim()
       : getBoxSelectedColorSchemeId();
-
-    if(context.publicationStyle){
-      // Publication styles include typography and visibility, beyond palette
-      // paint. Patch the owner before projecting its controls; retain data,
-      // analysis and the responsive geometry/point-sizing baseline.
-      const controls = owner.state.controls;
-      ['showGrid', 'showFrame', 'fontSize', 'colorMode'].forEach(key => {
-        if(Object.prototype.hasOwnProperty.call(c, key)) controls[key] = c[key];
-      });
-      if(Object.prototype.hasOwnProperty.call(c, 'showFrame')){
-        controls.axisPresentation2d = Shared.cartesianAxisPresentation.normalize({
-          ...Shared.cartesianAxisPresentation.fromControls(controls), frameStyle: c.showFrame ? 'plain' : 'none'
-        });
-      }
-      applyBoxOwnedRuntimeControls(owner.state);
-      importFontStyles('box', c.fontStyles || null, { tabId: owner.tabId });
-      if(els.boxFontSize){
-        els.boxFontSize.dataset.fontBasePt = String(controls.fontSize);
-        chartStyle.renderFontSizeLabel({ element: els.boxFontSizeVal, pt: Number(controls.fontSize), input: els.boxFontSize, manual: true });
-      }
-      if(c.significance){
-        const style = ensureSignificanceStyle();
-        style.color = c.significance.color;
-        style.thickness = c.significance.thickness;
-        owner.state.significance.significanceStyle = cloneSimple(style);
-      }
-    }
 
     if(typeof c.fill === 'string' && c.fill.trim()){
       state.lastDefaultFill = c.fill.trim();
@@ -39993,6 +40475,7 @@ ${report.resultsText}` : '');
     if(Object.prototype.hasOwnProperty.call(c, 'gridStyle')){
       setGridStyle(c.gridStyle, c.axis?.strokeWidth, schemeId);
     }
+    let axisWidthChanged = false;
     // A style-only appearance change must update the owning session's axis
     // source, not just paint the old SVG. Otherwise the next Box redraw (or
     // reopening the tab) renders with the previous black axis color.
@@ -40003,7 +40486,10 @@ ${report.resultsText}` : '');
       }
       if(c.axis.strokeWidth !== undefined){
         const width = Number(c.axis.strokeWidth);
-        if(Number.isFinite(width) && width > 0) axis.strokeWidth = width;
+        if(Number.isFinite(width) && width > 0){
+          axisWidthChanged = width !== axis.strokeWidth;
+          axis.strokeWidth = width;
+        }
       }
       applyBoxImportedMinimumPlot(owner,
         c.axis.importedMinimumPlotPx || c.axis.prismAxisTargetPx,
@@ -40031,7 +40517,7 @@ ${report.resultsText}` : '');
       tableFormat: state.tableFormat,
       session: owner
     });
-    const appliedLive = !context.publicationStyle && tryApplyBoxStylePayloadLive(c);
+    const appliedLive = !axisWidthChanged && tryApplyBoxStylePayloadLive(c);
     if(owner){
       captureBoxSessionState(owner, {
         tabId: owner.tabId,
@@ -40047,7 +40533,7 @@ ${report.resultsText}` : '');
         tabId: owner?.tabId || context.tabId || null,
         sessionGeneration: context.sessionGeneration || 0,
         __workspaceSessionMeta: context.workspaceSessionMeta || null,
-        renderImpact: context.publicationStyle ? 'layout' : 'paint',
+        renderImpact: axisWidthChanged ? 'layout' : 'paint',
         reason: context.reason || 'box-style-only-payload'
       });
     }
@@ -40177,6 +40663,9 @@ ${report.resultsText}` : '');
         state.minSvgWidth = Math.max(0, Number(value) || 0);
         boxLog('Debug: box layout min width update', { value: state.minSvgWidth });
       },
+      onAfterSync: () => projectBoxQuartileMethodControl(
+        getBoxSession(targetTabId, { tabId: targetTabId }, { create: false })
+      ),
       resizableBoxOptions: {
         resolveResetFrameSize: () => getBoxOrientationResetFrame(
           resolveBoxOrientationFromFlipFlag(!!state.flipAxes)
@@ -40749,7 +41238,8 @@ ${report.resultsText}` : '');
       '[data-export-layer="box-points"] circle:not([data-point-proxy="1"])',
       '[data-export-layer="box-points"] rect:not([data-point-proxy="1"])',
       '[data-export-layer="box-points"] path:not([data-point-proxy="1"])',
-      '[data-box-point-connections="1"]'
+      '[data-box-point-connections="1"]',
+      '[data-box-summary-connections="1"]'
     ].join(', ')) || null;
     if(semanticMark){
       return true;
@@ -40901,7 +41391,8 @@ ${report.resultsText}` : '');
                 x: position.x,
                 y: position.y,
                 relX: position.relX,
-                relY: position.relY
+                relY: position.relY,
+                reference: BOX_GRAPH_TITLE_REFERENCE
               }
             }
           }, owner);
@@ -41055,12 +41546,7 @@ ${report.resultsText}` : '');
           ? Number(current.frame.aspectRatio)
           : restoredFrame.aspectRatio
       },
-      plot: {
-        x: plan.plotRect?.x,
-        y: plan.plotRect?.y,
-        widthPx: plan.plotRect?.width,
-        heightPx: plan.plotRect?.height
-      }
+      plot: projectBoxAllocationGeometry(plan.allocationRect)
     }, {
       session: owner,
       reason: meta?.reason || 'box-cartesian-layout-rehydrate'
@@ -41391,7 +41877,8 @@ ${report.resultsText}` : '');
   box.isIdleForSnapshot = function isIdleForSnapshot(){
     const activeSession = getActiveBoxSessionForState();
     const runtime = getBoxDrawRuntime(activeSession);
-    if(runtime.scheduled || runtime.inProgress || runtime.pendingOptions || runtime.cooldownTimer){
+    if(runtime.scheduled || runtime.inProgress || runtime.pendingOptions || runtime.cooldownTimer
+      || (activeSession && boxOrientationRequests.has(activeSession))){
       return false;
     }
     if(isBoxStatsComputationPending(activeSession) || getCurrentBoxStatsRequest(activeSession)){
@@ -41478,6 +41965,9 @@ ${report.resultsText}` : '');
       normalizeOwnedState: (record, tabId) => normalizeBoxSessionState(record || {}, tabId),
       getAxisAdditionalTicks,
       buildAxisControlConfigForTest: (axis, session) => buildBoxAxisControlConfig(axis, null, session),
+      prepareBoxAxisRoleSettings,
+      prepareBoxAxisRenderInputs,
+      serializeBoxAxisSettings,
       updateAxisAdditionalTick,
       removeAxisAdditionalTick,
       hydrateAxisAdditionalTicks,
@@ -41488,6 +41978,7 @@ ${report.resultsText}` : '');
       computeTraceDataSignature: values => computeBoxTraceDataSignature(values),
       buildStatsSignature: (traces, resolvedPostHoc = null, resolutionContext = {}) => buildStatsSignature(traces, resolvedPostHoc, resolutionContext || {}),
       getStatsMatrixForTab: (tab, options = {}) => getBoxStatsMatrixForTab(tab, options),
+      commitDescriptiveSummary: (owner, context = null) => commitBoxStatsSummaryTableForSession(owner, context),
       getStatsTracesFromMatrix: (matrix, options = {}) => buildBoxStatsTracesFromMatrix(matrix, options),
       buildEnteredSummaryModel: buildBoxEnteredSummaryModel,
       projectStatsAnnotationModel: projectBoxStatsAnnotationModel,
@@ -41673,7 +42164,8 @@ ${report.resultsText}` : '');
       shouldUseBoxPointCanvasPreview:(opts, renderOptions)=>shouldUseBoxPointCanvasPreview(opts, renderOptions),
       isBoxLiveResize:(opts, options={})=>isBoxLiveResize(opts, options),
       resolveBoxPlotDrawingZoneSize:()=>resolveBoxPlotDrawingZoneSize(),
-      syncBoxPlotResizeZone:opts=>syncBoxPlotResizeZone(opts || {}),
+      prepareBoxPlotResizeZone,
+      publishBoxPlotResizeZone,
       scheduleBoxGlobalOpacityApply:opacity=>scheduleBoxGlobalOpacityApply(opacity),
       getBoxVisualRuntime:()=>cloneSimple(getBoxVisualRuntime(getActiveBoxSessionForState())) || null,
       shouldAutoScaleBoxAxisToVisibleFeature:(graphType,pointMode)=>shouldAutoScaleBoxAxisToVisibleFeature(graphType,pointMode),
@@ -41685,12 +42177,18 @@ ${report.resultsText}` : '');
       buildViolinPathPartsShared:options=>buildViolinPathPartsShared(options || {}),
       computeViolinTraceRenderStateShared:options=>computeViolinTraceRenderStateShared(options || {}),
       tryApplyBoxViolinDensitySamplesLive:value=>tryApplyBoxViolinDensitySamplesLive(value),
+      planBoxCategoricalLayout,
+      prepareBoxSignificanceGeometry,
+      normalizeBoxGroupSpacing,
+      resolveBoxBodyBandForPresentation,
+      computeSeparatedCategoryUnits,
       resolveBoxCategoricalBodySpan:(localBand,pointMode)=>resolveBoxCategoricalBodySpan(localBand,pointMode),
       resolveBoxSideSummaryHalfSpan:(graphType,localBand,bodySpan)=>resolveBoxSideSummaryHalfSpan(graphType,localBand,bodySpan),
       resolveVerticalSideDisplaySlot:config=>resolveVerticalSideDisplaySlot(config || {}),
       resolveHorizontalSideDisplaySlot:config=>resolveHorizontalSideDisplaySlot(config || {}),
       isBoxPointConnectionModeEligible:(graphType,pointMode)=>isBoxPointConnectionModeEligible(graphType,pointMode),
       buildBoxConnectedPointPathFromTraceMaps:(maps, groups=null)=>buildBoxConnectedPointPathFromTraceMaps(maps, groups),
+      buildBoxSummaryConnectionPaths,
 	    buildPairAnnotationLayout:(pairs,opts)=>buildPairAnnotationLayout(pairs,opts),
 	    buildBoxPairAnnotationRuntime:params=>buildBoxPairAnnotationRuntime(params),
 	    buildSignificanceBracketGeometry:opts=>buildSignificanceBracketGeometry(opts),
@@ -41717,4 +42215,60 @@ ${report.resultsText}` : '');
     }
     return action() || { status: 'handled' };
   };
+  function commitBoxLabelPosition(owner, key, value){
+    if(!owner?.state) return false;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    if(!tab) return false;
+    const reason = key === 'legend' ? 'box-legend-position' : 'box-title-position';
+    const read = () => normalizeBoxLabelState(owner.state.labels, owner.state).labelPositions[key] ?? null;
+    return Shared.styleUndo.commitLabelPosition({
+      tab, key, value, read,
+      isLive: () => boxSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => getPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        const labels = normalizeBoxLabelState(owner.state.labels, owner.state);
+        const positions = normalizeBoxLabelPositions({ ...labels.labelPositions, [key]: next });
+        commitBoxLabelStateToSession({ labelPositions: positions }, owner);
+        owner.updatedAt = Date.now();
+        if(isBoxSessionActiveForModuleState(owner)){
+          state.labelPositions = positions;
+          Shared.graphPresentationToolbar?.refresh?.();
+        }
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('box', { tabId: owner.tabId, reason });
+        if(isBoxSessionActiveForModuleState(owner)) scheduleBoxViewRefresh(reason, { tabId: owner.tabId, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
+
+  Shared.graphPresentationToolbar?.register?.('box', {
+    titlePositions(tabId){
+      const owner = boxSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const labels = normalizeBoxLabelState(owner.state.labels, owner.state);
+      const positions = labels.labelPositions;
+      const flipped = resolveBoxOwnedFlipAxes(owner.state, false);
+      const keyFor = role => flipped ? (role === 'xLabel' ? 'yLabel' : (role === 'yLabel' ? 'xLabel' : role)) : role;
+      return { positions: { title: positions.title || null, xLabel: positions[keyFor('xLabel')] || null, yLabel: positions[keyFor('yLabel')] || null }, roles: flipped ? ['title', 'yLabel'] : ['title', 'xLabel', 'yLabel'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = boxSessionsByTabId.get(tabId);
+      if(!owner?.state) return;
+      const flipped = resolveBoxOwnedFlipAxes(owner.state, false);
+      const key = flipped ? (role === 'xLabel' ? 'yLabel' : (role === 'yLabel' ? 'xLabel' : role)) : role;
+      commitBoxLabelPosition(owner, key, value);
+    },
+    legendLayout(tabId){
+      const owner = boxSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      return { value: owner.state.controls.legendLayout, available: true };
+    },
+    commitLegendLayout(tabId, value){
+      const owner = boxSessionsByTabId.get(tabId);
+      if(owner?.state) commitBoxLegendLayout(owner, value);
+    }
+  });
+
+
 })(window);

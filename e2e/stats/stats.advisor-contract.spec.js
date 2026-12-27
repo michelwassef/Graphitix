@@ -258,14 +258,36 @@ for(const type of Object.keys(presets)){
     const apply=advisor.getByRole('button',{name:'Apply recommendation'});
     await expect(apply).toBeEnabled();
     await apply.evaluate(node=>node.scrollIntoView({block:'center',inline:'nearest'}));
-    const fits=await advisor.evaluate(root=>{
+    const geometry=await advisor.evaluate(root=>{
       const bounds=root.getBoundingClientRect();
-      return bounds.left>=0 && bounds.right<=innerWidth+1 && [...root.querySelectorAll('fieldset,label,button')].every(node=>{
+      const overflow=[...root.querySelectorAll('fieldset,label,button')].filter(node=>{
         const box=node.getBoundingClientRect();
-        return box.left>=bounds.left-1 && box.right<=bounds.right+1;
-      });
+        return box.width>0 && box.height>0 && (box.left<bounds.left-1 || box.right>bounds.right+1);
+      }).map(node=>({text:node.textContent.trim(),left:node.getBoundingClientRect().left,right:node.getBoundingClientRect().right}));
+      const scroller=root.closest('.workspace-graph-content');
+      const track=root.closest('.workspace-graph-track');
+      const scrollBounds=scroller.getBoundingClientRect();
+      const trackBounds=track.getBoundingClientRect();
+      return {overflow,documentWidth:document.documentElement.scrollWidth,viewport:document.documentElement.clientWidth,
+        scrollLeft:scrollBounds.left,scrollRight:scrollBounds.right,scrollMode:getComputedStyle(scroller).overflowX,
+        left:bounds.left,right:bounds.right,trackLeft:trackBounds.left,trackRight:trackBounds.right};
     });
-    expect(fits).toBe(true);
+    expect(geometry.overflow).toEqual([]);
+    expect(geometry.documentWidth).toBeLessThanOrEqual(geometry.viewport+1);
+    expect(geometry.scrollLeft).toBeGreaterThanOrEqual(0);
+    expect(geometry.scrollRight).toBeLessThanOrEqual(geometry.viewport+1);
+    expect(geometry.scrollMode).toBe('auto');
+    expect(geometry.left).toBeGreaterThanOrEqual(geometry.trackLeft-1);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.trackRight+1);
+    // The graph pane owns horizontal scrolling at narrow widths. Every enabled
+    // control must still be individually reachable and hit-testable.
+    const controls=advisor.locator('button:visible:not(:disabled), input:visible:not(:disabled), select:visible:not(:disabled)');
+    expect(await controls.count()).toBeGreaterThan(0);
+    for (const control of await controls.all()) {
+      await control.scrollIntoViewIfNeeded();
+      await control.click({trial:true});
+    }
+    await apply.scrollIntoViewIfNeeded();
     await page.screenshot({path:info.outputPath('advisor-narrow.png')});
   });
 }

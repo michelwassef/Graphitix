@@ -30,31 +30,29 @@ describe('scatter listener binding contract', () => {
     expect(arrayMatch[0]).not.toContain('scatterShowPI');
   });
 
-  test('scatterShowLine has exactly one dedicated change listener in setup', () => {
+  function expectSingleOverlayToggleListener(key, controlId) {
     const source = scatterSource();
+    expect(source).toContain(key + ':\'' + controlId + '\'');
     const setupMatch = source.match(/function setup\(initOptions[^)]*\)\{([\s\S]*?)scatter\.ready = true;/);
     expect(setupMatch).toBeTruthy();
     const setupBody = setupMatch[1];
-    const matches = [...setupBody.matchAll(/bindScatterControlListener\(scatterShowLine, 'change'/g)];
+    // Every analysis overlay toggle shares one owner-bound change loop keyed by SCATTER_ANALYSIS_PRESENTATION_KEYS.
+    expect(setupBody).toContain('for(const key of SCATTER_ANALYSIS_PRESENTATION_KEYS){');
+    expect(setupBody).toContain('const control=getScatterNodeById(SCATTER_ANALYSIS_CONTROLS[key]);');
+    const matches = [...setupBody.matchAll(/bindScatterControlListener\(control,'change','overlay-'\+key/g)];
     expect(matches).toHaveLength(1);
+  }
+
+  test('scatterShowLine has exactly one dedicated change listener in setup', () => {
+    expectSingleOverlayToggleListener('showLine', 'scatterShowLine');
   });
 
   test('scatterShowCI has exactly one dedicated change listener in setup', () => {
-    const source = scatterSource();
-    const setupMatch = source.match(/function setup\(initOptions[^)]*\)\{([\s\S]*?)scatter\.ready = true;/);
-    expect(setupMatch).toBeTruthy();
-    const setupBody = setupMatch[1];
-    const matches = [...setupBody.matchAll(/bindScatterControlListener\(scatterShowCI, 'change'/g)];
-    expect(matches).toHaveLength(1);
+    expectSingleOverlayToggleListener('showCI', 'scatterShowCI');
   });
 
   test('scatterShowPI has exactly one dedicated change listener in setup', () => {
-    const source = scatterSource();
-    const setupMatch = source.match(/function setup\(initOptions[^)]*\)\{([\s\S]*?)scatter\.ready = true;/);
-    expect(setupMatch).toBeTruthy();
-    const setupBody = setupMatch[1];
-    const matches = [...setupBody.matchAll(/bindScatterControlListener\(scatterShowPI, 'change'/g)];
-    expect(matches).toHaveLength(1);
+    expectSingleOverlayToggleListener('showPI', 'scatterShowPI');
   });
 
   test('module-level payload capture persists the live font-size control value', () => {

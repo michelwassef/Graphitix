@@ -3,6 +3,7 @@
 
   const Shared = global.Shared = global.Shared || {};
   const api = Shared.datasetPresentation = Shared.datasetPresentation || {};
+  const getLinkedDatasets = () => Shared.linkedDatasets || (typeof require === 'function' ? require('./linkedDatasets.js') : null);
 
   const XY_MODES = new Set([
     'individual', 'mean', 'mean-sd', 'mean-sem', 'mean-ci', 'mean-range'
@@ -193,6 +194,9 @@
     };
     const legendLabel = typeof source.legendLabel === 'string' ? source.legendLabel.trim() : '';
     if(legendLabel) record.legendLabel = legendLabel;
+    if(sourceId && plotObjectId && getLinkedDatasets()?.parseXYSourceDatasetId(source.sourceDatasetId)) {
+      record.sourceDatasetId = source.sourceDatasetId;
+    }
     const filledBody = normalizeFilledBody(source.filledBody);
     if(filledBody) record.filledBody = filledBody;
     const observations = normalizeObservations(source.observations);
@@ -293,31 +297,184 @@
     return records.map(item => Object.prototype.hasOwnProperty.call(item, key) ? item[key] : null);
   }
 
-  // Ordinary XY datasets have physical logical-group slots. Native plot
-  // identities are retained until their writer adopts the same contract.
-  function usesLineGroupSlots(config = {}){
-    return !['prismDatasetPresentation', 'prismDatasetIds',
-      'prismXYPresentation', 'prismXYSourcePresentation', 'prismXYUncertaintyVisible']
-      .some(field => config[field]?.length);
+  // Ordinary per-series state always addresses physical group slots. Native
+  // plot identities belong to the adapter association and never select an
+  // ordinary style record.
+  function usesLineGroupSlots(){
+    return true;
   }
 
   function groupKey(index){
     return 'group:' + index;
   }
 
-  function migrateLineGroupStyles(config, labels){
-    if(!usesLineGroupSlots(config) || config.linePresentationIdentity === 1) return config;
-    const map = values => Object.fromEntries(labels.flatMap((label, index) => {
-      const key = groupKey(index);
-      // Summary tables already used physical slots before this migration.
-      const legacy = config.inputData && Object.hasOwn(values || {}, key) ? key : label;
-      return Object.hasOwn(values || {}, legacy) ? [[key, values[legacy]]] : [];
-    }));
-    return { ...config, linePresentationIdentity: 1,
-      labelColors: map(config.labelColors),
-      seriesStyles: map(config.seriesStyles),
-      overlayStyles: { ...config.overlayStyles, bySeries: map(config.overlayStyles?.bySeries) } };
+  // The key selected by the series projection is an ordinary style address,
+  // not native provenance. Keep it through legends, marks and controls.
+  // Unprojected legacy/raw entries retain their existing key precedence.
+  function xySeriesStyleKey(source = {}){
+    if(typeof source.styleKey === 'string' && source.styleKey) return source.styleKey;
+    if(Number.isSafeInteger(source.datasetIndex) && source.datasetIndex >= 0){
+      return groupKey(source.datasetIndex);
+    }
+    return source.seriesId != null ? String(source.seriesId) : (source.name ?? null);
   }
+
+  function mergeSeriesStyleValues(left,right){
+    if(Object.is(left,right)) return {ok:true,value:left};
+    const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value)
+      &&(Object.getPrototypeOf(value)===Object.prototype||Object.getPrototypeOf(value)===null);
+    if(plain(left)&&plain(right)){
+      const merged={...left};
+      for(const [key,value] of Object.entries(right)){
+        if(!Object.hasOwn(left,key)){ merged[key]=value; continue; }
+        const nested=mergeSeriesStyleValues(left[key],value);
+        if(!nested.ok) return nested;
+        merged[key]=nested.value;
+      }
+      return {ok:true,value:merged};
+    }
+    if(left&&right&&typeof left==='object'&&typeof right==='object'){
+      if(JSON.stringify(left)===JSON.stringify(right)) return {ok:true,value:left};
+    }
+    return {ok:false,value:null};
+  }
+
+  // Older imported owners stored ordinary series styles under native plot
+  // IDs. Move only a uniquely owned plot entry to its physical group slot;
+  // observation records remain keyed by their separate row identity.
+  function migratePlotSeriesStyles(values, presentation){
+    if(!values || typeof values !== 'object' || Array.isArray(values)) return values;
+    const records = normalize(presentation) || [];
+    if(!records.length) return values;
+    const byPlot = new Map();
+    const datasets = records.filter(record => record.role === 'dataset-series');
+    const byOrder = new Map();
+    for(const record of datasets){
+      const order = record.order;
+      if(byOrder.has(order)) byOrder.set(order, null);
+      else byOrder.set(order, record);
+    }
+    for(const record of records){
+      if(record.plotObjectId == null) continue;
+      if(byPlot.has(record.plotObjectId)) byPlot.set(record.plotObjectId, null);
+      else byPlot.set(record.plotObjectId, { record });
+    }
+    let result = values;
+    for(const [key, style] of Object.entries(values)){
+      const match = /^plot:([^|]+)$/.exec(key);
+      if(!match || !byPlot.has(match[1])) continue;
+      const owner = byPlot.get(match[1]);
+      if(owner == null) return null;
+      if(owner.record.role !== 'dataset-series') continue;
+      const order = owner.record.order;
+      if(!Number.isSafeInteger(order) || order < 0 || order >= datasets.length
+        || byOrder.get(order) !== owner.record) return null;
+      if(result === values) result = { ...values };
+      const target = groupKey(order);
+      if(Object.hasOwn(result, target)){
+        const merged=mergeSeriesStyleValues(result[target],style);
+        if(!merged.ok) return null;
+        result[target]=merged.value;
+      }else result[target] = style;
+      delete result[key];
+    }
+    return result;
+  }
+
+  function migrateLineGroupStyles(config, labels){
+    const presentation = config.prismDatasetPresentation || fromLegacy({
+      presentations:config.prismXYPresentation,
+      uncertaintyVisible:config.prismXYUncertaintyVisible,
+      sourceIds:config.prismDatasetIds
+    });
+    if(config.linePresentationIdentity === 2){
+      const migrate = values => {
+        const native=migratePlotSeriesStyles(values,presentation);
+        if(native===null||!native||typeof native!=='object'||Array.isArray(native)) return native;
+        let result=native;
+        const retiredLabels=new Set();
+        for(let index=0;index<labels.length;index+=1){
+          const label=String(labels[index]??'').trim();
+          if(!label) continue;
+          const target=groupKey(index);
+          if(!Object.hasOwn(native,label)||label===target) continue;
+          if(result===native) result={...native};
+          if(Object.hasOwn(native,target)){
+            const merged=mergeSeriesStyleValues(native[target],native[label]);
+            if(!merged.ok) return null;
+            result[target]=merged.value;
+          }else result[target]=native[label];
+          retiredLabels.add(label);
+        }
+        retiredLabels.forEach(label=>delete result[label]);
+        return result;
+      };
+      const labelColors=migrate(config.labelColors);
+      const seriesStyles=migrate(config.seriesStyles);
+      const bySeries=migrate(config.overlayStyles?.bySeries);
+      if(labelColors===null||seriesStyles===null||bySeries===null) return null;
+      if(labelColors===config.labelColors&&seriesStyles===config.seriesStyles&&bySeries===config.overlayStyles?.bySeries) return config;
+      return { ...config, labelColors, seriesStyles,
+        overlayStyles: { ...config.overlayStyles, bySeries } };
+    }
+    const alreadyGrouped = config.linePresentationIdentity === 1;
+    const map = values => {
+      const migrated = migratePlotSeriesStyles(values, presentation);
+      if(migrated === null) return null;
+      return Object.fromEntries(labels.flatMap((label, index) => {
+      const key = groupKey(index);
+      if(Object.hasOwn(migrated || {}, key)) return [[key, migrated[key]]];
+      if(alreadyGrouped) return [];
+      return Object.hasOwn(migrated || {}, label) ? [[key, migrated[label]]] : [];
+      }));
+    };
+    const labelColors=map(config.labelColors),seriesStyles=map(config.seriesStyles);
+    const bySeries=map(config.overlayStyles?.bySeries);
+    if(!labelColors||!seriesStyles||!bySeries) return null;
+    return { ...config, linePresentationIdentity: 2,
+      labelColors,seriesStyles,
+      overlayStyles: { ...config.overlayStyles, bySeries } };
+  }
+
+  // Paint rank is an ordinary style override, never a source/legend slot.
+  // Missing ranks retain source order; new datasets are appended after ranked
+  // datasets. A deleted dataset carries its rank away with its style record.
+  function seriesPaintPlan(keys, styles = {}){
+    const source = keys.slice();
+    const editable = source.every(key => typeof key === 'string' && key.length > 0)
+      && new Set(source).size === source.length;
+    const rank = key => Object.hasOwn(styles, key) && Number.isSafeInteger(styles[key]?.seriesPaintRank)
+      && styles[key].seriesPaintRank >= 0 ? styles[key].seriesPaintRank : Infinity;
+    if(!editable || !source.some(key => rank(key) !== Infinity)){
+      return { mode:'roles', keys:source, editable };
+    }
+    const ordered = source.map((key,index)=>({key,index,rank:rank(key)}))
+      .sort((a,b)=>a.rank === b.rank ? a.index-b.index : a.rank-b.rank)
+      .map(entry=>entry.key);
+    return { mode:'series', keys:ordered, editable };
+  }
+
+  function planSeriesPaintChange(keys, styles, change){
+    const current = seriesPaintPlan(keys,styles);
+    if(!current.editable) return {};
+    if(change.mode === 'roles'){
+      return Object.fromEntries(Object.entries(styles).filter(([,style])=>Object.hasOwn(style || {},'seriesPaintRank'))
+        .map(([key])=>[key,{seriesPaintRank:undefined}]));
+    }
+    const ordered = current.keys.slice();
+    if(change.mode !== 'series'){
+      const from = ordered.indexOf(change.key);
+      if(current.mode !== 'series' || from < 0 || !Number.isInteger(change.position)
+        || change.position < 0 || change.position >= ordered.length || change.position === from) return {};
+      ordered.splice(from,1);
+      ordered.splice(change.position,0,change.key);
+    }else if(current.mode === 'series') return {};
+    return Object.fromEntries(ordered.flatMap((key,rank)=>Object.hasOwn(styles,key)
+      && styles[key]?.seriesPaintRank === rank ? [] : [[key,{seriesPaintRank:rank}]]));
+  }
+
+  api.seriesPaintPlan = seriesPaintPlan;
+  api.planSeriesPaintChange = planSeriesPaintChange;
 
   // Fit visibility is a presentation override, never a statistical filter.
   // Absence means visible, including archives created before this field existed.
@@ -406,6 +563,61 @@
     return { uncertaintyDisplay: uniform(displays, 'bars'), uncertaintyMetric: uniform(metrics, 'sd') };
   }
 
+  // Per-dataset edits live on ordinary series style records. Native plot
+  // identities remain in their separate association records; these values
+  // are copied through the ordinary group-slot remapper with the series.
+  function normalizeXYSeriesUncertaintyOverride(value, component = 'line'){
+    const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const displays = component === 'line'
+      ? ['bars','band','none','individual','individual-means']
+      : ['bars','none','individual'];
+    const result = {};
+    if(displays.includes(source.xyUncertaintyDisplay)) result.xyUncertaintyDisplay = source.xyUncertaintyDisplay;
+    if(['entered','sd','sem','ci','range'].includes(source.xyUncertaintyMetric)){
+      result.xyUncertaintyMetric = source.xyUncertaintyMetric;
+    }
+    const confidenceLevel = Number(source.xyUncertaintyConfidenceLevel);
+    if(Number.isFinite(confidenceLevel) && confidenceLevel > 0 && confidenceLevel < 1){
+      result.xyUncertaintyConfidenceLevel = confidenceLevel;
+    }
+    return result;
+  }
+
+  function resolveXYSeriesUncertaintySettings(record,component,{
+    schema=null,display='bars',metric='sd',confidenceLevel=0.95,override={},metricOptions=[]
+  }={}){
+    const sourceBound=['source','mixed'].includes(display);
+    const nativeDisplay=record?xyUncertaintyDisplayForRecord(record,component):null;
+    const sourceDisplay=schema&&metric==='none'?'none'
+      :sourceBound?(nativeDisplay||'bars'):display;
+    let sourceMetric=schema?(metric==='none'?'entered':metric):metric;
+    if(sourceBound&&record&&xyModeHasUncertainty(record.xyPresentation)){
+      const nativeMetric=xyUncertaintyMetricForRecord(record);
+      if(!schema) sourceMetric=nativeMetric;
+      else if(nativeMetric==='range'&&schema.format?.uncertainty==='limits') sourceMetric='entered';
+      else if(nativeMetric===schema.format?.uncertainty) sourceMetric='entered';
+      else if(metricOptions.some(option=>option.value===nativeMetric)) sourceMetric=nativeMetric;
+    }else if(sourceBound&&record){
+      sourceMetric=schema?'entered':(metric==='mixed'||metric==='none'?'sd':metric);
+    }
+    const normalized=normalizeXYSeriesUncertaintyOverride(override,component);
+    if(schema&&normalized.xyUncertaintyDisplay
+      && !['bars','band','none'].includes(normalized.xyUncertaintyDisplay)){
+      delete normalized.xyUncertaintyDisplay;
+    }
+    if(metricOptions.length&&normalized.xyUncertaintyMetric
+      && !metricOptions.some(option=>option.value===normalized.xyUncertaintyMetric)){
+      delete normalized.xyUncertaintyMetric;
+    }
+    return {sourceDisplay,sourceMetric,
+      display:normalized.xyUncertaintyDisplay??sourceDisplay,
+      metric:normalized.xyUncertaintyMetric??sourceMetric,
+      confidenceLevel:normalized.xyUncertaintyConfidenceLevel??confidenceLevel,
+      displayOverride:normalized.xyUncertaintyDisplay??null,
+      metricOverride:normalized.xyUncertaintyMetric??null,
+      confidenceOverride:normalized.xyUncertaintyConfidenceLevel??null};
+  }
+
   function normalizeXYUncertaintySettings(config = {}, component = 'line'){
     const supported = component === 'line'
       ? ['bars','band','none','individual','individual-means','mixed'] : ['bars','none','individual','mixed'];
@@ -469,11 +681,229 @@
       prismXYPresentation: normalized ? normalized.map(record => record.xyPresentation) : previous.prismXYPresentation };
   }
 
+  // Legend membership is owner-local scientific presentation, not a series
+  // paint attribute. Tokens name physical response roles and, where known,
+  // the exact native plot occurrence. Neither labels nor slot indices identify it.
+  const LEGEND_STATES = new Set(['visible', 'hidden', 'absent', 'unresolved']);
+
+  function parseLegendOccurrenceId(value) {
+    let token;
+    try { token = JSON.parse(value); } catch { return null; }
+    const validNativeId = id => typeof id === 'string' && id.length > 0;
+    if (!Array.isArray(token) || token.length !== 4 || token[0] !== 'legend-occurrence-v1'
+      || typeof token[1] !== 'string' || !getLinkedDatasets()?.parseXYSourceDatasetId(token[1])
+      || !((token[2] === null && token[3] === null)
+        || (validNativeId(token[2]) && validNativeId(token[3])))
+      || JSON.stringify(token) !== value) return null;
+    return token;
+  }
+
+  function legendOccurrenceId(dataset, {sourceId = null, plotObjectId = null} = {}) {
+    if (typeof dataset?.datasetId !== 'string') return null;
+    const value = JSON.stringify(['legend-occurrence-v1', dataset?.datasetId,
+      asSourceId(sourceId), asSourceId(plotObjectId)]);
+    return parseLegendOccurrenceId(value) ? value : null;
+  }
+
+  // A native plot reference is only an identity claim once the imported
+  // record has been bound to the canonical physical response block. The
+  // legacy presentation index is not evidence after a structural edit.
+  function legendOccurrenceForDataset(dataset, records) {
+    if (!dataset) return null;
+    const matches = (records || []).filter(record => record.sourceDatasetId === dataset.datasetId);
+    if (matches.length > 1) return null;
+    return legendOccurrenceId(dataset, matches[0]);
+  }
+
+  function normalizeLegendMembership(value) {
+    if (value == null) return null;
+    if (typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid legend membership.');
+    const entries = Object.entries(value);
+    if (entries.some(([id, state]) => !parseLegendOccurrenceId(id) || !LEGEND_STATES.has(state))) {
+      throw new TypeError('Invalid legend occurrence membership.');
+    }
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+
+  function withLegendMembership(value, id, state) {
+    if (!parseLegendOccurrenceId(id) || (state !== null && !LEGEND_STATES.has(state))) return value;
+    const next = { ...normalizeLegendMembership(value) };
+    if (state === null) delete next[id];
+    else next[id] = state;
+    return normalizeLegendMembership(next);
+  }
+
+  // Absence retains historical rendering (including imported text whose
+  // provenance is unknown). An authored source/custom choice is semantic
+  // intent, not an equality test against the current dataset title.
+  function normalizeLegendText(value) {
+    if(value == null) return null;
+    if(typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Invalid legend text preferences.');
+    const entries = Object.entries(value).map(([id, intent]) => {
+      if(!parseLegendOccurrenceId(id) || !intent || typeof intent !== 'object' || Array.isArray(intent)) {
+        throw new TypeError('Invalid legend text occurrence.');
+      }
+      if(intent.mode === 'source' && Object.keys(intent).length === 1) return [id,{mode:'source'}];
+      if(intent.mode === 'custom' && typeof intent.text === 'string' && Object.keys(intent).length === 2) {
+        return [id,{mode:'custom',text:intent.text}];
+      }
+      throw new TypeError('Invalid legend text intent.');
+    });
+    return entries.length ? Object.fromEntries(entries) : null;
+  }
+
+  function withLegendText(value,id,intent) {
+    if(!parseLegendOccurrenceId(id)) return value;
+    const next = {...normalizeLegendText(value)};
+    if(intent === null) delete next[id];
+    else next[id] = intent;
+    return normalizeLegendText(next);
+  }
+
+  function planLegendOccurrences(entries, membership) {
+    const counts = new Map();
+    const plotCounts = new Map();
+    for (const {occurrenceId} of entries) {
+      const token = parseLegendOccurrenceId(occurrenceId);
+      if (!token) continue;
+      counts.set(occurrenceId, (counts.get(occurrenceId) || 0) + 1);
+      if (token[3] !== null) plotCounts.set(token[3], (plotCounts.get(token[3]) || 0) + 1);
+    }
+    const saved = normalizeLegendMembership(membership);
+    return entries.map((entry, slot) => {
+      const token = parseLegendOccurrenceId(entry.occurrenceId);
+      const id = counts.get(entry.occurrenceId) === 1
+        && (token[3] === null || plotCounts.get(token[3]) === 1) ? entry.occurrenceId : null;
+      const explicitMembership = id ? saved?.[id] ?? null : null;
+      const state = id ? explicitMembership ?? 'visible' : 'unresolved';
+      return { ...entry, occurrenceId: id, membership: state, legendSlot: slot,
+        explicitMembership, membershipEditable: id !== null && state !== 'unresolved' };
+    });
+  }
+
+  function transferLegendPreferences(value, previousId, nextId, columnMap, normalize) {
+    const entries = Object.entries(normalize(value) || {}).map(([id, state]) => {
+      const token = parseLegendOccurrenceId(id);
+      token[1] = Shared.linkedDatasets.remapXYSourceDatasetId(token[1], previousId, nextId, columnMap);
+      return [JSON.stringify(token), state];
+    });
+    if (new Set(entries.map(([id]) => id)).size !== entries.length) throw new Error('Ambiguous legend occurrence source transfer.');
+    return normalize(Object.fromEntries(entries));
+  }
+
+  function transferLegendMembership(value,previousId,nextId,columnMap) {
+    return transferLegendPreferences(value,previousId,nextId,columnMap,normalizeLegendMembership);
+  }
+
+  function transferLegendText(value,previousId,nextId,columnMap) {
+    return transferLegendPreferences(value,previousId,nextId,columnMap,normalizeLegendText);
+  }
+
+  // Font selections use the ordinary owner font store. Encode the entire
+  // occurrence token because its source/native IDs may contain the store's
+  // scope separator. Never derive a physical key from a label or slot.
+  const LEGEND_FONT_PREFIX = 'legend-occurrence:';
+
+  function legendFontKey(id) {
+    return parseLegendOccurrenceId(id) ? LEGEND_FONT_PREFIX + encodeURIComponent(id) : null;
+  }
+
+  function parseLegendFontKey(key) {
+    if(typeof key !== 'string' || !key.startsWith(LEGEND_FONT_PREFIX)) return null;
+    try {
+      const id = decodeURIComponent(key.slice(LEGEND_FONT_PREFIX.length));
+      return legendFontKey(id) === key ? id : null;
+    } catch { return null; }
+  }
+
+  function resolveLegendFontKey(entry, index, styles) {
+    const legacy = 'legend-' + index;
+    const key = entry?.membershipEditable === true ? legendFontKey(entry.occurrenceId) : null;
+    // Historical slot styles have no occurrence provenance. Preserve their
+    // existing representation and painting, rather than silently migrate
+    // them to whichever physical series happens to occupy a slot today.
+    if(!key || (!Object.hasOwn(styles || {}, key) && Object.hasOwn(styles || {}, legacy))) return legacy;
+    return key;
+  }
+
+  function hasLegendOccurrenceFonts(styles) {
+    return Object.keys(styles || {}).some(key => parseLegendFontKey(key) !== null);
+  }
+
+  function isLegacyLegendFontKey(key) {
+    return typeof key === 'string' && /^legend-\d+$/.test(key);
+  }
+
+  function hasUnboundXYLegendFonts(payload) {
+    return ['line','scatter'].includes(payload?.type) && payload.config?.viewMode !== '3d'
+      && Object.keys(payload.config?.fontStyles || {}).some(isLegacyLegendFontKey);
+  }
+
+  function transferLegendFonts(styles, previousId, nextId, columnMap) {
+    const entries = Object.entries(styles || {}).map(([key, style]) => {
+      const id = parseLegendFontKey(key);
+      if(!id) return [key, style];
+      const token = parseLegendOccurrenceId(id);
+      token[1] = getLinkedDatasets().remapXYSourceDatasetId(token[1], previousId, nextId, columnMap);
+      return [legendFontKey(JSON.stringify(token)), style];
+    });
+    if(new Set(entries.map(([key]) => key)).size !== entries.length) {
+      throw new Error('Ambiguous legend occurrence font source transfer.');
+    }
+    return Object.fromEntries(entries);
+  }
+
+  // Use the canonical owner, including a linked primary's proven projection,
+  // to make the controls available even before any SVG has been restored.
+  function legendOwnerSource(tab) {
+    const payload = tab?.payload;
+    if (!Array.isArray(payload?.data) || !payload.data.length) return null;
+    const binding = tab.datasetId ? tab.dataBindings?.[0] : null;
+    const record = tab.datasetId ? global.Main?.session?.linkedDatasetStore?.get(tab.datasetId) : null;
+    const evidence = tab.datasetId && (!binding || !record) ? null
+      : Shared.linkedDatasets.sourceAxes.resolveOwner(payload,binding,record);
+    const columnIds = Array.from({length:Math.max(payload.data[0]?.length || 0,evidence?.columnIds.length || 0)},(_,i)=>i);
+    return {matrix:payload.data,sourceEvidence:evidence,columnIds,
+      sourceRoleColumns:Shared.summaryData.describeRawXYSourceColumns(payload.data,evidence,columnIds)};
+  }
+
+  // Prove membership against the full source occurrence list, not just the
+  // currently drawable subset. A clipped or empty alias cannot make another
+  // occurrence uniquely editable. Preserve legacy painting for unresolved
+  // entries without claiming native visibility authority.
+  function projectLegendOccurrences(entries, candidates, membership, textPreferences = null) {
+    const admitted = new Map(planLegendOccurrences(candidates,membership)
+      .filter(entry=>entry.occurrenceId).map(entry=>[entry.occurrenceId,entry]));
+    const text = normalizeLegendText(textPreferences);
+    return planLegendOccurrences(entries,membership).map(entry=>{
+      const source = admitted.get(entry.occurrenceId);
+      if(!source) return {...entry,occurrenceId:null,membership:'unresolved',
+        explicitMembership:null,membershipEditable:false};
+      const intent = text?.[entry.occurrenceId];
+      const sourceLabel = source.label ?? source.name;
+      const label = intent?.mode === 'custom' ? intent.text
+        : intent?.mode === 'source' && typeof sourceLabel === 'string' ? sourceLabel : entry.label;
+      return {...entry,label,membership:source.membership,explicitMembership:source.explicitMembership,
+        membershipEditable:source.membershipEditable};
+    });
+  }
+
+  api.legendOccurrences = Object.freeze({ key: legendOccurrenceId, forDataset:legendOccurrenceForDataset, parse: parseLegendOccurrenceId,
+    normalize: normalizeLegendMembership, withState: withLegendMembership,
+    plan: planLegendOccurrences, transfer: transferLegendMembership,
+    ownerSource:legendOwnerSource, project:projectLegendOccurrences,
+    normalizeText:normalizeLegendText, withText:withLegendText, transferText:transferLegendText,
+    fontKey:legendFontKey, parseFontKey:parseLegendFontKey, resolveFontKey:resolveLegendFontKey,
+    hasFonts:hasLegendOccurrenceFonts, transferFonts:transferLegendFonts,
+    isLegacyFontKey:isLegacyLegendFontKey, hasUnboundXYFonts:hasUnboundXYLegendFonts });
+
   api.XY_UNCERTAINTY_OPTIONS = XY_UNCERTAINTY_OPTIONS;
   api.normalizeXYUncertaintyMetric = normalizeXYUncertaintyMetric;
   api.xyUncertaintyMetricForRecord = xyUncertaintyMetricForRecord;
   api.xyUncertaintyDisplayForRecord = xyUncertaintyDisplayForRecord;
   api.xyUncertaintyFromRecords = xyUncertaintyFromRecords;
+  api.normalizeXYSeriesUncertaintyOverride = normalizeXYSeriesUncertaintyOverride;
+  api.resolveXYSeriesUncertaintySettings = resolveXYSeriesUncertaintySettings;
   api.normalizeXYUncertaintySettings = normalizeXYUncertaintySettings;
   api.xySummaryMode = xySummaryMode;
   api.planXYUncertaintySettings = planXYUncertaintySettings;
@@ -482,6 +912,8 @@
   api.withFitCurveVisibility = withFitCurveVisibility;
   api.usesLineGroupSlots = usesLineGroupSlots;
   api.groupKey = groupKey;
+  api.xySeriesStyleKey = xySeriesStyleKey;
+  api.migratePlotSeriesStyles = migratePlotSeriesStyles;
   api.migrateLineGroupStyles = migrateLineGroupStyles;
   api.XY_MODES = XY_MODES;
   api.xyModeHasUncertainty = xyModeHasUncertainty;

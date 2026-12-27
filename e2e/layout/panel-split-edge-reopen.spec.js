@@ -3,10 +3,137 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { activateTab, activateToolbarSection } = require('../helpers/uiDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { COMPONENT_CATALOG } = require('../../test-support/componentCatalog');
 
 const component = COMPONENT_CATALOG.find(item => item.type === 'scatter');
+
+test('panel visibility projects all four modes without replacing the saved split or frame', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html');
+  const box = COMPONENT_CATALOG.find(item => item.type === 'box');
+  await openComponentFromWelcome(page, box, { first: true, loadExample: true });
+  await waitForComponentOwnerReady(page, box, { requireMountedRoot: true, requireIdle: true });
+  const firstTabId = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  const root = page.locator('#boxPage:not([hidden])');
+  const table = root.locator('#boxTablePanel');
+  const graphPanel = root.locator('#boxGraphPanel');
+  const graph = graphPanel.locator('[data-workspace-region="graph"]');
+  const statistics = graphPanel.locator('[data-workspace-region="statistics"]');
+  const separator = root.locator('#boxPanelResizer');
+  const expand = table.getByRole('button', { name: 'Expand input table', exact: true });
+  await graph.locator('#boxGraphType').selectOption('box');
+  await waitForComponentOwnerReady(page, box, { requireMountedRoot: true, requireIdle: true });
+  const graphQuartile = graph.locator('#boxGraphQuartileMethodHost #boxQuartileMethod');
+  const statsQuartile = statistics.locator('#boxStatsQuartileMethodHost #boxQuartileMethod');
+  await expect(graphQuartile).toBeVisible();
+  const quartileMethod = await graphQuartile.inputValue();
+  await expand.click();
+  await expand.click();
+  const toolbar = await activateToolbarSection(page, box, 'General');
+  const graphToggle = toolbar.locator('[data-panel-visibility-toggle="graph"]');
+  const statisticsToggle = toolbar.locator('[data-panel-visibility-toggle="statistics"]');
+  const togglePanel = async panel => {
+    const activeToolbar = await activateToolbarSection(page, box, 'General');
+    await activeToolbar.locator(`[data-panel-visibility-toggle="${panel}"]`).click();
+  };
+  const capture = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const layout = Shared.componentLayout.captureStateFor(tab.type, { tabId: tab.id, exact: true, preparation: true });
+    const frame = layout.svgBox.dataset;
+    return { split: layout.workspace, width: frame.graphWidthPx, height: frame.graphHeightPx };
+  });
+  const before = await capture();
+  expect(before.split.tableFraction).toBeGreaterThan(0);
+  expect(before.split.tableFraction).toBeLessThan(1);
+  await expect(graph).toBeVisible();
+  await expect(statistics).toBeVisible();
+  await activateToolbarSection(page, box, 'Data');
+  await expect(toolbar.locator('[data-panel-visibility-toggle="graph"]')).toBeHidden();
+  await activateToolbarSection(page, box, 'Format');
+  await expect(toolbar.locator('[data-panel-visibility-toggle="statistics"]')).toBeHidden();
+  await activateToolbarSection(page, box, 'General');
+  await expect(graphToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(statisticsToggle).toHaveAttribute('aria-pressed', 'true');
+  await page.screenshot({ path: testInfo.outputPath('both-panels-desktop.png') });
+  await statisticsToggle.focus();
+  await page.keyboard.press('Space');
+  await expect(statisticsToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(statistics).toBeHidden();
+  await expect(graph).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('graph-only-desktop.png') });
+  await togglePanel('graph');
+  await expect(graphToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(graphPanel).toBeHidden();
+  await expect(separator).toBeHidden();
+  await expect(table).toBeVisible();
+  expect(await table.evaluate(panel => panel.parentElement.clientWidth - panel.clientWidth)).toBeLessThanOrEqual(2);
+  expect(await capture()).toEqual(before);
+  await page.screenshot({ path: testInfo.outputPath('data-only-desktop.png') });
+
+  await page.setViewportSize({ width: 900, height: 700 });
+  await activateToolbarSection(page, box, 'General');
+  await page.screenshot({ path: testInfo.outputPath('data-only-narrow.png') });
+  await togglePanel('statistics');
+  await expect(statisticsToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(statistics).toBeVisible();
+  await expect(separator).toBeVisible();
+  await expect(graph).toBeHidden();
+  await expect(statsQuartile).toBeVisible();
+  await expect(statsQuartile).toHaveValue(quartileMethod);
+  expect(await capture()).toEqual(before);
+  await expect(statistics).toBeVisible();
+  await activateToolbarSection(page, box, 'General');
+  await page.screenshot({ path: testInfo.outputPath('statistics-only-narrow.png') });
+  await togglePanel('graph');
+  await expect(graphToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(graph).toBeVisible();
+  await expect(statistics).toBeVisible();
+  await expect(graphQuartile).toHaveValue(quartileMethod);
+  expect(await capture()).toEqual(before);
+  await page.screenshot({ path: testInfo.outputPath('both-panels-narrow.png') });
+
+  await togglePanel('statistics');
+  await expect(statisticsToggle).toHaveAttribute('aria-pressed', 'false');
+  await activateToolbarSection(page, box, 'General');
+  await page.screenshot({ path: testInfo.outputPath('graph-only-narrow.png') });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expand.click();
+  const maximized = await capture();
+  expect(maximized.split.tableFraction).toBe(1);
+  await togglePanel('graph');
+  await expect(graphToggle).toHaveAttribute('aria-pressed', 'false');
+  expect(await capture()).toEqual(maximized);
+  await togglePanel('graph');
+  await expect(graphToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(graph).toBeVisible();
+  expect((await capture()).split.tableFraction).toBe(maximized.split.lastExpandedTableFraction);
+  const historyToolbar = await activateToolbarSection(page, box, 'General');
+  const undo = historyToolbar.locator('[data-undo-command="undo"]');
+  const redo = historyToolbar.locator('[data-undo-command="redo"]');
+  await expect(undo).toBeEnabled();
+  await undo.click();
+  await expect(graphPanel).toBeHidden();
+  expect(await capture()).toEqual(maximized);
+  await redo.click();
+  await expect(graph).toBeVisible();
+  expect((await capture()).split.tableFraction).toBe(maximized.split.lastExpandedTableFraction);
+
+  await openComponentFromWelcome(page, box, { loadExample: true });
+  const secondTabId = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  expect(secondTabId).not.toBe(firstTabId);
+  const secondRoot = page.locator('#boxPage:not([hidden])');
+  const secondGraph = secondRoot.locator('[data-workspace-region="graph"]');
+  const secondToolbar = await activateToolbarSection(page, box, 'General');
+  await secondToolbar.locator('[data-panel-visibility-toggle="graph"]').click();
+  await expect(secondGraph).toBeHidden();
+  await activateTab(page, firstTabId, box);
+  await expect(root.locator('[data-workspace-region="graph"]')).toBeVisible();
+  await activateTab(page, secondTabId, box);
+  await expect(secondGraph).toBeHidden();
+});
 
 async function buildArchive(page) {
   return page.evaluate(async () => {
@@ -482,3 +609,403 @@ test('expanding a small editable input grid replenishes its column capacity with
   expect(expanded.value).toEqual(before.value);
   expect(expanded.rows).toEqual(before.rows);
 });
+
+
+for (const type of ['box', 'line']) {
+  test(type + ' spare-column edit restores exact original source matrix on undo', async ({ page }, testInfo) => {
+    test.setTimeout(90000);
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/index.html');
+    const config = COMPONENT_CATALOG.find(item => item.type === type);
+    await openComponentFromWelcome(page, config, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, config, { requireMountedRoot: true, requireIdle: true });
+    await ready();
+    await page.evaluate(type => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[type].byTab[owner.id].instance;
+      hot.loadData(type === 'line' ? [['X', 'A'], [1, 2], [2, 3]] : [['A', 'B'], [1, 2], [2, 3]], { source: 'edit', recordUndo: true });
+    }, type);
+    await ready();
+    const read = () => page.evaluate(() => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      return {
+        data: owner.payload.data,
+        grid: hot.getSourceData(),
+        capacity: [hot.countRows(), hot.countCols()],
+        id: owner.id,
+        revision: owner.userRevision,
+        axes: owner.payload.sourceAxes || null
+      };
+    });
+    const before = await read();
+    expect(before.data[0].slice(0, 2)).toEqual(type === 'line' ? ['X', 'A'] : ['A', 'B']);
+    const col = Math.max(...before.data.map(row => row.length));
+    if (col >= before.capacity[1]) {
+      await page.evaluate(() => {
+        const owner = Main.session.getActiveTab();
+        const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+        hot.alter('insert_col_end', hot.countCols() - 1, 7, 'autoGrow');
+      });
+      await ready();
+    }
+    const prepared = await read();
+    expect(prepared.data).toEqual(before.data);
+    expect(col).toBeLessThan(prepared.capacity[1]);
+    await page.evaluate(col => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      hot.setDataAtCell([[0, col, 'New dataset'], [1, col, 4], [2, col, 5]], 'edit');
+    }, col);
+    await ready();
+    const edited = await read();
+    expect(edited.data[0][col]).toBe('New dataset');
+    expect(edited.data[1][col]).toBe(4);
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), before.id)).toBe(true);
+    await ready();
+    const undone = await read();
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), before.id)).toBe(true);
+    await ready();
+    const redone = await read();
+    await testInfo.attach('source-history', { body: JSON.stringify({ before: prepared, edited, undone, redone }), contentType: 'application/json' });
+    expect.soft(undone.data).toEqual(prepared.data);
+    expect.soft(undone.grid).toEqual(prepared.grid);
+    expect.soft(undone.capacity).toEqual(prepared.capacity);
+    expect.soft(redone.data).toEqual(edited.data);
+    expect.soft(redone.grid).toEqual(edited.grid);
+    expect.soft(redone.capacity).toEqual(edited.capacity);
+    expect.soft(edited.revision).toBe(prepared.revision + 1);
+    expect.soft(undone.revision).toBe(edited.revision + 1);
+    expect.soft(redone.revision).toBe(undone.revision + 1);
+    if(type === 'line'){
+      expect(prepared.axes).toBeTruthy();
+      const identity = ({sourceId, rowIds, columnIds}) => ({sourceId,rowIds,columnIds});
+      expect.soft(identity(undone.axes)).toEqual(identity(prepared.axes));
+      expect.soft(identity(redone.axes)).toEqual(identity(edited.axes));
+      expect.soft(edited.axes.sourceId).toBe(prepared.axes.sourceId);
+      expect.soft(edited.axes.columnIds.slice(0,prepared.axes.columnIds.length)).toEqual(prepared.axes.columnIds);
+      expect.soft(undone.axes.nextColumnId).toBeGreaterThanOrEqual(edited.axes.nextColumnId);
+      expect.soft(redone.axes.nextColumnId).toBeGreaterThanOrEqual(undone.axes.nextColumnId);
+    }
+
+    // Different addressed widths must not create source slots in a row
+    // just because another row in the same batch extends further.
+    const asymmetricCol = col + 2;
+    expect(asymmetricCol).toBeLessThan(redone.capacity[1]);
+    await page.evaluate(({col,asymmetricCol}) => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      hot.setDataAtCell([[0,asymmetricCol,'Another dataset'],[1,col,8],[2,asymmetricCol,9]],'edit');
+    }, {col,asymmetricCol});
+    await ready();
+    const asymmetric = await read();
+    const expected = redone.data.map(row=>row.slice());
+    for(const [row,column,value] of [[0,asymmetricCol,'Another dataset'],[1,col,8],[2,asymmetricCol,9]]){
+      while(expected[row].length <= column) expected[row].push('');
+      expected[row][column] = value;
+    }
+    await testInfo.attach('asymmetric-source-edit', {body:JSON.stringify({before:redone,asymmetric,expected}),contentType:'application/json'});
+    expect.soft(asymmetric.data).toEqual(expected);
+    expect.soft(asymmetric.revision).toBe(redone.revision+1);
+  });
+}
+
+
+
+for (const type of ['box', 'line']) {
+  test(type + ' cell history publication refusal preserves editor, owner and pointer', async ({ page }) => {
+    test.setTimeout(180000);
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/index.html');
+    const config = COMPONENT_CATALOG.find(item => item.type === type);
+    await openComponentFromWelcome(page, config, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, config, { requireMountedRoot: true, requireIdle: true });
+    await ready();
+    await page.evaluate(type => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[type].byTab[owner.id].instance;
+      hot.loadData(type === 'line' ? [['X', 'A'], [1, 2], [2, 3]] : [['A', 'B'], [1, 2], [2, 3]], { source: 'edit', recordUndo: true });
+    }, type);
+    await ready();
+    const read = () => page.evaluate(() => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      return {
+        data: owner.payload.data,
+        grid: hot.getSourceData(),
+        capacity: [hot.countRows(), hot.countCols()],
+        revision: owner.userRevision,
+        axes: owner.payload.sourceAxes || null,
+        dataViews: Shared.hot.getAttachedDataViewsManager(hot)?.serialize({ includeData: true }) || null,
+        history: Shared.undoManager.getTabHistoryInfo({tabId:owner.id})
+      };
+    });
+    const before = await read();
+    await page.evaluate(() => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      hot.setDataAtCell(1, 1, 42, 'edit');
+    });
+    await ready();
+    const edited = await read();
+    expect(edited.data[1][1]).toBe(42);
+    expect(edited.revision).toBe(before.revision + 1);
+    const replay = (direction, refuse = false) => page.evaluate(({ direction, refuse }) => {
+      const session = Main.session;
+      const owner = session.getActiveTab();
+      const originalCommit = session.commitTabPayload;
+      const originalUpdate = session.updateTabPayload;
+      let attempts = 0;
+      const reject = () => { attempts += 1; return false; };
+      if (refuse) {
+        session.commitTabPayload = reject;
+        session.updateTabPayload = reject;
+      }
+      try {
+        return { accepted: Shared.undoManager[direction]({ tabId: owner.id }), attempts };
+      } finally {
+        session.commitTabPayload = originalCommit;
+        session.updateTabPayload = originalUpdate;
+      }
+    }, { direction, refuse });
+    const refusedUndo = await replay('undo', true);
+    expect(refusedUndo.attempts).toBeGreaterThan(0);
+    expect.soft(refusedUndo.accepted).toBe(false);
+    await ready();
+    expect.soft(await read()).toEqual(edited);
+    expect(await replay('undo')).toMatchObject({ accepted: true });
+    await ready();
+    const undone = await read();
+    expect(undone.data).toEqual(before.data);
+    expect(undone.grid).toEqual(before.grid);
+    expect(undone.revision).toBe(edited.revision + 1);
+    const refusedRedo = await replay('redo', true);
+    expect(refusedRedo.attempts).toBeGreaterThan(0);
+    expect.soft(refusedRedo.accepted).toBe(false);
+    await ready();
+    expect.soft(await read()).toEqual(undone);
+    expect(await replay('redo')).toMatchObject({ accepted: true });
+    await ready();
+    const redone = await read();
+    expect(redone.data).toEqual(edited.data);
+    expect(redone.grid).toEqual(edited.grid);
+    expect(redone.revision).toBe(undone.revision + 1);
+
+    // Both clipboard routes must accept the same canonical/editor endpoint:
+    // a small rectangle and compact rectangles with and without the bulk
+    // top-left optimization. Preserve ragged widths, not just cell values.
+    const paste = (text, refuse) => page.evaluate(async ({text,refuse}) => {
+      const session = Main.session, owner = session.getActiveTab();
+      const originalCommit = session.commitTabPayload, originalUpdate = session.updateTabPayload;
+      let attempts = 0;
+      session.commitTabPayload = function(...args) { attempts++; return refuse ? false : originalCommit.apply(this,args); };
+      session.updateTabPayload = function(...args) { attempts++; return refuse ? false : originalUpdate.apply(this,args); };
+      try {
+        const transfer = new DataTransfer();
+        transfer.setData('text/plain',text);
+        const event = new Event('paste',{bubbles:true,cancelable:true});
+        Object.defineProperty(event,'clipboardData',{value:transfer});
+        Shared.hot.__tabTablePools[owner.type].byTab[owner.id].container.dispatchEvent(event);
+        const deadline = performance.now()+10000;
+        while(!attempts && performance.now()<deadline) await new Promise(resolve=>setTimeout(resolve,10));
+        return {attempts,handled:event.defaultPrevented};
+      } finally {
+        session.commitTabPayload = originalCommit;
+        session.updateTabPayload = originalUpdate;
+      }
+    },{text,refuse});
+    const blocks = [
+      {name:'ordinary',row:1,col:1,rows:[['81'],['82']]},
+      {name:'compact offset',row:1,col:1,rows:Array.from({length:2050},(_,i)=>[String(i+81)])},
+      {name:'compact bulk',row:0,col:0,rows:[type==='line'?['X','B']:['A','B'],
+        ...Array.from({length:1025},(_,i)=>[String(i+1),String(i+81)])]}
+    ];
+    for(const block of blocks){
+      await page.evaluate(({row,col})=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).selectCell(row,col),block);
+      await ready();
+      const start = await read();
+      const text = block.rows.map(row=>row.join('\t')).join('\n');
+      const refused = await paste(text,true);
+      expect(refused.handled).toBe(true);
+      expect(refused.attempts).toBeGreaterThan(0);
+      await ready();
+      expect(await read(),`${block.name}: rejected clipboard`).toEqual(start);
+      const published = await paste(text,false);
+      expect(published.attempts).toBeGreaterThan(0);
+      await ready();
+      const pasted = await read();
+      expect(pasted.data[block.row+block.rows.length-1][block.col+block.rows.at(-1).length-1]).toBe(block.rows.at(-1).at(-1));
+      expect(pasted.revision).toBe(start.revision+1);
+      expect(pasted.history.pointer).toBe(start.history.pointer+1);
+      expect(await replay('undo',true)).toMatchObject({accepted:false});
+      await ready();
+      expect(await read(),`${block.name}: rejected Undo`).toEqual(pasted);
+      expect(await replay('undo')).toMatchObject({accepted:true});
+      await ready();
+      const restored = await read();
+      expect(restored.data).toEqual(start.data);
+      expect(restored.grid).toEqual(start.grid);
+      expect(restored.capacity).toEqual(start.capacity);
+      expect(restored.revision).toBe(pasted.revision+1);
+      expect(await replay('redo',true)).toMatchObject({accepted:false});
+      await ready();
+      expect(await read(),`${block.name}: rejected Redo`).toEqual(restored);
+      expect(await replay('redo')).toMatchObject({accepted:true});
+      await ready();
+      const replayed = await read();
+      expect(replayed.data).toEqual(pasted.data);
+      expect(replayed.grid).toEqual(pasted.grid);
+      expect(replayed.capacity).toEqual(pasted.capacity);
+      expect(replayed.revision).toBe(restored.revision+1);
+      expect(await replay('undo')).toMatchObject({accepted:true});
+      await ready();
+    }
+  });
+}
+
+
+
+for (const type of ['box', 'line']) {
+  test(type + ' ordinary cell publication refusal preserves editor and DataViews', async ({ page }) => {
+    test.setTimeout(90000);
+    await installLocalCdnOverrides(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/index.html');
+    const config = COMPONENT_CATALOG.find(item => item.type === type);
+    await openComponentFromWelcome(page, config, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, config, { requireMountedRoot: true, requireIdle: true });
+    await ready();
+    await page.evaluate(type => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[type].byTab[owner.id].instance;
+      hot.loadData(type === 'line' ? [['X', 'A'], [1, 2], [2, 3]] : [['A', 'B'], [1, 2], [2, 3]], { source: 'edit', recordUndo: true });
+    }, type);
+    await ready();
+    const read = () => page.evaluate(() => {
+      const owner = Main.session.getActiveTab();
+      const hot = Shared.hot.__tabTablePools[owner.type].byTab[owner.id].instance;
+      return {
+        data: owner.payload.data,
+        grid: hot.getSourceData(),
+        capacity: [hot.countRows(), hot.countCols()],
+        revision: owner.userRevision,
+        axes: owner.payload.sourceAxes || null,
+        dataViews: Shared.hot.getAttachedDataViewsManager(hot)?.serialize({ includeData: true }) || null,
+        history: Shared.undoManager.getTabHistoryInfo({tabId:owner.id})
+      };
+    });
+    const initial = await read();
+    await page.evaluate(() => {
+      const owner = Main.session.getActiveTab();
+      Shared.hot.getOwnedTable(owner).setDataAtCell(1, 1, 41, 'edit');
+    });
+    await ready();
+    const edited = await read();
+    expect(edited.data[1][1]).toBe(41);
+    expect(edited.revision).toBe(initial.revision + 1);
+    expect(edited.dataViews).not.toBeNull();
+    for (const route of ['single', 'batch', 'populate', 'paste']) {
+      const refused = await page.evaluate(async route => {
+        const session = Main.session;
+        const owner = session.getActiveTab();
+        const originalCommit = session.commitTabPayload;
+        const originalUpdate = session.updateTabPayload;
+        let attempts = 0;
+        const reject = () => { attempts += 1; return false; };
+        session.commitTabPayload = reject;
+        session.updateTabPayload = reject;
+        try {
+          const hot = Shared.hot.getOwnedTable(owner);
+          if (route === 'batch') hot.setDataAtCell([[1, 1, 42], [2, 1, 43]], 'edit');
+          else if (route === 'populate') hot.populateFromArray(1, 1, [[42], [43]], undefined, undefined, 'overwrite', 'edit');
+          else if (route === 'paste') {
+            hot.selectCell(1, 1);
+            const transfer = new DataTransfer();
+            transfer.setData('text/plain', '42\n43');
+            const event = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(event, 'clipboardData', { value: transfer });
+            Shared.hot.__tabTablePools[owner.type].byTab[owner.id].container.dispatchEvent(event);
+            const deadline = performance.now() + 5000;
+            while (!attempts && performance.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          else hot.setDataAtCell(1, 1, 42, 'edit');
+        } finally {
+          session.commitTabPayload = originalCommit;
+          session.updateTabPayload = originalUpdate;
+        }
+        return attempts;
+      }, route);
+      expect(refused).toBeGreaterThan(0);
+      await ready();
+      expect(await read(), route).toEqual(edited);
+    }
+    await page.evaluate(() => {
+      const session = Main.session;
+      const owner = session.getActiveTab();
+      const hot = Shared.hot.getOwnedTable(owner);
+      const originalCommit = session.commitTabPayload;
+      const originalUpdate = session.updateTabPayload;
+      window.__sourceEditRefusal = { attempts: 0, restore() {
+        session.commitTabPayload = originalCommit;
+        session.updateTabPayload = originalUpdate;
+      } };
+      session.commitTabPayload = session.updateTabPayload = () => {
+        window.__sourceEditRefusal.attempts++;
+        return false;
+      };
+      const rowIndex = hot.toVisualRow(1) - (Number(hot.getSettings().fixedRowsTop) || 0);
+      hot.gridApi.startEditingCell({ rowIndex, colKey: 'c1' });
+    });
+    try {
+      const input = page.locator('.ag-cell-inline-editing input.ag-text-field-input, .ag-popup-editor input.ag-text-field-input').first();
+      await expect(input).toBeVisible();
+      expect(await read(), 'opening editor is not a source edit').toEqual(edited);
+      await input.fill('42');
+      expect(await read(), 'draft input is not a source edit').toEqual(edited);
+      await input.press('Enter');
+      await expect.poll(() => page.evaluate(() => window.__sourceEditRefusal.attempts)).toBeGreaterThan(0);
+      await ready();
+      expect(await read(), 'ordinary typing before restoring commit functions').toEqual(edited);
+    } finally {
+      await page.evaluate(() => {
+        window.__sourceEditRefusal.restore();
+        delete window.__sourceEditRefusal;
+      });
+    }
+    await ready();
+    expect(await read(), 'ordinary typing').toEqual(edited);
+    expect(await page.evaluate(() => Shared.undoManager.undo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+    await ready();
+    const undone = await read();
+    expect(undone.data).toEqual(initial.data);
+    expect(undone.grid).toEqual(initial.grid);
+    expect(undone.revision).toBe(edited.revision + 1);
+    const startEditing = () => page.evaluate(() => {
+      const hot = Shared.hot.getOwnedTable(Main.session.getActiveTab());
+      hot.gridApi.startEditingCell({ rowIndex: hot.toVisualRow(1) - (Number(hot.getSettings().fixedRowsTop) || 0), colKey: 'c1' });
+    });
+    const input = page.locator('.ag-cell-inline-editing input.ag-text-field-input, .ag-popup-editor input.ag-text-field-input').first();
+    await startEditing();
+    await input.fill('99');
+    await input.press('Escape');
+    await ready();
+    expect(await read(), 'cancelled draft').toEqual(undone);
+    await startEditing();
+    await input.fill('42');
+    await input.press('Enter');
+    await ready();
+    const accepted = await read();
+    expect(accepted.data[1][1]).toBe('42');
+    expect(accepted.revision).toBe(undone.revision + 1);
+    expect(accepted.history.pointer).toBe(undone.history.pointer + 1);
+    expect(accepted.capacity).toEqual(undone.capacity);
+    expect(await page.evaluate(() => Shared.undoManager.undo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+    await ready();
+    expect((await read()).data).toEqual(undone.data);
+    expect(await page.evaluate(() => Shared.undoManager.redo({ tabId: Main.session.getActiveTab().id }))).toBe(true);
+    await ready();
+    expect((await read()).data).toEqual(accepted.data);
+  });
+}

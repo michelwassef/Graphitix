@@ -2,12 +2,317 @@
 
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 test.beforeEach(async ({ page }) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html');
   await page.waitForFunction(() => window.Main?.tabs?.publishNativeSummaryOwner && Main.session.getActiveTab());
 });
+
+for (const type of ['line', 'scatter']) {
+  test(`ordinary linked ${type} summary moves complete XY dataset blocks through history and cold reopen`, async ({ page, browser, baseURL }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openComponentFromWelcome(page, { type, pageId: `${type}Page` }, { first: true });
+    const sourceId = await page.evaluate(() => Main.session.getActiveTab().id);
+    await waitForComponentOwnerReady(page, type, { expectedTabId: sourceId, requireIdle: true,
+      requireMountedRoot: true, requirePublished: true });
+    const sourceRoot = page.locator(`#${type}Page[data-workspace-tab-id="${sourceId}"]`);
+    await page.getByRole('tab', { name: 'Data', exact: true }).click();
+    await sourceRoot.getByRole('button', { name: 'Summary data', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Summary table', exact: true });
+    await expect(dialog).toBeVisible();
+    if (type === 'scatter') await dialog.getByRole('combobox', { name: 'Table layout' }).selectOption('xy');
+    await dialog.getByRole('spinbutton', { name: 'Datasets', exact: true }).fill('2');
+    await dialog.getByRole('spinbutton', { name: 'Data rows', exact: true }).fill('4');
+    await dialog.getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await waitForComponentOwnerReady(page, type, { expectedTabId: sourceId, requireIdle: true,
+      requireMountedRoot: true, requirePublished: true });
+    await sourceRoot.locator('[data-plot-example-action]').click();
+    await waitForComponentOwnerReady(page, type, { expectedTabId: sourceId, requireIdle: true,
+      requireMountedRoot: true, requirePublished: true });
+    const sourceAdmission = await page.evaluate(id => {
+      const source = Main.session.workspaceState.tabs.find(tab => tab.id === id);
+      return { prism: !!source.prismBinding, admitted: Shared.linkedDatasets.canLinkEditableSummaryOwner(source, source.type),
+        rows: source.payload.data.length, schema: source.payload.config.inputData.layout };
+    }, sourceId);
+    expect(sourceAdmission).toMatchObject({ prism: false, admitted: true, schema: 'xy' });
+    expect(sourceAdmission.rows).toBeGreaterThan(1);
+
+    await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click({ button: 'right' });
+    await page.locator('#tabContextCreateLinked').click();
+    await page.locator(`#tabContextLinkedTypes [data-linked-type="${type}"]:enabled`).click();
+    await expect.poll(() => page.evaluate(() => Main.session.getActiveTab().id)).not.toBe(sourceId);
+    const targetId = await page.evaluate(() => Main.session.getActiveTab().id);
+    await waitForComponentOwnerReady(page, type, { expectedTabId: targetId, requireIdle: true,
+      requireMountedRoot: true, requirePublished: true });
+
+    const readOwner = (targetPage, tabId) => targetPage.evaluate(({ id, type: componentType }) => {
+        const tab = Main.session.workspaceState.tabs.find(owner => owner.id === id);
+        const record = Main.session.linkedDatasetStore.get(tab.datasetId);
+        const manager = Shared.hot.getOwnedTable(tab);
+        const svg = document.querySelector(`#${componentType}Plot svg`);
+        const uncertaintySelector = componentType === 'line'
+          ? '[data-line-error-bar="1"]' : '[data-scatter-error-bar="1"]';
+        const uncertainty = [...svg.querySelectorAll(uncertaintySelector)].map(node => ({
+          paintNode: componentType === 'line' ? node.parentElement : node,
+          styleKey: node.getAttribute('data-xy-series-style-key')
+            || node.closest('[data-xy-series-style-key]')?.getAttribute('data-xy-series-style-key') || '',
+          path: node.getAttribute('d')
+        })).map(({ paintNode, ...mark }) => ({ ...mark, stroke: paintNode.getAttribute('stroke'),
+          width: paintNode.getAttribute('stroke-width'), opacity: paintNode.getAttribute('stroke-opacity') }));
+        const rendered = componentType === 'line'
+          ? [...svg.querySelectorAll('path[data-line-style-role="line"]')].map(node => ({
+            sourceId: node.getAttribute('data-line-series-source-id'), path: node.getAttribute('d'),
+            stroke: node.getAttribute('stroke') }))
+          : [...svg.querySelectorAll('[data-scatter-point-interaction]')].map(node => {
+            const point = JSON.parse(node.getAttribute('data-scatter-point-interaction'));
+            return { interaction: point, tag: node.tagName, sourceId: String(point.sourceDatasetId || point.plotObjectId),
+              row: point.rowIndex, cx: node.getAttribute('cx'), cy: node.getAttribute('cy'),
+              d: node.getAttribute('d'), x: node.getAttribute('x'), y: node.getAttribute('y'),
+              transform: node.getAttribute('transform'), fill: node.getAttribute('fill') };
+          });
+        rendered.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        return { datasetId: tab.datasetId, type: tab.type, data: tab.payload.data.map(row => row.slice()),
+          title: tab.title, config: JSON.parse(JSON.stringify(tab.payload.config)),
+          columns: record.columnIds.slice(), source: record.cells.map(row => row.slice()),
+          roles: tab.dataBindings[0].projection.summaryRoles.slice(),
+          gridColumns: manager.gridApi.getColumnState().filter(column => /^c\d+$/.test(column.colId))
+            .map(column => column.colId), uncertainty, rendered };
+      }, { id: tabId, type });
+    const capture = async (targetPage, tabId) => {
+      if (await targetPage.evaluate(() => Main.session.workspaceState.activeTabId) !== tabId) {
+        await targetPage.locator(`.workspace-tab[data-tab-id="${tabId}"]`).click();
+        await waitForComponentOwnerReady(targetPage, type, { expectedTabId: tabId, requireIdle: true,
+          requireMountedRoot: true, requirePublished: true });
+      }
+      return readOwner(targetPage, tabId);
+    };
+
+    const setSummarySeries = async (tabId, index, { metric, confidenceLevel, display }) => {
+      await capture(page, tabId);
+      const controls = page.locator('[data-xy-uncertainty-controls]:visible');
+      await expect(controls).toBeVisible();
+      const datasets = controls.getByRole('combobox', { name: 'Uncertainty dataset' });
+      const keys = await datasets.locator('option').evaluateAll(options => options
+        .map(option => option.value).filter(value => value !== 'global'));
+      expect(keys.length).toBeGreaterThan(index);
+      await datasets.selectOption(keys[index]);
+      if (metric) {
+        await controls.getByRole('combobox', { name: 'Uncertainty type' }).selectOption(metric);
+      }
+      if (confidenceLevel !== undefined) {
+        const confidence = controls.getByRole('combobox', { name: 'Confidence level' });
+        await expect(confidence).toBeVisible();
+        await confidence.selectOption(String(confidenceLevel));
+      }
+      if (display) {
+        await controls.getByRole('combobox', { name: 'Uncertainty display' }).selectOption(display);
+      }
+      await waitForComponentOwnerReady(page, type, { expectedTabId: tabId, requireIdle: true,
+        requireMountedRoot: true, requirePublished: true });
+    };
+    const setSummaryPaint = async (tabId, index) => {
+      await capture(page, tabId);
+      const markSelector = type === 'line'
+        ? '#linePlot path[data-line-style-role="line"]' : '#scatterPlot [data-scatter-point-interaction]';
+      const clickVisibleMark = async () => {
+        const point = await page.locator(markSelector).evaluateAll(nodes => {
+          for (const node of nodes) {
+            const matrix = node.getScreenCTM?.();
+            if (!matrix) continue;
+            const candidates = [];
+            if (node.localName === 'path' && typeof node.getTotalLength === 'function') {
+              const length = node.getTotalLength();
+              for (let fraction = 0.08; fraction <= 0.92; fraction += 0.07) {
+                candidates.push(node.getPointAtLength(length * fraction));
+              }
+            } else {
+              const bounds = node.getBBox?.();
+              if (bounds) candidates.push({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+            }
+            for (const candidate of candidates) {
+              const local = node.ownerSVGElement.createSVGPoint();
+              local.x = candidate.x; local.y = candidate.y;
+              const screen = local.matrixTransform(matrix);
+              const hit = document.elementFromPoint(screen.x, screen.y);
+              if (hit === node || node.contains(hit)) return { x: screen.x, y: screen.y };
+            }
+          }
+          return null;
+        });
+        expect(point).not.toBeNull();
+        await page.mouse.click(point.x, point.y);
+      };
+      await clickVisibleMark();
+      let panel = page.locator('[data-xy-uncertainty-appearance]:visible');
+      await expect(panel).toBeVisible();
+      const scope = panel.getByRole('combobox', { name: 'Uncertainty style scope' });
+      const keys = await scope.locator('option').evaluateAll(options => options
+        .map(option => option.value).filter(value => value !== 'global'));
+      const styleKey = `group:${index}`;
+      expect(keys).toContain(styleKey);
+      await scope.selectOption(styleKey);
+      const width = panel.getByRole('spinbutton', { name: 'Error bar thickness' });
+      await width.fill('3');
+      await width.press('Tab');
+      await waitForComponentOwnerReady(page, type, { expectedTabId: tabId, requireIdle: true,
+        requireMountedRoot: true, requirePublished: true });
+
+      await clickVisibleMark();
+      panel = page.locator('[data-xy-uncertainty-appearance]:visible');
+      await expect(panel).toBeVisible();
+      await panel.getByRole('combobox', { name: 'Uncertainty style scope' }).selectOption(styleKey);
+      await panel.getByRole('button', { name: /Error bar color/ }).click();
+      await page.locator('.shared-color-picker[data-visible="1"] [data-color="#C00000"]').first().click();
+      await page.keyboard.press('Escape');
+      await waitForComponentOwnerReady(page, type, { expectedTabId: tabId, requireIdle: true,
+        requireMountedRoot: true, requirePublished: true });
+    };
+
+    await setSummarySeries(sourceId, 0, { metric: 'sem' });
+    await setSummarySeries(sourceId, 1, { metric: 'ci', confidenceLevel: 0.99 });
+    await setSummarySeries(targetId, 0, { metric: 'ci', confidenceLevel: 0.9, display: 'none' });
+    await setSummarySeries(targetId, 1, { metric: 'sem' });
+    await setSummaryPaint(targetId, 1);
+    const beforeSource = await capture(page, sourceId);
+    const before = await capture(page, targetId);
+    const reader = await page.evaluate(id => {
+      const tab = Main.session.workspaceState.tabs.find(owner => owner.id === id);
+      const reader = Shared.summaryData.createSourceReader(tab.payload.config.inputData);
+      return { prefix: reader.prefixColumns, span: reader.roles.length, count: reader.blocks.length };
+    }, targetId);
+    expect(reader.prefix).toBe(1);
+    expect(reader.span).toBe(3);
+    expect(reader.count).toBeGreaterThan(1);
+    expect(before.rendered.length).toBeGreaterThan(0);
+    const uncertaintyStyleField = type === 'line' ? 'seriesStyles' : 'labelStyles';
+    const physicalSettings = state => Object.fromEntries(Array.from({ length: reader.count }, (_value, index) => {
+      const columns = state.columns.slice(reader.prefix + index * reader.span,
+        reader.prefix + (index + 1) * reader.span);
+      const style = state.config[uncertaintyStyleField]?.[`group:${index}`] || {};
+      const selected = Object.fromEntries(['xyUncertaintyDisplay', 'xyUncertaintyMetric',
+        'xyUncertaintyConfidenceLevel', 'errorBarColor', 'errorBarWidth']
+        .filter(key => Object.hasOwn(style, key)).map(key => [key, style[key]]));
+      return [columns.join('|'), selected];
+    }));
+    const uncertaintyByPhysicalBlock = state => Object.fromEntries(Array.from({ length: reader.count }, (_value, index) => {
+      const columns = state.columns.slice(reader.prefix + index * reader.span,
+        reader.prefix + (index + 1) * reader.span);
+      return [columns.join('|'), state.uncertainty.filter(mark => mark.styleKey === `group:${index}`)
+        .map(({ path }) => path)
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))];
+    }));
+    const paintByPhysicalBlock = state => Object.fromEntries(Array.from({ length: reader.count }, (_value, index) => {
+      const columns = state.columns.slice(reader.prefix + index * reader.span,
+        reader.prefix + (index + 1) * reader.span);
+      return [columns.join('|'), state.uncertainty.filter(mark => mark.styleKey === `group:${index}`)
+        .map(({ stroke, width }) => ({ stroke, width }))
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))];
+    }));
+    expect(physicalSettings(beforeSource)).not.toEqual(physicalSettings(before));
+    expect(physicalSettings(before)[before.columns.slice(reader.prefix, reader.prefix + reader.span).join('|')])
+      .toMatchObject({ xyUncertaintyDisplay: 'none', xyUncertaintyMetric: 'ci', xyUncertaintyConfidenceLevel: 0.9 });
+    expect(physicalSettings(before)[before.columns.slice(reader.prefix + reader.span,
+      reader.prefix + reader.span * 2).join('|')]).toMatchObject({ xyUncertaintyMetric: 'sem' });
+    expect(uncertaintyByPhysicalBlock(before)[before.columns.slice(reader.prefix,
+      reader.prefix + reader.span).join('|')]).toHaveLength(0);
+    expect(uncertaintyByPhysicalBlock(before)[before.columns.slice(reader.prefix + reader.span,
+      reader.prefix + reader.span * 2).join('|')].length).toBeGreaterThan(0);
+    const explicitlyStyledBlock = before.columns.slice(reader.prefix + reader.span,
+      reader.prefix + reader.span * 2).join('|');
+    expect(physicalSettings(before)[explicitlyStyledBlock]).toMatchObject({ errorBarColor: '#C00000', errorBarWidth: 3 });
+    expect(paintByPhysicalBlock(before)[explicitlyStyledBlock].every(mark => mark.stroke?.toLowerCase() === '#c00000'
+      && Number(mark.width) === 3)).toBe(true);
+    const groupOrder = [1, 0, ...Array.from({ length: reader.count - 2 }, (_value, index) => index + 2)];
+    const expectedColumns = before.columns.slice(0, reader.prefix).concat(...groupOrder.map(index =>
+      before.columns.slice(reader.prefix + index * reader.span, reader.prefix + (index + 1) * reader.span)));
+    const expectedGridColumns = expectedColumns.map(columnId => `c${before.columns.indexOf(columnId)}`);
+    const expectedData = before.source.map(row => [...row.slice(0, reader.prefix), ...groupOrder.flatMap(index =>
+      row.slice(reader.prefix + index * reader.span, reader.prefix + (index + 1) * reader.span))]);
+    const hot = page.locator(`#${type}Hot`);
+    const handle = '.hot-col-drag-handle--group-anchor';
+    const from = hot.locator('.ag-header-cell[col-id="c1"]');
+    const to = hot.locator('.ag-header-cell[col-id="c4"]');
+    await expect(from.locator(handle)).toBeVisible();
+    await expect(to.locator(handle)).toBeVisible();
+    await expect(hot.locator('.ag-header-cell[col-id="c2"] .hot-col-drag-handle'))
+      .toHaveClass(/hot-col-drag-handle--hidden/);
+    const origin = await from.locator(handle).boundingBox();
+    const destination = await to.boundingBox();
+    await page.mouse.move(origin.x + origin.width / 2, origin.y + origin.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(destination.x + destination.width * 0.85, destination.y + destination.height / 2, { steps: 12 });
+    await expect.poll(async () => (await readOwner(page, targetId)).gridColumns.slice(0, expectedGridColumns.length))
+      .toEqual(expectedGridColumns);
+    await page.mouse.up();
+    await waitForComponentOwnerReady(page, type, { expectedTabId: targetId, requireIdle: true,
+      requireMountedRoot: true, requirePublished: true });
+    const after = await capture(page, targetId);
+    expect(after.datasetId).toBe(before.datasetId);
+    expect(after.columns).toEqual(expectedColumns);
+    expect(after.source).toEqual(expectedData);
+    expect(after.data).toEqual(expectedData);
+    expect(after.roles).toEqual(before.roles);
+    expect(physicalSettings(after)).toEqual(physicalSettings(before));
+    expect(uncertaintyByPhysicalBlock(after)).toEqual(uncertaintyByPhysicalBlock(before));
+    expect(paintByPhysicalBlock(after)[explicitlyStyledBlock]).toEqual(paintByPhysicalBlock(before)[explicitlyStyledBlock]);
+    const geometry = state => state.rendered.map(mark => type === 'line'
+      ? { path: mark.path } : { label: mark.interaction.label, row: mark.interaction.rowIndex,
+        x: mark.interaction.x, y: mark.interaction.y, lower: mark.interaction.lower, upper: mark.interaction.upper })
+      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    expect(geometry(after)).toEqual(geometry(before));
+    const sourceAfter = await capture(page, sourceId);
+    expect(sourceAfter.columns).toEqual(expectedColumns);
+    expect(sourceAfter.source).toEqual(expectedData);
+    expect(sourceAfter.data).toEqual(expectedData);
+    expect(sourceAfter.roles).toEqual(before.roles);
+    expect(physicalSettings(sourceAfter)).toEqual(physicalSettings(beforeSource));
+    expect(uncertaintyByPhysicalBlock(sourceAfter)).toEqual(uncertaintyByPhysicalBlock(beforeSource));
+    expect(geometry(sourceAfter)).toEqual(geometry(beforeSource));
+
+    await capture(page, targetId);
+    await page.locator(`#${type}Hot`).screenshot({ path: testInfo.outputPath(`${type}-ordinary-summary-reorder-table.png`) });
+    await page.locator(`#${type}Plot svg`).screenshot({ path: testInfo.outputPath(`${type}-ordinary-summary-reorder-graph.png`) });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: testInfo.outputPath(`${type}-ordinary-summary-reorder-narrow.png`), fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), targetId)).toBe(true);
+    const historyState = state => ({ datasetId: state.datasetId, type: state.type, data: state.data,
+      columns: state.columns, source: state.source, roles: state.roles, gridColumns: state.gridColumns,
+      uncertainty: state.uncertainty, rendered: state.rendered,
+      physicalSettings: physicalSettings(state), uncertaintyByPhysicalBlock: uncertaintyByPhysicalBlock(state),
+      paintByPhysicalBlock: paintByPhysicalBlock(state) });
+    expect(historyState(await capture(page, targetId))).toEqual(historyState(before));
+    expect(historyState(await capture(page, sourceId))).toEqual(historyState(beforeSource));
+    expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), targetId)).toBe(true);
+    expect(await capture(page, targetId)).toEqual(after);
+    expect(await capture(page, sourceId)).toEqual(sourceAfter);
+
+    const archive = await buildWorkspaceArchive(page, { scope: 'workspace', useWorker: false });
+    const cold = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 } });
+    try {
+      const reopened = await cold.newPage();
+      await installLocalCdnOverrides(reopened);
+      await reopened.goto('/index.html');
+      await openWorkspaceArchiveBuffer(reopened, Buffer.from(archive.base64, 'base64'), { reload: false, componentType: type });
+      const reopenedOwners = await reopened.evaluate(({ type: componentType, datasetId }) => Main.session.workspaceState.tabs
+        .filter(tab => tab.type === componentType && tab.datasetId === datasetId).map(tab => tab.id),
+      { type, datasetId: after.datasetId });
+      expect(reopenedOwners).toHaveLength(2);
+      const coldSnapshots = [];
+      for (const id of reopenedOwners) coldSnapshots.push(await capture(reopened, id));
+      expect(coldSnapshots.map(snapshot => JSON.stringify(snapshot)).sort())
+        .toEqual([JSON.stringify(sourceAfter), JSON.stringify(after)].sort());
+    } finally {
+      await cold.close();
+    }
+  });
+}
 
 // Controlled canonical sources: the genuine Prism transports are tested separately.
 // This test uses the production publication, grid, shared history and archive paths.
@@ -284,7 +589,26 @@ async function exerciseLinkedSummaryOwners() {
   equal(inserted.rowIds, [beforeRows.rowIds[0], beforeRows.rowIds[1], beforeRows.nextRowId, ...beforeRows.rowIds.slice(2)], 'Physical identities shifted');
   equal(matrix(grid)[2], ['', '', '', ''], 'New observation is not blank');
   equal(grid.exportExclusions().rows, [3], 'Line exclusion did not follow row identity');
+  const retainedScatter = Shared.hot.getOwnedTable(scatter);
+  assert(retainedScatter.countSourceRows() === beforeRows.cells.length, 'Inactive editor was modified before activation');
+  assert(session.hasPendingLinkedSummaryTable(scatter), 'Inactive editor did not retain pending source admission');
+  // A refused source admission cannot certify an obsolete editor or mutate
+  // the source. Restore the injected refusal, then exercise normal activation.
+  const loadData = retainedScatter.loadData;
+  try {
+    retainedScatter.loadData = () => false;
+    const refused = await Promise.resolve(tabs.activateTab(scatter.id));
+    assert(refused === false, 'Rejected hydration reported successful activation');
+    equal(scatter.activationError?.reason, 'workspace-source-admission-failed', 'Missing owner activation error');
+    assert(!store.loadedWorkspaces[scatter.id], 'Rejected hydration certified the new signature');
+    assert(session.hasPendingLinkedSummaryTable(scatter), 'Rejected hydration lost pending admission');
+    equal(source(xyId), inserted, 'Rejected hydration mutated canonical source');
+    equal(retainedScatter.countSourceRows(), beforeRows.cells.length, 'Rejected hydration changed editor geometry');
+  } finally { retainedScatter.loadData = loadData; }
   grid = await activate(scatter);
+  assert(grid === retainedScatter, 'Changed source replaced the retained editor');
+  assert(!session.hasPendingLinkedSummaryTable(scatter), 'Completed activation retained pending source admission');
+  equal(matrix(grid).length, inserted.cells.length, 'Activated editor did not admit exact source geometry');
   equal(matrix(grid)[3][4], 95, 'Scatter row did not follow physical insertion');
   equal(grid.exportExclusions().rows, [], 'Line exclusion leaked into Scatter');
   assert(grid.undo(), 'Undo insertion from sibling failed');
@@ -442,9 +766,20 @@ for (const extension of ['prism', 'pzfx']) {
       const tab = Main.session.workspaceState.tabs.find(tab => tab.datasetId && tab.payload?.config?.inputData);
       return { id: tab.id, values: tab.payload.data.slice(2).map(row => Number(row[0])),
         sourceCount: Main.session.linkedDatasetStore.datasetCount(), write: Main.prismDocuments.getSaveAvailability(tab.id).available,
-        retained: tab.prismBinding?.retentionOnly === true, proof: tab.prismBinding?.savebackProof != null };
+        retained: tab.prismBinding?.retentionOnly === true, proof: tab.prismBinding?.savebackProof?.schemaVersion };
     });
-    expect(owner).toMatchObject({ values: [21, 2, 3], sourceCount: 1, write: false, retained: true, proof: false });
+    // Fixed-role SDN source copies were subsequently admitted in both
+    // transports. The actual preflight, not menu availability, governs edits.
+    expect(owner).toMatchObject({ values: [21, 2, 3], sourceCount: 1, write: true, retained: false, proof: 7 });
+    const preflight = () => page.evaluate(async id => {
+      const t = Main.session.workspaceState.tabs.find(tab => tab.id === id);
+      const d = Main.session.workspaceState.sourceDocuments.find(item => item.sourceId === t.prismBinding.sourceId);
+      const r = await Main.prismDocuments.preflightSaveToPrism(Main.tabs.getSessionActionsContext(), {
+        initiatingTabId: t.id, sourceId: d.sourceId, sourceGeneration: d.sourceGeneration });
+      return { status: r.status, result: r.result };
+    }, owner.id);
+    const initialPreflight = await preflight();
+    expect(initialPreflight.status, JSON.stringify(initialPreflight.result)).toBe('ready');
     const titleCell = page.locator('.ag-floating-top .ag-cell[col-id="c0"]:visible').first();
     await titleCell.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Insert condition before (all linked graphs)', exact: true }).click();
@@ -452,11 +787,15 @@ for (const extension of ['prism', 'pzfx']) {
     await titleCell.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Insert dataset before (select in this graph)', exact: true }).click();
     await expect.poll(() => page.evaluate(() => Main.session.getActiveTab().payload.config.inputData.datasets)).toBe(12);
+    const structuralPreflight = await preflight();
+    expect(structuralPreflight.status, JSON.stringify(structuralPreflight.result)).toBe('blocked');
     const undone = await page.evaluate(() => {
       const tab = Main.session.getActiveTab(), grid = Shared.hot.__tabTablePools.box.byTab[tab.id].instance;
       return grid.undo() && grid.undo() && grid.getSummarySourcePayload().schema.datasets === 6;
     });
     expect(undone).toBe(true);
+    const restoredPreflight = await preflight();
+    expect(restoredPreflight.status, JSON.stringify(restoredPreflight.result)).toBe('ready');
     // Even a sole fixed summary owner must be able to detach for unsupported schema changes.
     await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click({ button: 'right' });
     await expect(page.locator('#tabContextUnlink')).toBeVisible();

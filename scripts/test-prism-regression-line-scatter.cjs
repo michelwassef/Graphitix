@@ -171,6 +171,32 @@ async function main(){
     assert.equal(plotIds.size, 4, 'Each regression graph retains its own source plot');
     console.log('PASS four authentic source-qualified OLS fit appearances');
   }
+  const paintRoot=process.env.GRAPHITIX_OLS_PAINT_PROBE_ROOT;
+  if(paintRoot){
+    const {inspectFile}=require('./prism-semantic-projection-fixtures.cjs');
+    const dirs=['native-fit-source-color-probes','native-band-paint-probes','native-fit-stroke-probes'];
+    const cases=[[0,'control'],[0,'source-symbol'],[0,'source-connection','#ff0000'],[1,'connection'],[1,'error'],[2,'line-width','#000000',4],[2,'error-width']];
+    for(const [dir,name,color='#000000',points=2] of cases){
+      const file=dirs[dir]+'/'+name+'-resaved.prism',filename=path.resolve(paintRoot,file);
+      const original=fs.readFileSync(filename);
+      const {result,errors}=await inspectFile(filename);
+      assert.deepEqual(errors,[]);
+      const style=result.prismStyle;
+      assert.equal(result.prismNativeOlsGraphPlan.verifiedFitPlotIds.length,1,file);
+      assert.equal(style.seriesStyles.length,1,file);
+      assert.equal(style.seriesStyles[0].nativeFitLineColor.hex,color,file);
+      assert.equal(style.seriesStyles[0].nativeFitLineThickness.points,points,file);
+      assert.deepEqual(style.regressionTrendAppearance,{color,
+        thickness:style.seriesStyles[0].nativeFitLineThickness.cssPixels,
+        transparency:0,colorIntent:'explicit',pattern:'solid'},file);
+      assert.deepEqual(style.regressionConfidenceAppearance,{
+        boundaryMode:'curves',boundaryColor:name==='error'?'#ff0000':'#000000',
+        boundaryTransparency:0,boundaryVisible:true,fillVisible:false,
+        thickness:name==='error-width'?4.7896:1.9168,pattern:'dotted'},file);
+      assert.deepEqual(fs.readFileSync(filename),original,file);
+    }
+    console.log('PASS seven OLS paint witnesses');
+  }
   console.log('PASS shared Line/Scatter parameter translation, independent OLS parity, source isolation, '+
     'legacy recovery, strict unsupported options, and real Prism 4PL fail-closed');
 }

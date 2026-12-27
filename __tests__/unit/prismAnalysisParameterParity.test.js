@@ -105,6 +105,31 @@ test('Line and Scatter map identical raw/summary linear controls, preserve IDs a
   assert.equal(retained.bridges.length,1);assert.notEqual(retained.batch?.status,'supported');
 });
 
+test('native OLS band confidence is an ordinary independent control, not coefficient confidence',()=>{
+  const snapshot=summary.analysisSnapshot(xySchema,xyTyped,null);
+  for(const component of ['line','scatter']){
+    for(const level of [90,95]){
+      const rawDef=changeFormat(linear,'y_replicates');
+      const typedDef=structuredClone(linear);
+      for(const def of [rawDef,typedDef]) def.nativeDescriptor.parameters.content.graph.regressionLineBands.level=level;
+      const rawPlan=analyses.planXYOwnerImport({prismAnalyses:[rawDef],prismSourceBinding:binding},component,xyRaw);
+      const typedPlan=analyses.planXYOwnerImport({prismAnalyses:analyses.forIndependentSummary([typedDef],xySource,xySchema).analyses,analysisSource:xySource},component,xyTyped,snapshot);
+      for(const plan of [rawPlan,typedPlan]){
+        assert.equal(plan.batch.status,'supported');
+        assert.equal(plan.batch.regression.confidenceLevel,95);
+        assert.equal(plan.batch.regression.controls.curveConfidenceLevel,level);
+        assert.equal(plan.batch.regression.controls.showCI,true);
+      }
+    }
+    for(const [type,level] of [['CONFIDENCE',99],['CONFIDENCE','90'],['PREDICTION',90],['NONE',90]]){
+      const def=changeFormat(linear,'y_replicates');
+      def.nativeDescriptor.parameters.content.graph.regressionLineBands={type,level};
+      const plan=analyses.planXYOwnerImport({prismAnalyses:[def],prismSourceBinding:binding},component,xyRaw);
+      assert.equal(plan.batch.status,'unsupported');
+    }
+  }
+});
+
 test('native individual-observation XY summary admission requires complete valid moments',()=>{
   const bound=analyses.forIndependentSummary([linear],xySource,xySchema);
   for(const component of ['line','scatter']){

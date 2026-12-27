@@ -9,6 +9,7 @@ describe('ROC explicit classification setup', () => {
     // contract. Load that owner instead of reintroducing a component-local fallback.
     require('../../js/shared/numericMoments.js');
     require('../../js/shared/componentLifecycle.js');
+    require('../../js/shared/chartStyle.js');
     require('../../js/shared/cartesianAxisPresentation.js');
     require('../../js/components/roc.js');
   });
@@ -16,6 +17,44 @@ describe('ROC explicit classification setup', () => {
   function hooks(){
     return window.Components.roc.__testHooks;
   }
+
+  test('physical ROC roles survive duplicate names, reordered outcome and dormant score columns',()=>{
+    const roles={sourceIdentity:'source-a',outcomeColumnId:10,comparisonColumnIds:[12,11]};
+    const evidence={sourceIdentity:'source-a',columnIds:[10,11,12],rowIds:[0,21,22]};
+    const data=[['Same','Renamed outcome','Same'],[.7,0,.2],[.4,1,.8]];
+    const projected=hooks().resolveAnalysisColumns(data,roles,evidence,[2,0,1]);
+    expect(projected.labelIndex).toBe(1);
+    expect(projected.scores).toEqual([12,11]);
+    expect(projected.compareSelection).toBe('0,1');
+    const signatureSource=hooks().signatureSource({data,roles,evidence,...projected,physicalRows:[0,1,2]});
+    expect(signatureSource.data).toEqual([['Renamed outcome','Same','Same'],[0,.7,.2],[1,.4,.8]]);
+    expect(signatureSource.roleContext).toEqual({sourceIdentity:'source-a',roleIdentity:'source-a',
+      outcomeColumnId:10,scoreColumnIds:[12,11],rowIds:[0,21,22]});
+    const signature=hooks().buildAnalysisSignature(signatureSource);
+    expect(hooks().buildAnalysisSignature({...signatureSource,roleContext:{...signatureSource.roleContext,sourceIdentity:'source-b'}})).not.toBe(signature);
+    expect(hooks().buildAnalysisSignature(JSON.parse(signature))).toBe(signature);
+    const removed=hooks().resolveAnalysisColumns([['Same','Renamed outcome'],[.7,0]],roles,evidence,[2,0]);
+    expect(removed.compareSelection).toBeNull();
+    expect(hooks().resolveAnalysisColumns(data,roles,{...evidence,sourceIdentity:'source-b'},[2,0,1]).scoreColumns).toEqual([]);
+    expect(hooks().resolveAnalysisColumns(data,roles,evidence,[2,1,1]).labelIndex).toBe(-1);
+  });
+
+  test('projected ROC roles use owner axes and signatures retain linked source lineage',()=>{
+    const roles={sourceIdentity:'roc-owner',outcomeColumnId:31,comparisonColumnIds:null};
+    const evidence={sourceIdentity:'linked-source',sourceRevision:9,roleIdentity:'roc-owner',roleRevision:4,
+      columnIds:[null,null],roleColumnIds:[31,44],rowIds:[null,21,22]};
+    const data=[['Class','Score'],['dead',.1],['alive',.8]];
+    const projected=hooks().resolveAnalysisColumns(data,roles,evidence,[0,1]);
+    expect(projected.labelIndex).toBe(0);
+    expect(projected.scoreColumns).toEqual([1]);
+    expect(projected.columnIds).toEqual([31,44]);
+    const signatureSource=hooks().signatureSource({data,roles,evidence,...projected,physicalRows:[0,1,2]});
+    expect(signatureSource.roleContext).toEqual({sourceIdentity:'linked-source',sourceRevision:9,
+      roleIdentity:'roc-owner',outcomeColumnId:31,scoreColumnIds:[44],rowIds:[null,21,22]});
+    expect(hooks().resolveAnalysisColumns(data,{...roles,sourceIdentity:'another-owner'},evidence,[0,1]).labelIndex).toBe(-1);
+    expect(hooks().buildAnalysisSignature({...signatureSource,roleContext:{...signatureSource.roleContext,
+      sourceRevision:10}})).not.toBe(hooks().buildAnalysisSignature(signatureSource));
+  });
 
   test('empirical ROC variance includes joint ties without changing DeLong', () => {
     const pairs = hooks().buildCanonicalAnalysisPairs([0, 0, 1, 1], [0, 1, 1, 2],

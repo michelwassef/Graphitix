@@ -101,6 +101,28 @@
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  test('detachment retires only source-dependent local history and preserves remaining shared history', () => {
+    const sourceUndo = jest.fn(()=>true), graphUndo = jest.fn(()=>true), sharedUndo = jest.fn(()=>true);
+    const release = undo.registerSharedScope('dataset', () => ['b']);
+    undo.record({tabId:'a',label:'old table',sourceHistory:true,undo:sourceUndo});
+    undo.record({tabId:'a',label:'old graph style',undo:graphUndo});
+    const tx=undo.beginTransaction({tabId:'a',label:'atomic source transaction'});
+    undo.record({tabId:'a',sourceHistory:true,undo:sourceUndo});
+    undo.record({tabId:'a',undo:sourceUndo});
+    undo.commitTransaction(tx);
+    undo.record({tabId:'b',label:'sibling source history',sourceHistory:true,undo:sourceUndo});
+    undo.record({tabId:'b',label:'shared edit',sharedScope:'dataset',undo:sharedUndo});
+    expect(undo.discardOwnerTopology('a')).toBe(2);
+    expect(info().labels).toEqual(['old graph style']);
+    expect(undo.undo({tabId:'a'})).toBe(true);
+    expect(graphUndo).toHaveBeenCalledTimes(1);
+    expect(sourceUndo).not.toHaveBeenCalled();
+    expect(undo.undo({tabId:'b'})).toBe(true);
+    expect(sharedUndo).toHaveBeenCalledTimes(1);
+    expect(undo.getTabHistoryInfo('b').labels).toContain('sibling source history');
+    release();
+  });
+
   test('branch replacement releases a retired owner and its private history', async () => {
     const release = undo.registerSharedScope('dataset', () => ['a','b']);
     const dispose = jest.fn(() => undo.clearTab('b'));

@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { COMPONENT_CATALOG } = require('../../test-support/componentCatalog');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
-const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { waitForComponentOwnerReady, waitForRenderCacheOutcome } = require('../helpers/contractWaits');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer, parseWorkspaceArchive } = require('../helpers/archiveDriver');
 
 const cases = ['box', 'scatter', 'line', 'hist', 'roc', 'survival', 'pca', 'pie', 'venn']
@@ -60,6 +60,89 @@ async function settledGeometry(page, type) {
   }, { intervals: [250], timeout: 15_000 }).toBe(true);
   return state;
 }
+
+test('Line clipped-data scene remains an editable published owner through archive reopen', async ({ page }, testInfo) => {
+  const component = COMPONENT_CATALOG.find(item => item.type === 'line');
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.goto('/index.html');
+  await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+  const ready = () => waitForComponentOwnerReady(page, component, { requireMountedRoot: true, requirePublished: true, requireIdle: true });
+  await ready();
+  const read = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const root = Shared.workspaceTabs.getMountedRoot(tab.id, 'line');
+    const svg = root.querySelector('#lineSvg');
+    return { id: tab.id, data: tab.payload.data, range: [root.querySelector('#lineYMin').value, root.querySelector('#lineYMax').value],
+      marks: svg.querySelectorAll('[data-series]').length,
+      geometry: [svg.dataset.cartesianAxisLengthX, svg.dataset.cartesianAxisLengthY],
+      owner: svg.dataset.graphFrameOwnerTabId, complete: svg.dataset.cartesianLayoutComplete,
+      published: Main.components.registry.line.hasRenderedGraph({ tab, tabId: tab.id, root }) };
+  });
+  const initial = await read();
+  expect(initial.marks).toBeGreaterThan(0);
+  const min = page.getByRole('spinbutton', { name: 'Y axis minimum', exact: true });
+  const max = page.getByRole('spinbutton', { name: 'Y axis maximum', exact: true });
+  await max.fill('1000001');
+  await max.press('Tab');
+  await ready();
+  const expanded = await read();
+  await min.fill('1000000');
+  await min.press('Tab');
+  // The actual finished frame is required independently of the readiness predicate.
+  await expect.poll(async () => { const s = await read(); return { range:s.range, marks:s.marks, complete:s.complete }; }).toEqual({ range:['1000000','1000001'], marks:0, complete:'true' });
+  const clipped = await read();
+  await testInfo.attach('clipped-owner', { body: JSON.stringify(clipped), contentType: 'application/json' });
+  expect(clipped.owner).toBe(initial.id);
+  expect(clipped.data).toEqual(initial.data);
+  expect(clipped.published).toBe(true);
+  await ready();
+  expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), initial.id)).toBe(true);
+  await ready();
+  expect(await read()).toEqual(expanded);
+  expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), initial.id)).toBe(true);
+  await ready();
+  expect(await read()).toEqual(clipped);
+  await page.locator('#lineSvg').screenshot({ path: testInfo.outputPath('clipped.png') });
+  const archives = [];
+  for (const includeCache of [true, false]) {
+    const archive = await buildWorkspaceArchive(page, { useWorker: false,
+      includeRenderCacheInSnapshot: includeCache, captureRenderCacheBeforeSnapshot: includeCache });
+    const parsed = await parseWorkspaceArchive(page, archive.base64);
+    const saved = parsed.session.tabs.find(tab => tab.type === 'line');
+    expect(Boolean(saved.archiveRenderCache)).toBe(includeCache);
+    archives.push({ archive, includeCache });
+  }
+  await openComponentFromWelcome(page, component, { loadExample:true });
+  await ready();
+  const peer = await read();
+  expect(peer.id).not.toBe(initial.id);
+  expect(peer.marks).toBeGreaterThan(0);
+  await page.locator(`.workspace-tab[data-tab-id="${initial.id}"]`).click();
+  await ready();
+  expect(await read()).toEqual(clipped);
+  for (const { archive, includeCache } of archives) {
+    await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'line' });
+    await ready();
+    const reopened = await read();
+    // Archive hydration may assign a fresh runtime tab ID; the published
+    // frame must be rehomed to that ID, with all user state unchanged.
+    expect(reopened).toEqual({ ...clipped, id: reopened.id, owner: reopened.id });
+    if (includeCache) {
+      const hit = await waitForRenderCacheOutcome(page, component, { expectedTabId: reopened.id,
+        afterCursor: 0, phase: 'hydrate', source: 'archive', outcome: 'hit' });
+      await testInfo.attach('clipped-cache-hit', { body: JSON.stringify(hit), contentType: 'application/json' });
+    }
+    await page.locator('#lineSvg').screenshot({ path: testInfo.outputPath(`clipped-reopened-${includeCache ? 'cached' : 'redrawn'}.png`) });
+  }
+  await min.fill('');
+  await min.press('Tab');
+  await max.fill('');
+  await max.press('Tab');
+  await ready();
+  expect((await read()).marks).toBeGreaterThan(0);
+  expect((await read()).data).toEqual(initial.data);
+});
 
 for (const entry of cases) {
   test(`${entry.type} ${entry.mode}: axis length and edits stay canonical across zoom`, async ({ page }) => {

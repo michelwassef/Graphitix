@@ -83,7 +83,7 @@ function readHistogramYAxes() {
   const panels = Array.from(svg?.querySelectorAll('[data-hist-panel-index]') || []);
   const logarithmic = document.querySelector('#histLogY').checked;
   const readValue = node => {
-    const label = node.textContent;
+    const label = window.Shared.chartStyle.readMathText(node);
     const power = /^10([⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+)$/.exec(label);
     const superscripts = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+' };
     const value = power ? Math.pow(10, Number(Array.from(power[1], char => superscripts[char]).join(''))) : Number(label);

@@ -4,6 +4,7 @@ const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
+const { waitForOwnerReady } = require('../../test-support/readiness');
 
 function referenceRows() {
   return [
@@ -18,24 +19,21 @@ function referenceRows() {
   ];
 }
 
-async function loadRocDataAndDraw(page, data, reason) {
-  await page.evaluate(async ({ matrix, drawReason }) => {
-    const workspace = window.Main?.session?.workspaceState || {};
-    const tabId = workspace.activeTabId || null;
-    const component = window.Components?.roc;
-    if (!tabId || !component?.getPayload || !component?.loadFromPayload) {
-      throw new Error('Active ROC owner is unavailable');
-    }
-    const payload = component.getPayload();
-    payload.data = matrix;
-    delete payload.dataViews;
-    delete payload.activeDataViewId;
-    component.loadFromPayload(payload, { tabId, skipDraw: true, source: drawReason });
-    const result = component.draw({ tabId, reason: drawReason, force: true });
-    if (result && typeof result.then === 'function') {
-      await result;
-    }
-  }, { matrix: data, drawReason: reason });
+async function loadRocData(page, data) {
+  const pastedData = data.map(row => row.map(value => String(value ?? '')));
+  const origin = new URL(page.url()).origin;
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.evaluate(text => navigator.clipboard.writeText(text),
+    pastedData.map(row => row.join('\t')).join('\n'));
+  const firstCell = page.locator('#rocHot .hot-pinned-row-scroll-region .ag-cell[col-id="c0"]');
+  await firstCell.click();
+  await page.keyboard.press('Control+V');
+  const tabId = await page.evaluate(() => window.Main.session.workspaceState.activeTabId);
+  await waitForOwnerReady(page, { type: 'roc', expectedTabId: tabId, requireIdle: true, requirePublished: true });
+  await expect.poll(() => page.evaluate(({ rows, width }) => {
+    const data = window.Main.session.workspaceState.tabs.find(tab => tab.id === window.Main.session.workspaceState.activeTabId).payload.data;
+    return data.slice(0, rows).map(row => row.slice(0, width));
+  }, { rows: pastedData.length, width: pastedData[0].length })).toEqual(pastedData);
 }
 
 test('single ROC curve uses stats overlay and multiple curves keep comparison overlay', async ({ page }) => {
@@ -48,7 +46,7 @@ test('single ROC curve uses stats overlay and multiple curves keep comparison ov
   await openComponentFromWelcome(page, { type: 'roc', pageId: 'rocPage' }, { first: true });
 
   const rows = referenceRows();
-  await loadRocDataAndDraw(page, [['Label', 'Assay A'], ...rows], 'e2e-roc-single-stats-overlay');
+  await loadRocData(page, [['Label', 'Assay A'], ...rows]);
 
   const root = page.locator('#rocPage:not([hidden])');
   await expect(root.locator('#rocStatsResults .roc-curve-comparison-card')).toHaveCount(0);
@@ -80,7 +78,7 @@ test('single ROC curve uses stats overlay and multiple curves keep comparison ov
     ['Label', 'Assay A', 'Assay B'],
     ...rows.map(([label, score], index) => [label, score, score + ((index % 3) - 1) * 0.2])
   ];
-  await loadRocDataAndDraw(page, twoCurveData, 'e2e-roc-comparison-overlay');
+  await loadRocData(page, twoCurveData);
 
   await expect(root.locator('#rocShowComparisonOnPlotLabel')).toHaveText('Stats on plot');
   await root.locator('#rocSinglePMethod').selectOption('off');
@@ -104,7 +102,7 @@ test('complete separation warning survives tab switches, legacy report invalidat
   const root = page.locator('#rocPage:not([hidden])');
   const warning = root.locator('.roc-auc-ci-warning');
   const separated = [['Label', 'Separated'], [0, -4], [0, -3], [1, 2], [1, 3]];
-  await loadRocDataAndDraw(page, separated, 'e2e-roc-perfect-separation');
+  await loadRocData(page, separated);
   await root.locator('#rocScoreDirection').selectOption('lower');
   await root.locator('#rocPositiveClass').selectOption({ label: '0' });
   await expect(warning).toContainText('zero estimated variance', { timeout: 30_000 });
@@ -130,7 +128,8 @@ test('complete separation warning survives tab switches, legacy report invalidat
   });
   expect(saved.currentCacheAccepted).toBe(true);
   expect(saved.legacyCacheAccepted).toBe(false);
-  expect(saved.payload.data.slice(0, separated.length).map(row => row.slice(0, 2))).toEqual(separated);
+  expect(saved.payload.data.slice(0, separated.length).map(row => row.slice(0, 2)))
+    .toEqual(separated.map(row => row.map(value => String(value ?? ''))));
   const originalInference = saved.payload.stats.singleCurveInference;
   const legacy = JSON.parse(JSON.stringify(saved.payload));
   for (const key of ['analysisSignature', 'statsPanelSignature']) {
@@ -151,7 +150,7 @@ test('complete separation warning survives tab switches, legacy report invalidat
   expect(await page.evaluate(() => window.Components.roc.getPayload().stats.singleCurveInference)).toEqual(originalInference);
 
   await openComponentFromWelcome(page, { type: 'roc', pageId: 'rocPage' });
-  await loadRocDataAndDraw(page, [['Label', 'Overlapping'], ...referenceRows()], 'e2e-roc-overlap');
+  await loadRocData(page, [['Label', 'Overlapping'], ...referenceRows()]);
   await expect(root.locator('#rocStatsResults')).toContainText('Overlapping', { timeout: 30_000 });
   await expect(warning).toHaveCount(0);
   await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${saved.tabId}"]`).first().click({ force: true });
@@ -189,7 +188,7 @@ test('ordinary ROC estimator and confidence profile are editable, owner-local an
   await openComponentFromWelcome(page,{type:'roc',pageId:'rocPage'},{first:true});
   const root=page.locator('#rocPage:not([hidden])');
   const data=[['Label','Assay A'],...referenceRows()];
-  await loadRocDataAndDraw(page,data,'roc-confidence-profile-A');
+  await loadRocData(page,data);
   const id=await page.evaluate(()=>Main.session.workspaceState.activeTabId);
   await root.locator('#rocAucVarianceMethod').selectOption('hanley-mcneil-empirical');
   await root.locator('#rocAucCiMethod').selectOption('normal');
@@ -245,7 +244,7 @@ test('ordinary ROC estimator and confidence profile are editable, owner-local an
   await expect(root.locator('#rocStatsResults')).toContainText('AUC 90% CI');
   await expect(root.locator('#rocStatsResults')).not.toContainText('AUC 95% CI');
   await openComponentFromWelcome(page,{type:'roc',pageId:'rocPage'});
-  await loadRocDataAndDraw(page,data,'roc-confidence-profile-B');
+  await loadRocData(page,data);
   await expect(root.locator('#rocConfidenceLevel')).toHaveValue('');
   await expect(root.locator('#rocAucVarianceMethod')).toHaveValue('delong');
   await expect(root.locator('#rocSinglePMethod')).not.toHaveValue('normal-null');

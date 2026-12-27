@@ -29,6 +29,89 @@ test('editor geometry derives all four layouts and rejects non-role edits', () =
   }
 });
 
+test('typed XY owners admit only exact canonical input and terminal report matrices',async()=>{
+  require('../../js/shared/dataViewPersistence.js');
+  const source=schema('xy',1),data=[['X','A','',''],[1,2,1,3],[2,4,1,3]];
+  const graph={version:4,activeViewId:'report',views:[
+    {id:'raw',kind:'raw',data,revision:0},
+    {id:'report',kind:'derived',sourceViewId:'raw',sourceDatasetRevision:0,revision:0,
+      transformSpec:{type:'test-report',runtimeOnly:true,presentationOnly:true},
+      computationKey:'test:report',replayable:false,data:[['Estimate'],[6]]}
+  ]};
+  const base={type:'line',config:{inputData:source},data,dataViews:graph,activeDataViewId:'report'};
+  assert.deepEqual(summary.withSourcePayload(base,source,data).dataViews,graph);
+  const updated=summary.withEditorSourcePayload(base,source,[data[0],data[1],[2,5,1,3]]);
+  assert.equal(updated.dataViews.views[1].sourceDataStale,true);
+  assert.equal(updated.activeDataViewId,'raw');
+  assert.equal(graph.views[1].sourceDataStale,undefined);
+  assert.throws(()=>summary.withSourcePayload({...base,dataViews:{...graph,views:[graph.views[0],
+    {...graph.views[1],transformSpec:{type:'log'}}]}},source,data),/derived data views/);
+  assert.throws(()=>summary.withSourcePayload({...base,dataViews:{...graph,views:[{...graph.views[0],data:[['X'],[8]]},graph.views[1]]}},source,data),/derived data views/);
+  global.JSZip=require('../../libs/jszip.min.js');require('../../js/shared/graphArchive.js');
+  const archive=global.Shared.graphArchive;
+  for(const payloadMode of ['full','lite']){
+    const blob=await archive.buildArchiveBlob({tabs:[{title:'Typed result',type:'line',payload:base}],useWorker:false,payloadMode});
+    const result=(await archive.parseArchiveBuffer(await blob.arrayBuffer())).session.tabs[0].payload;
+    assert.deepEqual(result.data,data);
+    assert.deepEqual(result.config.inputData,source);
+    assert.equal(result.activeDataViewId,'report');
+    assert.deepEqual(result.dataViews.views[1].data,graph.views[1].data);
+  }
+});
+
+test.each(['scatter','line'])('%s projected summary archive admits terminal results only after hydrating the actual primary',async type=>{
+  require('../../js/shared/dataViewPersistence.js');
+  global.JSZip=require('../../libs/jszip.min.js');
+  require('../../js/shared/graphArchive.js');
+  const archive=global.Shared.graphArchive;
+  require('../../js/shared/dataTransforms.js');
+  const inputData=schema('xy',1),data=[['X','A','',''],[1,2,1,3],[10,4,1,3]];
+  const computation=linked.summaryXComputation();
+  const computed=linked.computePrimaryData(data,computation,inputData);
+  const makePayload=(matrix,label)=>({type,data:matrix,config:{inputData},
+    activeDataViewId:'report',dataViews:{version:4,activeViewId:'report',views:[
+      {id:'raw',kind:'raw',data:matrix,revision:0,...(label==='computed'?{readOnly:true,title:'Computed data'}:{})},
+      {id:'report',kind:'derived',sourceViewId:'raw',sourceDatasetRevision:0,revision:0,
+        transformSpec:{type:'test-report',runtimeOnly:true,presentationOnly:true},
+        computationKey:type+':test-report',replayable:false,data:[['Estimate'],[label]]}
+    ]}});
+  const source={id:'a',title:'Source',type,payload:makePayload(data,'source')};
+  const sibling={id:'b',title:'Editable',type,payload:makePayload(data,'editable')};
+  const transformed={id:'c',title:'Computed',type,payload:makePayload(computed,'computed')};
+  const workspace={tabs:[source,sibling,transformed]};
+  const store=linked.createStore(workspace,{admitProjectedSummarySource:true});
+  const projection=linked.summaryIdentityProjection(source.payload);
+  const record=store.importView(source,{sourceKey:'summary:test',data,projection});
+  store.importView(sibling,{sourceKey:'summary:test',data,projection});
+  store.importView(transformed,{sourceKey:'summary:test',data,projection,computed:computation});
+  const tabs=workspace.tabs.map(tab=>({...tab,linkedSourceData:record.cells,linkedSourceRevision:record.revision,
+    linkedSourceRows:{ids:record.rowIds,nextId:record.nextRowId},
+    linkedSourceColumns:{ids:record.columnIds,nextId:record.nextColumnId}}));
+  for(const payloadMode of ['full','lite','adaptive']){
+    const blob=await archive.buildArchiveBlob({tabs,useWorker:false,payloadMode});
+    const parsed=(await archive.parseArchiveBuffer(await blob.arrayBuffer())).session.tabs;
+    assert.equal(parsed.length,3);
+    for(let i=0;i<tabs.length;i++){
+      const expected=tabs[i].payload,restored=parsed[i].payload;
+      assert.deepEqual(restored.data,expected.data);
+      assert.deepEqual(restored.dataViews.views[0].data,expected.data);
+      assert.deepEqual(restored.dataViews.views[1].data,expected.dataViews.views[1].data);
+      assert.equal(restored.activeDataViewId,'report');
+      assert.notEqual(restored.dataViews.views[1].sourceDataStale,true);
+      assert.equal(parsed[i].datasetId,record.id);
+    }
+    assert.equal(store.validateTabs(parsed),true);
+  }
+  // Finalized owner admission must still reject a Raw matrix from the
+  // canonical source instead of the computed primary, or a derived input.
+  const bad={...transformed.payload,dataViews:{...transformed.payload.dataViews,views:[
+    {...transformed.payload.dataViews.views[0],data},transformed.payload.dataViews.views[1]]}};
+  assert.throws(()=>linked.sourceSchemaOf({...tabs[2],payload:bad}),/derived data views/);
+  const invalid={...source.payload,dataViews:{...source.payload.dataViews,views:[
+    source.payload.dataViews.views[0],{...source.payload.dataViews.views[1],transformSpec:{type:'log'}}]}};
+  assert.throws(()=>linked.sourceSchemaOf({...tabs[0],payload:invalid}),/derived data views/);
+});
+
 test('grid padding is not logical data and typed scalar values round-trip exactly', () => {
   const matrix = copy(values); matrix[1][1] = null; matrix[1][2] = '6';
   const padded = matrix.map(row=>[...row,'','']); padded.push(Array(8).fill(''));
@@ -78,6 +161,21 @@ test('display projection uses stable identities, explicit intervals, missing poi
   const excluded=summary.projectDisplay(s,m,{...axes(m),isExcluded:(r,c)=>r===1&&c===1});
   assert.equal(excluded.series[0].points[0],null); assert.equal(excluded.series[1].points[0],null);
   assert.throws(()=>summary.bindSource(s,m,{rowIds:[1,1,2,3],columnIds:axes(m).columnIds}));
+});
+
+test('display projection resolves uncertainty independently for each XY dataset',()=>{
+  const s=schema('xy'),m=[['X','A','','','B','',''],[1,10,2,4,20,3,4],[2,14,2,4,26,3,4]];
+  const projected=summary.projectDisplay(s,m,{...axes(m),display:'entered',
+    displayForDataset:index=>index===0?'ci':'none',
+    confidenceLevelForDataset:index=>index===0 ? .90 : .99});
+  const ci=projected.series[0].points[0],hidden=projected.series[1].points[0];
+  const expected=summary.resolveUncertainty(summary.createReader(s.format).readRecord(m,1,1),'ci',.90);
+  assert.equal(ci.metric,'ci');
+  assert.equal(ci.lower,expected.lower);
+  assert.equal(ci.upper,expected.upper);
+  assert.notEqual(ci.lower,summary.resolveUncertainty(summary.createReader(s.format).readRecord(m,1,1),'ci',.95).lower);
+  assert.equal(hidden.uncertaintyStatus,'hidden');
+  assert.equal(hidden.lower,null);
 });
 
 test('source identities follow an explicit logical reorder, even for identical titles', () => {

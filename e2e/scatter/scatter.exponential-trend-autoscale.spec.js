@@ -1,11 +1,11 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 
 async function loadScatterExample(page) {
-  await expect(page.locator('#scatterLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];

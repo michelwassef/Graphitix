@@ -1,4 +1,5 @@
 const { loadProductionBootstrap } = require('../../test-support/productionLoader');
+const { waitForIntegrationOwnerReady } = require('../../test-support/readiness');
 
 // Reproduction for the PCA color-scheme tab round-trip revert:
 //   open 2 PCA tabs > load example data in both > change tab B scheme to Grayscale
@@ -37,6 +38,7 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
       }
     }
     await flush();
+    await waitForIntegrationOwnerReady({ type: 'pca' });
   }
 
   async function activateTabById(Main, tabId, reason) {
@@ -45,6 +47,7 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
       await maybe;
     }
     await flushAll();
+    await waitForIntegrationOwnerReady({ type: 'pca', expectedTabId: tabId });
   }
 
   function readSchemeId(workspace) {
@@ -80,6 +83,10 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
     expect(exampleBtn).toBeTruthy();
     exampleBtn.click();
     await flushAll(20);
+    await waitForIntegrationOwnerReady({
+      type: 'pca',
+      condition: () => !!document.getElementById('pcaSvg')
+    });
   }
 
   beforeEach(() => {
@@ -135,6 +142,7 @@ describe('PCA color scheme survives a tab round-trip (regression)', () => {
     schemeSelect.value = 'grayscale';
     schemeSelect.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAll();
+    await waitForIntegrationOwnerReady({ type: 'pca', expectedTabId: tabB.id });
 
     // Applied on the active (B) tab.
     expect(readSchemeId(workspace)).toBe('grayscale');

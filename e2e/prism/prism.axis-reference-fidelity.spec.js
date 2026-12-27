@@ -1,5 +1,6 @@
 'use strict';
 const path=require('node:path');
+const fs=require('node:fs/promises');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {waitForDocumentOpenComplete}=require('../helpers/workspaceDriver');
@@ -8,6 +9,17 @@ const {buildWorkspaceArchive,openWorkspaceArchiveBuffer}=require('../helpers/arc
 const {externalFixtureUnavailable}=require('../helpers/privateWitness');
 
 const root=process.env.GRAPHITIX_PRISM_AXIS_REFERENCE_FIXTURES;
+async function downloadScatterPng(page,outputPath){
+  await page.evaluate(()=>{window.showSaveFilePicker=undefined;});
+  const menu=page.locator('#scatterPage:not([hidden]) #scatterExportControls [data-action-key="download"]');
+  await menu.locator('button.export-select').click();
+  const pending=page.waitForEvent('download');
+  await menu.locator('[data-format="png"]').click();
+  const download=await pending;
+  expect(download.suggestedFilename()).toMatch(/\.png$/i);
+  await download.saveAs(outputPath);
+  return fs.readFile(outputPath);
+}
 const read=(page,type)=>page.evaluate(type=>{
   const tab=Main.session.getActiveTab();
   const axis=Components[type].getPayload({tabId:tab.id}).config.axis;
@@ -17,8 +29,17 @@ const read=(page,type)=>page.evaluate(type=>{
     dash:node.getAttribute('stroke-dasharray'),
     vertical:node.getAttribute('x1')===node.getAttribute('x2')
   }));
+  const fitCurves=[...svg.querySelectorAll('path[data-scatter-overlay="trend"][data-plot-object-id]')].map(node=>({
+    plotObjectId:node.dataset.plotObjectId,seriesId:node.dataset.seriesId,color:node.getAttribute('stroke'),
+    strokeWidth:node.getAttribute('stroke-width'),opacity:node.getAttribute('stroke-opacity'),dash:node.getAttribute('stroke-dasharray')
+  }));
+  const fitLegendLines=[...svg.querySelectorAll('[data-legend-line="1"]')].map(node=>({
+    key:node.dataset.legendKey,plotObjectId:node.dataset.plotObjectId,color:node.getAttribute('stroke'),
+    strokeWidth:node.getAttribute('stroke-width'),opacity:node.getAttribute('stroke-opacity'),dash:node.getAttribute('stroke-dasharray'),
+    marker:!!node.parentElement?.querySelector('[data-legend-marker="1"]')
+  }));
   const marks=axis.additionalTicks||{x:axis.additionalTicksX,y:axis.additionalTicksY};
-  return {marks,lines,shades:svg.querySelectorAll('[data-axis-shade="x"]').length};
+  return {marks,lines,shades:svg.querySelectorAll('[data-axis-shade="x"]').length,fitCurves,fitLegendLines};
 },type);
 
 for(const [folder,file,type,title,expected,shade] of [
@@ -55,8 +76,29 @@ for(const [folder,file,type,title,expected,shade] of [
       expect(line.opacity).toBe(1);
       expect(line.dash).toBeTruthy();
     }
+    if(file==='drug-response.prism'){
+      expect(actual.fitCurves).toHaveLength(2);
+      expect(actual.fitLegendLines).toHaveLength(2);
+      expect(actual.fitLegendLines.every(line=>line.marker)).toBe(true);
+      expect(actual.fitLegendLines.map(({key,color,strokeWidth,opacity,dash})=>[key,color,strokeWidth,opacity,dash]))
+        .toEqual(actual.fitCurves.map(({seriesId,color,strokeWidth,opacity,dash})=>[seriesId,color,strokeWidth,opacity,dash]));
+      const png=await downloadScatterPng(page,testInfo.outputPath('graphitix-download.png'));
+      await testInfo.attach('graphitix-download.png',{body:png,contentType:'image/png'});
+    }
     expect(actual.shades).toBe(shade);
     await page.screenshot({path:testInfo.outputPath('import.png')});
+    if(file==='drug-response.prism'){
+      const desktopViewport=await page.evaluate(()=>({width:window.innerWidth,height:window.innerHeight}));
+      const activeTabId=await page.evaluate(()=>Main.session.workspaceState.activeTabId);
+      await page.setViewportSize({width:980,height:850});
+      await waitForOwnerReady(page,{type,expectedTabId:activeTabId,requireIdle:true,requirePublished:true});
+      const narrow=await read(page,type);
+      expect(narrow.fitLegendLines.map(({key,color,marker})=>[key,color,marker]))
+        .toEqual(actual.fitLegendLines.map(({key,color,marker})=>[key,color,marker]));
+      await page.screenshot({path:testInfo.outputPath('fit-legend-narrow.png')});
+      await page.setViewportSize(desktopViewport);
+      await waitForOwnerReady(page,{type,expectedTabId:activeTabId,requireIdle:true,requirePublished:true});
+    }
     // Reopening uses ordinary archived marks, not the native source decoder.
     if(!['drug-response.prism','mitotic-index.prism'].includes(file))return;
     const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});

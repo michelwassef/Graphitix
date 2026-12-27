@@ -1100,6 +1100,9 @@
         || selectedTableViews[0]
         || importableViews[0];
       let selected = selectedView;
+      if(selected?.groupedReductionPlan){
+        selected=importableViews.find(view=>view.id===selected.groupedReductionPlan.sourceViewId);
+      }
       if(!selected && !views.length){
         selected = result?.prismMeta?.supported !== false && resolvePrismComponent(result?.prismMeta)
           ? {
@@ -1176,7 +1179,8 @@
     }
     const ownerTabId = await tabsManager.launchWelcomeGraph(type, {
       reason: 'welcome-file-import',
-      allowDuringPrismImport: !!options.prismBatchToken || options.prismBatchRoot === true
+      allowDuringPrismImport: !!options.prismBatchToken || options.prismBatchRoot === true,
+      initialPanelVisibility: options.initialPanelVisibility || null
     });
     checkBatch();
     await nextPaint();
@@ -1247,12 +1251,18 @@
     svgBox?.__sharedResizableBoxApi?.setViewMode?.('fit', { markUserModified: false });
   }
 
-  async function importPrismWorkspaceView(file, component, view, token = null, inspectedResult = null) {
+  async function importPrismWorkspaceView(file, component, view, token = null, inspectedResult = null, sourceOwner = null) {
     if(token) Main.prismDocuments.assertImportBatchCurrent(token);
+    if(view.groupedReductionPlan){
+      const tab=await Main.tabs.publishNativeGroupedReductionOwner(sourceOwner,view,MainSession.workspaceState.prismImportOperation,{file,inspectedResult});
+      if(token) Main.prismDocuments.assertImportBatchCurrent(token);
+      if(!tab) throw new Error(`Could not publish grouped Heatmap ${view.title}.`);
+      return {prismImportAccepted:true,prismImportOwnerTabId:tab.id};
+    }
     if(view.summaryPlan){
       const operation = MainSession.workspaceState.prismImportOperation;
       if(!operation?.active) throw new Error('The summary graph import is outside its owner transaction.');
-      const tab = await Main.tabs.publishNativeSummaryOwner(view.summaryPlan, component, view.title, operation, { file, tableId: view.tableId, inspectedResult, prismMeta: view.prismMeta });
+      const tab = await Main.tabs.publishNativeSummaryOwner(view.summaryPlan, component, view.title, operation, { file, tableId: view.tableId, inspectedResult, prismMeta: view.prismMeta, initialPanelVisibility: view.initialPanelVisibility || null });
       if(token) Main.prismDocuments.assertImportBatchCurrent(token);
       if(!tab) throw new Error(`Could not publish summary graph ${view.title}.`);
       return { prismImportAccepted: true, prismImportOwnerTabId: tab.id };
@@ -1262,6 +1272,7 @@
       prismTableId: view.tableId || view.id || '',
       prismGraphId: view.graphId || '',
       prismTableOnly: !view.graphId,
+      initialPanelVisibility: view.initialPanelVisibility || null,
       returnImportResult: true,
       prismBatchToken: token,
       prismBatchRoot: !token,
@@ -1272,7 +1283,7 @@
   const runPrismWorkspaceBatch = (file, firstResult) => Main.prismDocuments.runImportBatch(file, firstResult, {
     resolveComponent: resolvePrismComponent,
     awaitReady: awaitPrismImportedTabReady,
-    importTable: (source, component, view, token) => importPrismWorkspaceView(source, component, view, token, firstResult)
+    importTable: (source, component, view, token, sourceOwner) => importPrismWorkspaceView(source, component, view, token, firstResult, sourceOwner)
   });
   Shared.tableImport?.setPrismBatchHandler?.(runPrismWorkspaceBatch);
 
@@ -1724,6 +1735,20 @@
       } else if (action === 'open') {
         const policy = sessionButton.dataset.sessionActionNewWindow;
         void handleSessionLoadClick({ openInNewWindowIfDirty: policy === 'dirty' });
+      }
+      return;
+    }
+    const panelVisibilityToggle = findClosestInteractive(target, '[data-panel-visibility-toggle]');
+    if (panelVisibilityToggle) {
+      event.preventDefault();
+      const panel = panelVisibilityToggle.dataset.panelVisibilityToggle;
+      const activeTab = Main.session?.getActiveTab?.() || null;
+      const toolbar = panelVisibilityToggle.closest('.workspace-toolbar');
+      const ownerRoot = activeTab ? Shared.workspaceTabs?.getMountedRoot?.(activeTab, activeTab.type) : null;
+      if ((panel === 'graph' || panel === 'statistics') && activeTab && !activeTab.isWelcome
+        && toolbar && ownerRoot?.contains?.(toolbar) && !panelVisibilityToggle.disabled) {
+        const visible = Main.session.readPanelVisibility(activeTab)[panel];
+        Main.session.setPanelVisibility(activeTab, panel, !visible);
       }
       return;
     }

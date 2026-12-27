@@ -35,7 +35,10 @@ describe('Cross-component inference UI contract', () => {
     expect(box).toContain("Shared.statsInference?.getAlpha");
     expect(box).toContain("Shared.statsInference?.getTargetFdr");
     expect(box).not.toContain('state.statsAlpha');
-    expect(box).toMatch(/clearBoxStatsResultsState\(reasonText \|\| 'stats-config-change'/);
+    expect(box).toContain("Shared.componentLifecycle.statsCalculation.commitSettings('box',owner,");
+    expect(box).toMatch(/preparePayload\(payload\)\s*\{\s*return .*serializeBoxStatsResultPayload\(createDefaultBoxStatsResultsState\(\),\{lastRunVersion:0,contextSignature:null\}\)/);
+    expect(box).toMatch(/function invalidateBoxScientificResults\(reason,owner\)\s*\{[\s\S]*?clearBoxStatsResultsState\(reason,owner,\{preserveSignificance:false\}\)/);
+    expect(box).toContain('invalidateBoxScientificResults(reason,owner);');
     expect(read('js/shared/significanceControls.js')).toContain('Decision (* / NS; D / ND for FDR)');
   });
 

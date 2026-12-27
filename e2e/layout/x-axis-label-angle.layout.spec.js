@@ -272,7 +272,7 @@ test('manual x-axis label angle keeps UpSet set-size tick labels inside the SVG 
   const component = {
     type: 'venn',
     pageId: 'vennPage',
-    plotSelector: '#vennGraphPanel',
+    plotSelector: '#vennGraphPanel .svgbox',
     tickSelector: 'text[data-upset-axis-tick-label="set-x"]',
     titleSelector: 'text[data-upset-axis-label="set-x"]',
     expectTitle: true

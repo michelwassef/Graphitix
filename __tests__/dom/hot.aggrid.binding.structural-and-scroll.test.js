@@ -524,6 +524,7 @@ describe('Shared.hot AG Grid binding', () => {
     try {
       const container = createOwnedTableContainer();
       document.body.appendChild(container);
+      global.window.Main = { session: { getActiveTab: () => ({ id: container.dataset.workspaceTabId }) } };
       hot = global.window.Shared.hot.createStandardTable(
         container,
         { rows: 3, cols: 12 },

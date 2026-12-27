@@ -1269,4 +1269,4 @@
   dataTransforms.preprocessRnaSeqCounts = preprocessRnaSeqCounts;
   dataTransforms.applyTransform = applyTransform;
   dataTransforms.applyPipeline = applyPipeline;
-})(window);
+})(typeof window !== 'undefined' ? window : typeof self !== 'undefined' ? self : globalThis);

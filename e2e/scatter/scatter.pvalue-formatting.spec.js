@@ -16,10 +16,9 @@ const readCoefficientPValues = page => page.evaluate(() => {
   return Array.from(card.querySelectorAll('tbody tr')).map(row => {
     const cells = Array.from(row.cells || []);
     const pCell = cells[pIndex];
-    const valueText = Array.from(pCell?.childNodes || [])
-      .filter(node => node.nodeType === Node.TEXT_NODE)
-      .map(node => node.textContent || '')
-      .join('')
+    const cellTextNode = pCell?.cloneNode?.(true) || pCell;
+    cellTextNode?.querySelectorAll?.('.stats-significance-badge').forEach(node => node.remove());
+    const valueText = String(window.Shared?.chartStyle?.readMathText?.(cellTextNode) ?? cellTextNode?.textContent ?? '')
       .replace(/\s+/g, ' ')
       .trim();
     return {
@@ -70,8 +69,8 @@ test('Scatter example preserves underflow p-values across decimal/scientific swi
   await calculateScatterStatistics(page);
 
   await expect.poll(() => readCoefficientPValues(page), { timeout: 30_000 }).toEqual([
-    { term: 'Intercept', valueText: '<0.0001', raw: expect.any(String), operator: '=' },
-    { term: 'Slope', valueText: '<0.0001', raw: '0', operator: '=' }
+    { term: 'Intercept', valueText: '< 0.001', raw: expect.any(String), operator: '=' },
+    { term: 'Slope', valueText: '< 0.001', raw: '0', operator: '=' }
   ]);
 
   const formatSelect = page.locator(
@@ -83,14 +82,20 @@ test('Scatter example preserves underflow p-values across decimal/scientific swi
 
   await expect.poll(() => readCoefficientPValues(page), { timeout: 20_000 }).toEqual([
     { term: 'Intercept', valueText: '1.87499 × 10⁻⁶²', raw: expect.any(String), operator: '=' },
-    { term: 'Slope', valueText: '<1 × 10⁻⁴', raw: '0', operator: '=' }
+    { term: 'Slope', valueText: '< 1 × 10⁻⁴', raw: '0', operator: '=' }
   ]);
+  await expect.poll(() => page.evaluate(() => {
+    const stats = document.querySelector('#scatterPage:not([hidden]) #scatterStatsResults');
+    const tableSups = stats?.querySelectorAll('.stats-table td sup.stats-math-sup[data-math-script="super"]').length || 0;
+    const reportSups = stats?.querySelectorAll('.stats-report-panel pre[data-stats-report-block="results"] sup.stats-math-sup[data-math-script="super"]').length || 0;
+    return tableSups > 0 && reportSups > 0;
+  }), { timeout: 20_000 }).toBe(true);
 
   await formatSelect.selectOption('decimal');
   await expect(formatSelect).toHaveValue('decimal');
   await expect.poll(() => readCoefficientPValues(page), { timeout: 20_000 }).toEqual([
-    { term: 'Intercept', valueText: '<0.0001', raw: expect.any(String), operator: '=' },
-    { term: 'Slope', valueText: '<0.0001', raw: '0', operator: '=' }
+    { term: 'Intercept', valueText: '< 0.001', raw: expect.any(String), operator: '=' },
+    { term: 'Slope', valueText: '< 0.001', raw: '0', operator: '=' }
   ]);
 
   expect(issues.critical).toEqual([]);

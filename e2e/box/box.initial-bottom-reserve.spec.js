@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { activateToolbarSection, clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -68,9 +69,10 @@ test(`box initial ${graphType} draw preserves non-significance bottom reserve`, 
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await expect(page.locator('#welcomeScreen')).toBeVisible();
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true, loadExample: true });
+  await activateToolbarSection(page, 'box', 'Data');
   await expect(page.locator('#boxLoadExample')).toBeVisible({ timeout: 20_000 });
 
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.locator('#boxGraphType').selectOption(graphType);
   await page.waitForFunction(
     () => !!document.querySelector('#boxPlot svg')

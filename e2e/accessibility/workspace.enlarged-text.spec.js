@@ -10,10 +10,12 @@ async function readScaledLayout(page){
     const activePage = document.querySelector('.workspace-page:not([hidden])')
       || document.querySelector('#welcomeScreen:not([hidden])');
     const diagramArea = activePage?.querySelector('.diagram-area');
-    const plotStack = diagramArea?.querySelector(':scope > .graph-plot-stack');
+    const plotRegion = diagramArea?.querySelector(':scope > .workspace-plot-region');
     const configPanel = diagramArea?.querySelector(':scope > .config-panel');
-    const plotBounds = plotStack?.getBoundingClientRect();
+    const plotBounds = plotRegion?.getBoundingClientRect();
     const configBounds = configPanel?.getBoundingClientRect();
+    const graphControlsColumns = diagramArea
+      ? getComputedStyle(diagramArea).gridTemplateColumns.split(' ').length : 0;
     const actions = Array.from(document.querySelectorAll(
       'button, input, select, textarea, [role="button"], [role="tab"], [role="checkbox"], [role="switch"]'
     )).filter(element => {
@@ -57,8 +59,12 @@ async function readScaledLayout(page){
       bodyWidth: document.body.scrollWidth,
       visibleActions: actions.length,
       clippedActions,
-      graphControlsSideBySide: Boolean(plotBounds && configBounds
-        && configBounds.left >= plotBounds.right - 1),
+      graphControlsColumns,
+      graphControlsReachable: Boolean(plotBounds && configBounds
+        && plotBounds.width > 0 && configBounds.width > 0
+        && (graphControlsColumns === 2
+          ? configBounds.left >= plotBounds.right - 1
+          : graphControlsColumns === 1 && configBounds.top >= plotBounds.bottom - 1)),
       plotRight: plotBounds ? Math.round(plotBounds.right) : null,
       configLeft: configBounds ? Math.round(configBounds.left) : null
     };
@@ -131,7 +137,7 @@ test('Welcome and all component workspaces remain reachable with 200% UI text', 
       || layout.documentWidth > layout.viewportWidth
       || layout.bodyWidth > layout.viewportWidth
       || layout.visibleActions === 0 || layout.clippedActions.length
-      || layout.graphControlsSideBySide !== true){
+      || layout.graphControlsReachable !== true){
       failures.push({
         screen: component.type,
         pageId: component.pageId,
@@ -140,7 +146,7 @@ test('Welcome and all component workspaces remain reachable with 200% UI text', 
         documentWidth: layout.documentWidth,
         bodyWidth: layout.bodyWidth,
         visibleActions: layout.visibleActions,
-        graphControlsSideBySide: layout.graphControlsSideBySide,
+        graphControlsReachable: layout.graphControlsReachable,
         plotRight: layout.plotRight,
         configLeft: layout.configLeft,
         clippedCount: layout.clippedActions.length,

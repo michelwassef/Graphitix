@@ -89,6 +89,78 @@ describe('Surface legend resize metrics', () => {
     expect(Number(svg.querySelector('[data-surface-color-scale-bar="1"]').getAttribute('width'))).toBe(15);
   });
 
+  test('restored legend gradients migrate to their tab owner without duplicating definitions', () => {
+    const hooks = window.Components.surface.__testHooks;
+    const createSvg = tabId => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.dataset.workspaceTabId = tabId;
+      document.body.appendChild(svg);
+      return svg;
+    };
+    const a = createSvg('workspace-101');
+    const b = createSvg('workspace-102');
+    const options = { width: 420, height: 420, margin: { top: 40, right: 80, bottom: 40 }, fontSize: 12, min: 0, max: 1 };
+    try {
+      hooks.renderLegend(a, { ...options, colorRamp: 'viridis' });
+      hooks.renderLegend(b, { ...options, colorRamp: 'magma' });
+      const gradient = a.querySelector('defs linearGradient');
+      const legend = a.querySelector('g.surface-legend');
+      const bar = legend.querySelector('[data-surface-color-scale-bar="1"]');
+      const peer = b.innerHTML;
+      expect(gradient.id).toBe('surface-scale-workspace-101');
+      expect(b.querySelector('defs linearGradient').id).toBe('surface-scale-workspace-102');
+      gradient.id = 'surfaceGradientScale-old-document';
+      legend.setAttribute('data-gradient-id', gradient.id);
+      bar.setAttribute('fill', `url(#${gradient.id})`);
+      const obsolete = gradient.cloneNode(true);
+      obsolete.id = 'surfaceGradientScale-older-document';
+      gradient.parentNode.appendChild(obsolete);
+      hooks.renderLegend(a, { ...options, colorRamp: 'plasma' });
+      expect(Array.from(a.querySelectorAll('defs linearGradient'))).toEqual([gradient]);
+      expect(gradient.id).toBe('surface-scale-workspace-101');
+      expect(legend.getAttribute('data-gradient-id')).toBe(gradient.id);
+      expect(legend.querySelector('[data-surface-color-scale-bar="1"]').getAttribute('fill')).toBe(`url(#${gradient.id})`);
+      expect(gradient.querySelectorAll('stop')).toHaveLength(6);
+      expect(b.innerHTML).toBe(peer);
+    } finally {
+      a.remove();
+      b.remove();
+    }
+  });
+
+  test('ordinary Surface preset scales retain historical colors and share their actual legend stops', () => {
+    const hooks = window.Components.surface.__testHooks;
+    const ramps = {
+      grayscale: ['#000000','#2e2e2e','#525252','#737373','#969696','#bdbdbd','#e0e0e0','#ffffff'],
+      viridis: ['#440154','#3b528b','#21908d','#5dc863','#fde725'],
+      plasma: ['#0d0887','#6a00a8','#b12a90','#e16462','#fca636','#f0f921'],
+      magma: ['#0c081b','#2a115b','#5c1f78','#933d6c','#c75b54','#f48834','#fbf671'],
+      turbo: ['#30123b','#4145ab','#2f9df4','#43ecb0','#fde54c','#f45f2a','#821529'],
+      bluered: ['#1f77b4','#6baed6','#c7e9ff','#fee0d2','#fcbba1','#ef3b2c']
+    };
+    const rgb = hex => `rgb(${[1,3,5].map(i => Number.parseInt(hex.slice(i,i+2),16)).join(',')})`;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    document.body.appendChild(svg);
+    for(const [colorRamp, colors] of Object.entries(ramps)){
+      const min = -1;
+      const max = colors.length - 2;
+      const color = hooks.createColorScale(min, max, colorRamp);
+      const constant = hooks.createColorScale(2, 2, colorRamp);
+      colors.forEach((hex,i) => expect(color(min+i)).toBe(rgb(hex)));
+      expect(color(min-1)).toBe(rgb(colors[0]));
+      expect(color(max+1)).toBe(rgb(colors.at(-1)));
+      expect(constant(2)).toBe(rgb(colors[Math.floor(colors.length/2)]));
+      expect(color(NaN)).toBe(constant(2));
+      hooks.renderLegend(svg, { width: 420, height: 420, margin: { top:40,right:80,bottom:40 },
+        fontSize:12, min, max, colorRamp });
+      const stops = Array.from(svg.querySelectorAll('stop[data-quantitative-ramp="1"]'));
+      expect(stops.map(stop => stop.getAttribute('stop-color'))).toEqual(colors);
+      expect(stops.map(stop => stop.getAttribute('offset')))
+        .toEqual(colors.map((hex,i) => `${i/(colors.length-1)*100}%`));
+    }
+    svg.remove();
+  });
+
   test('continuous legend labels retain scale semantics and their rendered size', () => {
     const hooks = window.Components?.surface?.__testHooks;
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

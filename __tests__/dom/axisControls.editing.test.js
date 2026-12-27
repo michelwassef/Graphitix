@@ -24,7 +24,7 @@ describe('axisControls — generic numeric wheel editing', () => {
     jest.useRealTimers();
   });
 
-  test('hover-wheel treats tick interval and tick length bursts as one undoable edit each', () => {
+  test('hover-wheel delegates one prepared interval commit and retains tick length history', () => {
     jest.resetModules();
     delete window.Shared;
     require('../../js/shared/workspaceToolbarAccess.js');
@@ -51,13 +51,24 @@ describe('axisControls — generic numeric wheel editing', () => {
     document.body.appendChild(ownerRoot);
 
     let tickInterval = 10;
+    let tickOrigin = null;
+    const commitOrigin = jest.fn(value => { tickOrigin = value; });
     let tickLength = 6;
+    const commitInterval = jest.fn(value => {
+      if(value === tickInterval) return false;
+      const previous = tickInterval;
+      tickInterval = value;
+      recorded.push({ label: 'prepared:y:tick', from: previous, to: value });
+      return true;
+    });
     window.Shared.axisControls.registerAxisElement(axis, {
       axis: 'y',
       scopeId: 'test',
       getTickInterval: () => tickInterval,
-      getEffectiveTickInterval: () => tickInterval,
-      onTickIntervalChange: value => { tickInterval = value; },
+      getEffectiveTickInterval: () => tickInterval ?? 12,
+      onTickIntervalChange: commitInterval,
+      getTickOrigin: () => tickOrigin,
+      onTickOriginChange: commitOrigin,
       isTickIntervalEnabled: () => true,
       getMajorTickLength: () => tickLength,
       onMajorTickLengthChange: value => { tickLength = value; },
@@ -84,12 +95,22 @@ describe('axisControls — generic numeric wheel editing', () => {
     expect(intervalInput.value).toBe('12');
     expect(tickInterval).toBe(10);
     jest.advanceTimersByTime(0);
-    expect(tickInterval).toBe(12);
+    expect(tickInterval).toBe(10);
+    expect(commitInterval).not.toHaveBeenCalled();
     expect(recorded).toHaveLength(0);
+    toolbarApi.flushNumericWheelGesture({ commit: false, reason: 'test-cancel' });
+    expect(intervalInput.value).toBe('10');
+    expect(tickInterval).toBe(10);
+    expect(commitInterval).not.toHaveBeenCalled();
+    toolbarApi.handleNumericWheelEvent(wheelEvent(-100), intervalInput);
+    toolbarApi.handleNumericWheelEvent(wheelEvent(-100), intervalInput);
+    jest.advanceTimersByTime(0);
 
     // Starting a gesture on another control commits the previous one first.
     toolbarApi.handleNumericWheelEvent(wheelEvent(100), tickLengthInput);
-    expect(recorded.map(entry => entry.label)).toEqual(['axis:test:y:tick']);
+    expect(commitInterval).toHaveBeenCalledTimes(1);
+    expect(commitInterval).toHaveBeenCalledWith(12, 'y');
+    expect(recorded.map(entry => entry.label)).toEqual(['prepared:y:tick']);
     expect(tickLengthInput.value).toBe('5');
     jest.advanceTimersByTime(0);
     expect(tickLength).toBe(5);
@@ -97,13 +118,46 @@ describe('axisControls — generic numeric wheel editing', () => {
 
     jest.advanceTimersByTime(toolbarApi.numericWheelCommitDelayMs);
     expect(recorded.map(entry => entry.label)).toEqual([
-      'axis:test:y:tick',
+      'prepared:y:tick',
       'axis:test:y:majorTickLength'
     ]);
     expect(recorded[0].from).toBe(10);
     expect(recorded[0].to).toBe(12);
     expect(recorded[1].from).toBe(6);
     expect(recorded[1].to).toBe(5);
+    const originInput = host.querySelector('.axis-controls-panel__field--tick-origin input');
+    expect(originInput.value).toBe('');
+    expect(originInput.placeholder).toBe('Auto');
+    originInput.value = '-2.5';
+    originInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(commitOrigin).not.toHaveBeenCalled();
+    originInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(commitOrigin).toHaveBeenLastCalledWith(-2.5, 'y');
+    expect(tickOrigin).toBe(-2.5);
+    originInput.value = '0';
+    originInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(tickOrigin).toBe(0);
+    originInput.value = '';
+    originInput.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(tickOrigin).toBeNull();
+    expect(recorded).toHaveLength(2);
+    // Typing the same displayed automatic value is an intentional
+    // authority change even when the browser emits no change event.
+    tickInterval = null;
+    expect(window.Shared.axisControls.refreshActivePanel()).toBe(true);
+    jest.advanceTimersByTime(0);
+    expect(intervalInput.value).toBe('12');
+    expect(intervalInput.dataset.usesDefault).toBe('1');
+    commitInterval.mockClear();
+    intervalInput.focus();
+    intervalInput.value = '1';
+    intervalInput.dispatchEvent(new Event('input', { bubbles: true }));
+    intervalInput.value = '12';
+    intervalInput.dispatchEvent(new Event('input', { bubbles: true }));
+    intervalInput.blur();
+    expect(commitInterval).toHaveBeenCalledTimes(1);
+    expect(tickInterval).toBe(12);
+    expect(intervalInput.dataset.usesDefault).toBe('0');
   });
 });
 
@@ -374,6 +428,44 @@ describe('axisControls — axis length wheel gesture', () => {
     window.Shared?.workspaceToolbar?.flushNumericWheelGesture?.({ commit: false, reason: 'test-cleanup' });
     jest.runOnlyPendingTimers();
     jest.useRealTimers();
+  });
+
+  test('canonical untransformed axes use renderer coordinates, not quantized viewport matrices', () => {
+    jest.resetModules();
+    delete window.Shared;
+    require('../../js/shared/axisControls.js');
+    const box = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const group = document.createElementNS(svg.namespaceURI, 'g');
+    const makeAxis = (axis, length) => {
+      const line = document.createElementNS(svg.namespaceURI, 'line');
+      line.setAttribute('data-axis-control', '1');
+      line.setAttribute('data-axis-key', axis);
+      line.setAttribute('x1', '36');
+      line.setAttribute('y1', '38');
+      line.setAttribute('x2', String(36 + (axis === 'x' ? length : 0)));
+      line.setAttribute('y2', String(38 + (axis === 'y' ? length : 0)));
+      line.getBoundingClientRect = () => ({width: axis === 'x' ? length * 0.83 : 1,
+        height: axis === 'y' ? length * 0.83 : 1});
+      // Firefox can quantize the root and descendant CTMs independently.
+      line.getCTM = () => ({ a: axis === 'x' ? 0.82998783 : 0.83, b: 0, c: 0, d: 0.82998783 });
+      group.appendChild(line);
+      return line;
+    };
+    const x = makeAxis('x', 226);
+    makeAxis('y', 287.84);
+    svg.getCTM = () => ({ inverse: () => ({ multiply: matrix => ({
+      a: matrix.a / 0.83, b: 0, c: 0, d: matrix.d / 0.83
+    }) }) });
+    svg.appendChild(group);
+    box.appendChild(svg);
+    document.body.appendChild(box);
+    const measure = () => window.Shared.axisControls.measureCanonicalAxes(box);
+    expect(measure()).toMatchObject({ x: 226, y: 287.84 });
+    // Renderer-local transforms still count toward physical axis length.
+    group.setAttribute('transform', 'scale(2)');
+    x.getCTM = () => ({ a: 1.66, b: 0, c: 0, d: 1.66 });
+    expect(measure().x).toBe(452);
   });
 
   test('forced axis-length proportions stay checked and cannot be disabled by the toolbar', () => {

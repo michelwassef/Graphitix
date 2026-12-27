@@ -1,0 +1,297 @@
+{
+  "description": "Independent Prism desktop 10.1.2 native automatic/manual endpoint witnesses after a shared median source edit; reopened vector fills.",
+  "profiles": {
+    "auto-range": {
+      "range": [
+        -5,
+        100.5
+      ],
+      "autoMin": true,
+      "autoMax": true,
+      "values": [
+        [
+          2.0,
+          2.0,
+          0.0,
+          4.0
+        ],
+        [
+          -2.0,
+          null,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.5,
+          4.0,
+          5.0
+        ],
+        [
+          -5.0,
+          -5.0,
+          0.0,
+          4.5
+        ],
+        [
+          8.0,
+          9.0,
+          2.0,
+          100.5
+        ]
+      ],
+      "colors": [
+        [
+          "#0b0924",
+          "#0b0924",
+          "#07061b",
+          "#110c2f"
+        ],
+        [
+          "#030310",
+          "#ffffff",
+          "#07061b",
+          "#090720"
+        ],
+        [
+          "#07061b",
+          "#0a0822",
+          "#110c2f",
+          "#140e35"
+        ],
+        [
+          "#000004",
+          "#000004",
+          "#07061b",
+          "#120d31"
+        ],
+        [
+          "#1d1146",
+          "#20114b",
+          "#0b0924",
+          "#fcfdbf"
+        ]
+      ],
+      "sha256": "82b3bd6318e98ac2d419a72df3491e714c079df7c4f256fdd62ce144df45327d"
+    },
+    "custom-min": {
+      "range": [
+        12.125,
+        100.5
+      ],
+      "autoMin": false,
+      "autoMax": true,
+      "values": [
+        [
+          2.0,
+          2.0,
+          0.0,
+          4.0
+        ],
+        [
+          -2.0,
+          null,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.5,
+          4.0,
+          5.0
+        ],
+        [
+          -5.0,
+          -5.0,
+          0.0,
+          4.5
+        ],
+        [
+          8.0,
+          9.0,
+          2.0,
+          100.5
+        ]
+      ],
+      "colors": [
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#fcfdbf"
+        ]
+      ],
+      "sha256": "d94dbbf620fd79b4245413448f9ac0780cb4bd9a75a3ace4f5f07afe99d1fae3"
+    },
+    "custom-max": {
+      "range": [
+        -5,
+        24.875
+      ],
+      "autoMin": true,
+      "autoMax": false,
+      "values": [
+        [
+          2.0,
+          2.0,
+          0.0,
+          4.0
+        ],
+        [
+          -2.0,
+          null,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.5,
+          4.0,
+          5.0
+        ],
+        [
+          -5.0,
+          -5.0,
+          0.0,
+          4.5
+        ],
+        [
+          8.0,
+          9.0,
+          2.0,
+          100.5
+        ]
+      ],
+      "colors": [
+        [
+          "#4a1079",
+          "#4a1079",
+          "#2d1161",
+          "#651a80"
+        ],
+        [
+          "#150e38",
+          "#ffffff",
+          "#2d1161",
+          "#3c0f71"
+        ],
+        [
+          "#2d1161",
+          "#430f76",
+          "#651a80",
+          "#732081"
+        ],
+        [
+          "#000004",
+          "#000004",
+          "#2d1161",
+          "#6c1d81"
+        ],
+        [
+          "#9b2e7f",
+          "#a9337d",
+          "#4a1079",
+          "#ffffff"
+        ]
+      ],
+      "sha256": "0cea61e1d4fb4e4e65f836b0c31851c4d480444d12841e81dc11eb5cd1e63df6"
+    },
+    "custom-both": {
+      "range": [
+        12.125,
+        24.875
+      ],
+      "autoMin": false,
+      "autoMax": false,
+      "values": [
+        [
+          2.0,
+          2.0,
+          0.0,
+          4.0
+        ],
+        [
+          -2.0,
+          null,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.5,
+          4.0,
+          5.0
+        ],
+        [
+          -5.0,
+          -5.0,
+          0.0,
+          4.5
+        ],
+        [
+          8.0,
+          9.0,
+          2.0,
+          100.5
+        ]
+      ],
+      "colors": [
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ],
+        [
+          "#ffffff",
+          "#ffffff",
+          "#ffffff",
+          "#ffffff"
+        ]
+      ],
+      "sha256": "7239f85e821924b041c16361a5694876e7e26354a7c28c2f88ee883d495c7405"
+    }
+  }
+}

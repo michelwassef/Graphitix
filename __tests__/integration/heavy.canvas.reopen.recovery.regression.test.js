@@ -30,6 +30,12 @@ describe('heavy canvas reopen/recovery regression guards', () => {
     const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
     layer.setAttribute('data-layer', 'points');
     layer.setAttribute('data-render-mode', 'canvas');
+    layer.setAttribute('data-export-layer','scatter-points');
+    layer.setAttribute('data-point-renderer','canvas-preview');
+    expect(window.Shared.renderCacheSchema.attachSceneCapability(layer,'scatter-points','marker-vector-geometry',{
+      mode:'buckets',buckets:new Map([['circle',{shape:'circle',fill:'#000000',stroke:'#000000',fixedSize:true,
+        radius:3,strokeWidth:1,fillOpacity:1,strokeOpacity:1,points:[{x:30,y:40,r:3}]}]])
+    })).toBe(true);
     const foreignObject = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
     foreignObject.setAttribute('x', '24');
     foreignObject.setAttribute('y', '32');
@@ -56,6 +62,7 @@ describe('heavy canvas reopen/recovery regression guards', () => {
         type: 'scatter',
         tabId,
         numericalVersion: 1,
+        seriesStyleIdentityVersion: 1,
         symbolGeometryVersion: window.Shared.symbolGeometry.RENDER_GEOMETRY_VERSION
       }
     };
@@ -137,6 +144,8 @@ describe('heavy canvas reopen/recovery regression guards', () => {
     const cache = makeScatterCacheWithBitmapImage('workspace-scatter-a');
     const legacy = { ...cache, __graphitixRenderCache: { ...cache.__graphitixRenderCache, numericalVersion: undefined } };
     expect(scatter.restoreRenderCache(legacy, { tabId: 'workspace-scatter-a', type: 'scatter' })).toBe(false);
+    const incomplete = {...cache,plot:{...cache.plot,fragment:cache.plot.fragment.cloneNode(true)}};
+    expect(scatter.restoreRenderCache(incomplete,{tabId:'workspace-scatter-a',type:'scatter'})).toBe(false);
     const restored = scatter.restoreRenderCache(cache, {
       tabId: 'workspace-scatter-a',
       type: 'scatter',

@@ -197,6 +197,37 @@ describe('documentState canonical journal tab coalescing', () => {
     expect(workspaceState.sessionRevision).toBe(7);
   });
 
+  test('hidden Graph owner journal records never carry preview artifacts', async () => {
+    const owner = {
+      id: 'hidden-owner', type: 'box', payload: { type: 'box', marker: 'h' },
+      payloadSignature: 'h', layoutSignature: 'layout-h',
+      uiState: { panelVisibility: { graph: false, statistics: true } }
+    };
+    const workspaceState = { tabs: [owner], activeTabId: owner.id, documentGeneration: 1,
+      sessionUserDirty: true, sessionRevision: 9 };
+    const session = window.Main.session = {
+      workspaceState, flushCanonicalUserMutationState: jest.fn().mockResolvedValue(true)
+    };
+    require('../../js/main/previews.js');
+    const previews = window.Main.previews;
+    const documentState = window.Main.documentState;
+    documentState.init({ session, sessionActions: {}, workspaceState,
+      getSessionActionsContext: () => ({ session, workspaceState }), dom: {} });
+    owner.previewMarkup = '<svg xmlns="http://www.w3.org/2000/svg"><text>stale</text></svg>';
+    owner.previewSignature = 'h';
+    owner.previewMeta = { format: 'svg', layoutSignature: 'layout-h' };
+    expect(previews.captureCurrentPreview(owner)).toBeNull();
+    documentState.scheduleCanonicalJournal({ tabId: owner.id });
+    await waitForTransactionCount(1);
+    pendingTransactions.shift().complete();
+    await flushMicrotasks();
+    const record = stores.get('canonical-journal').get(journalKey('tab:hidden-owner'));
+    expect(record.uiState).toEqual({ panelVisibility: { graph: false, statistics: true } });
+    expect(record.previewMarkup).toBeUndefined();
+    expect(record.previewSignature).toBeUndefined();
+    expect(record.previewMeta).toBeUndefined();
+  });
+
   test('keeps canonical local journal data when optional thumbnails exhaust quota', () => {
     const tab = {
       id: 'a', type: 'box', payload: { type: 'box', data: [['A'], [1]] },

@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -93,7 +94,7 @@ test('box custom graph title does not become the default for new Box tabs', asyn
   expect(secondTitle.payloadTitle).toBe('Bar plot');
   expect(secondTitle.stateTitle).not.toBe(customTitle);
 
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.waitForSelector('#boxPage:not([hidden]) #boxPlot svg text[data-font-role="graphTitle"]', { timeout: 45_000 });
   const secondCustomTitle = 'Box Beta Custom Title';
   await editVisibleBoxTitle(page, secondCustomTitle);

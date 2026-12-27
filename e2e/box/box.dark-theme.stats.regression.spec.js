@@ -1,5 +1,6 @@
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const {
   openComponentFromWelcome
 } = require('../helpers/workspaceDriver');
@@ -152,7 +153,7 @@ test('box dark theme keeps significance and points visible and stats recalculabl
   await expect(page.locator('#welcomeScreen')).toBeVisible();
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
 
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
   await page.locator('#boxGraphType').selectOption('box');
   const pointMode = page.locator('#boxPointMode');

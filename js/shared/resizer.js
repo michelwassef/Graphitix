@@ -80,7 +80,7 @@
 
   function clampDimension(value, min, max){
     if(!Number.isFinite(value)) return NaN;
-    let result = Math.round(value);
+    let result = value;
     if(Number.isFinite(min)){
       result = Math.max(min, result);
     }
@@ -223,7 +223,7 @@
       if(typeof session.captureUserModifiedTabLayout !== 'function'){
         return false;
       }
-      return session.captureUserModifiedTabLayout(tab, { reason }) === true;
+      return session.captureUserModifiedTabLayout(tab, { reason });
     }catch(err){
       console.error('Shared.resizer commit panel layout error', err);
       return false;
@@ -271,7 +271,6 @@
       return false;
     }
     const componentName = opts.componentName || tab.type || null;
-    const syncChange = reason === 'sync-change';
     const restoreTransactionActive = reason !== 'checkbox-change'
       && componentName
       && Shared.componentLifecycle?.isRestoreTransactionActive?.(componentName, {
@@ -283,27 +282,6 @@
         tabId,
         component: componentName,
         aspectLocked: !!aspectLockedValue,
-        reason: reason || 'resizer-aspect-lock'
-      });
-      return false;
-    }
-    const existingLayoutAspect = tab.layoutState?.svgBox?.dataset?.resizerAspectLocked;
-    const hasExplicitLayoutAspect = existingLayoutAspect === 'true' || existingLayoutAspect === 'false';
-    const payloadAspect = tab.payload?.meta?.graphSizing?.display?.aspectLocked;
-    const hasMatchingPayloadAspect = typeof payloadAspect === 'boolean'
-      && payloadAspect === (existingLayoutAspect === 'true');
-    if(syncChange
-      && tab.loadedFromArchive === true
-      && tab.userModified !== true
-      && tab.payloadDirty !== true
-      && hasExplicitLayoutAspect
-      && hasMatchingPayloadAspect
-      && existingLayoutAspect !== (aspectLockedValue ? 'true' : 'false')){
-      debugLog('Debug: resizer aspect lock clean archive layout preserved from synthetic sync', {
-        tabId,
-        component: componentName,
-        requestedAspectLocked: !!aspectLockedValue,
-        preservedAspectLocked: existingLayoutAspect === 'true',
         reason: reason || 'resizer-aspect-lock'
       });
       return false;
@@ -321,30 +299,11 @@
     tab.sharedState.layout.resizer.updatedAt = Date.now();
     tab.sharedState.layout.resizer.reason = reason || 'resizer-aspect-lock';
 
-    if(tab.layoutState && typeof tab.layoutState === 'object'){
-      tab.layoutState.svgBox = tab.layoutState.svgBox || {};
-      tab.layoutState.svgBox.dataset = tab.layoutState.svgBox.dataset || {};
-      tab.layoutState.svgBox.dataset.resizerAspectLocked = aspectLockedValue ? 'true' : 'false';
-      if(container?.dataset?.resizerAspectRatio){
-        tab.layoutState.svgBox.dataset.resizerAspectRatio = String(container.dataset.resizerAspectRatio);
-        tab.sharedState.layout.resizer.aspectRatio = String(container.dataset.resizerAspectRatio);
-      }
-    }
-    if(tab.payload && typeof Shared.graphSizing?.setPayloadSizing === 'function'){
-      const currentSizing = Shared.graphSizing.getPayloadSizing?.(tab.payload, {
-        context: 'resizer-aspect-lock-read'
-      }) || {};
-      tab.payload = Shared.graphSizing.setPayloadSizing(tab.payload, {
-        ...currentSizing,
-        display: {
-          ...(currentSizing.display || {}),
-          aspectLocked: !!aspectLockedValue,
-          aspectRatio: Number(container?.dataset?.resizerAspectRatio) || currentSizing.display?.aspectRatio
-        }
-      }, {
-        context: 'resizer-aspect-lock-write',
-        type: componentName
-      });
+    // The resizer mirrors the mounted projection only. Canonical graph-frame
+    // changes are published by the accepted layout transaction, never by a
+    // control sync or an archive hydration callback.
+    if(container?.dataset?.resizerAspectRatio){
+      tab.sharedState.layout.resizer.aspectRatio = String(container.dataset.resizerAspectRatio);
     }
     debugLog('Debug: resizer aspect lock persisted to tab', {
       tabId,
@@ -352,9 +311,6 @@
       aspectLocked: !!aspectLockedValue,
       reason: reason || 'resizer-aspect-lock'
     });
-    if(reason === 'checkbox-change'){
-      markResizerTabUserModified(container, opts, 'resizer-aspect-lock');
-    }
     return true;
   }
 
@@ -386,22 +342,12 @@
       'resizerCartesianInsetLeft',
       'resizerCartesianInsetTop',
       'resizerCartesianInsetRight',
-      'resizerCartesianInsetBottom'
+      'resizerCartesianInsetBottom',
+      'resizerCartesianAxisInsetGap',
+      'resizerCartesianAxisInsetRequested'
     ];
-    // A layoutState is a complete, authoritative layout snapshot. Locked
-    // geometry may patch an existing snapshot, but must not create a partial
-    // one: workspace hydration would otherwise reset the resizer defaults and
-    // reinterpret the graph as an auto-filled panel.
-    let layoutDataset = null;
-    if(tab.layoutState && typeof tab.layoutState === 'object'){
-      tab.layoutState.svgBox = tab.layoutState.svgBox && typeof tab.layoutState.svgBox === 'object'
-        ? tab.layoutState.svgBox
-        : {};
-      tab.layoutState.svgBox.dataset = tab.layoutState.svgBox.dataset && typeof tab.layoutState.svgBox.dataset === 'object'
-        ? tab.layoutState.svgBox.dataset
-        : {};
-      layoutDataset = tab.layoutState.svgBox.dataset;
-    }
+    // Locked geometry belongs to the mounted render projection. The complete
+    // frame snapshot is installed by the session's layout publisher.
     tab.sharedState = tab.sharedState && typeof tab.sharedState === 'object' ? tab.sharedState : {};
     tab.sharedState.layout = tab.sharedState.layout && typeof tab.sharedState.layout === 'object' ? tab.sharedState.layout : {};
     tab.sharedState.layout.resizer = tab.sharedState.layout.resizer && typeof tab.sharedState.layout.resizer === 'object'
@@ -410,14 +356,8 @@
     keys.forEach(key => {
       const value = geometry ? container?.dataset?.[key] : null;
       if(value !== undefined && value !== null && value !== ''){
-        if(layoutDataset){
-          layoutDataset[key] = String(value);
-        }
         tab.sharedState.layout.resizer[key] = String(value);
       }else{
-        if(layoutDataset){
-          delete layoutDataset[key];
-        }
         delete tab.sharedState.layout.resizer[key];
       }
     });
@@ -431,6 +371,8 @@
     if(view?.mode === 'fit') return { version: 1, mode: 'fit' };
     return { version: 1, mode: 'manual', zoomLevel: parsePositive(view?.zoomLevel) || parsePositive(legacyZoom) || 1 };
   }
+
+  resizerNamespace.normalizeGraphView = normalizeGraphView;
 
   // The owner session holds viewing intent. Automatic fit scale is a local
   // projection and must never become saved figure geometry or viewing intent.
@@ -525,6 +467,10 @@
     return copied;
   }
 
+  // Each preview refers to the original rendered layer and its coordinate
+  // frame, never to the preceding preview's transformed copy.
+  const liveResizeLayerOrigins = new WeakMap();
+
   resizerNamespace.reuseLayerDuringLiveResize = function reuseLayerDuringLiveResize(options = {}){
     const targetGroup = options.targetGroup || null;
     const previousSvg = options.previousSvg || null;
@@ -536,15 +482,17 @@
     if(!sourceGroup){
       return false;
     }
+    const origin = liveResizeLayerOrigins.get(sourceGroup);
+    const originalGroup = origin?.group || sourceGroup;
     const shouldCopyCanvas = options.copyCanvas === true;
-    if(shouldCopyCanvas && !sourceGroup.querySelector?.('canvas')){
+    if(shouldCopyCanvas && !originalGroup.querySelector?.('canvas')){
       return false;
     }
     const metricKeys = options.metricKeys || {};
-    const prevLeft = parseLayerMetric(previousSvg, metricKeys.left || 'plotLeft');
-    const prevTop = parseLayerMetric(previousSvg, metricKeys.top || 'plotTop');
-    const prevW = parseLayerMetric(previousSvg, metricKeys.width || 'plotW');
-    const prevH = parseLayerMetric(previousSvg, metricKeys.height || 'plotH');
+    const prevLeft = origin?.left ?? parseLayerMetric(previousSvg, metricKeys.left || 'plotLeft');
+    const prevTop = origin?.top ?? parseLayerMetric(previousSvg, metricKeys.top || 'plotTop');
+    const prevW = origin?.width ?? parseLayerMetric(previousSvg, metricKeys.width || 'plotW');
+    const prevH = origin?.height ?? parseLayerMetric(previousSvg, metricKeys.height || 'plotH');
     const nextLeft = Number(options.nextMargin?.left);
     const nextTop = Number(options.nextMargin?.top);
     const nextW = Number(options.nextPlotW);
@@ -553,8 +501,12 @@
       || prevW <= 0 || prevH <= 0 || nextW <= 0 || nextH <= 0){
       return false;
     }
-    const clone = sourceGroup.cloneNode(true);
-    if(shouldCopyCanvas && !copyCanvasBitmap(sourceGroup, clone)){
+    const clone = originalGroup.cloneNode(true);
+    if(shouldCopyCanvas && !copyCanvasBitmap(originalGroup, clone)){
+      return false;
+    }
+    if(Shared.renderCacheSchema?.copySceneCapabilities
+      && !Shared.renderCacheSchema.copySceneCapabilities(originalGroup, clone)){
       return false;
     }
     const scaleX = nextW / prevW;
@@ -564,12 +516,16 @@
     while(targetGroup.firstChild){
       targetGroup.removeChild(targetGroup.firstChild);
     }
-    clone.setAttribute('transform', `translate(${translateX} ${translateY}) scale(${scaleX} ${scaleY})`);
+    const originalTransform = originalGroup.getAttribute('transform');
+    clone.setAttribute('transform', `translate(${translateX} ${translateY}) scale(${scaleX} ${scaleY})${originalTransform ? ` ${originalTransform}` : ''}`);
     clone.setAttribute('data-render-mode', 'canvas-resize-reused');
     clone.setAttribute('data-resize-reused', 'true');
     targetGroup.appendChild(clone);
     targetGroup.setAttribute('data-render-mode', 'canvas-resize-reused');
     targetGroup.setAttribute('data-resize-reused', 'true');
+    const sourceFrame = origin || { group: originalGroup, left: prevLeft, top: prevTop, width: prevW, height: prevH };
+    liveResizeLayerOrigins.set(targetGroup, sourceFrame);
+    liveResizeLayerOrigins.set(clone, sourceFrame);
     return true;
   };
 
@@ -745,6 +701,12 @@
       updateSeparatorValue(actualTable, actualGraph);
       return { newTable, newGraph };
     };
+    const capturePanelHistoryLayout = (tab, reason) => {
+      if(!undoManager?.presentation || !tab) return undefined;
+      const session = global.Main.session;
+      const capture = session.captureUserModifiedTabLayout(tab, { reason });
+      return capture.accepted ? {workspace: session.clonePayload(capture.layout.workspace)} : undefined;
+    };
     const finishPanelResize = context => {
       if(normalizeTabId(resolveActiveResizeOwner()?.id) !== context.activeTabId){ return; }
       if(typeof syncPanels === 'function'){
@@ -770,30 +732,23 @@
       );
       const ownerTab = resolveActiveResizeOwner();
       if(normalizeTabId(ownerTab?.id) !== context.activeTabId){ return; }
-      const layoutCommitted = commitResizerPanelLayout(ownerTab, `${label}-${context.source}`);
-      if(undoManager && typeof undoManager.captureTabState === 'function' && typeof undoManager.recordTabStateChange === 'function' && context.activeTabId && context.beforeTabState){
-        const afterTabState = undoManager.captureTabState(context.activeTabId, {
-          reason: `${label}-${context.source}-post`,
-          persistActive: true,
-          forcePreviewCapture: true
+      const capture = commitResizerPanelLayout(ownerTab, `${label}-${context.source}`);
+      // A checkpoint may already contain the final layout. History compares
+      // the gesture's endpoints, not the last persistence signature delta.
+      if(context.beforeLayout !== undefined && capture?.accepted){
+        undoManager.presentation.record({
+          tab: ownerTab, label: `panel-layout:${label}`,
+          beforeLayout: context.beforeLayout, afterLayout: {workspace: capture.layout.workspace},
+          undoReason: `${label}-${context.source}-undo`,
+          redoReason: `${label}-${context.source}-redo`
         });
-        if(afterTabState){
-          undoManager.recordTabStateChange({
-            tabId: context.activeTabId,
-            label: `panel-layout:${label}`,
-            scope: label,
-            from: context.beforeTabState,
-            to: afterTabState,
-            undoReason: `${label}-${context.source}-undo`,
-            redoReason: `${label}-${context.source}-redo`
-          });
-        }
       }
       debugLog('Debug: Shared.resizer.attachPanelDragResizer resize end', {
         label,
         tabId: context.activeTabId || null,
         source: context.source,
-        layoutCommitted
+        layoutAccepted: capture?.accepted === true,
+        layoutChanged: capture?.changed === true
       });
     };
     const handlePointerDown = (event) => {
@@ -819,13 +774,7 @@
       rememberExpandedSplit?.(startTable / (startTable + startGraph));
       const startX = Number(event?.clientX) || 0;
       const activeTabId = normalizeTabId(resolvedPanelTab?.id) || undoManager?.getActiveTabId?.() || null;
-      const beforeTabState = (undoManager && typeof undoManager.captureTabState === 'function' && activeTabId)
-        ? undoManager.captureTabState(activeTabId, {
-            reason: `${label}-panel-drag-pre`,
-            persistActive: true,
-            forcePreviewCapture: true
-          })
-        : null;
+      const beforeLayout = capturePanelHistoryLayout(resolvedPanelTab, `${label}-panel-drag-pre`);
       let gap = 0;
       if(diagramSelector){
         const diagramArea = graphPanel.querySelector?.(diagramSelector);
@@ -864,7 +813,7 @@
         debugLog('Debug: Shared.resizer.attachPanelDragResizer stored default', { label, defaultTableWidth: tableDataset.panelDefaultWidth }); // Debug: capture default width
       }
       tableDataset.panelMinWidth = '0';
-      const context = { activeTabId, beforeTabState, minSvgWidth, capacity, resizerGap, source: 'panel-drag' };
+      const context = { activeTabId, beforeLayout, minSvgWidth, capacity, resizerGap, source: 'panel-drag' };
       debugLog('Debug: Shared.resizer.attachPanelDragResizer drag start', {
         label,
         startTable,
@@ -968,14 +917,10 @@
       }
       tableDataset.panelMinWidth = '0';
       rememberExpandedSplit?.(startTable / (startTable + startGraph));
-      const beforeTabState = undoManager?.captureTabState?.(currentTabId, {
-        reason: `${label}-panel-keyboard-pre`,
-        persistActive: true,
-        forcePreviewCapture: true
-      }) || null;
+      const beforeLayout = capturePanelHistoryLayout(ownerTab, `${label}-panel-keyboard-pre`);
       const context = {
         activeTabId: currentTabId,
-        beforeTabState,
+        beforeLayout,
         minSvgWidth,
         capacity,
         resizerGap,
@@ -1023,14 +968,10 @@
         if(!isVerticalPanelSplit()){ rememberExpandedSplit?.(measured); }
         const current = state.tableFraction ?? (isVerticalPanelSplit() ? null : measured);
         const activeTabId = normalizeTabId(ownerTab.id);
-        const beforeTabState = undoManager?.captureTabState?.(activeTabId, {
-          reason: `${label}-panel-view-pre`,
-          persistActive: true,
-          forcePreviewCapture: true
-        }) || null;
+        const beforeLayout = capturePanelHistoryLayout(ownerTab, `${label}-panel-view-pre`);
         finishPanelResize({
           activeTabId,
-          beforeTabState,
+          beforeLayout,
           source: 'panel-view',
           tableFraction: current === target ? getWorkspaceSplit().lastExpandedTableFraction : target
         });
@@ -1764,7 +1705,7 @@
     return { width: widthCandidate, height: heightCandidate };
   }
 
-  function px(n){ return Math.round(n) + 'px'; }
+  function px(n){ return Number(n.toFixed(6)) + 'px'; }
 
   // Share one valid zoom domain for manual editing and automatic Fit.
   // Large imported native figures can require a display scale below 50%.
@@ -2044,14 +1985,41 @@
       const width = parsePositive(data.graphWidthPx || data.resizerBaseWidth) || defaultWidth;
       const height = parsePositive(data.graphHeightPx || data.resizerBaseHeight) || defaultHeight;
       const panel = opts.graphPanel || container.closest('[id$="GraphPanel"]');
-      const availableWidth = (parsePositive(panel?.clientWidth) || global.innerWidth || baseline.width) - 24;
-      const availableHeight = (parsePositive(panel?.clientHeight) || global.innerHeight || baseline.height) - 24;
+      const content = panel?.querySelector('.workspace-graph-content');
+      const diagram = container.closest('.diagram-area');
+      const editor = diagram?.querySelector(':scope > .config-panel');
+      let availableWidth = (parsePositive(panel?.clientWidth) || global.innerWidth || baseline.width) - 24;
+      let availableHeight = (parsePositive(panel?.clientHeight) || global.innerHeight || baseline.height) - 24;
+      if(content && diagram && editor && global.getComputedStyle(diagram).display === 'grid'){
+        const contentStyle=global.getComputedStyle(content);
+        const editorStyle=global.getComputedStyle(editor);
+        const gap=parseFloat(global.getComputedStyle(diagram).columnGap)||0;
+        const padding=(parseFloat(contentStyle.paddingLeft)||0)+(parseFloat(contentStyle.paddingRight)||0);
+        const minimumEditorWidth=parseFloat(editorStyle.minWidth)||0;
+        // Fit is a display projection, not a change to the authored figure.
+        // Reserve the shared editor's minimum before choosing the zoom.
+        // Actual-size/manual views retain their ordinary horizontal scroll.
+        availableWidth=content.clientWidth-padding-gap-minimumEditorWidth;
+      }
+      if(diagram && global.getComputedStyle(diagram).getPropertyValue('--workspace-stacked-preview').trim() === '1'){
+        const preview = diagram.querySelector(':scope > .workspace-plot-region');
+        if(preview?.clientWidth > 0 && preview.clientHeight > 0){
+          availableWidth = preview.clientWidth - 24;
+          availableHeight = preview.clientHeight - 24;
+        }
+      }
       // Fit is a viewing projection only. Native/imported figure dimensions
       // remain authoritative; the graph occupies a default-sized footprint.
-      const targetWidth = Math.min(baseline.width * preferredScale, Math.max(1, availableWidth));
-      const targetHeight = Math.min(baseline.height * preferredScale, Math.max(1, availableHeight));
-      return normalizeZoomLevel(Math.floor(Math.min(targetWidth / width,
-        targetHeight / height) * 1000) / 1000, zoomBounds);
+      const envelope = captureZoomEnvelopeBase(parsePositive(data.resizerZoomLevel) || persistedZoomLevel);
+      const fullWidth = width + (envelope?.left.value || 0) + (envelope?.right.value || 0);
+      const fullHeight = height + (envelope?.top.value || 0) + (envelope?.bottom.value || 0);
+      const scale = Math.min(baseline.width * preferredScale / width,
+        baseline.height * preferredScale / height,
+        Math.max(1, availableWidth) / fullWidth,
+        Math.max(1, availableHeight) / fullHeight);
+      // The public zoom precision is one percent. Rounding a fit upward
+      // can reintroduce overflow at the exact pane boundary.
+      return normalizeZoomLevel(Math.max(zoomBounds.min, Math.floor(scale * 100) / 100), zoomBounds);
     };
     let zoomLevel = graphView()?.mode === 'fit' ? getFitZoomLevel() : persistedZoomLevel;
     data.resizerZoom = String(zoomLevel);
@@ -2062,10 +2030,10 @@
     const initialBaseWidth = (parsePositive(rect.width) || defaultWidth) / zoomScaleForBase;
     const initialBaseHeight = (parsePositive(rect.height) || defaultHeight) / zoomScaleForBase;
     if(!parsePositive(data.resizerBaseWidth)){
-      data.resizerBaseWidth = String(Math.round(initialBaseWidth));
+      data.resizerBaseWidth = String(initialBaseWidth);
     }
     if(!parsePositive(data.resizerBaseHeight)){
-      data.resizerBaseHeight = String(Math.round(initialBaseHeight));
+      data.resizerBaseHeight = String(initialBaseHeight);
     }
     const isZoomDebugEnabled = () => typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
     const logZoom = (message, payload = {}) => {
@@ -2099,23 +2067,20 @@
     let actualButton = null;
     const fitPanel = opts.graphPanel || container.closest('[id$="GraphPanel"]');
 
-    function syncGraphSizeControls(){
+    function syncGraphSizeControls(applied){
       if(!graphWidthInput || !graphHeightInput){
         return;
       }
-      const rect = container.getBoundingClientRect?.();
-      if(!Number.isFinite(rect?.width) || !Number.isFinite(rect?.height)){
-        return;
-      }
+      const rect = applied ? null : container.getBoundingClientRect?.();
       const zoomScale = Number.isFinite(zoomLevel) && zoomLevel > 0 ? zoomLevel : 1;
       const dimensions = [
-        { input: graphWidthInput, value: rect.width, minimum: MIN_W },
-        { input: graphHeightInput, value: rect.height, minimum: MIN_H }
+        { input: graphWidthInput, value: applied ? applied.baseWidth : rect?.width / zoomScale, minimum: MIN_W },
+        { input: graphHeightInput, value: applied ? applied.baseHeight : rect?.height / zoomScale, minimum: MIN_H }
       ];
       dimensions.forEach(({ input, value, minimum }) => {
         input.min = String(Math.ceil(minimum));
-        if(global.document?.activeElement !== input){
-          input.value = String(Math.round(value / zoomScale));
+        if(Number.isFinite(value) && value > 0 && global.document?.activeElement !== input){
+          input.value = String(Math.round(value));
         }
       });
     }
@@ -2139,7 +2104,7 @@
         captureLockedGeometry({ resetRatio: false });
       }
       const usesCartesianLayout = isCartesianLayoutTransactionEnabled();
-      if(aspectLocked && usesCartesianLayout && (committedCartesianPlan || readPersistedCartesianTransaction())){
+      if(usesCartesianLayout && (committedCartesianPlan || readPersistedCartesianTransaction())){
         const transactionPlan = committedCartesianPlan || readPersistedCartesianTransaction()?.plan;
         const frameChrome = resolveCartesianFrameChrome(transactionPlan, rect);
         activeCartesianResizeTransaction = {
@@ -2179,16 +2144,20 @@
       return true;
     }
 
-    function finishManualResizeTransaction(axis, snapshot, finishReason, mode, trigger, dirtyReason){
+    function finishManualResizeTransaction(axis, snapshot, finishReason, mode, dirtyReason){
       manualResizeActive = false;
+      // An interrupted final draw must not lose the last requested size.
+      // Normally the last live frame has already admitted this proposal.
+      if(activeCartesianResizeTransaction?.frameRequest){
+        projectResizeDimensions(activeCartesianResizeTransaction.frameRequest);
+      }
       suppressObserverResize(320);
       debugLog('Debug: resizer drag end');
       markOrthogonalViewportLock(axis, finishReason, { capture: false, durationMs: 6000 });
       const endSnapshot = makeResizeSnapshot(finishReason);
       const changed = resizeSnapshotsDiffer(snapshot, endSnapshot);
-      notifyUndoableResize(mode, snapshot, endSnapshot, trigger);
       if(changed){
-        markResizerTabUserModified(container, opts, dirtyReason);
+        commitGraphResizeHistory(mode, snapshot, endSnapshot, dirtyReason);
       }
       notifyResize('end');
       return changed;
@@ -2216,7 +2185,10 @@
       if(!beginManualResizeTransaction(axis, rect, startW, startH, `keyboard-start-${axis}`)){
         return false;
       }
-      userResizeTransaction = { axis, snapshot, ownerTabId };
+      userResizeTransaction = {
+        axis, snapshot, ownerTabId,
+        unregister: Shared.registerSvgPointerGestureForTab?.(ownerTab, finishUserResize)
+      };
       return true;
     }
 
@@ -2266,11 +2238,25 @@
         transaction.snapshot,
         reason,
         `keyboard-${transaction.axis}`,
-        'keyboard',
         `resizer-keyboard-${transaction.axis}`
       );
       syncGraphSizeControls();
+      transaction.unregister?.();
       return changed;
+    }
+
+    // Hidden workspace roots have no layout box. Visibility changes must
+    // neither replace the last measured size nor publish a resize.
+    function measureResizeGeometry(){
+      const rect = container.getBoundingClientRect?.();
+      if(!Number.isFinite(rect?.width) || !Number.isFinite(rect?.height)
+        || rect.width <= 0 || rect.height <= 0) return null;
+      return { width: rect.width, height: rect.height };
+    }
+
+    function rememberResizeGeometry(){
+      const size = measureResizeGeometry();
+      if(size) lastResizeNotificationSize = size;
     }
 
     function notifyResize(phase, errorLabel = 'resizer onResize error'){
@@ -2299,10 +2285,7 @@
           console.error('resizer resize-phase lifecycle event error', err);
         }
       }
-      const rect = container.getBoundingClientRect?.();
-      if(Number.isFinite(rect?.width) && Number.isFinite(rect?.height)){
-        lastResizeNotificationSize = { width: rect.width, height: rect.height };
-      }
+      rememberResizeGeometry();
       syncGraphSizeControls();
     }
 
@@ -2403,7 +2386,8 @@
       'resizerCartesianAxisXCount', 'resizerCartesianAxisXFixed', 'resizerCartesianAxisXMinimum',
       'resizerCartesianAxisYCount', 'resizerCartesianAxisYFixed', 'resizerCartesianAxisYMinimum',
       'resizerCartesianInsetLeft', 'resizerCartesianInsetTop',
-      'resizerCartesianInsetRight', 'resizerCartesianInsetBottom'
+      'resizerCartesianInsetRight', 'resizerCartesianInsetBottom',
+      'resizerCartesianAxisInsetGap', 'resizerCartesianAxisInsetRequested'
     ];
 
     function clearPersistedCartesianFrame(){
@@ -2463,11 +2447,17 @@
         || insetLeft < 0 || insetTop < 0 || insetRight < 0 || insetBottom < 0){
         return null;
       }
+      const gapPx = Number(data.resizerCartesianAxisInsetGap);
+      const requestedPx = Number(data.resizerCartesianAxisInsetRequested);
+      const axisInset = Number.isFinite(gapPx) && gapPx > 0 && Number.isFinite(requestedPx) && requestedPx >= gapPx
+        ? { gapPx, requestedPx } : null;
+      const gap = axisInset?.gapPx || 0;
       return {
         plan: {
           userFrame: { width: userWidth, height: userHeight },
+          ...(axisInset ? { axisInset } : {}),
           plotRect: {
-            x: insetLeft,
+            x: insetLeft + gap,
             y: insetTop,
             width: Math.max(1, userWidth - axisXFixed),
             height: Math.max(1, userHeight - axisYFixed)
@@ -2481,8 +2471,8 @@
             enabled: true,
             targetRatio,
             frameInsets: {
-              horizontal: axisXFixed,
-              vertical: axisYFixed,
+              horizontal: axisXFixed - gap,
+              vertical: axisYFixed - gap,
               left: insetLeft,
               top: insetTop,
               right: insetRight,
@@ -2537,10 +2527,57 @@
       const plotWidth = Number(plan?.axisLengths?.x ?? plan?.plotRect?.width);
       const plotHeight = Number(plan?.axisLengths?.y ?? plan?.plotRect?.height);
       const insets = plan?.lock?.frameInsets;
+      const request = activeCartesianResizeTransaction?.frameRequest;
+      const phase = String(ownerContext.resizePhase || '').toLowerCase();
+      if(request && (phase === 'start' || phase === 'move')){
+        // A superseded candidate must not pair its graph with a newer frame.
+        const frame = Shared.componentLayout?.resolveDrawableFrame?.({ svgBox: container });
+        if(!frame || Math.abs(userWidth - frame.width) > 0.001
+          || Math.abs(userHeight - frame.height) > 0.001) return false;
+      }
       return [userWidth, userHeight, plotWidth, plotHeight].every(value => Number.isFinite(value) && value > 0)
         && !!insets
         && Number.isFinite(Number(insets.horizontal))
         && Number.isFinite(Number(insets.vertical));
+    }
+
+    function projectLockedCartesianGeometry(dataset, plan){
+      if(!aspectLocked) return;
+
+      const plannedTarget = Number(plan?.lock?.targetRatio);
+      const renderedRatio = Number(plan.axisLengths?.x ?? plan.plotRect.width) / Number(plan.axisLengths?.y ?? plan.plotRect.height);
+      const planRatio = Number.isFinite(plannedTarget) && plannedTarget > 0 ? plannedTarget : renderedRatio;
+      // Metric renderers own their coordinate-span ratio; ordinary ratio
+      // locks retain the ratio chosen by the user across layout changes.
+      if(opts.cartesianRatioSource === 'layout' || refreshCartesianRatioOnCommit || !parsePositive(dataset.resizerCartesianPlotRatio)){
+        dataset.resizerCartesianPlotRatio = String(planRatio);
+      }
+      const axisModel = plan?.axisFrameModel || {};
+      const frameInsets = plan?.lock?.frameInsets || {};
+      const persisted = {
+        resizerCartesianUserWidth: plan?.userFrame?.width,
+        resizerCartesianUserHeight: plan?.userFrame?.height,
+        resizerCartesianAxisXCount: axisModel.x?.count,
+        resizerCartesianAxisXFixed: axisModel.x?.fixed,
+        resizerCartesianAxisXMinimum: axisModel.x?.minimum,
+        resizerCartesianAxisYCount: axisModel.y?.count,
+        resizerCartesianAxisYFixed: axisModel.y?.fixed,
+        resizerCartesianAxisYMinimum: axisModel.y?.minimum,
+        resizerCartesianInsetLeft: frameInsets.left,
+        resizerCartesianInsetTop: frameInsets.top,
+        resizerCartesianInsetRight: frameInsets.right,
+        resizerCartesianInsetBottom: frameInsets.bottom
+      };
+      Object.entries(persisted).forEach(([key, value]) => {
+        if(Number.isFinite(Number(value))) dataset[key] = String(value);
+      });
+      if(plan.axisInset){
+        dataset.resizerCartesianAxisInsetGap = String(plan.axisInset.gapPx);
+        dataset.resizerCartesianAxisInsetRequested = String(plan.axisInset.requestedPx);
+      }else{
+        delete dataset.resizerCartesianAxisInsetGap;
+        delete dataset.resizerCartesianAxisInsetRequested;
+      }
     }
 
     function commitCartesianLayout(plan, ownerContext = {}){
@@ -2554,38 +2591,23 @@
         });
         return false;
       }
-      const plotWidth = Number(plan?.axisLengths?.x ?? plan?.plotRect?.width);
-      const plotHeight = Number(plan?.axisLengths?.y ?? plan?.plotRect?.height);
+      const phase = String(ownerContext.resizePhase || '').toLowerCase();
+      const isPreview = phase === 'start' || phase === 'move';
+      if(isPreview){
+        const request = activeCartesianResizeTransaction?.frameRequest;
+        if(request){
+          projectResizeDimensions(request);
+          syncGraphFramePresentation(container);
+          rememberResizeGeometry();
+          syncGraphSizeControls();
+        }
+        // The accepted scene is a preview, not a new durable lock baseline.
+        return true;
+      }
       committedCartesianPlan = plan;
       if(aspectLocked){
-        const plannedTarget = Number(plan?.lock?.targetRatio);
-        const renderedRatio = plotWidth / plotHeight;
-        const planRatio = Number.isFinite(plannedTarget) && plannedTarget > 0 ? plannedTarget : renderedRatio;
-        // Metric renderers own their coordinate-span ratio; ordinary ratio
-        // locks retain the ratio chosen by the user across layout changes.
-        if(opts.cartesianRatioSource === 'layout' || refreshCartesianRatioOnCommit || !parsePositive(data.resizerCartesianPlotRatio)){
-          setCartesianPlotRatio(planRatio);
-          refreshCartesianRatioOnCommit = false;
-        }
-        const axisModel = plan?.axisFrameModel || {};
-        const frameInsets = plan?.lock?.frameInsets || {};
-        const persisted = {
-          resizerCartesianUserWidth: plan?.userFrame?.width,
-          resizerCartesianUserHeight: plan?.userFrame?.height,
-          resizerCartesianAxisXCount: axisModel.x?.count,
-          resizerCartesianAxisXFixed: axisModel.x?.fixed,
-          resizerCartesianAxisXMinimum: axisModel.x?.minimum,
-          resizerCartesianAxisYCount: axisModel.y?.count,
-          resizerCartesianAxisYFixed: axisModel.y?.fixed,
-          resizerCartesianAxisYMinimum: axisModel.y?.minimum,
-          resizerCartesianInsetLeft: frameInsets.left,
-          resizerCartesianInsetTop: frameInsets.top,
-          resizerCartesianInsetRight: frameInsets.right,
-          resizerCartesianInsetBottom: frameInsets.bottom
-        };
-        Object.entries(persisted).forEach(([key, value]) => {
-          if(Number.isFinite(Number(value))) data[key] = String(value);
-        });
+        projectLockedCartesianGeometry(data, plan);
+        refreshCartesianRatioOnCommit = false;
         persistLockedGeometryToTab(container, opts, true);
       }
       if(activeCartesianResizeTransaction?.awaitingCommit === true
@@ -2717,7 +2739,7 @@
     }
 
     function captureZoomEnvelopeBase(previousZoomScale = 1){
-      const zoomSetup = ensureZoomElements();
+      const zoomSetup = resolveZoomTargetElement(container);
       if(!zoomSetup){
         return;
       }
@@ -2795,6 +2817,7 @@
     }
 
     function shouldSuppressObserverResize(){
+      if(fitPanel?.hasAttribute('data-workspace-graph-hidden')) return true;
       if(manualResizeActive){
         logZoom('observer-skipped-manual-resize', { active: true });
         return true;
@@ -2804,6 +2827,37 @@
         return true;
       }
       return false;
+    }
+
+    function projectResizeDimensions({ baseWidth, baseHeight, width, height, writesGraphAuthority, effectiveAspectLocked }){
+      if(Number.isFinite(width)){
+        container.style.width = px(width);
+        data.resizerWidth = container.style.width;
+        data.resizerBaseWidth = String(baseWidth);
+        if(writesGraphAuthority){
+          data.graphWidthPx = String(baseWidth);
+          data.svgWidth = String(baseWidth);
+        }
+      }
+      if(Number.isFinite(height)){
+        container.style.height = px(height);
+        data.resizerHeight = container.style.height;
+        data.resizerBaseHeight = String(baseHeight);
+        if(writesGraphAuthority){
+          data.graphHeightPx = String(baseHeight);
+          data.svgHeight = String(baseHeight);
+        }
+      }
+      if(writesGraphAuthority){
+        const frameWidth = parsePositive(data.graphWidthPx);
+        const frameHeight = parsePositive(data.graphHeightPx);
+        if(Number.isFinite(frameWidth) && Number.isFinite(frameHeight)){
+          container.style.aspectRatio = `${frameWidth} / ${frameHeight}`;
+        }
+        if(effectiveAspectLocked && Number.isFinite(baseWidth) && Number.isFinite(baseHeight) && baseHeight > 0){
+          setAspectRatio(baseWidth / baseHeight);
+        }
+      }
     }
 
     function applyResize({ width, height, axis, fallbackWidth, fallbackHeight, reason, aspectLockedOverride, graphAuthority }){
@@ -2856,6 +2910,7 @@
             },
             frameInsets: cartesianPlan.lock?.frameInsets,
             axisFrameModel: cartesianPlan.axisFrameModel,
+            axisInset: cartesianPlan.axisInset,
             targetRatio: plotRatio,
             drive: axis === 'x' ? 'width' : (axis === 'y' ? 'height' : 'both'),
             bounds: { minWidth: Math.max(1, minimumWidth - frameChromeWidth), minHeight: Math.max(1, MIN_H - frameChromeHeight), maxWidth: Math.max(1, MAX_W - frameChromeWidth), maxHeight: Math.max(1, MAX_H - frameChromeHeight) },
@@ -2933,32 +2988,26 @@
       if(!Number.isFinite(finalBaseHeight) && axis !== 'x'){
         finalBaseHeight = clampDimension(requestedBaseHeight, MIN_H, MAX_H);
       }
+      // Normalize computed frame arithmetic at the Cartesian planner's
+      // precision, not to integer CSS pixels. Zoom is only a projection.
+      if(Number.isFinite(finalBaseWidth)) finalBaseWidth = Number(finalBaseWidth.toFixed(6));
+      if(Number.isFinite(finalBaseHeight)) finalBaseHeight = Number(finalBaseHeight.toFixed(6));
       const finalWidth = Number.isFinite(finalBaseWidth) ? finalBaseWidth * zoomScale : NaN;
       const finalHeight = Number.isFinite(finalBaseHeight) ? finalBaseHeight * zoomScale : NaN;
       const previousWidth = container.style.width;
       const previousHeight = container.style.height;
-      if(Number.isFinite(finalWidth)){
-        container.style.width = px(finalWidth);
-        container.dataset.resizerWidth = container.style.width;
-        container.dataset.resizerBaseWidth = String(Math.round(finalBaseWidth));
-        if(writesGraphAuthority){
-          container.dataset.graphWidthPx = String(Math.round(finalBaseWidth));
-          container.dataset.svgWidth = String(Math.round(finalBaseWidth));
-        }
-      }
-      if(Number.isFinite(finalHeight)){
-        container.style.height = px(finalHeight);
-        container.dataset.resizerHeight = container.style.height;
-        container.dataset.resizerBaseHeight = String(Math.round(finalBaseHeight));
-        if(writesGraphAuthority){
-          container.dataset.graphHeightPx = String(Math.round(finalBaseHeight));
-          container.dataset.svgHeight = String(Math.round(finalBaseHeight));
-        }
-      }
-      if(writesGraphAuthority && effectiveAspectLocked && Number.isFinite(finalBaseWidth) && Number.isFinite(finalBaseHeight) && finalBaseHeight > 0){
-        // resizerAspectRatio remains the historical frame-ratio mirror. Migrated
-        // Cartesian charts keep their rendered-axis target separately.
-        setAspectRatio(finalBaseWidth / finalBaseHeight);
+      const projection = { width: finalWidth, height: finalHeight,
+        baseWidth: finalBaseWidth, baseHeight: finalBaseHeight,
+        writesGraphAuthority, effectiveAspectLocked };
+      const stageManualFrame = manualResizeActive && usesCartesianLayout && writesGraphAuthority
+        && !!activeCartesianResizeTransaction && /^(pointer-move|keyboard-resize-)/.test(String(reason || ''));
+      const previousRequest = activeCartesianResizeTransaction?.frameRequest;
+      if(stageManualFrame){
+        // The request is private to the gesture; only admission of the
+        // matching graph scene changes its displayed frame dimensions.
+        activeCartesianResizeTransaction.frameRequest = projection;
+      }else{
+        projectResizeDimensions(projection);
       }
       const normalizedAxis = (axis === 'x' || axis === 'y') ? axis : 'both';
       container.dataset.resizerLastAxis = normalizedAxis;
@@ -2987,8 +3036,11 @@
         container.style.maxHeight = Number.isFinite(MAX_H) ? px(MAX_H * zoomScale) : 'none';
       }
       syncZoomPresentation();
-      const changed = (Number.isFinite(finalWidth) && container.style.width !== previousWidth)
-        || (Number.isFinite(finalHeight) && container.style.height !== previousHeight);
+      const changed = stageManualFrame
+        ? (Number.isFinite(finalWidth) && finalWidth !== (previousRequest?.width ?? parseStylePx(previousWidth)))
+          || (Number.isFinite(finalHeight) && finalHeight !== (previousRequest?.height ?? parseStylePx(previousHeight)))
+        : (Number.isFinite(finalWidth) && container.style.width !== previousWidth)
+          || (Number.isFinite(finalHeight) && container.style.height !== previousHeight);
       debugLog('Debug: resizer applyResize helper', {
         container: containerLabel,
         reason,
@@ -3122,7 +3174,7 @@
       });
     }
 
-    function applyProgrammaticResize(options = {}){
+    function prepareProgrammaticResize(options = {}){
       const requestedWidth = parsePositive(options.width);
       const requestedHeight = parsePositive(options.height);
       const requestedDefaultWidth = parsePositive(options.defaultWidth);
@@ -3147,6 +3199,33 @@
       const notifyPhase = requestedResizePhase === 'move' ? 'move' : 'programmatic';
       const authorityMode = options.authorityMode === 'transient' ? 'transient' : 'authoritative';
       const preserveManualResizeState = authorityMode === 'transient';
+      // A prepared two-axis geometry projection must not mutate any resizer
+      // state if the requested canonical frame is outside its size policy.
+      // The same minimum calculation is used below by forceExact sizing.
+      const resolveMinimum = (requested, current, floor) =>
+        forceExact && !hasSimulatedAspectLock && Number.isFinite(requested) && requested < current
+          ? Math.max(floor, requested) : current;
+      const nextMinWidth = resolveMinimum(requestedWidth, MIN_W, BASE_MIN_W);
+      const nextMinHeight = resolveMinimum(requestedHeight, MIN_H, BASE_MIN_H);
+      if(options.requireExactFrame === true){
+        const canProject = forceExact && !hasSimulatedAspectLock && preserveAspectLock
+          && requestedAxis === 'both' && !/^zoom(?:-|$)/.test(reason)
+          && [requestedWidth, requestedHeight].every(value => Number.isFinite(value) && value === Number(value.toFixed(6)))
+          && clampDimension(requestedWidth, nextMinWidth, MAX_W) === requestedWidth
+          && clampDimension(requestedHeight, nextMinHeight, MAX_H) === requestedHeight;
+        if(!canProject) return null;
+      }
+      return { options, requestedWidth, requestedHeight, requestedDefaultWidth, requestedDefaultHeight,
+        requestedAxis, requestedSimulateAspectLock, simulateAspectLock, hasSimulatedAspectLock,
+        updateDefaults, updateAspectRatio, preserveAspectLock, forceExact, reason, notifyPhase,
+        authorityMode, preserveManualResizeState, nextMinWidth, nextMinHeight };
+    }
+
+    function applyPreparedProgrammaticResize(prepared){
+      const { options, requestedWidth, requestedHeight, requestedDefaultWidth, requestedDefaultHeight,
+        requestedAxis, requestedSimulateAspectLock, simulateAspectLock, hasSimulatedAspectLock,
+        updateDefaults, updateAspectRatio, preserveAspectLock, forceExact, reason, notifyPhase,
+        authorityMode, preserveManualResizeState, nextMinWidth, nextMinHeight } = prepared;
       const originalAspectLocked = aspectLocked;
       const hadAspectLock = aspectLocked;
       if(hasSimulatedAspectLock){
@@ -3181,17 +3260,15 @@
       // forceExact must override the intrinsic min-size floor so the caller's exact
       // dimensions are applied. The next content draw re-applies the appropriate
       // content-based constraint via updateIntrinsicMinSize.
-      if(forceExact && !hasSimulatedAspectLock){
-        if(Number.isFinite(requestedWidth) && requestedWidth > 0 && requestedWidth < MIN_W){
-          MIN_W = Math.max(BASE_MIN_W, Math.round(requestedWidth));
-          data.resizerMinWidth = String(MIN_W);
-          container.style.minWidth = px(MIN_W * zoomScale);
-        }
-        if(Number.isFinite(requestedHeight) && requestedHeight > 0 && requestedHeight < MIN_H){
-          MIN_H = Math.max(BASE_MIN_H, Math.round(requestedHeight));
-          data.resizerMinHeight = String(MIN_H);
-          container.style.minHeight = px(MIN_H * zoomScale);
-        }
+      if(nextMinWidth !== MIN_W){
+        MIN_W = nextMinWidth;
+        data.resizerMinWidth = String(MIN_W);
+        container.style.minWidth = px(MIN_W * zoomScale);
+      }
+      if(nextMinHeight !== MIN_H){
+        MIN_H = nextMinHeight;
+        data.resizerMinHeight = String(MIN_H);
+        container.style.minHeight = px(MIN_H * zoomScale);
       }
       const liveRect = container.getBoundingClientRect();
       const fallbackWidth = parsePositive(liveRect.width) || (defaultWidth * zoomScale);
@@ -3213,11 +3290,11 @@
         const nextDefaultWidth = Number.isFinite(requestedDefaultWidth) ? requestedDefaultWidth : requestedWidth;
         const nextDefaultHeight = Number.isFinite(requestedDefaultHeight) ? requestedDefaultHeight : requestedHeight;
         if(Number.isFinite(nextDefaultWidth) && nextDefaultWidth > 0){
-          defaultWidth = Math.round(nextDefaultWidth);
+          defaultWidth = nextDefaultWidth;
           data.resizerDefaultWidth = String(defaultWidth);
         }
         if(Number.isFinite(nextDefaultHeight) && nextDefaultHeight > 0){
-          defaultHeight = Math.round(nextDefaultHeight);
+          defaultHeight = nextDefaultHeight;
           data.resizerDefaultHeight = String(defaultHeight);
         }
       }
@@ -3256,14 +3333,75 @@
         }
         notifyResize(notifyPhase, `resizer onResize ${notifyPhase} error`);
       }else{
-        // Passive layout restore already owns this geometry. Its observer
-        // notification must not turn the projection into a component redraw.
-        const rect = container.getBoundingClientRect?.();
-        if(Number.isFinite(rect?.width) && Number.isFinite(rect?.height)){
-          lastResizeNotificationSize = { width: rect.width, height: rect.height };
-        }
+        // Project the accepted dimensions even when layout restoration
+        // suppresses redraw and the box has no measurable viewport yet.
+        syncGraphSizeControls(applied);
+        rememberResizeGeometry();
       }
       return applied;
+    }
+
+    function applyProgrammaticResize(options = {}){
+      const prepared = prepareProgrammaticResize(options);
+      return prepared ? applyPreparedProgrammaticResize(prepared) : null;
+    }
+
+    // Exact two-axis preparation uses the ordinary sizing policy without
+    // writing the live resizer. Receipts belong to this mounted instance and
+    // are valid only while its frame, policy and viewing state are unchanged.
+    const exactSizeReceipts = new WeakMap();
+    const readExactSizeAuthority = () => [container.__sharedResizableBoxApi,
+      opts.tabId, opts.componentName, MIN_W, MIN_H, MAX_W, MAX_H,
+      defaultWidth, defaultHeight, aspectRatio, aspectLocked, forcedAspectLocked,
+      zoomLevel, data.graphWidthPx, data.graphHeightPx, container.style.width,
+      container.style.height, data.resizerResized, committedCartesianPlan,
+      activeCartesianResizeTransaction];
+
+    function prepareExactSize(options = {}){
+      if(options.requireExactFrame !== true || options.suppressOnResize !== true) return null;
+      const prepared = prepareProgrammaticResize({ ...options });
+      if(!prepared) return null;
+      const receipt = Object.freeze({ width: prepared.requestedWidth, height: prepared.requestedHeight });
+      exactSizeReceipts.set(receipt, { prepared, authority: readExactSizeAuthority() });
+      return receipt;
+    }
+
+    function canPublishExactSize(receipt){
+      const entry = exactSizeReceipts.get(receipt);
+      return !!entry && readExactSizeAuthority().every((value, index) => Object.is(value, entry.authority[index]));
+    }
+
+    function projectPreparedFrameLayout(layout, receipt, plan){
+      if(receipt && !canPublishExactSize(receipt)) return null;
+      if(!layout?.svgBox?.dataset) return null;
+      let next;
+      if(receipt){
+        const { prepared } = exactSizeReceipts.get(receipt);
+        const sizing = Shared.graphSizing.captureLayoutSizing(layout, { strictSnapshot: true });
+        if(!sizing) return null;
+        const display = { ...sizing.display, widthPx: receipt.width, heightPx: receipt.height,
+          minWidthPx: prepared.nextMinWidth, minHeightPx: prepared.nextMinHeight,
+          aspectRatio: prepared.updateAspectRatio ? receipt.width / receipt.height : aspectRatio };
+        if(prepared.updateDefaults){
+          display.defaultWidthPx = Number.isFinite(prepared.requestedDefaultWidth) ? prepared.requestedDefaultWidth : receipt.width;
+          display.defaultHeightPx = Number.isFinite(prepared.requestedDefaultHeight) ? prepared.requestedDefaultHeight : receipt.height;
+        }
+        next = Shared.graphSizing.mergeSizingIntoLayout(layout, { ...sizing, display }, { preferPayload: true, context: 'prepared-frame' });
+        next.svgBox.style.flex = '0 0 auto';
+        next.svgBox.dataset.resizerLastAxis = 'both';
+        if(!prepared.preserveManualResizeState) next.svgBox.dataset.resizerResized = 'true';
+      }else{
+        next = { ...layout, svgBox: { ...layout.svgBox, dataset: { ...layout.svgBox.dataset } } };
+      }
+      if(plan) projectLockedCartesianGeometry(next.svgBox.dataset, plan);
+      return next;
+    }
+
+    function publishExactSize(receipt){
+      if(!canPublishExactSize(receipt)) return null;
+      const { prepared } = exactSizeReceipts.get(receipt);
+      exactSizeReceipts.delete(receipt);
+      return applyPreparedProgrammaticResize(prepared);
     }
 
     const doc = global.document;
@@ -3438,7 +3576,8 @@
       const tab = resolveResizerTab(container, opts);
       const activeId = global.Main?.session?.workspaceState?.activeTabId;
       if(destroyed || !tab?.id || activeId !== tab.id || graphView()?.mode !== 'fit'
-        || manualResizeActive || !container.isConnected || !fitPanel) return;
+        || manualResizeActive || !container.isConnected || !fitPanel
+        || fitPanel.hasAttribute('data-workspace-graph-hidden')) return;
       const panelRect = fitPanel.getBoundingClientRect();
       if(!(panelRect.width > 0) || fitPanel.hidden || fitPanel.inert) return;
       const baseWidth = parsePositive(data.graphWidthPx || data.resizerBaseWidth) || defaultWidth;
@@ -3451,8 +3590,8 @@
       });
       const rect = container.getBoundingClientRect();
       if(Math.abs(nextScale - zoomLevel) <= RESIZER_ZOOM_EPSILON && envelopeMatches
-        && Math.abs(rect.width - Math.round(baseWidth * nextScale)) <= 0.5
-        && Math.abs(rect.height - Math.round(baseHeight * nextScale)) <= 0.5) return;
+        && Math.abs(rect.width - baseWidth * nextScale) <= 0.5
+        && Math.abs(rect.height - baseHeight * nextScale) <= 0.5) return;
       applyZoomLevel(nextScale, { reason: 'auto-fit' });
     }
 
@@ -3635,7 +3774,11 @@
       }
       if(options.recordUndo === true){
         const afterAspect = makeResizeSnapshot('aspect-toggle-after');
-        notifyUndoableResize('aspect-toggle', beforeAspect, afterAspect, 'checkbox');
+        if(beforeAspect?.owner){
+          commitGraphResizeHistory('aspect-toggle', beforeAspect, afterAspect, 'resizer-aspect-lock');
+        }else{
+          notifyUndoableResize('aspect-toggle', beforeAspect, afterAspect, 'checkbox');
+        }
       }
       debugLog('Debug: resizer aspect state applied', {
         container: containerLabel,
@@ -3659,24 +3802,24 @@
       const nextMaxWidth = unlimitedWidth ? Number.POSITIVE_INFINITY : parsePositive(snapshot.maxWidth);
       const nextMaxHeight = unlimitedHeight ? Number.POSITIVE_INFINITY : parsePositive(snapshot.maxHeight);
       if(Number.isFinite(nextDefaultWidth)){
-        defaultWidth = Math.round(nextDefaultWidth);
+        defaultWidth = nextDefaultWidth;
       }
       if(Number.isFinite(nextDefaultHeight)){
-        defaultHeight = Math.round(nextDefaultHeight);
+        defaultHeight = nextDefaultHeight;
       }
       if(Number.isFinite(nextMinWidth)){
-        BASE_MIN_W = Math.round(nextMinWidth);
+        BASE_MIN_W = nextMinWidth;
         MIN_W = BASE_MIN_W;
       }
       if(Number.isFinite(nextMinHeight)){
-        BASE_MIN_H = Math.round(nextMinHeight);
+        BASE_MIN_H = nextMinHeight;
         MIN_H = BASE_MIN_H;
       }
       if(unlimitedWidth || Number.isFinite(nextMaxWidth)){
-        MAX_W = unlimitedWidth ? Number.POSITIVE_INFINITY : Math.max(defaultWidth, Math.round(nextMaxWidth));
+        MAX_W = unlimitedWidth ? Number.POSITIVE_INFINITY : Math.max(defaultWidth, nextMaxWidth);
       }
       if(unlimitedHeight || Number.isFinite(nextMaxHeight)){
-        MAX_H = unlimitedHeight ? Number.POSITIVE_INFINITY : Math.max(defaultHeight, Math.round(nextMaxHeight));
+        MAX_H = unlimitedHeight ? Number.POSITIVE_INFINITY : Math.max(defaultHeight, nextMaxHeight);
       }
       if(Number.isFinite(nextAspectRatio)){
         setAspectRatio(nextAspectRatio);
@@ -3719,9 +3862,16 @@
 
     container.__sharedResizableBoxApi = {
       applySize: applyProgrammaticResize,
+      prepareExactSize,
+      projectPreparedFrameLayout,
+      canPublishExactSize,
+      publishExactSize,
       beginUserResize,
       updateUserResize,
       finishUserResize,
+      captureFrameHistory: () => makeResizeSnapshot('axis-length-start'),
+      isFrameHistoryCurrent,
+      commitFrameHistory: (before, mode, reason) => commitGraphResizeHistory(mode, before, makeResizeSnapshot(reason), reason),
       restoreSizingState,
       setAspectLocked: setAspectLockedState,
       setIntrinsicMinSize: updateIntrinsicMinSize,
@@ -3750,6 +3900,7 @@
       commitCartesianLayout,
       clearCartesianLayout,
       getCartesianLayoutPlan: () => committedCartesianPlan || readPersistedCartesianTransaction()?.plan || null,
+      getRequestedCartesianFrame: () => activeCartesianResizeTransaction?.frameRequest || null,
       getCartesianLayoutTransaction: (options = {}) => {
         const transaction = activeCartesianResizeTransaction || readPersistedCartesianTransaction();
         if(!transaction) return null;
@@ -3883,6 +4034,8 @@
         }
         if(aspectCheckbox){
           aspectCheckbox.setAttribute('data-undo-ignore', '1');
+          // The accepted frame transaction owns this layout edit and its history.
+          aspectCheckbox.setAttribute('data-session-ignore-dirty', '1');
           aspectCheckbox.checked = aspectLocked;
           if(aspectCheckbox.__resizerAspectHandler){
             aspectCheckbox.removeEventListener('change', aspectCheckbox.__resizerAspectHandler);
@@ -3891,7 +4044,7 @@
             const aspectPersistReason = event?.isTrusted ? 'checkbox-change' : 'sync-change';
             setAspectLockedState(!!aspectCheckbox.checked, {
               reason: aspectPersistReason,
-              recordUndo: true,
+              recordUndo: event?.isTrusted === true,
               resetAxisRatio: true
             });
           };
@@ -4009,6 +4162,10 @@
             label.append(caption, field, unit);
             sizeGroup.appendChild(label);
           }
+          // Keyboard resizing commits one owner-scoped layout transaction.
+          // Individual digits are transient previews, not DOM history or payload edits.
+          field.setAttribute('data-undo-ignore', '1');
+          field.setAttribute('data-session-ignore-dirty', '1');
           return field;
         };
         graphWidthInput = createSizeField('x', 'Width', 'Graph width in pixels');
@@ -4229,6 +4386,8 @@
       'resizerCartesianInsetTop',
       'resizerCartesianInsetRight',
       'resizerCartesianInsetBottom',
+      'resizerCartesianAxisInsetGap',
+      'resizerCartesianAxisInsetRequested',
       'resizerLockedGeometryRatio',
       'resizerLockedConstraintRatio',
       'resizerLockedGeometryInsetX',
@@ -4288,14 +4447,23 @@
       const rectHeight = parsePositive(liveRect.height);
       const snapshotZoom = Number.isFinite(zoomLevel) && zoomLevel > 0 ? zoomLevel : 1;
       const view = graphView();
+      const owner = resolveResizerTab(container, opts);
+      const layout = owner && Shared.componentLayout?.captureStateFor?.(owner.type, {
+        tabId: owner.id, exact: true, preparation: true, reason: tag
+      });
       const snapshot = {
         tag,
-        width: Number.isFinite(rectWidth) ? Math.round(rectWidth) : parseStylePx(container.style.width),
-        height: Number.isFinite(rectHeight) ? Math.round(rectHeight) : parseStylePx(container.style.height),
+        owner,
+        ownerRevision: owner?.userRevision,
+        documentGeneration: global.Main?.session?.workspaceState?.documentGeneration,
+        resizerApi: container.__sharedResizableBoxApi,
+        layout: layout && Shared.componentLayout.withTabLayoutOverrides(layout, owner),
+        width: parseStylePx(container.style.width) || rectWidth,
+        height: parseStylePx(container.style.height) || rectHeight,
         baseWidth: parsePositive(data.graphWidthPx || data.svgWidth || data.resizerBaseWidth)
-          || (Number.isFinite(rectWidth) ? Math.round(rectWidth / snapshotZoom) : NaN),
+          || (Number.isFinite(rectWidth) ? Number((rectWidth / snapshotZoom).toFixed(6)) : NaN),
         baseHeight: parsePositive(data.graphHeightPx || data.svgHeight || data.resizerBaseHeight)
-          || (Number.isFinite(rectHeight) ? Math.round(rectHeight / snapshotZoom) : NaN),
+          || (Number.isFinite(rectHeight) ? Number((rectHeight / snapshotZoom).toFixed(6)) : NaN),
         styleWidth: container.style.width,
         styleHeight: container.style.height,
         minWidthStyle: container.style.minWidth,
@@ -4325,7 +4493,7 @@
       if(!before || !after) return;
       const widthChanged = (() => {
         if(Number.isFinite(before.width) && Number.isFinite(after.width)){
-          return Math.round(before.width) !== Math.round(after.width);
+          return before.width !== after.width;
         }
         if(before.styleWidth && after.styleWidth){
           return before.styleWidth !== after.styleWidth;
@@ -4334,7 +4502,7 @@
       })();
       const heightChanged = (() => {
         if(Number.isFinite(before.height) && Number.isFinite(after.height)){
-          return Math.round(before.height) !== Math.round(after.height);
+          return before.height !== after.height;
         }
         if(before.styleHeight && after.styleHeight){
           return before.styleHeight !== after.styleHeight;
@@ -4356,6 +4524,37 @@
         || before.graphView?.zoomLevel !== after.graphView?.zoomLevel;
       return widthChanged || heightChanged || aspectChanged || zoomChanged || datasetChanged || viewChanged;
     };
+
+    function isFrameHistoryCurrent(before){
+      const workspace = global.Main?.session?.workspaceState;
+      const owner = before?.owner;
+      return !!owner && workspace?.tabs?.includes(owner) === true
+        && workspace.activeTabId === owner.id
+        && workspace.documentGeneration === before.documentGeneration
+        && resolveResizerTab(container, opts) === owner
+        && container.__sharedResizableBoxApi === before.resizerApi
+        && owner.userRevision === before.ownerRevision;
+    }
+
+    function commitGraphResizeHistory(mode, before, after, reason){
+      const session = global.Main?.session;
+      const owner = before?.owner;
+      if(!isFrameHistoryCurrent(before) || after?.owner !== owner
+        || !before.layout?.svgBox || !after.layout?.svgBox){
+        return false;
+      }
+      // The gesture owns only the graph frame and viewing intent. Replay the
+      // accepted layout through the same owner transaction as panel resizing,
+      // not a closure over the resizer instance that happened to be mounted.
+      if(session.commitTabLayout(owner, after.layout, { reason }) !== true) return false;
+      undoManager?.presentation?.record({
+        tab: owner, label: `resize:${containerLabel}:${mode}`,
+        beforeLayout: { svgBox: before.layout.svgBox, graphView: before.layout.graphView },
+        afterLayout: { svgBox: after.layout.svgBox, graphView: after.layout.graphView },
+        undoReason: `${reason}-undo`, redoReason: `${reason}-redo`
+      });
+      return true;
+    }
 
     const notifyUndoableResize = (mode, before, after, trigger) => {
       if(!hasUndo) return;
@@ -4562,11 +4761,10 @@
           document.removeEventListener('pointermove', onPointerMove);
           document.removeEventListener('pointerup', onPointerUp);
           document.removeEventListener('pointercancel', onPointerCancel);
-          unregisterPointerGesture();
-          unregisterPointerGesture = () => {};
           if(!pointerResizeStarted){
             activeCartesianResizeTransaction = null;
             startSnapshot = null;
+            unregisterPointerGesture();
             return;
           }
           document.documentElement.style.userSelect = '';
@@ -4577,11 +4775,11 @@
               startSnapshot,
               finishReason,
               `drag-${axis}`,
-              'pointer',
               `resizer-drag-${axis}`
             );
             startSnapshot = null;
           }
+          unregisterPointerGesture();
         };
         const onPointerUp = () => {
           finishPointerResize('pointer-end');
@@ -4652,9 +4850,8 @@
           readRectRatio();
         }
         const afterReset = makeResizeSnapshot('dblclick-after');
-        notifyUndoableResize('reset', beforeReset, afterReset, 'dblclick');
         if(applied?.changed){
-          markResizerTabUserModified(container, opts, 'resizer-reset');
+          commitGraphResizeHistory('reset', beforeReset, afterReset, 'resizer-reset');
         }
         debugLog('Debug: resizer size reset', {
           width: container.style.width,
@@ -4682,25 +4879,17 @@
     attachDrag(hHandle, 'y');
     attachDrag(cHandle, 'both');
     if (global.ResizeObserver) {
-      const initialObservedRect = container.getBoundingClientRect?.();
-      if(Number.isFinite(initialObservedRect?.width) && Number.isFinite(initialObservedRect?.height)){
-        lastResizeNotificationSize = {
-          width: initialObservedRect.width,
-          height: initialObservedRect.height
-        };
-      }
+      rememberResizeGeometry();
       resizeObserver = new ResizeObserver(() => {
         if(shouldSuppressObserverResize()){
           return;
         }
-        const rect = container.getBoundingClientRect?.();
-        if(resizerNamespace.isDisplayOnlyZoomResize?.(container, rect)){
+        const rect = measureResizeGeometry();
+        if(!rect || resizerNamespace.isDisplayOnlyZoomResize?.(container, rect)){
           return;
         }
         if(
           lastResizeNotificationSize
-          && Number.isFinite(rect?.width)
-          && Number.isFinite(rect?.height)
           && Math.abs(rect.width - lastResizeNotificationSize.width) <= 0.25
           && Math.abs(rect.height - lastResizeNotificationSize.height) <= 0.25
         ){
@@ -4942,8 +5131,13 @@
     const aspectLocked = svgDataset ? svgDataset.resizerAspectLocked === 'true' : false;
     const storedAspectRatio = svgDataset ? parsePositive(svgDataset.resizerAspectRatio) : NaN;
     const svgRect = svgBox ? svgBox.getBoundingClientRect() : null;
-    const svgCurrentWidth = svgRect ? svgRect.width : NaN;
-    const svgCurrentHeight = svgRect ? svgRect.height : NaN;
+    const readCurrentFigureDimension = dimension => {
+      const inline = svgBox?.style?.[dimension];
+      const declared = isManualResize && /px$/.test(inline || '') ? parseInlinePx(inline) : NaN;
+      return Number.isFinite(declared) && declared > 0 ? declared : Number(svgRect?.[dimension]);
+    };
+    const svgCurrentWidth = readCurrentFigureDimension('width');
+    const svgCurrentHeight = readCurrentFigureDimension('height');
     let cssDefaultWidth = NaN;
     if(!Number.isFinite(datasetDefaultWidth) && svgBox && global.getComputedStyle){
       try {
@@ -5190,7 +5384,7 @@
       if(Number.isFinite(minWidthConstraint) && Number.isFinite(maxWidthConstraint) && maxWidthConstraint < minWidthConstraint){
         maxWidthConstraint = minWidthConstraint;
       }
-      let widthToApply = Math.round(appliedWidth);
+      let widthToApply = appliedWidth;
       let heightToApply = NaN;
       let activeRatio = storedAspectRatio;
       if(aspectLocked && !usesCartesianLayoutTransaction){
@@ -5228,17 +5422,17 @@
         }
       }
       if(Number.isFinite(minWidthConstraint)){
-        widthToApply = Math.max(widthToApply, Math.round(minWidthConstraint));
+        widthToApply = Math.max(widthToApply, minWidthConstraint);
       }
       if(!unlimitedWidth && Number.isFinite(maxWidthConstraint)){
-        widthToApply = Math.min(widthToApply, Math.round(maxWidthConstraint));
+        widthToApply = Math.min(widthToApply, maxWidthConstraint);
       }
       if(!preserveSvgBoxPresentation){
-        setStylePxIfChanged(svgBox.style, 'width', widthToApply);
+        setStyleValueIfChanged(svgBox.style, 'width', px(widthToApply));
         if(allowOverflow){
           setStyleValueIfChanged(svgBox.style, 'maxWidth', 'none');
         }else{
-          setStylePxIfChanged(svgBox.style, 'maxWidth', Math.max(widthToApply, Number.isFinite(datasetDefaultWidth) ? datasetDefaultWidth : widthToApply));
+          setStyleValueIfChanged(svgBox.style, 'maxWidth', px(Math.max(widthToApply, Number.isFinite(datasetDefaultWidth) ? datasetDefaultWidth : widthToApply)));
         }
         if(svgDataset){
           svgDataset.resizerWidth = svgBox.style.width;
@@ -5250,18 +5444,18 @@
           ratioForHeight = Number.isFinite(storedAspectRatio) && storedAspectRatio > 0 ? storedAspectRatio : NaN;
         }
         if(!Number.isFinite(heightToApply) && Number.isFinite(ratioForHeight) && ratioForHeight > 0){
-          heightToApply = Math.round(widthToApply / ratioForHeight);
+          heightToApply = widthToApply / ratioForHeight;
         }
         if(Number.isFinite(heightToApply)){
           if(Number.isFinite(datasetMinHeight)){
-            heightToApply = Math.max(heightToApply, Math.round(datasetMinHeight));
+            heightToApply = Math.max(heightToApply, datasetMinHeight);
           }
           if(Number.isFinite(datasetMaxHeight)){
-            heightToApply = Math.min(heightToApply, Math.round(datasetMaxHeight));
+            heightToApply = Math.min(heightToApply, datasetMaxHeight);
           }
           if(!preserveSvgBoxPresentation){
-            setStylePxIfChanged(svgBox.style, 'height', heightToApply);
-            setStylePxIfChanged(svgBox.style, 'maxHeight', Math.max(heightToApply, Number.isFinite(datasetDefaultHeight) ? datasetDefaultHeight : heightToApply));
+            setStyleValueIfChanged(svgBox.style, 'height', px(heightToApply));
+            setStyleValueIfChanged(svgBox.style, 'maxHeight', px(Math.max(heightToApply, Number.isFinite(datasetDefaultHeight) ? datasetDefaultHeight : heightToApply)));
             if(svgDataset){
               svgDataset.resizerHeight = svgBox.style.height;
             }

@@ -341,6 +341,105 @@ describe('UI events: Scatter', () => {
     expect(document.querySelectorAll('#scatterPlot path[data-scatter-error-bar="1"]').length).toBeGreaterThan(0);
   }, 20000);
 
+  test('Scatter Plot: hides the dataset selector when one series is present', async () => {
+    await activateWorkspace('scatter');
+    await flushAsyncWork(20);
+
+    const scatterComponent = window.Components?.scatter;
+    expect(scatterComponent).toBeTruthy();
+    const formatSelect = document.getElementById('scatterTableFormat');
+    const replicatesInput = document.getElementById('scatterReplicates');
+    formatSelect.value = 'grouped';
+    formatSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+    replicatesInput.value = '3';
+    replicatesInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+
+    const hot = scatterComponent.__ensureHotForActiveTab?.();
+    hot.loadData([
+      ['Labels', 'X title', 'Rep 1', 'Rep 2', 'Rep 3'],
+      ['A', 1, 10, 11, 12],
+      ['B', 2, 14, 15, 16],
+      ['', '', '', '', '']
+    ]);
+    await flushAsyncWork(40);
+
+    const controls = document.querySelector('[data-xy-uncertainty-controls]');
+    expect(controls?.hidden).toBe(false);
+    const scope = controls?.querySelector('[data-xy-uncertainty-field="scope"]');
+    expect(scope?.closest('label')?.hidden).toBe(true);
+
+    const tabId = window.Main?.session?.getActiveTab?.()?.id;
+    const model = scatterComponent.getXYUncertaintyControlModel?.(tabId);
+    expect(model?.series).toHaveLength(1);
+    expect(scatterComponent.setXYUncertaintyControls?.(tabId, {
+      datasetKey: model.series[0].key, uncertaintyDisplay: 'bars'
+    })).toBe(true);
+    await flushAsyncWork(20);
+    expect(scope?.closest('label')?.hidden).toBe(false);
+  }, 20000);
+
+  test('Scatter Plot: hides uncertainty controls without replicate data', async () => {
+    await activateWorkspace('scatter');
+    await flushAsyncWork(20);
+
+    const scatterComponent = window.Components?.scatter;
+    const formatSelect = document.getElementById('scatterTableFormat');
+    const replicatesInput = document.getElementById('scatterReplicates');
+    expect(scatterComponent).toBeTruthy();
+    expect(formatSelect).toBeTruthy();
+    expect(replicatesInput).toBeTruthy();
+
+    formatSelect.value = 'grouped';
+    formatSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+    replicatesInput.value = '1';
+    replicatesInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+
+    const hot = scatterComponent.__ensureHotForActiveTab?.();
+    hot.loadData([
+      ['Labels', 'X title', 'Series A', 'Series B'],
+      ['A', 1, 10, 20],
+      ['B', 2, 14, 22],
+      ['', '', '', '']
+    ]);
+    await flushAsyncWork(40);
+
+    const controls = document.querySelector('[data-xy-uncertainty-controls]');
+    expect(controls?.hidden ?? true).toBe(true);
+  }, 20000);
+
+  test('Scatter Plot: association confidence is hidden while association is disabled', async () => {
+    await activateWorkspace('scatter');
+    await flushAsyncWork(20);
+
+    const scatterComponent = window.Components?.scatter;
+    const metric = document.getElementById('scatterStatType');
+    const confidence = document.getElementById('scatterAssociationConfidenceLevel');
+    const row = document.getElementById('scatterAssociationConfidenceRow');
+    expect(scatterComponent).toBeTruthy();
+    expect(metric).toBeTruthy();
+    expect(confidence).toBeTruthy();
+    expect(row?.hidden).toBe(false);
+
+    confidence.value = '91';
+    confidence.dispatchEvent(new Event('change', { bubbles: true }));
+    metric.value = 'none';
+    metric.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+    expect(row?.hidden).toBe(true);
+    expect(confidence.value).toBe('91');
+    expect(scatterComponent.getPayload?.()?.config?.stats?.associationConfidenceLevel).toBe(91);
+
+    metric.value = 'auto';
+    metric.dispatchEvent(new Event('change', { bubbles: true }));
+    await flushAsyncWork(30);
+    expect(row?.hidden).toBe(false);
+    expect(confidence.value).toBe('91');
+  }, 20000);
+
   test('Scatter Plot: grouped replicates can show individual values without horizontal jitter and hide the toggle when X replicates are enabled', async () => {
     await activateWorkspace('scatter');
     await flushAsyncWork(20);

@@ -27,7 +27,7 @@ function hasSkipPolicy(text) {
 // the existing browser-scope policy. The helper validates supplied paths and
 // enforces strict local release mode; unrelated skips still need browser scope.
 function isGovernedE2ESkip(match) {
-  if (!match?.skipPolicy) return false;
+  if (!match?.skipPolicy || (match.registration && match.registration !== 'direct')) return false;
   if (match.skipPolicy.removalGate === 'private-native-fixture-provisioning') {
     return match.fixtureProvisioningCondition === true && match.privateWitnessCheck === true;
   }
@@ -37,7 +37,19 @@ function isGovernedE2ESkip(match) {
   return /browserName/.test(match.text) && /chromium/i.test(match.text);
 }
 
+function isGovernedJestSkip(match, file) {
+  if (!match?.validRegistration || !match.skipPolicy) return false;
+  const gate = match.skipPolicy.removalGate;
+  if (match.registration === 'privateWitnessTest') {
+    return (match.fixtureKind === 'file' && gate === 'private-native-fixture-provisioning')
+      || (match.fixtureKind === 'directory' && gate === 'external-fixture-provisioning');
+  }
+  return match.registration === 'pythonOracleTest' && file.startsWith('__tests__/statistical-oracle/')
+    && gate === 'python-oracle-provisioning';
+}
+
 module.exports = {
+  isGovernedJestSkip,
   SKIP_POLICY_PATTERN,
   parseSkipPolicy,
   hasSkipPolicy,

@@ -1,4 +1,5 @@
 const { loadProductionBootstrap } = require('../../test-support/productionLoader');
+const { waitForIntegrationOwnerReady } = require('../../test-support/readiness');
 
 describe('Venn shared runtime isolation', () => {
   jest.setTimeout(240000);
@@ -29,6 +30,9 @@ describe('Venn shared runtime isolation', () => {
       }
     }
     await flush();
+    const tab = Main.tabs.getActiveTab();
+    await waitForIntegrationOwnerReady({ type, expectedTabId: tab.id, requireMountedRoot: true,
+      condition: () => window.Components?.[type]?.__boundTabId === tab.id });
   }
 
   beforeEach(() => {

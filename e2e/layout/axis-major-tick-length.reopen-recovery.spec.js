@@ -107,7 +107,33 @@ async function applyArchivePayload(page, type, payload, source) {
 }
 
 async function runRoundTrip(page, type) {
-  await applyLengths(page, type, 7, 11, 'configured');
+  if (type === 'venn') {
+    await applyLengths(page, type, 7, 11, 'configured');
+  } else {
+    // A component-only hydration does not commit an edit to the document.
+    for (const [axis, length] of [['x', '7'], ['y', '11']]) {
+      const rail = page.locator(`#${type}Plot [data-axis-presentation-role="${axis}"] line[data-axis-control="1"]`).first();
+      const point = await rail.evaluate(node => {
+        const rect = node.getBoundingClientRect();
+        // Data marks may cover part of the rail.
+        for (const fraction of [0.33, 0.67, 0.15, 0.85]) {
+          const x = rect.x + rect.width * fraction;
+          const y = rect.y + rect.height * fraction;
+          const hit = document.elementFromPoint(x, y);
+          if (hit?.dataset.axisControl && hit.dataset.axisKey === node.dataset.axisKey) return { x, y };
+        }
+        throw new Error('No accessible point on the ' + node.dataset.axisKey + ' axis');
+      });
+      await page.mouse.click(point.x, point.y);
+      const input = page.getByLabel('Tick length in pixels', { exact: true });
+      await expect(input).toBeVisible();
+      await input.fill(length);
+      await input.press('Enter');
+      await page.keyboard.press('Escape');
+      await waitForComponentOwnerReady(page, type, { requireMountedRoot: true, requireIdle: true });
+    }
+    await expect.poll(() => readLengths(page, type)).toEqual({ x: 7, y: 11 });
+  }
   const manualPayload = await captureArchivePayload(page, type, 'document-snapshot');
   await applyLengths(page, type, null, null, 'manual-reset');
   await applyArchivePayload(page, type, manualPayload, 'file-reopen');

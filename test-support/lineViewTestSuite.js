@@ -127,14 +127,14 @@ function createLineViewTestContext() {
     let drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
     trend.checked = true;
     trend.dispatchEvent(new window.Event('change', { bubbles: true }));
-    await waitForLineLifecycle(drawCursor, { reason: 'line-show-trend-change' });
+    await waitForLineLifecycle(drawCursor, { reason: 'xy-overlay-visibility' });
     drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
     [confidence, prediction].forEach(control => {
       expect(control.disabled).toBe(false);
       control.checked = true;
       control.dispatchEvent(new window.Event('change', { bubbles: true }));
     });
-    await waitForLineLifecycle(drawCursor, { reason: 'line-prediction-intervals-toggle' });
+    await waitForLineLifecycle(drawCursor, { reason: 'xy-overlay-visibility' });
   };
   const getLineOverlayCounts = () => {
     const root = document.querySelector('#linePage:not([hidden])') || document;

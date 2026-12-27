@@ -1,5 +1,55 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForOwnerReady } = require('../../test-support/readiness');
+
+test('completed welcome example cannot invalidate the accepted cache of an inactive owner', async ({ page }) => {
+  test.setTimeout(90_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#welcomeScreen[data-welcome-ready="true"]');
+  await openComponentFromWelcome(page, { type: 'line', pageId: 'linePage' }, { first: true, loadExample: false });
+  const siblingId = await page.evaluate(() => Main.session.getActiveTab().id);
+  await page.locator('#addWorkspaceTab').click();
+  await page.waitForSelector('#welcomeScreen:not([hidden])');
+  await page.evaluate(() => {
+    const commands = Main.desktopCommands;
+    const original = commands.execute;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    window.__welcomeCompletion = { release, accepted: false };
+    commands.execute = async (command, payload) => {
+      const result = await original(command, payload);
+      if (command === 'loadExampleData' && payload?.origin === 'welcome') {
+        window.__welcomeCompletion.accepted = true;
+        await gate;
+      }
+      return result;
+    };
+    window.__welcomeCompletion.promise = Main.tabs.launchWelcomeGraph('line', { loadExample: true })
+      .finally(() => { commands.execute = original; });
+  });
+  await page.waitForFunction(() => window.__welcomeCompletion.accepted);
+  const targetId = await page.evaluate(() => Main.session.getActiveTab().id);
+  await waitForOwnerReady(page, { type: 'line', expectedTabId: targetId, requireIdle: true, requirePublished: true });
+  await page.locator(`.workspace-tab[data-tab-id="${siblingId}"]`).click();
+  await waitForOwnerReady(page, { type: 'line', expectedTabId: siblingId, requireIdle: true });
+  const snapshot = () => page.evaluate(id => {
+    const t = Main.session.workspaceState.tabs.find(tab => tab.id === id);
+    return { revision: t.userRevision, payload: t.payloadSignature, layout: t.layoutSignature,
+      cache: t.archiveRenderCacheSignature, cacheLayout: t.archiveRenderCacheLayoutSignature,
+      hasCache: !!t.archiveRenderCache, dirty: t.payloadDirty };
+  }, targetId);
+  const accepted = await snapshot();
+  expect(accepted.hasCache).toBe(true);
+  expect(accepted.cache).toBe(accepted.payload);
+  expect(accepted.cacheLayout).toBe(accepted.layout);
+  await page.evaluate(async () => {
+    window.__welcomeCompletion.release();
+    await window.__welcomeCompletion.promise;
+  });
+  expect(await snapshot()).toEqual(accepted);
+});
 
 test('a welcome example launch cannot redirect to a same-type tab switched to during activation', async ({ page }) => {
   test.setTimeout(90_000);

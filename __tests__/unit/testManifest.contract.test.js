@@ -138,9 +138,15 @@ describe('generated test manifest', () => {
       evidence: 'shared-modal-lifecycle-browser-contract',
       transition: 'a11y-transition',
       metadataSource: 'explicit'
+    }), expect.objectContaining({
+      id: 'PERSIST.visibility-style-sync',
+      capability: 'panel-visibility',
+      evidence: 'mounted-style-sync-and-owner-preferences',
+      transition: 'hide-statistics-match-styles',
+      metadataSource: 'explicit'
     })]);
     expect(entry.requirementEvidence).toEqual({
-      explicit: 2,
+      explicit: 3,
       inferred: 0,
       critical: ['PERSIST.style-sync-across-tabs']
     });

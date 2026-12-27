@@ -59,6 +59,15 @@ describe('2D Cartesian axis presentation contract', () => {
     expect(api.plan({ ...presentation, axisVisibility: 'both' }, { plotRect: rect, ...ticks }).scaleBars).toEqual({ x: null, y: null });
   });
 
+  test('a linear bar uses the resolved major interval even with only one visible tick', () => {
+    const value = { axisVisibility: 'neither', scaleBars: { enabled: true } };
+    const xIntervalPx = api.linearIntervalPixels({ min: 0, max: 15, step: 3 }, 288);
+    const yIntervalPx = api.linearIntervalPixels({ min: 0, max: 15, step: 3 }, 192);
+    expect(api.plan(value, { plotRect: {x: 0, y: 0, width: 288, height: 192},
+      xTicks: [0], yTicks: [0], xIntervalPx, yIntervalPx }).scaleBars).toEqual({ x: 57.6, y: 38.4 });
+    expect(api.linearIntervalPixels({ min: 0, max: 0, step: 3 }, 192)).toBeNull();
+  });
+
   test('normalization never shares mutable state across owners', () => {
     const a = api.normalize({ frameStyle: 'plain' });
     const b = api.normalize({ frameStyle: 'plain' });

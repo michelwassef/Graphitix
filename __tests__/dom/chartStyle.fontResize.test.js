@@ -11,6 +11,37 @@ describe('chartStyle proportional font resize behavior', () => {
     require('../../js/shared/chartStyle.js');
   });
 
+  test.each([false, true])('font candidate preparation leaves committed metadata intact (manual baseline: %s)', pending => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.getElementById('testSvg');
+    const input = document.getElementById('testFont');
+    Object.assign(svgBox.dataset, { resizerRenderedRawStyleScale: '1', resizerRenderedStyleScale: '1',
+      resizerDefaultWidth: '300', resizerDefaultHeight: '300', resizerProportionalFontResize: 'true',
+      resizerAspectLocked: 'true', resizerFontResizeBaseWidth: '300', resizerFontResizeBaseHeight: '300', fontBasePt: '12' });
+    if(pending) Object.assign(input.dataset, { fontBasePt: '15', fontDisplayPt: '15', fontResizeBaselinePending: 'true' });
+    const before = svgBox.outerHTML;
+    const inputBefore = input.outerHTML;
+    const opts = { svgBox, input, rawSize: pending ? 15 : 12, width: 255, height: 334, zoomScale: 1 };
+    const prepared = chartStyle.prepareScaledFontSize(opts);
+    const projected = chartStyle.projectPreparedFontSizeDataset(prepared, svgBox, { ...svgBox.dataset });
+    expect(svgBox.outerHTML).toBe(before);
+    expect(input.outerHTML).toBe(inputBefore);
+    expect(chartStyle.projectPreparedFontSizeDataset(prepared, document.createElement('div'), {})).toBeNull();
+    expect(chartStyle.publishPreparedFontSize({ ...prepared })).toBe(false);
+    expect(projected.resizerRenderedRawStyleScale).toBe(String(prepared.scaleInfo.rawStyleScale));
+    if(pending){
+      expect(prepared.scaleInfo.fontResizeScale).toBe(1);
+      expect(projected.fontBasePt).toBe('15');
+      expect(projected.resizerFontResizeBaseWidth).toBe('255');
+      expect(projected.resizerFontResizeBaseHeight).toBe('334');
+    }
+    expect(chartStyle.publishPreparedFontSize(prepared)).toBe(true);
+    expect({ ...svgBox.dataset }).toEqual(projected);
+    expect(input.dataset.fontDisplayPt).toBe(String(prepared.displayPt));
+    expect(input.dataset.fontResizeBaselinePending).toBeUndefined();
+    expect(chartStyle.publishPreparedFontSize(prepared)).toBe(false);
+  });
+
   test('proportional font resize is opt-in and independent from lock ratio', () => {
     const { chartStyle } = window.Shared;
     const svgBox = document.getElementById('testSvg');
@@ -32,7 +63,7 @@ describe('chartStyle proportional font resize behavior', () => {
     const resizedWidth = 900;
     const resizedHeight = 400;
 
-    const disabled = chartStyle.resolveScaledFontSize({
+    const disabled = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: resizedWidth,
       height: resizedHeight,
@@ -42,6 +73,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(disabled)).toBe(true);
 
     expect(disabled.proportionalFontResize).toBe(false);
     expect(disabled.scaledPx).toBeCloseTo(disabled.px, 5);
@@ -50,7 +82,7 @@ describe('chartStyle proportional font resize behavior', () => {
 
     chartStyle.setProportionalFontResize(true, { scopeId, svgBox, force: true });
 
-    const enabled = chartStyle.resolveScaledFontSize({
+    const enabled = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: resizedWidth,
       height: resizedHeight,
@@ -60,6 +92,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(enabled)).toBe(true);
 
     expect(enabled.proportionalFontResize).toBe(true);
     expect(enabled.scaledPx).toBeCloseTo(Math.round(enabled.px * 1.5), 5);
@@ -67,7 +100,7 @@ describe('chartStyle proportional font resize behavior', () => {
     svgBox.dataset.resizerAspectLocked = 'true';
     svgBox.dataset.resizerLastAxis = 'both';
     delete svgBox.dataset.resizerUnlockedStyleScaleBase;
-    const enabledAspectLocked = chartStyle.resolveScaledFontSize({
+    const enabledAspectLocked = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: resizedWidth,
       height: 600,
@@ -77,6 +110,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(enabledAspectLocked)).toBe(true);
 
     expect(enabledAspectLocked.proportionalFontResize).toBe(true);
     expect(enabledAspectLocked.scaleInfo.aspectLocked).toBe(true);
@@ -101,7 +135,7 @@ describe('chartStyle proportional font resize behavior', () => {
     fontInput.dataset.fontBasePt = '12';
 
     chartStyle.setProportionalFontResize(true, { scopeId, svgBox, force: true });
-    const shrunk = chartStyle.resolveScaledFontSize({
+    const shrunk = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: 300,
       height: defaultHeight,
@@ -111,6 +145,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(shrunk)).toBe(true);
 
     expect(shrunk.proportionalFontResize).toBe(true);
     expect(shrunk.displayPt).toBeCloseTo(6, 1);
@@ -119,7 +154,7 @@ describe('chartStyle proportional font resize behavior', () => {
     svgBox.dataset.resizerBaseHeight = String(defaultHeight);
     chartStyle.setProportionalFontResize(false, { scopeId, svgBox });
 
-    const disabledAfterToggle = chartStyle.resolveScaledFontSize({
+    const disabledAfterToggle = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: 900,
       height: defaultHeight,
@@ -129,6 +164,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(disabledAfterToggle)).toBe(true);
 
     expect(disabledAfterToggle.proportionalFontResize).toBe(false);
     expect(disabledAfterToggle.displayPt).toBeCloseTo(shrunk.displayPt, 5);
@@ -136,7 +172,7 @@ describe('chartStyle proportional font resize behavior', () => {
 
     svgBox.dataset.resizerBaseWidth = '900';
     chartStyle.setProportionalFontResize(true, { scopeId, svgBox });
-    const enlargedFromCommittedBaseline = chartStyle.resolveScaledFontSize({
+    const enlargedFromCommittedBaseline = chartStyle.prepareScaledFontSize({
       rawSize: fontInput.value,
       width: 1200,
       height: defaultHeight,
@@ -146,6 +182,7 @@ describe('chartStyle proportional font resize behavior', () => {
       input: fontInput,
       scopeId
     });
+    expect(chartStyle.publishPreparedFontSize(enlargedFromCommittedBaseline)).toBe(true);
 
     expect(enlargedFromCommittedBaseline.proportionalFontResize).toBe(true);
     const expectedRoundedPt = chartStyle.pxToPt(Math.round(chartStyle.ptToPx(shrunk.displayPt) * (1200 / 900)));
@@ -167,6 +204,9 @@ describe('chartStyle proportional font resize behavior', () => {
       defaultHeight: 427,
       svgBox
     });
+    expect(svgBox.dataset.resizerRenderedRawStyleScale).toBeUndefined();
+    const prepared = chartStyle.prepareScaledFontSize({ rawSize: 12, width: 566, height: 340, defaultWidth: 427, defaultHeight: 427, svgBox });
+    expect(chartStyle.publishPreparedFontSize(prepared)).toBe(true);
     expect(Number(svgBox.dataset.resizerRenderedRawStyleScale)).toBeCloseTo(rawScale, 5);
     expect(Number(svgBox.dataset.resizerRenderedStyleScale)).toBeCloseTo(1, 5);
     const tinyResize = chartStyle.computeResizeScale({

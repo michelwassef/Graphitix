@@ -1,12 +1,12 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 async function loadScatterExample(page) {
-  await expect(page.locator('#scatterLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   await page.waitForFunction(() => {
     const hot = window.Components?.scatter?.__getActiveHot?.();
     const data = hot?.getData?.() || [];
@@ -117,8 +117,17 @@ test('constrained 5PL preserves estimated parameter count and residual df across
     }
   });
   await page.locator('#scatterRegressionMode').selectOption('doseResponse4pl');
-  await page.locator('#scatterParameterConstraintsJson').fill(JSON.stringify({Bottom:{value:0,fixed:true}}));
-  await expect(page.locator('#scatterFitSpecStatus')).toContainText('Parameter constraints are not supported');
+  // Fixed parameters are now supported by 4PL; arbitrary bounds remain invalid.
+  const readAccepted=()=>page.evaluate(()=>{
+    const tab=Main.session.getActiveTab();
+    return {regression:tab.payload.config.regression,stats:tab.payload.config.stats,
+      revision:tab.userRevision,views:tab.payload.dataViews};
+  });
+  const accepted=await readAccepted();
+  await page.locator('#scatterParameterConstraintsJson').fill(JSON.stringify({Bottom:{min:0,max:1}}));
+  await page.locator('#scatterParameterConstraintsJson').dispatchEvent('change');
+  await expect(page.locator('#scatterFitSpecStatus')).toContainText('4PL supports explicit fixed parameter values only');
+  expect(await readAccepted()).toEqual(accepted);
   await page.locator('#scatterComputeStats').click();
   await expect(page.locator('#scatterStatsStatus')).not.toContainText('Statistics up to date.');
   expect(await page.evaluate(() => window.Components.scatter.getPayload().config.stats.precomputedStats?.regression || null)).toBeNull();

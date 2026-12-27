@@ -303,6 +303,171 @@ describe('componentLifecycle — lifecycle events', () => {
   });
 });
 
+describe('componentLifecycle — owner draw publication receipts', () => {
+  let owner, peer, workspace, records;
+  beforeEach(() => {
+    loadFresh();
+    owner = { id: 'tab-a', type: 'pca', userRevision: 7 };
+    peer = { id: 'tab-b', type: 'pca' };
+    workspace = { tabs: [owner, peer], activeTabId: owner.id, documentGeneration: 1 };
+    window.Main = { session: { workspaceState: workspace } };
+    records = new Map([[owner, { generation: 1 }], [peer, { generation: 1 }]]);
+    window.Shared.workspaceTabs = { getSessionRecord: tab => records.get(tab) };
+  });
+  afterEach(() => { delete window.Main; });
+  const settle = (receipt, phase) => lc.settleOwnerDrawPublication(receipt, {
+    action: 'draw-settled', phase
+  });
+
+  test('superseded cancellation cannot invalidate the latest completed owner publication', () => {
+    const first = lc.beginOwnerDrawPublication('pca', owner.id);
+    const second = lc.beginOwnerDrawPublication('pca', owner.id);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+    expect(lc.canReuseOwnerDrawPublication(peer)).toBe(true);
+    const accepted = settle(second, 'complete');
+    expect(accepted.details.publication).toMatchObject({ current: true, accepted: true });
+    expect(lc.isTrackedDrawSettlement(accepted)).toBe(true);
+    const cancelled = settle(first, 'cancelled');
+    expect(cancelled.details.publication).toMatchObject({ current: false, accepted: false });
+    expect(lc.isTrackedDrawSettlement(cancelled)).toBe(true);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(true);
+    expect(lc.canReuseOwnerDrawPublication(peer)).toBe(true);
+  });
+
+  test.each(['unchanged', 'mutated scene', 'replaced scene', 'mutated payload', 'no prior acceptance'])('retained endpoint requires exact prior publication: %s', variant => {
+    const frame = document.createElement('div');
+    const plot = document.createElement('div');
+    plot.innerHTML = '<svg><path d="M0 0L1 1"/></svg>';
+    frame.appendChild(plot);
+    document.body.appendChild(frame);
+    try {
+      if(variant !== 'no prior acceptance') settle(lc.beginOwnerDrawPublication('pca', owner.id), 'complete');
+      const attempt = lc.beginOwnerDrawPublication('pca', owner.id, { frame, plot });
+      if(variant === 'mutated scene') plot.querySelector('path').setAttribute('d', 'M0 0L2 2');
+      if(variant === 'replaced scene') plot.replaceChildren(plot.firstChild.cloneNode(true));
+      if(variant === 'mutated payload') owner.payload = {};
+      const result = lc.settleOwnerDrawPublication(attempt, { action: 'draw-settled', phase: 'cancelled' }, { retainPrevious: true });
+      expect(result.phase).toBe('cancelled');
+      expect(result.details.publication.accepted).toBe(false);
+      expect(result.details.publication.retained === true).toBe(variant === 'unchanged');
+      expect(lc.canReuseOwnerDrawPublication(owner)).toBe(variant === 'unchanged');
+    } finally { frame.remove(); }
+  });
+
+  test('hidden Graph draw settles cancelled and cannot certify reuse until reveal', () => {
+    window.Main.session.readPanelVisibility = tab => ({
+      graph: tab?.uiState?.panelVisibility?.graph !== false,
+      statistics: tab?.uiState?.panelVisibility?.statistics !== false
+    });
+    owner.uiState = { panelVisibility: { graph: false, statistics: true } };
+    expect(lc.isGraphHidden('pca', { tabId: owner.id })).toBe(true);
+    expect(lc.isGraphHidden('pca', { tabId: peer.id })).toBe(false);
+    expect(lc.isGraphHidden('line', { tabId: owner.id })).toBe(false);
+    const hiddenAttempt = lc.beginOwnerDrawPublication('pca', owner.id);
+    const settled = settle(hiddenAttempt, 'complete');
+    expect(settled.phase).toBe('cancelled');
+    expect(settled.details.requestedPhase).toBe('complete');
+    expect(settled.details.publication).toMatchObject({
+      current: true,
+      accepted: false,
+      graphHiddenSuppressed: true
+    });
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+    owner.uiState = null;
+    const revealedAttempt = lc.beginOwnerDrawPublication('pca', owner.id);
+    const revealed = settle(revealedAttempt, 'complete');
+    expect(revealed.phase).toBe('complete');
+    expect(revealed.details.publication).toMatchObject({ current: true, accepted: true });
+    expect(revealed.details.publication.graphHiddenSuppressed).toBeUndefined();
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(true);
+  });
+
+  test('reveal before settlement cannot certify a draw that started hidden', () => {
+    window.Main.session.readPanelVisibility = tab => ({
+      graph: tab?.uiState?.panelVisibility?.graph !== false,
+      statistics: tab?.uiState?.panelVisibility?.statistics !== false
+    });
+    owner.uiState = { panelVisibility: { graph: false, statistics: true } };
+    const attempt = lc.beginOwnerDrawPublication('pca', owner.id);
+    owner.uiState = null;
+    const settled = settle(attempt, 'complete');
+    expect(settled.phase).toBe('cancelled');
+    expect(settled.details.requestedPhase).toBe('complete');
+    expect(settled.details.publication).toMatchObject({
+      current: true,
+      accepted: false,
+      graphHiddenSuppressed: true
+    });
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+  });
+
+  test('mid-draw hidden suppression stays effective after reveal until settlement', () => {
+    window.Main.session.readPanelVisibility = tab => ({
+      graph: tab?.uiState?.panelVisibility?.graph !== false,
+      statistics: tab?.uiState?.panelVisibility?.statistics !== false
+    });
+    const attempt = lc.beginOwnerDrawPublication('pca', owner.id);
+    expect(lc.markOwnerDrawGraphHidden('pca', owner.id)).toBe(true);
+    const settled = settle(attempt, 'complete');
+    expect(settled.phase).toBe('cancelled');
+    expect(settled.details.requestedPhase).toBe('complete');
+    expect(settled.details.publication).toMatchObject({
+      current: true,
+      accepted: false,
+      graphHiddenSuppressed: true
+    });
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+  });
+
+  test.each(['cancelled', 'error', 'skipped'])('current %s blocks reuse until an accepted replacement', status => {
+    const first = lc.beginOwnerDrawPublication('pca', owner.id);
+    expect(settle(first, status).details.publication).toMatchObject({ current: true, accepted: false });
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+    expect(settle(first, 'complete').details.publication.current).toBe(false);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+    const replacement = lc.beginOwnerDrawPublication('pca', owner.id);
+    expect(settle(replacement, 'complete').details.publication.accepted).toBe(true);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(true);
+  });
+
+  test.each(['switch', 'generation', 'replace record', 'document', 'replace owner', 'user revision', 'linked source revision', 'linked source reassignment'])('late completion cannot certify an obsolete %s', invalidation => {
+    const source = { revision: 3 };
+    if (invalidation.startsWith('linked source')) {
+      owner.datasetId = 'source-a';
+      window.Main.session.linkedDatasetStore = new Map([['source-a', source]]);
+    }
+    const receipt = lc.beginOwnerDrawPublication('pca', owner.id);
+    if (invalidation === 'user revision') owner.userRevision++;
+    if (invalidation === 'linked source revision') source.revision++;
+    if (invalidation === 'linked source reassignment') owner.datasetId = 'source-b';
+    if (invalidation === 'switch') workspace.activeTabId = peer.id;
+    if (invalidation === 'generation') records.get(owner).generation++;
+    if (invalidation === 'replace record') records.set(owner, { generation: 1 });
+    if (invalidation === 'document') workspace.documentGeneration++;
+    if (invalidation === 'replace owner') workspace.tabs[0] = { ...owner };
+    expect(settle(receipt, 'complete').details.publication).toMatchObject({ current: false, accepted: false });
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(false);
+    expect(lc.canReuseOwnerDrawPublication(peer)).toBe(true);
+  });
+
+  test('changing graph family does not inherit its former draw outcome', () => {
+    const receipt = lc.beginOwnerDrawPublication('pca', owner.id);
+    owner.type = 'line';
+    expect(settle(receipt, 'cancelled').details.publication.current).toBe(false);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(true);
+    expect(lc.canReuseOwnerDrawPublication(peer)).toBe(true);
+  });
+
+  test('accepted cache restoration supersedes an earlier draw receipt for the exact owner', () => {
+    const first = lc.beginOwnerDrawPublication('pca', owner.id);
+    expect(lc.beginOwnerDrawPublication('pca', peer.id)).toBeNull();
+    expect(lc.beginOwnerDrawPublication('line', owner.id)).toBeNull();
+    expect(lc.acceptRestoredOwnerDrawPublication(owner)).toBe(true);
+    expect(settle(first, 'cancelled').details.publication.current).toBe(false);
+    expect(lc.canReuseOwnerDrawPublication(owner)).toBe(true);
+  });
+});
+
 describe('componentLifecycle — shouldSuppressDraw', () => {
   beforeEach(loadFresh);
 

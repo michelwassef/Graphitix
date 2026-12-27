@@ -3,6 +3,9 @@
 
   const Shared = global.Shared = global.Shared || {};
   const namespace = Shared.colorSchemes = Shared.colorSchemes || {};
+  if(!Shared.datasetPresentation && typeof require === 'function'){
+    require('./datasetPresentation.js');
+  }
 
   const catalog = Shared.themeCatalog;
   const {
@@ -247,11 +250,372 @@
     return input && typeof input === 'object' ? input : {};
   }
 
+  const isQuantitative = type => type === 'heatmap' || type === 'surface';
+
+  function quantitativeStyle(type){
+    const tab = getActiveTab();
+    if(tab?.type !== type) return null;
+    return global.Components?.[type]?.getQuantitativeStyle?.(tab.id) || null;
+  }
+
+  function quantitativeSelection(type, options){
+    const style = quantitativeStyle(type);
+    if(type === 'surface'){
+      const tab = getActiveTab();
+      const ramp = tab?.type === type ? tab.payload?.config?.settings?.colorRamp : null;
+      const palette = style?.palette ?? ramp?.palette ?? ramp ?? 'viridis';
+      return Array.isArray(palette) ? CUSTOM_SCHEME_ID : 'surface-' + palette;
+    }
+    const payload = style ? null : getComparisonPayload(type, options);
+    const colors = payload?.config?.colors;
+    const palette = style?.palette ?? colors?.palette ?? (payload?.config?.view === 'values' && colors?.valueRamp);
+    if(typeof palette === 'string') return 'surface-' + palette;
+    if(Array.isArray(palette) && !style?.legacy) return CUSTOM_SCHEME_ID;
+
+    // Historical files store their named triple and its editable stops.
+    // Only the recorded preset can supply a name, never a nearest match.
+    const schemeId = readActiveSchemeForType(type);
+    const scheme = getScheme(schemeId);
+    const triple = isScientificScheme(scheme) ? getScientificDefaults(type)?.diverging : scheme.diverging;
+    const matches = stopKeys.every((key, index) => {
+      const color = style?.palette[index] ?? colors?.[key];
+      return !color || normalizeHexColor(color) === normalizeHexColor(triple?.[key]);
+    });
+    return matches ? schemeId : CUSTOM_SCHEME_ID;
+  }
+
+  function customStops(palette){
+    if(Array.isArray(palette)) return palette;
+    const stops = Shared.quantitativeRamp.getPresetRamp(palette).stops;
+    return [stops[0].color, stops[Math.floor(stops.length / 2)].color, stops.at(-1).color];
+  }
+
+  // The format toolbar and the preset picker are two projections of the
+  // same owner. Opening a quantitative editor must keep its preset action
+  // reachable even when the configuration pane is longer than the viewport.
+  namespace.revealQuantitativePreset = function(type){
+    const active = getActiveTab();
+    const root = resolveTabScopedRoot(type, active, {allowPageFallback:!Shared.workspaceTabs});
+    const picker = root?.querySelector('[data-color-scheme-toggle="1"]');
+    if(resolveActiveControlOwner(picker,type)) picker.scrollIntoView({block:'nearest',inline:'nearest'});
+  };
+
+  function showQuantitativeControls(type){
+    if(type === 'heatmap'){
+      global.Components.heatmap.showQuantitativeControls();
+      return;
+    }
+    const toolbar = Shared.getWorkspaceToolbarApi();
+    const host = toolbar.resolveHost(type);
+    if(!host) return;
+    Shared.hideAllFormatControls({ force: true });
+    const { panel, row } = toolbar.createSubPanel({
+      title: 'Surface colors',
+      panelClass: 'quantitative-colors-panel',
+      rowClass: 'workspace-toolbar__form workspace-toolbar__form--single additional-line-controls-panel__row'
+    });
+    namespace.createQuantitativeFields(type, row);
+    toolbar.mountPanels(host, [panel]);
+    toolbar.showHost(host);
+    namespace.syncQuantitativeFields(type, host);
+    namespace.revealQuantitativePreset(type);
+  }
+
+  const stopKeys = ['negative', 'zero', 'positive'];
+  const stopLabels = ['Low', 'Middle', 'High'];
+
+  // The number displayed during a keyboard/wheel gesture is an editor draft,
+  // not a second style model. A render notification may update effective
+  // placeholders without erasing that draft. Admission still requires the
+  // same semantic authority the editor originally projected.
+  const quantitativeNumericProjections = new WeakMap();
+  function quantitativeNumericAuthority(style, key){
+    const { palette, scale, correlation } = style;
+    return JSON.stringify(key === 'stopCount'
+      ? [!!correlation, palette, scale.interpolation ?? 'nearest']
+      : [!!correlation, scale.mode, scale.min ?? null, scale.max ?? null, scale.center ?? null]);
+  }
+
+  function projectQuantitativeNumber(input, style, value){
+    const authority = quantitativeNumericAuthority(style, input.dataset.quantitativeField);
+    const previous = quantitativeNumericProjections.get(input);
+    const wheel = Shared.workspaceToolbar?.getNumericWheelPhase?.(input) === 'active';
+    if(previous?.authority === authority && (previous.editing || wheel)) return;
+    const text = String(value ?? '');
+    quantitativeNumericProjections.set(input, { authority, value: text, editing: false });
+    if(input.value !== text || input.validity.badInput) input.value = text;
+  }
+
+  function bindQuantitativeNumber(input, current, commit, sync){
+    input.dataset.preparedNumericDraft = '1';
+    input.addEventListener('input', () => {
+      const projection = quantitativeNumericProjections.get(input);
+      if(projection) projection.editing = true;
+    });
+    const cancel = () => {
+      const projection = quantitativeNumericProjections.get(input);
+      if(projection) projection.editing = false;
+      sync();
+    };
+    input.addEventListener('change', () => {
+      const projection = quantitativeNumericProjections.get(input);
+      const style = current();
+      if(projection) projection.editing = false;
+      const changed = projection && (input.value !== projection.value || input.validity.badInput);
+      if(style && !input.disabled && changed && projection.authority ===
+        quantitativeNumericAuthority(style, input.dataset.quantitativeField)) commit(style);
+      sync();
+    });
+    input.addEventListener('keydown', event => { if(event.key === 'Escape') cancel(); });
+    input.addEventListener('blur', () => {
+      if(quantitativeNumericProjections.get(input)?.editing && !Shared.workspaceToolbar?.getNumericWheelPhase?.(input)) cancel();
+    });
+    const wheelEnd = Shared.workspaceToolbar?.numericWheelEndEventName;
+    if(wheelEnd) input.addEventListener(wheelEnd, event => { if(event.detail?.committed !== true) cancel(); });
+  }
+
+  namespace.createQuantitativeFields = function createQuantitativeFields(type, form){
+    const doc = form.ownerDocument;
+    const tabId = getActiveTab()?.id;
+    const component = global.Components[type];
+    const current = () => form.isConnected && tabId && getActiveTab()?.id === tabId && quantitativeStyle(type);
+    const sync = () => { if(form.parentElement) namespace.syncQuantitativeFields(type, form.parentElement); };
+    form.dataset.quantitativeOwner = tabId;
+    form.dataset.quantitativeType = type;
+    const field = (key, label, inputType) => {
+      const wrapper = doc.createElement('label');
+      wrapper.className = 'additional-line-controls-panel__field';
+      const caption = doc.createElement('span');
+      caption.className = 'additional-line-controls-panel__field-label';
+      caption.textContent = label;
+      const select = inputType === 'select';
+      const input = doc.createElement(select ? 'select' : 'input');
+      if(!select) input.type = inputType;
+      input.dataset.undoIgnore = '1';
+      // Only the owner command records accepted changes.
+      input.dataset.sessionIgnoreDirty = '1';
+      input.dataset.quantitativeField = key;
+      if(inputType !== 'color'){
+        input.className = 'additional-line-controls-panel__input';
+        if(select) input.classList.add('additional-line-controls-panel__input--select');
+      }
+      wrapper.append(caption, input);
+      form.appendChild(wrapper);
+      return input;
+    };
+    stopKeys.forEach((key, index) => {
+      const input = field(key, stopLabels[index], 'color');
+      if(type === 'heatmap') input.dataset.heatmapPaletteKey = key;
+      const commit = color => {
+        const style = current();
+        if(!Array.isArray(style?.palette) || input.disabled) return;
+        const accepted = component.changeQuantitativeStyle(tabId, {
+          stop: { index: index === 2 ? style.palette.length - 1 : index, color }
+        });
+        if(!accepted) namespace.syncQuantitativeFields(type, form.parentElement);
+      };
+      Shared.attachColorPickerNear(input, () => current()
+        ? { ownerTabId: tabId, target: { onOverlayChange: commit } } : null);
+      input.addEventListener('change', () => commit(input.value));
+    });
+    const count = field('stopCount', 'Color stops', 'number');
+    count.min = '2';
+    count.max = String(Shared.quantitativeRamp.MAX_PALETTE_STOPS);
+    count.step = '1';
+    count.title = 'Changing the number of stops resamples the current palette';
+    bindQuantitativeNumber(count, current, style => {
+      if(!Array.isArray(style.palette)) return;
+      try{
+        const palette = Shared.quantitativeRamp.resamplePalette(style.palette, count.valueAsNumber, style.scale.interpolation);
+        if(palette.length !== style.palette.length){
+          component.changeQuantitativeStyle(tabId, { palette });
+        }
+      }catch(error){
+        if(!(error instanceof RangeError)) throw error;
+        count.setCustomValidity(error.message);
+        count.reportValidity();
+        count.setCustomValidity('');
+      }
+    }, sync);
+    const stopIndex = field('stopIndex', 'Stop', 'select');
+    const selectedColor = field('stopColor', 'Stop color', 'color');
+    const commitSelectedColor = (index, length, color) => {
+      const style = current();
+      if(!Array.isArray(style?.palette) || selectedColor.disabled
+        || style.palette.length !== length || Number(stopIndex.value) !== index) return;
+      if(!component.changeQuantitativeStyle(tabId, { stop: { index, color } })){
+        namespace.syncQuantitativeFields(type, form.parentElement);
+      }
+    };
+    stopIndex.addEventListener('change', () => namespace.syncQuantitativeFields(type, form.parentElement));
+    selectedColor.addEventListener('change', () => {
+      const style = current();
+      if(Array.isArray(style?.palette)) commitSelectedColor(Number(stopIndex.value), style.palette.length, selectedColor.value);
+    });
+    Shared.attachColorPickerNear(selectedColor, () => {
+      const style = current();
+      if(!Array.isArray(style?.palette) || selectedColor.disabled) return null;
+      const index = Number(stopIndex.value), length = style.palette.length;
+      return { ownerTabId: tabId, target: { onOverlayChange: color => commitSelectedColor(index, length, color) } };
+    });
+    const mode = field('mode', 'Scale', 'select');
+    for(const [value, label] of [['signed','Automatic (signed)'], ['linear','Linear'], ['centered','Centered']]){
+      if(value === 'signed' && type !== 'heatmap') continue;
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      mode.appendChild(option);
+    }
+    const commitScale = input => {
+      if(!current() || input.disabled) return;
+      const key = input.dataset.quantitativeField;
+      const value = input === mode ? input.value
+        : input.value === '' && key !== 'center' && !input.validity.badInput ? null : input.valueAsNumber;
+      try{
+        component.changeQuantitativeStyle(tabId, { scale: { [key]: value } });
+      }catch(error){
+        if(!(error instanceof RangeError)) throw error;
+        input.setCustomValidity(error.message);
+        input.reportValidity();
+        input.setCustomValidity('');
+      }
+    };
+    mode.addEventListener('change', () => { commitScale(mode); sync(); });
+    const interpolation = field('interpolation', 'Color interpolation', 'select');
+    for(const [value, label] of [['nearest', 'Nearest RGB'], ['toward-next', 'Toward next stop']]){
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      interpolation.appendChild(option);
+    }
+    interpolation.addEventListener('change', () => {
+      if(!current() || interpolation.disabled) return;
+      component.changeQuantitativeStyle(tabId, { scale: { interpolation: interpolation.value } });
+      namespace.syncQuantitativeFields(type, form.parentElement);
+    });
+    if(type === 'heatmap'){
+      const outOfRange = field('outOfRange', 'Outside color range', 'select');
+      for(const [value, label] of [['clip', 'Use endpoint colors'], ['missing', 'Use missing-value color']]){
+        const option = doc.createElement('option');
+        option.value = value;
+        option.textContent = label;
+        outOfRange.appendChild(option);
+      }
+      outOfRange.addEventListener('change', () => {
+        if(!current() || outOfRange.disabled) return;
+        component.changeQuantitativeStyle(tabId, { scale: { outOfRange: outOfRange.value } });
+        namespace.syncQuantitativeFields(type, form.parentElement);
+      });
+      const missing = field('missingColor', 'Missing values', 'color');
+      const commit = color => {
+        if(!current() || missing.disabled) return;
+        component.changeQuantitativeStyle(tabId, { missingColor: color });
+        namespace.syncQuantitativeFields(type, form.parentElement);
+      };
+      Shared.attachColorPickerNear(missing, () => current()
+        ? { ownerTabId: tabId, target: { onOverlayChange: commit } } : null);
+      missing.addEventListener('change', () => commit(missing.value));
+    }
+    for(const [key, label] of [['min','Min'], ['center','Center'], ['max','Max']]){
+      const input = field(key, label, 'number');
+      input.step = 'any';
+      if(type === 'heatmap' && key !== 'center'){
+        input.parentElement.dataset.heatmapValueScaleField = '1';
+        input.dataset.heatmapValueScaleBound = key;
+        input.setAttribute('aria-label', 'Heatmap ' + key + ' scale bound');
+      }
+      bindQuantitativeNumber(input, current, () => commitScale(input), sync);
+    }
+  };
+
+  namespace.syncQuantitativeFields = function syncQuantitativeFields(type, root){
+    const forms = root.querySelectorAll('[data-quantitative-type="' + type + '"]');
+    if(!forms.length) return;
+    const style = quantitativeStyle(type);
+    if(!style) return;
+    const { palette, scale, correlation, stats } = style;
+    forms.forEach(form => {
+      const active = form.dataset.quantitativeOwner === getActiveTab()?.id;
+      const custom = Array.isArray(palette);
+      const multiple = custom && palette.length > 3;
+      form.querySelectorAll('[data-quantitative-field]').forEach(input => {
+        const key = input.dataset.quantitativeField;
+        const index = stopKeys.indexOf(key);
+        const wrapper = input.parentElement;
+        const visible = active && (index >= 0
+          ? custom && !multiple && (index !== 1 || palette.length === 3)
+          : key === 'stopCount' ? custom
+          : key === 'stopIndex' || key === 'stopColor' ? multiple
+          : key === 'interpolation' || key === 'missingColor' || (!correlation && (key !== 'center' || scale.mode === 'centered')));
+        if(!visible) quantitativeNumericProjections.delete(input);
+        wrapper.hidden = !visible;
+        input.disabled = !visible;
+        if(!visible) return;
+        if(key === 'missingColor'){
+          input.value = style.missingColor ?? '#d0d0d0';
+        }else if(key === 'stopCount'){
+          projectQuantitativeNumber(input, style, palette.length);
+        }else if(key === 'stopIndex'){
+          if(input.options.length !== palette.length){
+            const previous = Number(input.value);
+            input.replaceChildren(...palette.map((_, i) => {
+              const option = form.ownerDocument.createElement('option');
+              option.value = String(i);
+              option.textContent = `${i + 1} (${Number((100 * i / (palette.length - 1)).toFixed(2))}%)`;
+              return option;
+            }));
+            input.value = String(Math.min(previous, palette.length - 1));
+          }
+        }else if(key === 'stopColor'){
+          const index = Number(form.querySelector('[data-quantitative-field="stopIndex"]').value);
+          input.value = palette[index];
+        }else if(index >= 0){
+          const label = style.legacy ? ['Negative','Neutral','Positive'][index] : stopLabels[index];
+          wrapper.firstElementChild.textContent = label;
+          input.setAttribute('aria-label', label + ' ' + type + ' color');
+          input.value = palette[index === 2 ? palette.length - 1 : index];
+        }else{
+          if(key === 'interpolation'){
+            input.value = scale.interpolation ?? 'nearest';
+            return;
+          }
+          if(key === 'outOfRange'){
+            input.value = scale.outOfRange ?? 'clip';
+            return;
+          }
+          if(key === 'mode'){
+            input.title = 'Automatic (signed) uses a symmetric range for mixed signs and the corresponding half of the palette for single-sign data. Linear uses the full palette; Centered uses an explicit midpoint.';
+          }else{
+            const domain = Shared.quantitativeRamp.resolveDomain(stats, scale, { persisted: true });
+            const resolved = key === 'center' ? scale.center : domain?.[key === 'min' ? 'domainMin' : 'domainMax'];
+            const automatic = Number.isFinite(resolved) ? Number(resolved.toPrecision(5)) : null;
+            input.placeholder = automatic == null ? 'Auto' : String(automatic);
+            input.title = key === 'center' ? 'Value at the midpoint of the palette'
+              : scale.mode === 'centered' ? 'Leave blank for a symmetric extent around the center'
+                : scale.mode === 'signed' ? 'Leave blank for automatic signed bounds' : 'Leave blank to use the data ' + key;
+          }
+          if(input.type === 'number') projectQuantitativeNumber(input, style, scale[key]);
+          else input.value = scale[key] ?? '';
+        }
+      });
+    });
+  };
+
   function renderSchemeSwatches(doc, schemeId, options){
     const opts = options || {};
     const limit = Number.isFinite(opts.limit) ? Math.max(1, Math.floor(opts.limit)) : 5;
     const swatches = doc.createElement('span');
     swatches.className = 'color-scheme-picker__swatches';
+    if(isQuantitative(opts.type)){
+      const custom = schemeId === CUSTOM_SCHEME_ID;
+      const palette = custom ? quantitativeStyle(opts.type)?.palette : catalog.getScheme(schemeId)?.surfaceRamp;
+      if(palette){
+        const stops = custom ? customStops(palette) : Shared.quantitativeRamp.getPresetRamp(palette).stops.map(stop => stop.color);
+        swatches.classList.add('color-scheme-picker__gradient');
+        swatches.style.setProperty('--palette-gradient', 'linear-gradient(to right,' + stops.join(',') + ')');
+        return swatches;
+      }
+    }
     if(schemeId === CUSTOM_SCHEME_ID){
       swatches.classList.add('color-scheme-picker__swatches--custom');
       return swatches;
@@ -288,6 +652,52 @@
     }
   }
 
+  function createPaletteChoice(doc){
+    const choice = doc.createElement('div');
+    choice.className = 'color-scheme-picker__choice';
+    choice.dataset.colorSchemeChoice = '1';
+    choice.setAttribute('popover', 'manual');
+    choice.setAttribute('role', 'dialog');
+    choice.setAttribute('aria-label', 'Apply color scheme');
+    choice.hidden = true;
+
+    const choiceTitle = doc.createElement('div');
+    choiceTitle.className = 'color-scheme-picker__choice-title';
+    choiceTitle.textContent = 'Custom colors detected';
+
+    const choiceDescription = doc.createElement('div');
+    choiceDescription.className = 'color-scheme-picker__choice-description';
+
+    const matchButton = doc.createElement('button');
+    matchButton.type = 'button';
+    matchButton.className = 'color-scheme-picker__choice-button color-scheme-picker__choice-button--primary';
+    matchButton.dataset.colorSchemeChoiceAction = 'match';
+    matchButton.textContent = 'Match closest colors';
+    const recommended = doc.createElement('span');
+    recommended.className = 'color-scheme-picker__choice-recommended';
+    recommended.textContent = 'Recommended';
+    matchButton.appendChild(recommended);
+
+    const replaceButton = doc.createElement('button');
+    replaceButton.type = 'button';
+    replaceButton.className = 'color-scheme-picker__choice-button';
+    replaceButton.dataset.colorSchemeChoiceAction = 'replace';
+    replaceButton.textContent = 'Replace all colors';
+
+    const cancelButton = doc.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.className = 'color-scheme-picker__choice-cancel';
+    cancelButton.dataset.colorSchemeChoiceAction = 'cancel';
+    cancelButton.textContent = 'Cancel';
+
+    choice.appendChild(choiceTitle);
+    choice.appendChild(choiceDescription);
+    choice.appendChild(matchButton);
+    choice.appendChild(replaceButton);
+    choice.appendChild(cancelButton);
+    return choice;
+  }
+
   function createSchemeOption(doc, type, id, label, disabled = false){
     const option = doc.createElement('button');
     option.type = 'button';
@@ -297,7 +707,7 @@
     option.dataset.schemeId = id;
     option.dataset.componentType = type;
     option.disabled = disabled;
-    option.appendChild(renderSchemeSwatches(doc, id, { limit: 4 }));
+    option.appendChild(renderSchemeSwatches(doc, id, { limit: 4, type }));
     const text = doc.createElement('span');
     text.className = 'color-scheme-picker__option-label';
     const scheme = catalog.getScheme(id);
@@ -323,11 +733,11 @@
     if(!type){
       return;
     }
-    const safeDisplayed = (type === 'surface')
-      ? normalizeSurfaceSchemeId(displayedSchemeId || select.value)
-      : String(displayedSchemeId || select.value || '').trim();
+    const quantitative = isQuantitative(type);
+    const safeDisplayed = String(displayedSchemeId || select.value || '').trim();
     const value = safeDisplayed === CUSTOM_SCHEME_ID ? CUSTOM_SCHEME_ID : getScheme(safeDisplayed).id;
-    const actualId = value === CUSTOM_SCHEME_ID ? readActiveSchemeForType(type) : value;
+    const legacy = type === 'heatmap' && value !== CUSTOM_SCHEME_ID && !value.startsWith('surface-');
+    const actualId = quantitative || value === CUSTOM_SCHEME_ID ? readActiveSchemeForType(type) : value;
     const identity = schemeIdentity(actualId);
     const picker = select.closest('.config-panel__label')?.querySelector?.('.color-scheme-picker')
       || select.parentElement?.querySelector?.('.color-scheme-picker')
@@ -348,16 +758,20 @@
     }
     if(buttonSwatches && buttonSwatches.ownerDocument){
       buttonSwatches.className = 'color-scheme-picker__current-swatches';
-      buttonSwatches.replaceChildren(renderSchemeSwatches(buttonSwatches.ownerDocument, value, { limit: 4 }));
+      buttonSwatches.replaceChildren(renderSchemeSwatches(buttonSwatches.ownerDocument, legacy ? CUSTOM_SCHEME_ID : value, { limit: 4, type }));
     }
     if(menu){
+      const selectedId = legacy || value === CUSTOM_SCHEME_ID ? CUSTOM_SCHEME_ID
+        : quantitative ? value : identity.paletteId;
       menu.querySelectorAll('.color-scheme-picker__option').forEach(node => {
-        const selected = node.dataset?.schemeId === (value === CUSTOM_SCHEME_ID ? CUSTOM_SCHEME_ID : identity.paletteId);
+        const selected = node.dataset?.schemeId === selectedId;
         if(node.dataset?.schemeId === 'colorblind'){
           node.hidden = identity.paletteId !== 'colorblind';
         }
         const swatches = node.querySelector('.color-scheme-picker__swatches');
-        if(swatches && node.dataset.schemeId !== CUSTOM_SCHEME_ID){
+        if(swatches && quantitative && node.dataset.schemeId === CUSTOM_SCHEME_ID){
+          swatches.replaceWith(renderSchemeSwatches(node.ownerDocument, CUSTOM_SCHEME_ID, { type }));
+        }else if(swatches && !quantitative && node.dataset.schemeId !== CUSTOM_SCHEME_ID){
           swatches.replaceWith(renderSchemeSwatches(node.ownerDocument,
             composeSchemeId(node.dataset.schemeId, identity.appearance), { limit: 4 }));
         }
@@ -511,7 +925,25 @@
   }
 
   function requestPaletteSelection(type, schemeId, select){
-    if(!resolveActiveControlOwner(select, type)) return false;
+    const tab = resolveActiveControlOwner(select, type);
+    if(!tab) return false;
+    if(isQuantitative(type)){
+      const style = quantitativeStyle(type);
+      if(!style) return false;
+      const custom = schemeId === CUSTOM_SCHEME_ID;
+      const palette = custom ? customStops(style.palette) : catalog.getScheme(schemeId)?.surfaceRamp;
+      if(!palette) return false;
+      if(JSON.stringify(style.palette) !== JSON.stringify(palette) || style.legacy){
+        if(!global.Components[type].changeQuantitativeStyle(tab.id, { palette })){
+          const displayed = resolveDisplayedSchemeIdForType(type);
+          select.value = displayed;
+          syncPickerElement(select, displayed);
+          return false;
+        }
+      }
+      if(custom) showQuantitativeControls(type);
+      return true;
+    }
     // Palette changes start from the active owner's current session. The tab
     // payload can lag a just-committed style edit until the normal persistence
     // boundary runs, which would incorrectly hide the custom-color choice.
@@ -524,7 +956,7 @@
     const hasCustomDatasetColors = sourcePayload
       ? collectCustomDatasetColorSlots(type, sourcePayload).length > 0
       : false;
-    if(hasCustomDatasetColors && type !== 'surface'){
+    if(hasCustomDatasetColors){
       return openPaletteChoice(type, scheme.id, select);
     }
     const applied = applySchemeToActiveTab(type, scheme.id, {
@@ -572,7 +1004,7 @@
           return;
         }
         const nextScheme = String(optionButton.dataset?.schemeId || '').trim();
-        if(!nextScheme || nextScheme === CUSTOM_SCHEME_ID){
+        if(!nextScheme){
           closePaletteMenu();
           return;
         }
@@ -582,6 +1014,13 @@
           requestPaletteSelection(String(select.dataset?.componentType || ''), nextScheme, select);
         }
         closePaletteMenu();
+        return;
+      }
+      const edit = target.closest('.color-scheme-picker__edit');
+      if(edit){
+        const type = edit.dataset.componentType;
+        closePaletteMenu();
+        if(resolveActiveControlOwner(edit, type)) showQuantitativeControls(type);
         return;
       }
       const toggleButton = target.closest('[data-color-scheme-toggle="1"]');
@@ -666,9 +1105,8 @@
         syncActiveTabVisuals('color-appearance-change');
         return;
       }
-      if(type === 'surface'){
-        const selectedSurface = normalizeSurfaceSchemeId(select.value);
-        requestPaletteSelection(type, selectedSurface, select);
+      if(isQuantitative(type)){
+        requestPaletteSelection(type, select.value, select);
         return;
       }
       if(select.value === CUSTOM_SCHEME_ID){
@@ -770,20 +1208,118 @@
     return Object.fromEntries(ordered.map((key, index) => [key, colors[index % colors.length]]));
   }
 
-  function inferLineSeriesNames(matrix){
+  // Rendering resolves inherited category paint without authoring it.
+  // Explicit palette operations still use buildColorMap and its stable
+  // assignments; passive drawing must never retire dormant overrides.
+  namespace.projectCategoryColors = function projectCategoryColors(keys,palette,overrides){
+    const colors=ensureArray(palette);
+    const authored=ensureMap(overrides);
+    return Object.fromEntries(uniqueStrings(keys).flatMap((key,index)=>{
+      const color=(Object.hasOwn(authored,key) && authored[key]) || (colors.length ? colors[index%colors.length] : undefined);
+      return color ? [[key,color]] : [];
+    }));
+  };
+
+  function inferLineSeriesLabels(matrix, config, count){
     const rows = ensureArray(matrix);
-    if(!rows.length || !Array.isArray(rows[0])) return [];
-    const header = rows[0];
-    const names = [];
-    const seen = new Set();
-    for(let i = 1; i < header.length; i += 1){
-      const value = header[i] == null ? '' : String(header[i]).trim();
-      if(!value) continue;
-      if(seen.has(value)) continue;
-      seen.add(value);
-      names.push(value);
+    const cfg = ensureObject(config);
+    const header = Array.isArray(rows[0]) ? rows[0] : [];
+    const is3d = cfg.viewMode === '3d';
+    const span = is3d ? 3 : Math.max(1, Number(cfg.replicates) || 1);
+    const prefix = is3d ? 0 : 1;
+    return Array.from({ length: Math.max(0, count) }, (_entry, index) => {
+      const raw = cfg.groupLabels?.[index] ?? header[prefix + index * span];
+      const label = raw == null ? '' : String(raw).trim();
+      return label || `Series ${index + 1}`;
+    });
+  }
+
+  // Resolve existing owner addresses before assigning palette positions.
+  // Titles and the fallback label-color map are not additional datasets.
+  // Ordinary categorical Scatter retains category semantics when no physical
+  // XY series contract is present.
+  function resolveXYPaletteTargets(type, payload){
+    const cfg = ensureObject(payload.config);
+    const presentation = Shared.datasetPresentation;
+    const records = presentation?.normalize(cfg.prismDatasetPresentation) || [];
+    const summary = cfg.inputData;
+    if(!summary && !records.some(record => record.plotObjectId != null)) return null;
+    const header = ensureArray(payload.data?.[0]);
+    const recordAt = index => presentation.resolve(records, {
+      sourceId: cfg.prismDatasetIds?.[index] || null, index
+    });
+    let names;
+    if(summary){
+      const reader = Shared.summaryData.createSourceReader(summary);
+      if(!Shared.summaryData.supportsSummaryLayout(type, reader.schema)) return null;
+      names = reader.blocks.map(block => Shared.summaryData.xyDatasetTitle(block.dataset, header[block.firstColumn]).trim());
+    }else{
+      const indices = records.map(record => record.order).sort((a,b) => a-b);
+      if(indices.some((index,i) => index !== i || recordAt(i)?.plotObjectId == null)) return null;
+      const is3d = cfg.viewMode === '3d';
+      const span = is3d ? 3 : Math.max(1, Number(cfg.replicates) || 1);
+      const prefix = is3d ? 0 : 1;
+      names = indices.map(index => String(cfg.groupLabels?.[index]
+        || (type === 'line' ? header[prefix + index * span] : '') || '').trim());
     }
-    return names;
+    const nameCounts = new Map();
+    names.forEach(name => nameCounts.set(name, (nameCounts.get(name) || 0) + 1));
+    return names.map((name,index) => {
+      // Both typed XY renderers project physical summary-block slots;
+      // native plot identity remains provenance, not a second style address.
+      const styleKey = summary ? presentation.groupKey(index) : undefined;
+      const key = presentation.xySeriesStyleKey({
+        styleKey, datasetIndex:index, plotObjectId:recordAt(index)?.plotObjectId
+      });
+      return {key,name,uniqueName:!!name && nameCounts.get(name) === 1};
+    });
+  }
+
+  function applyXYSeriesPalette(type, payload, categorical, tokens){
+    const targets = resolveXYPaletteTargets(type,payload);
+    if(!targets) return false;
+    const cfg = payload.config;
+    const field = type === 'line' ? 'seriesStyles' : 'labelStyles';
+    const presentation = Shared.datasetPresentation;
+    const records = presentation?.normalize(cfg.prismDatasetPresentation) || [];
+    const storedStyles = ensureMap(cfg[field]);
+    const storedColors = ensureMap(cfg.labelColors);
+    const migratedStyles = presentation?.migratePlotSeriesStyles(storedStyles, records);
+    const migratedColors = presentation?.migratePlotSeriesStyles(storedColors, records);
+    if(migratedStyles === null || migratedColors === null) return false;
+    const styles = ensureMap(migratedStyles);
+    const labelColors = ensureMap(migratedColors);
+    const nextStyles = new Map(Object.entries(styles));
+    const nextColors = new Map(Object.entries(labelColors));
+    const colorOptions = type === 'line'
+      ? {force:true,fillFields:['fill','markerFill','color','lineStroke'],strokeFields:['markerStroke','borderColor','stroke']}
+      : {fillFields:['color','fill','markerFill'],strokeFields:['borderColor','stroke','markerStroke']};
+    const colorFor = (style,fill) => patchStyleColorFields(style,{
+      ...colorOptions,fill,stroke:tokens.borderColor || null
+    });
+    targets.forEach(({key,name,uniqueName},index) => {
+      const color = categorical[index % categorical.length];
+      // Existing title-based legacy styles can supply inherited properties;
+      // never invent a second title style for a projected series.
+      const inherited = uniqueName ? styles[name] : null;
+      const style = colorFor(styles[key] || inherited,color);
+      if(type === 'scatter') style.fill = color;
+      nextStyles.set(key,style);
+      if(uniqueName && name !== key && Object.hasOwn(styles,name)){
+        nextStyles.set(name,colorFor(styles[name],color));
+      }
+      if(Object.hasOwn(labelColors,key) || (type === 'line' && cfg.inputData)){
+        nextColors.set(key,color);
+      }
+      if(uniqueName && Object.hasOwn(labelColors,name)){
+        nextColors.set(name,color);
+      }
+    });
+    // Retain independently authored category/observation entries. They do
+    // not consume a series palette position or acquire synthetic aliases.
+    cfg[field] = Object.fromEntries(nextStyles);
+    cfg.labelColors = Object.fromEntries(nextColors);
+    return true;
   }
 
   function inferRocSeriesNames(matrix){
@@ -981,6 +1517,29 @@
       return seq[index % seq.length];
     }
     return fallback;
+  }
+
+  // A categorical palette supplies historical Scatter defaults, not authored
+  // regression paint. Legacy unlinked colors are independent; distinguish
+  // linked dormant custom colors from the old scheme and original defaults.
+  function scatterIntervalPaletteColor(role, scheme, fallback){
+    const categorical=resolveCategoricalPalette('scatter',scheme);
+    const defaults=isScientificScheme(scheme)?getScientificDefaults('scatter'):null;
+    const confidence=role==='confidence';
+    return (confidence?defaults?.overlayConfidence:defaults?.overlayPrediction)
+      || pickSequentialColor(scheme,confidence?2:4,categorical[confidence?1:2]||fallback);
+  }
+
+  function applyScatterIntervalPalette(style, role, previous, scheme){
+    const next=ensureObject(style);
+    const color=normalizeColorSignatureLeaf(next.color);
+    if(color){
+      const inheritedDefault=normalizeColorSignatureLeaf(scatterIntervalPaletteColor(role,previous));
+      const independent=next.colorIntent==='explicit'||next.linkColorToTrend===false
+        || (color!==inheritedDefault && color!=='#d62728');
+      if(independent) return {...next,colorIntent:'explicit'};
+    }
+    return {...next,color:scatterIntervalPaletteColor(role,scheme,next.color)};
   }
 
   function applyHistogramDistributionPalette(cfg, scheme, categorical){
@@ -1293,6 +1852,33 @@
     return true;
   }
 
+  // Line palettes address ordinary series by physical group slots. Legacy
+  // payloads key labelColors and seriesStyles by label, so palette replacement
+  // and match mode both need the payload in that same key space.
+  function lineGroupMigration(payload){
+    const cfg = ensureObject(payload?.config);
+    const prefix = cfg.viewMode === '3d' ? 0 : 1;
+    const span = cfg.viewMode === '3d' ? 3 : Math.max(1, Number(cfg.replicates) || 1);
+    const width = Math.max(0, (payload?.data?.[0]?.length || 0) - prefix);
+    const groupCount = cfg.inputData
+      ? (cfg.groupLabels?.length || Object.keys(ensureMap(cfg.labelColors)).length)
+      : Math.min(cfg.groupLabels?.length ?? Infinity, Math.ceil(width / span));
+    const presentation = Shared.datasetPresentation;
+    if(!presentation || typeof presentation.migrateLineGroupStyles !== 'function'){
+      return { groupCount, config: null };
+    }
+    const labels = inferLineSeriesLabels(payload?.data, cfg, groupCount);
+    const migrated = presentation.migrateLineGroupStyles({ ...cfg, linePresentationIdentity: 0 }, labels);
+    return {
+      groupCount,
+      config: migrated && typeof migrated === 'object' ? {
+        linePresentationIdentity: migrated.linePresentationIdentity,
+        labelColors: migrated.labelColors,
+        seriesStyles: migrated.seriesStyles
+      } : null
+    };
+  }
+
   function legacyApplySchemeToPayload(type, payload, scheme, options){
     const next = cloneThemePayload(payload, type);
     const cfg = next.config = next.config && typeof next.config === 'object' ? next.config : {};
@@ -1342,41 +1928,39 @@
     if(type === 'scatter'){
       cfg.fill = (scientificDefaults && scientificDefaults.fill) || categorical[0] || cfg.fill;
       cfg.border = (scientificDefaults && scientificDefaults.border) || tokens.borderColor || cfg.border;
-      const scatterDataLabelKeys = collectUniqueColumnValues(next.data, 0, { startRow: 1 });
-      const scatterConfiguredLabelKeys = Object.keys(ensureMap(cfg.labelColors));
-      const scatterLabelKeys = uniqueStrings(scatterDataLabelKeys.concat(scatterConfiguredLabelKeys));
-      cfg.labelColors = buildColorMap(scatterLabelKeys, categorical, hasPreviousScheme && cfg.labelColors, scatterDataLabelKeys);
-      const scatterStyleKeys = uniqueStrings(
-        Object.keys(cfg.labelColors).concat(Object.keys(ensureObject(cfg.labelStyles)))
-      );
-      cfg.labelStyles = recolorStyleMap(
-        cfg.labelStyles,
-        scatterStyleKeys,
-        categorical,
-        {
-          fillFields: ['color', 'fill', 'markerFill'],
-          stroke: tokens.borderColor || null,
-          strokeFields: ['borderColor', 'stroke', 'markerStroke']
-        },
-        cfg.labelColors
-      );
+      if(!opts.preserveCategoryOverrides && !applyXYSeriesPalette(type,next,categorical,tokens)){
+        const scatterDataLabelKeys = collectUniqueColumnValues(next.data, 0, { startRow: 1 });
+        const scatterConfiguredLabelKeys = Object.keys(ensureMap(cfg.labelColors));
+        const scatterLabelKeys = uniqueStrings(scatterDataLabelKeys.concat(scatterConfiguredLabelKeys));
+        cfg.labelColors = buildColorMap(scatterLabelKeys, categorical, hasPreviousScheme && cfg.labelColors, scatterDataLabelKeys);
+        const scatterStyleKeys = uniqueStrings(
+          Object.keys(cfg.labelColors).concat(Object.keys(ensureObject(cfg.labelStyles)))
+        );
+        cfg.labelStyles = recolorStyleMap(
+          cfg.labelStyles,
+          scatterStyleKeys,
+          categorical,
+          {
+            fillFields: ['color', 'fill', 'markerFill'],
+            stroke: tokens.borderColor || null,
+            strokeFields: ['borderColor', 'stroke', 'markerStroke']
+          },
+          cfg.labelColors
+        );
+      }
       cfg.overlayStyles = ensureObject(cfg.overlayStyles);
-      cfg.overlayStyles.trend = {
-        ...ensureObject(cfg.overlayStyles.trend),
+      const trend = ensureObject(cfg.overlayStyles.trend);
+      // An explicit overlay edit is independent of dataset palette assignment.
+      cfg.overlayStyles.trend = trend.colorIntent === 'explicit' ? { ...trend } : {
+        ...trend,
         color: (scientificDefaults && scientificDefaults.overlayTrend)
           || categorical[0]
-          || ensureObject(cfg.overlayStyles.trend).color
+          || trend.color
       };
-      cfg.overlayStyles.confidence = {
-        ...ensureObject(cfg.overlayStyles.confidence),
-        color: (scientificDefaults && scientificDefaults.overlayConfidence)
-          || pickSequentialColor(scheme, 2, categorical[1] || ensureObject(cfg.overlayStyles.confidence).color)
-      };
-      cfg.overlayStyles.prediction = {
-        ...ensureObject(cfg.overlayStyles.prediction),
-        color: (scientificDefaults && scientificDefaults.overlayPrediction)
-          || pickSequentialColor(scheme, 4, categorical[2] || ensureObject(cfg.overlayStyles.prediction).color)
-      };
+      const previous=getScheme(getPayloadColorSchemeId(type,payload));
+      for(const role of ['confidence','prediction']){
+        cfg.overlayStyles[role]=applyScatterIntervalPalette(cfg.overlayStyles[role],role,previous,scheme);
+      }
       // Density is an independent quantitative scale, not a category palette.
       applyAxisTokens(cfg, scheme);
       return next;
@@ -1444,31 +2028,30 @@
 
     if(type === 'line'){
       cfg.border = (scientificDefaults && scientificDefaults.border) || tokens.borderColor || cfg.border;
-      const prefix = cfg.viewMode === '3d' ? 0 : 1;
-      const span = cfg.viewMode === '3d' ? 3 : Math.max(1, Number(cfg.replicates) || 1);
-      const width = Math.max(0, (next.data?.[0]?.length || 0) - prefix);
-      const groupCount = cfg.inputData
-        ? (cfg.groupLabels?.length || Object.keys(ensureMap(cfg.labelColors)).length)
-        : Math.min(cfg.groupLabels?.length ?? Infinity, Math.ceil(width / span));
-      const names = cfg.linePresentationIdentity === 1
-        ? Array.from({ length: groupCount }, (_entry, index) => Shared.datasetPresentation.groupKey(index))
-        : inferLineSeriesNames(next.data);
-      const lineKeys = uniqueStrings(names.concat(Object.keys(ensureMap(cfg.labelColors))));
-      cfg.labelColors = buildColorMap(lineKeys, categorical, hasPreviousScheme && cfg.labelColors, names);
-      const existingSeriesStyles = ensureObject(cfg.seriesStyles);
-      const seriesStyleKeys = uniqueStrings(Object.keys(existingSeriesStyles).concat(lineKeys));
-      const nextSeriesStyles = {};
-      seriesStyleKeys.forEach((key, index) => {
-        const fillColor = cfg.labelColors[key] || categorical[index % categorical.length];
-        nextSeriesStyles[key] = patchStyleColorFields(existingSeriesStyles[key], {
-          fill: fillColor,
-          stroke: tokens.borderColor || null,
-          force: true,
-          fillFields: ['fill', 'markerFill', 'color', 'lineStroke'],
-          strokeFields: ['markerStroke', 'borderColor', 'stroke']
+      if(!applyXYSeriesPalette(type,next,categorical,tokens)){
+        const migration = lineGroupMigration(next);
+        if(migration.config){
+          cfg.linePresentationIdentity = migration.config.linePresentationIdentity;
+          cfg.labelColors = migration.config.labelColors;
+          cfg.seriesStyles = migration.config.seriesStyles;
+        }
+        const lineKeys = Array.from({ length: migration.groupCount }, (_entry, index) => Shared.datasetPresentation.groupKey(index));
+        cfg.labelColors = buildColorMap(lineKeys, categorical, hasPreviousScheme && cfg.labelColors, lineKeys);
+        const existingSeriesStyles = ensureObject(cfg.seriesStyles);
+        const seriesStyleKeys = uniqueStrings(Object.keys(existingSeriesStyles).concat(lineKeys));
+        const nextSeriesStyles = {};
+        seriesStyleKeys.forEach((key, index) => {
+          const fillColor = cfg.labelColors[key] || categorical[index % categorical.length];
+          nextSeriesStyles[key] = patchStyleColorFields(existingSeriesStyles[key], {
+            fill: fillColor,
+            stroke: tokens.borderColor || null,
+            force: true,
+            fillFields: ['fill', 'markerFill', 'color', 'lineStroke'],
+            strokeFields: ['markerStroke', 'borderColor', 'stroke']
+          });
         });
-      });
-      cfg.seriesStyles = nextSeriesStyles;
+        cfg.seriesStyles = nextSeriesStyles;
+      }
       applyAxisTokens(cfg, scheme);
       return next;
     }
@@ -1607,11 +2190,17 @@
     }
 
     if(type === 'heatmap'){
+      if(opts.resetQuantitative){
+        cfg.colors = {};
+        cfg.valueScale = { min: null, max: null };
+      }
       cfg.colors = cfg.colors && typeof cfg.colors === 'object' ? cfg.colors : {};
       const heatmapDiverging = (scientificDefaults && scientificDefaults.diverging) || scheme.diverging || {};
-      cfg.colors.negative = heatmapDiverging.negative || cfg.colors.negative;
-      cfg.colors.zero = heatmapDiverging.zero || cfg.colors.zero;
-      cfg.colors.positive = heatmapDiverging.positive || cfg.colors.positive;
+      if(cfg.colors.version !== 1){
+        cfg.colors.negative = heatmapDiverging.negative || cfg.colors.negative;
+        cfg.colors.zero = heatmapDiverging.zero || cfg.colors.zero;
+        cfg.colors.positive = heatmapDiverging.positive || cfg.colors.positive;
+      }
       cfg.dendrogram = ensureObject(cfg.dendrogram);
       if(scientificDefaults && scientificDefaults.dendrogramColor){
         cfg.dendrogram.color = scientificDefaults.dendrogramColor;
@@ -1628,7 +2217,9 @@
       const scientificSurface = getScientificDefaults('surface') || {};
       const surfaceTokens = surfaceScheme?.tokens || {};
       cfg.settings = cfg.settings && typeof cfg.settings === 'object' ? cfg.settings : {};
-      cfg.settings.colorRamp = surfaceScheme?.surfaceRamp || (scientificDefaults && scientificDefaults.surfaceRamp) || cfg.settings.colorRamp;
+      if(opts.resetQuantitative || cfg.settings.colorRamp?.version !== 1){
+        cfg.settings.colorRamp = surfaceScheme?.surfaceRamp || scientificDefaults?.surfaceRamp || cfg.settings.colorRamp;
+      }
       if(surfaceTokens.axisColor){
         cfg.settings.axisColor = surfaceTokens.axisColor;
       }else if(surfaceTokens.borderColor){
@@ -1970,6 +2561,15 @@
 
   function collectCustomDatasetColorSlots(type, payload){
     const source = cloneThemePayload(payload, type);
+    // Palette replacement migrates legacy Line series keys to physical group
+    // slots. Match mode reads the source in that same key space so slot ids
+    // agree with the baseline and the target payload.
+    if(type === 'line' && !resolveXYPaletteTargets(type, source)){
+      const migration = lineGroupMigration(source);
+      if(migration.config){
+        source.config = { ...source.config, ...migration.config };
+      }
+    }
     const sourceScheme = getScheme(getPayloadColorSchemeId(type, source));
     const baseline = applySchemeToPayload(type, source, sourceScheme, { forceColors: true });
     const baselineById = new Map(
@@ -2178,7 +2778,7 @@
         assignIfPresent(out, 'densityPalette', projectColorScalar(cfg, 'densityPalette', refCfg));
         assignIfPresent(out, 'labelColors', extractColorMap(cfg.labelColors, refCfg.labelColors));
         assignIfPresent(out, 'labelStyles', extractStyleMapColorFields(cfg.labelStyles, refCfg.labelStyles));
-        assignIfPresent(out, 'overlayStyles', extractStyleMapColorFields(cfg.overlayStyles, refCfg.overlayStyles));
+        // Regression paint has its own controls and is not dataset palette identity.
         break;
       case 'pca':
         assignIfPresent(out, 'fill', projectColorScalar(cfg, 'fill', refCfg));
@@ -2206,7 +2806,6 @@
         assignIfPresent(out, 'border', projectColorScalar(cfg, 'border', refCfg));
         assignIfPresent(out, 'labelColors', extractColorMap(cfg.labelColors, refCfg.labelColors));
         assignIfPresent(out, 'seriesStyles', extractStyleMapColorFields(cfg.seriesStyles, refCfg.seriesStyles));
-        assignIfPresent(out, 'overlayStyles', extractStyleMapColorFields(cfg.overlayStyles, refCfg.overlayStyles));
         break;
       case 'box':
         assignIfPresent(out, 'fill', projectColorScalar(cfg, 'fill', refCfg));
@@ -2392,84 +2991,6 @@
         : normalizePresetSchemeId(payload?.config?.colorScheme, type));
   }
 
-  // Apply only leaves changed by the compiler. Historical values outside
-  // that change (including other properties of a styled dataset) have no
-  // authority over the current owner.
-  function replayAppearanceChange(current, from, to){
-    if(from === to || JSON.stringify(from) === JSON.stringify(to)) return current;
-    const container = value => value !== null && typeof value === 'object';
-    if((container(from) || from === undefined) && (container(to) || to === undefined)
-      && (from === undefined || to === undefined || Array.isArray(from) === Array.isArray(to))){
-      const array = Array.isArray(from) || Array.isArray(to);
-      const base = container(current) && Array.isArray(current) === array ? current : (array ? [] : {});
-      const keys = new Set([...Object.keys(from || {}), ...Object.keys(to || {})]);
-      const entries = new Map(Object.entries(base));
-      for(const key of keys){
-        const value = replayAppearanceChange(entries.get(key), from?.[key], to?.[key]);
-        if(value === undefined) entries.delete(key);
-        else entries.set(key, value);
-      }
-      if(!entries.size && to === undefined) return undefined;
-      return array ? Object.assign([], Object.fromEntries(entries)) : Object.fromEntries(entries);
-    }
-    return cloneValue(to);
-  }
-
-  function appearanceSnapshot(payload){
-    return { config: cloneValue(payload.config || {}), style: cloneValue(payload.style) };
-  }
-
-  // Source history and presentation history can advance independently on
-  // linked tabs. Rebase both ends of a presentation change through the same
-  // physical-column planner used by the source transaction, never by label.
-  function rebaseAppearanceHistory(tab, original, snapshot, current){
-    const { record, binding, payload } = original;
-    if(!record || !current || record.id !== current.id) return null;
-    const api = Shared.linkedDatasets;
-    const columnChange = api.sourceAxisChanged(record, current, 'column');
-    const summary = api.isSummaryProjection(binding?.projection);
-    const rowChange = summary && api.sourceAxisChanged(record, current, 'row');
-    if(!columnChange && !rowChange) return snapshot;
-    const component = global.Components?.[tab.type];
-    if(typeof component?.planLinkedColumnTransform !== 'function') return null;
-    const source = { ...payload, ...snapshot };
-    if(summary){
-      const layouts = api.describeSummaryAxisOwners([tab], current, columnChange ? 'dataset' : 'condition');
-      const groups = layouts?.get(tab.id)?.groups.map(group => group.id);
-      if(!groups) return null;
-      const projected = api.projectSummaryAxes(source, binding, record, current, new Map(), groups);
-      if(!projected) return null;
-      const planned = component.planLinkedColumnTransform(source, projected.transform,
-        projected.payload.data, projected.transform.exclusions(source.exclusions), projected);
-      return planned && appearanceSnapshot(planned);
-    }
-    if(binding?.projection || binding?.computed) return null;
-    const transform = api.columnIdentityTransform(record.columnIds, current.columnIds);
-    const planned = component.planLinkedColumnTransform({ ...source, data: record.cells }, transform,
-      current.cells, transform.exclusions(source.exclusions));
-    return planned && appearanceSnapshot(planned);
-  }
-
-  function replayColorSchemeHistory(type, tabId, original, from, to, phase){
-    const session = global.Main?.session;
-    const tab = resolveColorSchemeOwnerTab(tabId, type);
-    if(!tab?.payload) return false;
-    if(original.record || tab.datasetId){
-      const current = session.linkedDatasetStore?.get(tab.datasetId);
-      from = rebaseAppearanceHistory(tab, original, from, current);
-      to = rebaseAppearanceHistory(tab, original, to, current);
-      if(!from || !to) return Shared.undoManager.BLOCKED;
-    }
-    const payload = tab.payload;
-    const next = { ...payload, config: replayAppearanceChange(payload.config, from.config, to.config) };
-    if(from.style !== undefined || to.style !== undefined){
-      next.style = replayAppearanceChange(payload.style, from.style, to.style);
-    }
-    return commitAndProjectColorSchemePayload(type, tabId, next, {
-      reason: `${phase}-color-scheme-${type}`, source: 'color-scheme-history'
-    });
-  }
-
   function commitAndProjectColorSchemePayload(type, tabId, payload, options){
     const opts = ensureObject(options);
     const main = global.Main || {};
@@ -2481,7 +3002,7 @@
     const nextPayload = cloneThemePayload(payload, type);
     const reason = opts.reason || `color-scheme-${type}`;
     if(typeof session.commitTabPayload === 'function'){
-      session.commitTabPayload(tab, nextPayload, { reason, origin: 'user' });
+      if(session.commitTabPayload(tab, nextPayload, { reason, origin: 'user',installAcceptedOwner:opts.installAcceptedOwner }) === false) return false;
     }else if(typeof session.updateTabPayload === 'function'){
       session.updateTabPayload(tab, () => cloneThemePayload(nextPayload, type), { reason, origin: 'user' });
     }else if(typeof session.assignTabPayload === 'function'){
@@ -2600,7 +3121,7 @@
     }
     const sourcePayload = cloneThemePayload(payloadBeforeScheme, type);
     const shouldRecordUndo = opts.recordUndo === true
-      && typeof undoManager?.recordStateChange === 'function';
+      && typeof undoManager?.presentation?.record === 'function';
     const colorContext = typeof workspace.getColorSchemeContext === 'function'
       ? workspace.getColorSchemeContext({ tabId: tab.id, type, reason: `color-scheme-context-${type}` })
       : null;
@@ -2617,7 +3138,8 @@
 
     let nextPayload = applySchemeToPayload(type, sourcePayload, scheme, {
       forceColors: !opts.appearanceOnly && opts.colorMode !== 'match',
-      appearanceOnly: opts.appearanceOnly === true
+      appearanceOnly: opts.appearanceOnly === true,
+      resetQuantitative: opts.resetQuantitative === true
     });
     if(opts.colorMode === 'match'){
       nextPayload = applyMatchedDatasetColors(type, sourcePayload, nextPayload, scheme);
@@ -2631,21 +3153,13 @@
     }
 
     if(shouldRecordUndo){
-      const before = appearanceSnapshot(payloadBeforeScheme);
-      const after = appearanceSnapshot(nextPayload);
-      const record = tab.datasetId ? session.linkedDatasetStore?.get(tab.datasetId) : null;
-      const original = { record, binding: tab.dataBindings?.[0],
-        payload: record ? { type, data: sourcePayload.data, exclusions: sourcePayload.exclusions } : null };
-      undoManager.recordStateChange({
-        tabId: tab.id,
+      undoManager.presentation.record({
+        tab,
         label: `color-scheme:${scheme.id}`,
-        scope: type,
-        from: before,
-        to: after,
-        equals: (first, second) => JSON.stringify(first) === JSON.stringify(second),
-        sessionCommit: false,
-        apply: (_value, phase) => replayColorSchemeHistory(type, tab.id, original,
-          phase === 'undo' ? after : before, phase === 'undo' ? before : after, phase)
+        beforePayload:payloadBeforeScheme,afterPayload:nextPayload,
+        undoReason:`undo-color-scheme-${type}`,redoReason:`redo-color-scheme-${type}`,
+        apply: (payload,_layout,options) => commitAndProjectColorSchemePayload(type,tab.id,payload,
+          {...options,source:'color-scheme-history'})
       });
     }
 
@@ -2693,9 +3207,8 @@
   }
 
   function resolveDisplayedSchemeStateForType(type, options){
-    if(type === 'surface'){
-      const schemeId = normalizeSurfaceSchemeId(readActiveSchemeForType(type));
-      return { schemeId, displayedSchemeId: schemeId, payload: null };
+    if(isQuantitative(type)){
+      return { schemeId: readActiveSchemeForType(type), displayedSchemeId: quantitativeSelection(type, options), payload: null };
     }
     const payload = getComparisonPayload(type, options);
     const schemeId = payload
@@ -2718,7 +3231,10 @@
   function getActiveSignature(){
     const tab = getActiveTab();
     if(!tab || !tab.type || tab.isWelcome) return null;
-    const schemeState = resolveDisplayedSchemeStateForType(tab.type, { captureLive: true });
+    // Tab-list mutations announce selection, not completion of owner hydration.
+    // The canonical payload is authoritative until activate-complete publishes
+    // the mounted owner. Never request a scientific payload from a cold editor.
+    const schemeState = resolveDisplayedSchemeStateForType(tab.type);
     const schemeId = schemeState.schemeId || DEFAULT_SCHEME_ID;
     const displayedSchemeId = schemeState.displayedSchemeId || schemeId;
     return `${tab.id}::${tab.type}::${schemeId}::${displayedSchemeId}`;
@@ -2792,6 +3308,7 @@
       }
       syncPickerElement(control, displayedSchemeId);
     });
+    if(isQuantitative(tab.type)) namespace.syncQuantitativeFields(tab.type, global.document);
     applyRenderedThemeForTab(tab.type, schemeId, tab.id, reason || 'sync-active-visuals');
     debugLog('Debug: colorSchemes visuals synced', { reason, tabId: tab.id, type: tab.type, scheme: schemeId, displayedScheme: displayedSchemeId });
   }
@@ -2813,7 +3330,7 @@
       if(!signature){
         return;
       }
-      scheduleActiveVisualSync('tab-change', { captureLive: true });
+      syncActiveTabVisuals('tab-change');
     };
     state.activeTabObserver = new global.MutationObserver(syncForActiveTabChange);
     state.activeTabObserver.observe(tabList, {
@@ -2913,12 +3430,15 @@
     select.dataset.colorSchemeSelect = '1';
     select.dataset.componentType = type;
     select.setAttribute('data-undo-ignore', '1');
-    const schemeIds = catalog.getTypeOptions(type);
-    const persistedIds = schemeIds.flatMap(base => catalog.list().map(scheme => scheme.id)
+    const quantitative = isQuantitative(type);
+    const schemeIds = quantitative
+      ? Shared.quantitativeRamp.listPresetRampIds().map(id => 'surface-' + id)
+      : catalog.getTypeOptions(type);
+    const persistedIds = quantitative
+      ? schemeIds.concat(type === 'heatmap' ? catalog.list().filter(s => !s.group && !s.id.startsWith('surface-')).map(s => s.id) : [])
+      : schemeIds.flatMap(base => catalog.list().map(scheme => scheme.id)
       .filter(id => schemeIdentity(id).paletteId === base));
-    // Keep the old ID available to state synchronization for already-opened
-    // graphs, while exposing the versioned eight-color preset as the new choice.
-    if(type !== 'surface'){
+    if(!quantitative){
       ['colorblind', 'colorblind-dark'].forEach(id => {
         if(!persistedIds.includes(id)) persistedIds.push(id);
       });
@@ -2929,13 +3449,11 @@
       option.textContent = catalog.getScheme(id).label;
       select.appendChild(option);
     });
-    if(type !== 'surface'){
-      const customOption = doc.createElement('option');
-      customOption.value = CUSTOM_SCHEME_ID;
-      customOption.textContent = 'Custom';
-      customOption.disabled = true;
-      select.appendChild(customOption);
-    }
+    const customOption = doc.createElement('option');
+    customOption.value = CUSTOM_SCHEME_ID;
+    customOption.textContent = 'Custom';
+    customOption.disabled = !quantitative;
+    select.appendChild(customOption);
 
     const initialDisplayedSchemeId = resolveDisplayedSchemeIdForType(type);
     select.value = initialDisplayedSchemeId;
@@ -2944,6 +3462,7 @@
     select.tabIndex = -1;
 
     const picker = doc.createElement('div');
+    if(quantitative) picker.dataset.sessionIgnoreDirty = '1';
     picker.className = 'color-scheme-picker';
 
     const pickerButton = doc.createElement('button');
@@ -2980,63 +3499,18 @@
     pickerMenu.hidden = true;
     pickerButton.setAttribute('aria-controls', pickerMenu.id);
 
-    const menuSchemeIds = [...schemeIds, ...(type !== 'surface' ? ['colorblind'] : [])];
+    const menuSchemeIds = quantitative ? schemeIds : [...schemeIds, 'colorblind'];
     menuSchemeIds.forEach(id => {
       const label = id === 'colorblind' ? 'Colorblind-friendly (saved)' : catalog.getScheme(id).label;
       const option = createSchemeOption(doc, type, id, label);
       option.hidden = id === 'colorblind';
       pickerMenu.appendChild(option);
     });
-    if(type !== 'surface'){
-      pickerMenu.appendChild(createSchemeOption(doc, type, CUSTOM_SCHEME_ID, 'Custom', true));
-    }
-
-    const choice = doc.createElement('div');
-    choice.className = 'color-scheme-picker__choice';
-    choice.dataset.colorSchemeChoice = '1';
-    choice.setAttribute('popover', 'manual');
-    choice.setAttribute('role', 'dialog');
-    choice.setAttribute('aria-label', 'Apply color scheme');
-    choice.hidden = true;
-
-    const choiceTitle = doc.createElement('div');
-    choiceTitle.className = 'color-scheme-picker__choice-title';
-    choiceTitle.textContent = 'Custom colors detected';
-
-    const choiceDescription = doc.createElement('div');
-    choiceDescription.className = 'color-scheme-picker__choice-description';
-
-    const matchButton = doc.createElement('button');
-    matchButton.type = 'button';
-    matchButton.className = 'color-scheme-picker__choice-button color-scheme-picker__choice-button--primary';
-    matchButton.dataset.colorSchemeChoiceAction = 'match';
-    matchButton.textContent = 'Match closest colors';
-    const recommended = doc.createElement('span');
-    recommended.className = 'color-scheme-picker__choice-recommended';
-    recommended.textContent = 'Recommended';
-    matchButton.appendChild(recommended);
-
-    const replaceButton = doc.createElement('button');
-    replaceButton.type = 'button';
-    replaceButton.className = 'color-scheme-picker__choice-button';
-    replaceButton.dataset.colorSchemeChoiceAction = 'replace';
-    replaceButton.textContent = 'Replace all colors';
-
-    const cancelButton = doc.createElement('button');
-    cancelButton.type = 'button';
-    cancelButton.className = 'color-scheme-picker__choice-cancel';
-    cancelButton.dataset.colorSchemeChoiceAction = 'cancel';
-    cancelButton.textContent = 'Cancel';
-
-    choice.appendChild(choiceTitle);
-    choice.appendChild(choiceDescription);
-    choice.appendChild(matchButton);
-    choice.appendChild(replaceButton);
-    choice.appendChild(cancelButton);
+    pickerMenu.appendChild(createSchemeOption(doc, type, CUSTOM_SCHEME_ID, 'Custom', !quantitative));
 
     picker.appendChild(pickerButton);
     picker.appendChild(pickerMenu);
-    picker.appendChild(choice);
+    if(!quantitative) picker.appendChild(createPaletteChoice(doc));
 
     row.appendChild(label);
     row.appendChild(select);
@@ -3058,6 +3532,15 @@
     appearanceSelect.value = schemeIdentity(readActiveSchemeForType(type)).appearance;
     row.appendChild(appearanceSelect);
     fieldset.appendChild(row);
+    if(quantitative){
+      const edit = doc.createElement('button');
+      edit.type = 'button';
+      edit.textContent = 'Edit colors and scale';
+      edit.className = 'color-scheme-picker__edit';
+      edit.dataset.componentType = type;
+      edit.dataset.sessionIgnoreDirty = '1';
+      fieldset.appendChild(edit);
+    }
     syncPickerElement(select, initialDisplayedSchemeId);
 
     if(type === 'box'){
@@ -3215,16 +3698,19 @@
   // Apply a scheme to an arbitrary payload without mutating global defaults.
   // This is used by higher-level features (e.g. publication styles) that want
   // to recolor the current graph while keeping new-tab defaults immutable.
-  namespace.applyToPayload = function applyToPayload(type, payload, schemeId){
+  namespace.applyToPayload = function applyToPayload(type, payload, schemeId, options = {}){
     const scheme = getScheme(schemeId);
-    const src = cloneValue(payload) || { type, config: {} };
+    // Owner transactions can retain their admitted source and view snapshots.
+    // The theme compiler clones presentation fields, not source matrices.
+    const src = (options.preserveSource === true ? cloneThemePayload(payload, type) : cloneValue(payload))
+      || { type, config: {} };
     const srcType = type || src.type || null;
     if(!srcType){
       debugLog('Debug: colorSchemes.applyToPayload skipped', { reason: 'missing-type' });
       return src;
     }
     try{
-      return applySchemeToPayload(srcType, src, scheme);
+      return applySchemeToPayload(srcType, src, scheme, options);
     }catch(err){
       console.error('colorSchemes.applyToPayload error', { type: srcType, scheme: scheme?.id || null, err });
       return src;

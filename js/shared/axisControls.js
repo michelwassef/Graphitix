@@ -10,10 +10,16 @@
   let panelTitleEl = null;
   let tickFieldEl = null;
   let tickInput = null;
+  let tickOriginFieldEl = null;
+  let tickOriginInput = null;
+  let tickOriginPolicyFieldEl = null;
+  let tickOriginPolicyContainer = null;
   let tickLabelAngleFieldEl = null;
   let tickLabelAngleInput = null;
   let majorTickLengthFieldEl = null;
   let majorTickLengthInput = null;
+  let tickLengthReferenceFieldEl = null;
+  let tickLengthReferenceContainer = null;
   let axisLengthFieldEl = null;
   let axisLengthInput = null;
   let axisLengthUnitSelect = null;
@@ -27,7 +33,11 @@
   let minorTicksSubdivInput = null;
   let minorTicksSubdivWrapper = null;
   let minorTickSpacingContainer = null;
-  let minorTickSpacingConfig = null;
+  let minorTickExtentContainer = null;
+  let minorTickAppearanceField = null;
+  let minorTickLengthPercentInput = null;
+  let minorTickStrokeContainer = null;
+  const axisPreferenceConfigs = new WeakMap();
   let styleChipEl = null;
   let styleChipPreviewEl = null;
   let styleChipValueEl = null;
@@ -232,6 +242,42 @@
     axisLengthWheelInteraction = null;
   }
 
+  // Standard Cartesian axis edits own the graph frame, not the mounted axis
+  // callback. Keep any ongoing refinement with that owner until it settles.
+  function captureAxisFrameHistory(config){
+    const target = config.getResizeTarget?.();
+    const api = target?.__sharedResizableBoxApi;
+    const owner = ensureAxisControlsRuntime(config, target, 'axis-frame-history');
+    if(!owner || typeof api?.captureFrameHistory !== 'function') return null;
+    owner.runtime.axisFrameSettlement?.finish();
+    const before = api.captureFrameHistory();
+    return before?.layout?.svgBox && before.owner?.id === owner.tabId
+      ? { api, before, runtime: owner.runtime }
+      : null;
+  }
+
+  function settleAxisFrameHistory(frame, axis, reason){
+    const {api, before, runtime} = frame;
+    let unregister = () => {};
+    const settlement = {
+      isCurrent: () => runtime.axisFrameSettlement === settlement
+        && api.isFrameHistoryCurrent(before),
+      finish(){
+        if(runtime.axisFrameSettlement !== settlement) return false;
+        const current = settlement.isCurrent();
+        delete runtime.axisFrameSettlement;
+        try{
+          return current && api.commitFrameHistory(before, `axis-length-${axis}`, reason);
+        }finally{
+          unregister();
+        }
+      }
+    };
+    runtime.axisFrameSettlement = settlement;
+    unregister = Shared.registerSvgPointerGestureForTab?.(before.owner, settlement.finish) || (() => {});
+    return settlement;
+  }
+
   function getNumericWheelPhase(input){
     const toolbarApi = Shared.getWorkspaceToolbarApi?.() || Shared.workspaceToolbar || null;
     return typeof toolbarApi?.getNumericWheelPhase === 'function'
@@ -244,10 +290,13 @@
     if(!input || !spec || typeof spec.read !== 'function' || typeof spec.apply !== 'function'){
       return;
     }
+    const isPrepared = config => typeof spec.prepared === 'function' ? spec.prepared(config) : spec.prepared === true;
     let interaction = null;
     const run = commit => {
       if(applyingFromUndo || !activeConfig || input.disabled){ return; }
       const config = activeConfig;
+      const prepared = isPrepared(config);
+      if(prepared && resolveAxisControlsTabId(config) !== resolveAxisControlsActiveTabId()) return;
       if(typeof spec.isSupported === 'function' && !spec.isSupported(config)){
         interaction = null;
         if(typeof spec.onUnsupported === 'function'){
@@ -255,11 +304,33 @@
         }
         return;
       }
+      if(commit && interaction && (prepared || isPrepared(interaction.config))
+        && !configsMatch(interaction.config, config)){
+        interaction = null;
+        syncPanelInputsFromConfig(config);
+        return;
+      }
       if(!interaction || !configsMatch(interaction.config, config)){
         interaction = {
           config,
           previousValue: spec.read(config)
         };
+      }
+      // Prepared commands have no live mutation or legacy snapshot replay.
+      // The input is a draft until the owner accepts the entire gesture.
+      if(prepared){
+        if(!commit) return;
+        const current = spec.read(config);
+        const unchanged = Object.is(current, interaction.previousValue);
+        interaction = null;
+        if(unchanged && !input.validity.badInput
+          && (input.value === '' || (Number.isFinite(Number(input.value))
+            && (spec.allowSigned === true || Number(input.value) > 0
+              || (spec.allowZero === true && Number(input.value) === 0))))){
+          spec.apply(config, spec.parse(input.value, config));
+        }
+        syncPanelInputsFromConfig(config);
+        return;
       }
       const requestedValue = typeof spec.parse === 'function'
         ? spec.parse(input.value, config)
@@ -287,15 +358,32 @@
       );
     };
     input.addEventListener('input', () => {
-      if(getNumericWheelPhase(input) === 'live'){
+      if(isPrepared(activeConfig) || getNumericWheelPhase(input) === 'live'){
         run(false);
       }
     });
     input.addEventListener('change', () => run(true));
+    // A user can deliberately type the currently displayed automatic
+    // value. Browsers then omit change on blur although input occurred.
+    // Commit the actual draft, not mere focus or a coalesced wheel gesture.
+    input.addEventListener('blur', () => {
+      if(isPrepared(activeConfig) && interaction && getNumericWheelPhase(input) !== 'live') run(true);
+    });
     const toolbarApi = Shared.getWorkspaceToolbarApi?.() || Shared.workspaceToolbar || null;
     toolbarApi?.bindNumericWheelEnd?.(input, detail => {
       if(detail.committed !== true){
+        const config = interaction?.config;
         interaction = null;
+        if(config && isPrepared(config)
+          && detail.ownerTabId === resolveAxisControlsTabId(config)){
+          syncPanelInputsFromConfig(config);
+        }
+      }
+    });
+    input.addEventListener('keydown', event => {
+      if(event.key === 'Escape' && activeConfig && isPrepared(activeConfig)){
+        interaction = null;
+        syncPanelInputsFromConfig(activeConfig);
       }
     });
   }
@@ -365,6 +453,12 @@
     const numeric = Number(value);
     if(!Number.isFinite(numeric) || numeric <= 0){ return null; }
     return numeric;
+  }
+
+  function sanitizeTickOrigin(value){
+    if(value == null || value === '') return null;
+    const numeric = Number(value);
+    return Number.isFinite(numeric) ? numeric : null;
   }
 
   function sanitizeTickLabelAngleValue(value){
@@ -512,7 +606,7 @@
     const numeric = sanitizeAxisLengthValue(value);
     if(numeric == null){ return ''; }
     const normalizedUnit = sanitizeAxisLengthUnit(unit);
-    const decimals = normalizedUnit === AXIS_LENGTH_UNIT_MM ? 2 : 0;
+    const decimals = normalizedUnit === AXIS_LENGTH_UNIT_MM ? 2 : 4;
     const factor = Math.pow(10, decimals);
     const rounded = Math.round(numeric * factor) / factor;
     return String(rounded).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
@@ -716,6 +810,7 @@
     : 3;
 
   function sanitizeMinorSubdivisionValue(value){
+    if(value==='auto') return value;
     const numeric = Number(value);
     if(!Number.isFinite(numeric)){
       return DEFAULT_MINOR_SUBDIVISIONS;
@@ -1791,56 +1886,53 @@
     return true;
   }
 
-  function disposeMinorTickSpacing(){
-    minorTickSpacingContainer?.replaceChildren();
-    minorTickSpacingConfig=null;
+  function disposeAxisPreferences(){
+    for(const container of [minorTickSpacingContainer,minorTickExtentContainer,minorTickStrokeContainer,tickOriginPolicyContainer,tickLengthReferenceContainer]){
+      if(!container) continue;
+      container.replaceChildren();
+      axisPreferenceConfigs.delete(container);
+    }
   }
 
-  // This is a disposable view of the captured owner's preference.
-  // Never reuse its change handler for another tab or axis.
-  function renderMinorTickSpacing(config){
-    if(!minorTickSpacingContainer) return;
-    const normalize=Shared.chartStyle?.normalizeMinorTickSpacing;
-    const supported=isMinorTicksSupported(config)&&typeof normalize==='function'
-      &&typeof config.getMinorTickSpacing==='function'
-      &&typeof config.onMinorTickSpacingChange==='function'
-      &&typeof config.applyMinorTickSpacingSnapshot==='function';
-    minorTickSpacingContainer.hidden=!supported;
+  // Disposable views of the captured owner's preferences. Never reuse
+  // a change handler for another tab or axis.
+  function renderAxisPreference(config,container,spec){
+    if(!container) return;
+    const {normalize,read,change,label,title,options:resolveOptions}=spec;
+    const supported=(spec.isSupported?.(config)??isMinorTicksSupported(config))&&typeof normalize==='function'
+      &&typeof config[read]==='function'&&typeof config[change]==='function';
+    container.hidden=!supported;
     if(!supported){
-      disposeMinorTickSpacing();
+      container.replaceChildren();
+      axisPreferenceConfigs.delete(container);
       return;
     }
-    const value=normalize(config.getMinorTickSpacing(config.axis));
-    const enabled=!!config.getMinorTicksEnabled(config.axis);
-    let select=minorTickSpacingContainer.firstElementChild;
-    if(minorTickSpacingConfig!==config||!select){
-      const restoreFocus=minorTickSpacingContainer.contains(global.document.activeElement)
-        &&configsMatch(minorTickSpacingConfig,config);
+    const value=normalize(config[read](config.axis));
+    const enabled=spec.isEnabled?.(config)??!!config.getMinorTicksEnabled(config.axis);
+    let select=container.firstElementChild;
+    const previousConfig=axisPreferenceConfigs.get(container);
+    if(previousConfig!==config||!select){
+      const restoreFocus=container.contains(global.document.activeElement)
+        &&configsMatch(previousConfig,config);
       select=global.document.createElement('select');
       select.className='axis-controls-panel__input';
-      select.setAttribute('aria-label','Minor tick spacing');
+      select.setAttribute('aria-label',label);
       select.dataset.undoIgnore='1';
-      select.title='Automatic follows axis scale and notation. Logarithmic on a linear axis assumes log10-transformed values. Original preserves the previous graph behavior.';
+      select.dataset.sessionIgnoreDirty='1';
+      select.title=title;
       select.addEventListener('change',()=>{
-        if(config!==activeConfig||!select.isConnected||select.disabled) return;
-        commitOwnerAxisValue(config,select,select.value,{
-          normalize,
-          read:()=>config.getMinorTickSpacing(config.axis),
-          change:next=>config.onMinorTickSpacingChange(next,config.axis),
-          applySnapshot:next=>config.applyMinorTickSpacingSnapshot(next,config.axis),
-          label:'minor-tick-spacing'
-        });
+        if(applyingFromUndo||config!==activeConfig||!select.isConnected||select.disabled
+          ||resolveAxisControlsTabId(config)!==resolveAxisControlsActiveTabId()) return;
+        config[change](normalize(select.value),config.axis);
+        syncPanelInputsFromConfig(config);
       });
-      minorTickSpacingContainer.replaceChildren(select);
-      minorTickSpacingConfig=config;
+      container.replaceChildren(select);
+      axisPreferenceConfigs.set(container,config);
       if(restoreFocus) select.focus({preventScroll:true});
     }
     // Only an older owner (or undo to that owner state) exposes Original.
     // It is not a second automatic setting offered to new graphs.
-    const options=[
-      ...(value===null?[['','Original']]:[]),
-      ['auto','Automatic'],['equal','Equal'],['logarithmic','Logarithmic']
-    ];
+    const options=resolveOptions(value);
     if(select.options.length!==options.length||options.some(([key],i)=>select.options[i]?.value!==key)){
       select.replaceChildren(...options.map(([key,label])=>{
         const option=global.document.createElement('option');
@@ -1852,6 +1944,39 @@
     select.value=value??'';
     select.disabled=!enabled;
     select.setAttribute('aria-disabled',String(!enabled));
+  }
+
+  function renderMinorTickPreferences(config){
+    renderAxisPreference(config,minorTickSpacingContainer,{
+      normalize:Shared.chartStyle?.normalizeMinorTickSpacing,
+      read:'getMinorTickSpacing',change:'onMinorTickSpacingChange',label:'Minor tick spacing',
+      title:'Automatic follows axis scale and notation. Logarithmic on a linear axis assumes log10-transformed values. Original preserves the previous graph behavior.',
+      options:value=>[...(value===null?[['','Original']]:[]),['auto','Automatic'],['equal','Equal'],['logarithmic','Logarithmic']]
+    });
+    renderAxisPreference(config,minorTickExtentContainer,{
+      normalize:Shared.chartStyle?.normalizeMinorTickExtent,
+      read:'getMinorTickExtent',change:'onMinorTickExtentChange',label:'Minor tick extent',
+      title:'Include partial intervals at the edges of a regular major-tick lattice, or restrict minor ticks to intervals between visible major ticks.',
+      options:()=>[['','Between ticks'],['full','Include edges']]
+    });
+    const appearanceSupported = isMinorTicksSupported(config)
+      && typeof config.getMinorTickLengthPercent === 'function'
+      && typeof config.onMinorTickLengthPercentChange === 'function'
+      && typeof config.getMinorTickStroke === 'function'
+      && typeof config.onMinorTickStrokeChange === 'function';
+    if(minorTickAppearanceField && minorTickLengthPercentInput){
+      minorTickAppearanceField.hidden = !appearanceSupported;
+      const value = appearanceSupported ? config.getMinorTickLengthPercent(config.axis) : null;
+      minorTickLengthPercentInput.value = value === null ? '' : String(value);
+      minorTickLengthPercentInput.disabled = !appearanceSupported || !config.getMinorTicksEnabled(config.axis);
+    }
+    renderAxisPreference(config,minorTickStrokeContainer,{
+      normalize:Shared.chartStyle?.normalizeMinorTickStroke,
+      read:'getMinorTickStroke',change:'onMinorTickStrokeChange',label:'Minor tick stroke',
+      title:'Match the axis thickness and opacity, or use the original lighter marks.',
+      isSupported:()=>appearanceSupported,
+      options:()=>[['','Light'],['axis','Match axis']]
+    });
   }
 
   function renderCategoricalSeparatorRows(doc, container, config){
@@ -2379,6 +2504,27 @@
       logDebug('tick interval disabled',{ axis: config.axis, scopeId: config.scopeId, reason: tickDisabledMessage });
     }
 
+    if(tickOriginFieldEl && tickOriginInput){
+      const supported = tickSupported && typeof config.getTickOrigin === 'function'
+        && typeof config.onTickOriginChange === 'function'
+        && config.isTickOriginSupported?.(config.axis) !== false;
+      tickOriginFieldEl.hidden = !supported;
+      tickOriginInput.disabled = !supported;
+      const origin = supported ? sanitizeTickOrigin(config.getTickOrigin(config.axis)) : null;
+      tickOriginInput.value = origin === null ? '' : String(origin);
+      tickOriginInput.dataset.usesDefault = origin === null ? '1' : '0';
+      const policySupported=supported&&typeof config.getTickOriginPolicy==='function'
+        &&typeof config.onTickOriginPolicyChange==='function';
+      tickOriginPolicyFieldEl.hidden=!policySupported;
+      renderAxisPreference(config,tickOriginPolicyContainer,{
+        normalize:Shared.chartStyle?.normalizeTickOriginPolicy,
+        read:'getTickOriginPolicy',change:'onTickOriginPolicyChange',label:'Automatic tick alignment',
+        title:'Alignment used when Tick origin is blank. Original retains the existing graph alignment.',
+        isSupported:()=>policySupported,isEnabled:()=>origin===null,
+        options:()=>[['','Original'],['zero','Zero'],['frame','Axis minimum']]
+      });
+    }
+
     const tickLabelAngleSupported = axisKey === 'x'
       && typeof config.getTickLabelAngle === 'function'
       && typeof config.onTickLabelAngleChange === 'function'
@@ -2407,6 +2553,17 @@
       majorTickLengthFieldEl.hidden = !majorTickLengthSupported;
       majorTickLengthInput.disabled = !majorTickLengthSupported;
       majorTickLengthFieldEl.dataset.disabled = majorTickLengthSupported ? '0' : '1';
+      if(majorTickLengthSupported && config.majorTickLengthPrepared === true){
+        majorTickLengthInput.dataset.preparedNumericDraft = '1';
+        majorTickLengthInput.dataset.sessionIgnoreDirty = '1';
+        majorTickLengthInput.step = 'any';
+        majorTickLengthInput.dataset.wheelStep = '1';
+      }else{
+        delete majorTickLengthInput.dataset.preparedNumericDraft;
+        delete majorTickLengthInput.dataset.sessionIgnoreDirty;
+        delete majorTickLengthInput.dataset.wheelStep;
+        majorTickLengthInput.step = '1';
+      }
       if(majorTickLengthSupported){
         const storedMajorTickLength = sanitizeMajorTickLengthValue(config.getMajorTickLength(config.axis));
         const displayedMajorTickLength = storedMajorTickLength ?? resolveDefaultMajorTickLength(config);
@@ -2418,6 +2575,18 @@
         majorTickLengthInput.dataset.usesDefault = '0';
       }
     }
+
+    const referenceSupported = majorTickLengthSupported
+      && typeof config.getTickLengthReference === 'function'
+      && typeof config.onTickLengthReferenceChange === 'function';
+    tickLengthReferenceFieldEl.hidden = !referenceSupported;
+    renderAxisPreference(config,tickLengthReferenceContainer,{
+      normalize:Shared.chartStyle?.normalizeTickLengthReference,
+      read:'getTickLengthReference',change:'onTickLengthReferenceChange',label:'Tick length reference',
+      title:'Measure tick length from the axis center or beyond its stroke edge. Minor percentages use the same reference.',
+      isSupported:()=>referenceSupported,isEnabled:()=>referenceSupported,
+      options:()=>[['','Axis center'],['edge','Axis edge']]
+    });
 
     const datasetSpacingSupported = (
       typeof config.getDatasetSpacing === 'function' &&
@@ -2481,7 +2650,10 @@
         const minDisplay = convertAxisLengthFromPx(minPx == null ? 1 : minPx, unit);
         const maxDisplay = convertAxisLengthFromPx(maxPx, unit);
         const stepDisplay = convertAxisLengthFromPx(stepPx, unit);
-        const axisLengthPx = readAxisLengthPx(config);
+        // A wheel gesture owns its requested length until the commit. The
+        // rendered axis can still describe the preceding preview frame.
+        const axisLengthPx = configsMatch(axisLengthWheelInteraction?.config, config)
+          ? axisLengthWheelInteraction.requestedPx : readAxisLengthPx(config);
         const displayValue = convertAxisLengthFromPx(axisLengthPx, unit);
         axisLengthFieldEl.hidden = false;
         axisLengthFieldEl.dataset.disabled = '0';
@@ -2543,7 +2715,7 @@
           minorTicksSwitch.dataset.checked = enabled ? '1' : '0';
         }
         if(minorTicksSubdivInput){
-          minorTicksSubdivInput.value = String(minorSubdivisionsValue);
+          minorTicksSubdivInput.value = minorSubdivisionsValue==='auto'?'':String(minorSubdivisionsValue);
           const canEditSubdiv = minorSubdivisionsSupported && enabled;
           minorTicksSubdivInput.disabled = !canEditSubdiv;
           minorTicksSubdivInput.setAttribute('aria-disabled', canEditSubdiv ? 'false' : 'true');
@@ -2564,7 +2736,7 @@
           minorTicksToggleInput.setAttribute('aria-checked','false');
         }
         if(minorTicksSubdivInput){
-          minorTicksSubdivInput.value = String(minorSubdivisionsValue);
+          minorTicksSubdivInput.value = minorSubdivisionsValue==='auto'?'':String(minorSubdivisionsValue);
           minorTicksSubdivInput.disabled = true;
           minorTicksSubdivInput.setAttribute('aria-disabled','true');
         }
@@ -2573,7 +2745,7 @@
         }
       }
     }
-    renderMinorTickSpacing(config);
+    renderMinorTickPreferences(config);
     const thicknessValueRaw = config.getThickness ? config.getThickness() : null;
     const thicknessValue = sanitizeThicknessValue(thicknessValueRaw);
     const thicknessConstraint = resolveThicknessEditorConstraint(config);
@@ -2829,10 +3001,40 @@
     tickInput.className = 'axis-controls-panel__input additional-line-controls-panel__input';
     tickInput.classList.add('axis-controls-panel__input--small');
     tickInput.setAttribute('data-undo-ignore','1');
+    tickInput.dataset.preparedNumericDraft = '1';
+    tickInput.dataset.sessionIgnoreDirty = '1';
     tickField.appendChild(tickLabel);
     tickField.appendChild(tickInput);
     fieldsRowEl.appendChild(tickField);
     tickFieldEl = tickField;
+
+    tickOriginFieldEl = doc.createElement('label');
+    tickOriginFieldEl.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--numeric axis-controls-panel__field--tick-origin';
+    tickOriginFieldEl.hidden = true;
+    const originLabel = doc.createElement('span');
+    originLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    originLabel.textContent = 'Tick origin';
+    tickOriginInput = doc.createElement('input');
+    tickOriginInput.type = 'number';
+    tickOriginInput.step = '1';
+    tickOriginInput.placeholder = 'Auto';
+    tickOriginInput.title = 'Anchor of the major tick lattice in axis units. Leave blank for automatic alignment.';
+    tickOriginInput.className = 'axis-controls-panel__input additional-line-controls-panel__input axis-controls-panel__input--small';
+    tickOriginInput.dataset.undoIgnore = '1';
+    tickOriginInput.dataset.preparedNumericDraft = '1';
+    tickOriginInput.dataset.sessionIgnoreDirty = '1';
+    tickOriginFieldEl.append(originLabel, tickOriginInput);
+    fieldsRowEl.appendChild(tickOriginFieldEl);
+
+    tickOriginPolicyFieldEl=doc.createElement('label');
+    tickOriginPolicyFieldEl.className='axis-controls-panel__field additional-line-controls-panel__field';
+    tickOriginPolicyFieldEl.hidden=true;
+    const alignmentLabel=doc.createElement('span');
+    alignmentLabel.className='axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    alignmentLabel.textContent='Auto alignment';
+    tickOriginPolicyContainer=doc.createElement('span');
+    tickOriginPolicyFieldEl.append(alignmentLabel,tickOriginPolicyContainer);
+    fieldsRowEl.appendChild(tickOriginPolicyFieldEl);
 
     const tickLabelAngleField = doc.createElement('label');
     tickLabelAngleField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--numeric axis-controls-panel__field--tick-label-angle';
@@ -2871,6 +3073,15 @@
     majorTickLengthField.appendChild(majorTickLengthInput);
     fieldsRowEl.appendChild(majorTickLengthField);
     majorTickLengthFieldEl = majorTickLengthField;
+    tickLengthReferenceFieldEl = doc.createElement('label');
+    tickLengthReferenceFieldEl.className = 'axis-controls-panel__field additional-line-controls-panel__field';
+    tickLengthReferenceFieldEl.hidden = true;
+    const referenceLabel = doc.createElement('span');
+    referenceLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    referenceLabel.textContent = 'Reference';
+    tickLengthReferenceContainer = doc.createElement('span');
+    tickLengthReferenceFieldEl.append(referenceLabel, tickLengthReferenceContainer);
+    fieldsRowEl.appendChild(tickLengthReferenceFieldEl);
 
     const axisLengthField = doc.createElement('div');
     axisLengthField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--length';
@@ -2960,6 +3171,7 @@
     minorTicksToggleInput.className = 'axis-controls-panel__checkbox';
     minorTicksToggleInput.setAttribute('aria-label', 'Toggle minor ticks');
     minorTicksToggleInput.setAttribute('data-undo-ignore','1');
+    minorTicksToggleInput.dataset.sessionIgnoreDirty = '1';
     minorTicksSwitch.appendChild(minorTicksToggleInput);
     minorToggleRow.appendChild(minorTicksSwitch);
 
@@ -2977,8 +3189,11 @@
     minorTicksSubdivInput.value = String(DEFAULT_MINOR_SUBDIVISIONS);
     minorTicksSubdivInput.className = 'axis-controls-panel__input axis-controls-panel__input--xs axis-controls-panel__input--subdivision';
     minorTicksSubdivInput.setAttribute('aria-label', 'Minor ticks per interval');
-    minorTicksSubdivInput.title = 'Number of interior minor ticks between consecutive major ticks.';
+    minorTicksSubdivInput.placeholder = 'Auto';
+    minorTicksSubdivInput.title = 'Number of minor ticks per major interval. Clear the count for automatic density.';
     minorTicksSubdivInput.setAttribute('data-undo-ignore','1');
+    minorTicksSubdivInput.dataset.preparedNumericDraft = '1';
+    minorTicksSubdivInput.dataset.sessionIgnoreDirty = '1';
     minorTicksSubdivInput.disabled = true;
     minorTicksSubdivInput.setAttribute('aria-disabled','true');
     minorTicksSubdivWrapper.appendChild(minorSubdivLabel);
@@ -2987,10 +3202,46 @@
     minorTickSpacingContainer=doc.createElement('span');
     minorTickSpacingContainer.hidden=true;
     minorToggleRow.appendChild(minorTickSpacingContainer);
+    minorTickExtentContainer=doc.createElement('span');
+    minorTickExtentContainer.hidden=true;
+    minorToggleRow.appendChild(minorTickExtentContainer);
 
     minorTicksField.appendChild(minorToggleRow);
     fieldsRowEl.appendChild(minorTicksField);
     minorTicksFieldEl = minorTicksField;
+
+    minorTickAppearanceField = doc.createElement('div');
+    minorTickAppearanceField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--toggle';
+    minorTickAppearanceField.hidden = true;
+    const minorAppearanceLabel = doc.createElement('span');
+    minorAppearanceLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    minorAppearanceLabel.textContent = 'Minor appearance';
+    const minorAppearanceRow = doc.createElement('div');
+    minorAppearanceRow.className = 'axis-controls-panel__minor-row';
+    const minorLengthField = doc.createElement('label');
+    minorLengthField.className = 'axis-controls-panel__mini-field';
+    const minorLengthLabel = doc.createElement('span');
+    minorLengthLabel.className = 'axis-controls-panel__field-label';
+    minorLengthLabel.textContent = 'Length (%)';
+    minorTickLengthPercentInput = doc.createElement('input');
+    minorTickLengthPercentInput.type = 'number';
+    minorTickLengthPercentInput.min = '0.01';
+    minorTickLengthPercentInput.max = '100';
+    minorTickLengthPercentInput.step = 'any';
+    minorTickLengthPercentInput.dataset.wheelStep = '1';
+    minorTickLengthPercentInput.placeholder = 'Auto';
+    minorTickLengthPercentInput.className = 'axis-controls-panel__input axis-controls-panel__input--xs';
+    minorTickLengthPercentInput.setAttribute('aria-label', 'Minor tick length percent');
+    minorTickLengthPercentInput.title = 'Percentage of the major tick length. Clear for the original automatic length.';
+    minorTickLengthPercentInput.dataset.undoIgnore = '1';
+    minorTickLengthPercentInput.dataset.preparedNumericDraft = '1';
+    minorTickLengthPercentInput.dataset.sessionIgnoreDirty = '1';
+    minorLengthField.append(minorLengthLabel, minorTickLengthPercentInput);
+    minorTickStrokeContainer = doc.createElement('span');
+    minorTickStrokeContainer.hidden = true;
+    minorAppearanceRow.append(minorLengthField, minorTickStrokeContainer);
+    minorTickAppearanceField.append(minorAppearanceLabel, minorAppearanceRow);
+    fieldsRowEl.appendChild(minorTickAppearanceField);
 
     const styleField = doc.createElement('label');
     styleField.className = 'axis-controls-panel__field additional-line-controls-panel__field additional-line-controls-panel__field--style axis-controls-panel__field--style';
@@ -3303,31 +3554,20 @@
           return;
         }
         const config = activeConfig;
-        const previousValue = config.getMinorTicksEnabled ? !!config.getMinorTicksEnabled(config.axis) : false;
+        if(resolveAxisControlsTabId(config)!==resolveAxisControlsActiveTabId()) return;
         const requestedValue = !!minorTicksToggleInput.checked;
         logDebug('minor ticks toggle change',{ axis: config.axis, requestedValue });
         if(config.onMinorTicksChange){
           config.onMinorTicksChange(requestedValue, config.axis);
         }
-        const resolvedNext = config.getMinorTicksEnabled ? !!config.getMinorTicksEnabled(config.axis) : requestedValue;
         syncPanelInputsFromConfig(config);
-        recordAxisStateChange(
-          config,
-          'minorTicks',
-          previousValue,
-          resolvedNext,
-          value => {
-            const apply=config.applyMinorTicksSnapshot||config.onMinorTicksChange;
-            if(apply) apply(!!value,config.axis);
-          },
-          (a, b) => !!a === !!b
-        );
       });
     }
 
     if(minorTicksSubdivInput){
       bindWheelAwareAxisNumericInput(minorTicksSubdivInput, {
         stateKey: 'minorSubdivisions',
+        prepared: true,
         isSupported: config => isMinorTicksSupported(config) && typeof config.onMinorTickSubdivisionsChange === 'function',
         onUnsupported: () => {
           minorTicksSubdivInput.value = String(DEFAULT_MINOR_SUBDIVISIONS);
@@ -3335,26 +3575,23 @@
         read: (config, fallback = DEFAULT_MINOR_SUBDIVISIONS) => sanitizeMinorSubdivisionValue(
           config.getMinorTickSubdivisions ? config.getMinorTickSubdivisions(config.axis) : fallback
         ),
-        parse: value => sanitizeMinorSubdivisionValue(value),
-        apply: (config, value) => {
-          config.onMinorTickSubdivisionsChange(sanitizeMinorSubdivisionValue(value), config.axis);
-        },
-        applySnapshot:(config,value)=>{
-          const apply=config.applyMinorSubdivisionsSnapshot||config.onMinorTickSubdivisionsChange;
-          return apply(sanitizeMinorSubdivisionValue(value),config.axis);
-        },
-        log: ({ config, requestedValue, commit }) => {
-          logDebug('minor tick subdivisions change', {
-            axis: config.axis,
-            requestedValue,
-            phase: commit ? 'commit' : 'live'
-          });
-        }
+        parse: value => value===''?'auto':sanitizeMinorSubdivisionValue(value),
+        apply: (config, value) => config.onMinorTickSubdivisionsChange(value, config.axis)
       });
     }
 
+    bindWheelAwareAxisNumericInput(minorTickLengthPercentInput, {
+      stateKey: 'minorTickLengthPercent',
+      prepared: true,
+      isSupported: config => typeof config.onMinorTickLengthPercentChange === 'function',
+      read: config => config.getMinorTickLengthPercent(config.axis),
+      parse: value => value === '' ? null : Number(value),
+      apply: (config, value) => config.onMinorTickLengthPercentChange(value, config.axis)
+    });
+
     bindWheelAwareAxisNumericInput(tickInput, {
       stateKey: 'tick',
+      prepared: true,
       isSupported: config => !tickInput.disabled && typeof config.onTickIntervalChange === 'function',
       read: config => sanitizeTickValue(config.getTickInterval ? config.getTickInterval(config.axis) : null),
       parse: value => sanitizeTickValue(value),
@@ -3369,6 +3606,16 @@
           phase: commit ? 'commit' : 'live'
         });
       }
+    });
+
+    bindWheelAwareAxisNumericInput(tickOriginInput, {
+      stateKey: 'tickOrigin',
+      prepared: true,
+      allowSigned: true,
+      isSupported: config => !tickOriginInput.disabled && typeof config.onTickOriginChange === 'function',
+      read: config => sanitizeTickOrigin(config.getTickOrigin(config.axis)),
+      parse: sanitizeTickOrigin,
+      apply: (config, value) => config.onTickOriginChange(value, config.axis)
     });
 
     if(tickLabelAngleInput){
@@ -3394,14 +3641,15 @@
     if(majorTickLengthInput){
       bindWheelAwareAxisNumericInput(majorTickLengthInput, {
         stateKey: 'majorTickLength',
+        prepared: config => config?.majorTickLengthPrepared === true,
+        allowZero: true,
         isSupported: config => typeof config.onMajorTickLengthChange === 'function',
         read: (config, fallback = null) => sanitizeMajorTickLengthValue(
           config.getMajorTickLength ? config.getMajorTickLength(config.axis) : fallback
         ),
-        parse: value => sanitizeMajorTickLengthValue(value),
-        apply: (config, value) => {
-          config.onMajorTickLengthChange(sanitizeMajorTickLengthValue(value), config.axis);
-        }
+        parse: (value, config) => config.majorTickLengthPrepared === true
+          ? (value === '' ? null : Number(value)) : sanitizeMajorTickLengthValue(value),
+        apply: (config, value) => config.onMajorTickLengthChange(value, config.axis)
       });
     }
 
@@ -3488,6 +3736,8 @@
         const request = readAxisLengthRequest(config);
         if(request.requestedPx == null){ return; }
         if(!interactionMatches(config)){
+          const frameHistory = config.usesSharedGraphFrame ? captureAxisFrameHistory(config) : null;
+          if(config.usesSharedGraphFrame && !frameHistory) return;
           const previousLengthPx = readAxisLengthPx(config);
           const previousSize = readGraphSizeSnapshot(config);
           const previousBasis = previousSize
@@ -3501,10 +3751,12 @@
             config,
             previousLengthPx,
             previousSize,
+            frameHistory,
             basisOffsetPx,
             preserveProportions: request.preserveProportions
           };
         }
+        axisLengthWheelInteraction.requestedPx = request.requestedPx;
         config.onAxisLengthChange(request.requestedPx, config.axis, {
           unit: request.unit,
           preserveProportions: request.preserveProportions,
@@ -3531,6 +3783,14 @@
           return;
         }
         const wheelCommit = getNumericWheelPhase(axisLengthInput) === 'commit' && interactionMatches(config);
+        const frameHistory = config.usesSharedGraphFrame
+          ? (wheelCommit ? axisLengthWheelInteraction.frameHistory : captureAxisFrameHistory(config))
+          : null;
+        if(config.usesSharedGraphFrame && !frameHistory){
+          resetAxisLengthWheelInteraction();
+          syncPanelInputsFromConfig(config);
+          return;
+        }
         const previousLengthPx = wheelCommit
           ? axisLengthWheelInteraction.previousLengthPx
           : readAxisLengthPx(config);
@@ -3549,17 +3809,24 @@
           preserveProportions: preserveAtChange,
           source: wheelCommit ? 'wheel-commit' : 'change'
         });
-        config.onAxisLengthChange(request.requestedPx, config.axis, {
+        const reason = wheelCommit ? 'axis-length-wheel-commit' : 'axis-length-input';
+        const settlement = frameHistory && settleAxisFrameHistory(frameHistory, config.axis, reason);
+        const applied = config.onAxisLengthChange(request.requestedPx, config.axis, {
           unit: request.unit,
           preserveProportions: preserveAtChange,
           axisBasisOffsetPx: wheelCommit ? axisLengthWheelInteraction.basisOffsetPx : null,
-          reason: wheelCommit ? 'axis-length-wheel-commit' : 'axis-length-input',
-          refine: true
+          reason,
+          refine: true,
+          settlement
         });
         const nextLengthPx = readAxisLengthPx(config);
         const nextSize = readGraphSizeSnapshot(config);
-        syncPanelInputsFromConfig(config);
         resetAxisLengthWheelInteraction();
+        syncPanelInputsFromConfig(config);
+        if(settlement){
+          if(!applied) settlement.finish();
+          return;
+        }
         const canRecordGraphSizeUndo = previousSize && nextSize && typeof config.onGraphSizeChange === 'function';
         if(canRecordGraphSizeUndo){
           recordAxisStateChange(
@@ -3694,7 +3961,7 @@
         'thickness',
         previousValue,
         nextValue,
-        value => applyThicknessValue(config, sanitizeThicknessValue(value), 'undo'),
+        config.applyThicknessSnapshot || (value => applyThicknessValue(config, sanitizeThicknessValue(value), 'undo')),
         thicknessValuesEqual
       );
     };
@@ -4081,7 +4348,7 @@
     }
     logDebug('panel closed',{ reason });
     resetAxisLengthWheelInteraction();
-    disposeMinorTickSpacing();
+    disposeAxisPreferences();
     clearAdditionalTickRows();
     activeConfig = null;
     activeHost = null;
@@ -4199,20 +4466,33 @@
     const rootMatrix = svg?.getCTM?.();
     const axisMatrix = axisElement?.getCTM?.();
     if(rootMatrix && axisMatrix){
-      // Remove the SVG viewport transform as well as display magnification.
-      // Nested renderer transforms still belong to the exported geometry.
-      const matrix = rootMatrix.inverse().multiply(axisMatrix);
       const isLine = String(axisElement.localName).toLowerCase() === 'line';
       let dx;
       let dy;
       if(isLine){
         dx = Number(axisElement.getAttribute('x2')) - Number(axisElement.getAttribute('x1'));
         dy = Number(axisElement.getAttribute('y2')) - Number(axisElement.getAttribute('y1'));
+        // Ordinary Cartesian axes already have exact coordinates in the root
+        // SVG's user space. Independently quantized browser CTMs need not
+        // cancel at fractional display zoom (notably in Firefox).
+        let node = axisElement;
+        while(node && node !== svg){
+          const style = global.getComputedStyle?.(node);
+          const hasTransform = node.hasAttribute('transform')
+            || [style?.transform, style?.scale, style?.rotate, style?.offsetPath]
+              .some(value => value && value !== 'none');
+          if(hasTransform) break;
+          node = node.parentElement;
+        }
+        if(node === svg) return sanitizeAxisLengthValue(Math.hypot(dx, dy));
       }else{
         const bounds = axisElement.getBBox();
         dx = axis === 'y' ? 0 : bounds.width;
         dy = axis === 'y' ? bounds.height : 0;
       }
+      // Remove the SVG viewport transform as well as display magnification.
+      // Nested renderer transforms still belong to the exported geometry.
+      const matrix = rootMatrix.inverse().multiply(axisMatrix);
       return sanitizeAxisLengthValue(Math.hypot(matrix.a * dx + matrix.c * dy, matrix.b * dx + matrix.d * dy));
     }
     const displayedLength = resolveAxisDisplayLength(axisElement, axis);
@@ -4636,16 +4916,19 @@
           return firstApply;
         }
         const scheduledTabId = resolveAxisControlsTabId({ ...(config || {}), target });
+        const isCurrent = () => isAxisLengthGenerationCurrent(generationToken)
+          && options.settlement?.isCurrent() !== false;
+        const finish = () => options.settlement?.finish();
         const runRefine = (pass = 0, previousSample = null) => {
-          if(pass >= 6 || !scheduledTabId || !generationToken || !isAxisLengthGenerationCurrent(generationToken)){
+          if(!scheduledTabId || !generationToken || !isCurrent()){
             return;
           }
           scheduleAxisControlFrame({ ...(config || {}), tabId: scheduledTabId }, target, `${options.reason || `axis-length-${axisKey}`}-refine-frame`, () => {
-            if(!isAxisLengthGenerationCurrent(generationToken)){
+            if(!isCurrent()){
               return;
             }
             scheduleAxisControlTimeout({ ...(config || {}), tabId: scheduledTabId }, target, `${options.reason || `axis-length-${axisKey}`}-refine-delay`, async () => {
-              if(!isAxisLengthGenerationCurrent(generationToken)){
+              if(!isCurrent()){
                 return;
               }
               const componentKey = resolveAxisControlsComponentKey(config, target);
@@ -4658,7 +4941,7 @@
                   componentKey,
                   reason: 'axis-length-refinement'
                 });
-                if(ready?.ok === false || !isAxisLengthGenerationCurrent(generationToken)
+                if(ready?.ok === false || !isCurrent()
                   || resolveAxisControlsActiveTabId() !== scheduledTabId){
                   return;
                 }
@@ -4673,16 +4956,19 @@
               }
               const latestSize = resolveResizeTargetGraphSize(latestTarget);
               if(!latestSize){
+                finish();
                 return;
               }
               const latestAxisElement = resolveAxisControlElementFromTarget(latestTarget, axisKey);
               const measuredLength = resolveAxisCanonicalLength(latestAxisElement, axisKey, latestTarget);
               const latestBasis = sanitizeAxisLengthValue(axisKey === 'y' ? latestSize.height : latestSize.width);
               if(measuredLength == null || latestBasis == null){
+                finish();
                 return;
               }
               const delta = numericLength - measuredLength;
-              if(Math.abs(delta) < 0.25){
+              if(Math.abs(delta) < 0.25 || pass >= 6){
+                finish();
                 syncPanelInputsFromConfig(config);
                 return;
               }
@@ -4695,6 +4981,7 @@
                 previousSample
               });
               if(!refinePlan){
+                finish();
                 return;
               }
               const refineRequest = {
@@ -4756,8 +5043,11 @@
         scopeId: config.scopeId,
         getTickInterval: config.getTickInterval,
         getEffectiveTickInterval: config.getEffectiveTickInterval,
+        getTickLengthReference: config.getTickLengthReference,
+        onTickLengthReferenceChange: config.onTickLengthReferenceChange,
         getMajorTickLength: config.getMajorTickLength,
         onMajorTickLengthChange: config.onMajorTickLengthChange,
+        majorTickLengthPrepared: config.majorTickLengthPrepared,
         getTickLabelAngle: config.getTickLabelAngle,
         onTickLabelAngleChange: config.onTickLabelAngleChange,
         isTickLabelAngleSupported: config.isTickLabelAngleSupported,
@@ -4770,6 +5060,11 @@
         tickIntervalDisabledMessage: config.tickIntervalDisabledMessage,
         tickPlaceholder: config.tickPlaceholder,
         onTickIntervalChange: config.onTickIntervalChange,
+        getTickOrigin: config.getTickOrigin,
+        onTickOriginChange: config.onTickOriginChange,
+        getTickOriginPolicy: config.getTickOriginPolicy,
+        onTickOriginPolicyChange: config.onTickOriginPolicyChange,
+        isTickOriginSupported: config.isTickOriginSupported,
         getDatasetSpacing: config.getDatasetSpacing,
         onDatasetSpacingChange: config.onDatasetSpacingChange,
         isDatasetSpacingSupported: config.isDatasetSpacingSupported,
@@ -4783,19 +5078,26 @@
         isMinorTicksSupported: config.isMinorTicksSupported,
         getMinorTickSubdivisions: config.getMinorTickSubdivisions,
         onMinorTickSubdivisionsChange: config.onMinorTickSubdivisionsChange,
+        getMinorTickLengthPercent: config.getMinorTickLengthPercent,
+        onMinorTickLengthPercentChange: config.onMinorTickLengthPercentChange,
+        getMinorTickStroke: config.getMinorTickStroke,
+        onMinorTickStrokeChange: config.onMinorTickStrokeChange,
+        getMinorTickExtent: config.getMinorTickExtent,
+        onMinorTickExtentChange: config.onMinorTickExtentChange,
         getMinorTickSpacing: config.getMinorTickSpacing,
         onMinorTickSpacingChange: config.onMinorTickSpacingChange,
-        applyMinorTickSpacingSnapshot: config.onMinorTickSpacingChange,
-        applyMinorTicksSnapshot: typeof config.getMinorTickSpacing==='function'?config.onMinorTicksChange:null,
-        applyMinorSubdivisionsSnapshot: typeof config.getMinorTickSpacing==='function'?config.onMinorTickSubdivisionsChange:null,
         thicknessMin: config.thicknessMin,
         thicknessMinimumMessage: config.thicknessMinimumMessage,
         onThicknessChange: config.onThicknessChange,
+        // Owner-scoped history is separate from the active mounted control callback.
+        applyThicknessSnapshot: config.applyThicknessSnapshot,
         onColorChange: config.onColorChange,
         getNotationMode: config.getNotationMode,
         onNotationChange: config.onNotationChange,
         isNotationSupported: config.isNotationSupported,
         getResizeTarget: config.getResizeTarget || resolveResizeTarget,
+        usesSharedGraphFrame: !config.onAxisLengthChange && !config.onGraphSizeChange
+          && typeof resolveResizeTarget()?.__sharedResizableBoxApi?.captureFrameHistory === 'function',
         getAxisLength: config.getAxisLength || fallbackGetAxisLength,
         onAxisLengthChange: config.onAxisLengthChange || fallbackOnAxisLengthChange,
         getAxisLengthBounds: config.getAxisLengthBounds || fallbackGetAxisLengthBounds,

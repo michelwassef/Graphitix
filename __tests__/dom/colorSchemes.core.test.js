@@ -2,6 +2,8 @@ function loadModule() {
   jest.resetModules();
   delete window.Shared;
   require('../../js/shared/theme/themeCatalog.js');
+  require('../../js/shared/datasetPresentation.js');
+  require('../../js/shared/summaryData.js');
   require('../../js/shared/colorSchemes.js');
   return window.Shared.colorSchemes;
 }
@@ -9,6 +11,31 @@ function loadModule() {
 describe('colorSchemes — independent appearance and category identity', () => {
   let cs;
   beforeEach(() => { cs = loadModule(); });
+
+  test('category projection does not promote inherited paint or discard dormant authored values', () => {
+    const overrides = Object.freeze({ B: '#222222', Dormant: '#aabbcc' });
+    const palette = ['#111111', '#222222', '#333333'];
+    expect(cs.projectCategoryColors(['A', 'B', 'C'], palette, overrides))
+      .toEqual({ A: '#111111', B: '#222222', C: '#333333' });
+    expect(cs.projectCategoryColors(['A', 'C'], palette, overrides))
+      .toEqual({ A: '#111111', C: '#222222' });
+    expect(overrides).toEqual({ B: '#222222', Dormant: '#aabbcc' });
+    expect(cs.projectCategoryColors(['B', 'Dormant'], [], overrides)).toEqual(overrides);
+  });
+
+  test('automatic Scatter palette changes preserve authored category and scoped style fields', () => {
+    const source = {type:'scatter',data:[['Label','X','Y'],['A',1,2],['B',2,3]],config:{
+      colorScheme:'normal',labelColors:{Dormant:'#112233'},labelShapes:{Dormant:'diamond'},
+      labelStyles:{B:{fill:'#345678',size:7},Dormant:{borderColor:'#123456'}}
+    }};
+    const before = JSON.parse(JSON.stringify(source));
+    const next = cs.applyToPayload('scatter',source,'grayscale',{preserveSource:true,preserveCategoryOverrides:true});
+    expect(next.config.colorScheme).toBe('grayscale');
+    expect(next.config.labelColors).toEqual(before.config.labelColors);
+    expect(next.config.labelShapes).toEqual(before.config.labelShapes);
+    expect(next.config.labelStyles).toEqual(before.config.labelStyles);
+    expect(source).toEqual(before);
+  });
 
   const cases = [
     ['venn', { style: {} }, payload => [payload.style.colorA, payload.style.colorB, payload.style.colorC]],
@@ -97,7 +124,7 @@ describe('colorSchemes — independent appearance and category identity', () => 
   test('a previously named palette does not put completely unrelated stale labels ahead of new data', () => {
     const result = cs.applyToPayload('line', { type: 'line', data: [['X', 'A', 'B'], [0, 1, 2]],
       config: { colorScheme: 'normal', labelColors: { Old: '#1f77b4' } } }, 'tol-bright');
-    expect(result.config.labelColors).toMatchObject({ A: '#4477aa', B: '#ee6677' });
+    expect(result.config.labelColors).toEqual({ 'group:0': '#4477aa', 'group:1': '#ee6677' });
   });
 
   test('new UpSet palettes keep membership roles independent of category paint and appearance', () => {
@@ -203,6 +230,137 @@ describe('colorSchemes — independent appearance and category identity', () => 
     expect(cs.applyAppearanceToPayload('box', dark, 'light')).toEqual(original);
   });
 
+});
+
+describe('shared quantitative numeric editor authority', () => {
+  let cs, form, tab, style, commit;
+  const field = key => form.querySelector(`[data-quantitative-field="${key}"]`);
+  const sync = () => cs.syncQuantitativeFields(tab.type, document);
+  const input = (key, value) => {
+    field(key).value = String(value);
+    field(key).dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const change = key => field(key).dispatchEvent(new Event('change', { bubbles: true }));
+
+  beforeEach(() => {
+    cs = loadModule();
+    require('../../js/shared/quantitativeRamp.js');
+    window.Shared.attachColorPickerNear = jest.fn();
+    tab = { id: 'quantitative-owner', type: 'heatmap' };
+    style = { palette: ['#0000ff', '#ffffff', '#ff0000'],
+      scale: { mode: 'signed', min: null, max: null },
+      stats: { min: -4, max: 5 }, correlation: false };
+    window.Main = { session: { getActiveTab: () => tab } };
+    commit = jest.fn((id, patch) => {
+      expect(id).toBe(tab.id);
+      style = { ...style, ...window.Shared.quantitativeRamp.editStyle(style, patch) };
+      sync(); // The real accepted command synchronously projects the owner.
+      return true;
+    });
+    window.Components = { heatmap: { getQuantitativeStyle: () => style, changeQuantitativeStyle: commit },
+      surface: { getQuantitativeStyle: () => style, changeQuantitativeStyle: commit } };
+  });
+
+  afterEach(() => {
+    document.body.replaceChildren();
+    delete window.Main;
+    delete window.Components;
+  });
+
+  function mount(type){
+    tab.type = type;
+    if(type === 'surface') style.scale.mode = 'linear';
+    form = document.createElement('div');
+    document.body.append(form);
+    cs.createQuantitativeFields(type, form);
+    sync();
+  }
+
+  test.each(['heatmap', 'surface'])('%s keeps a numeric draft through unchanged canonical projection and commits once', type => {
+    mount(type);
+    input('stopCount', 7);
+    sync();
+    expect(field('stopCount').value).toBe('7');
+    expect(commit).not.toHaveBeenCalled();
+    change('stopCount');
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(style.palette).toHaveLength(7);
+    expect(style.scale.mode).toBe(type === 'heatmap' ? 'signed' : 'linear');
+    expect(field('stopCount').value).toBe('7');
+
+    input('min', -8);
+    style = { ...style, stats: { min: -6, max: 5 } };
+    sync();
+    expect(field('min').value).toBe('-8');
+    change('min');
+    expect(style.scale.min).toBe(-8);
+    expect(commit).toHaveBeenCalledTimes(2);
+  });
+
+  test('a stale draft cannot overwrite a changed palette, scale, view, or owner', () => {
+    mount('heatmap');
+    input('stopCount', 7);
+    style = { ...style, palette: ['#010101', '#ffffff', '#ff0000'] };
+    change('stopCount'); // Authority changes before the next projection.
+    expect(commit).not.toHaveBeenCalled();
+    expect(field('stopCount').value).toBe('3');
+
+    input('min', -8);
+    style = { ...style, scale: { ...style.scale, mode: 'linear', min: -10 } };
+    sync();
+    expect(field('min').value).toBe('-10');
+    input('min', -12);
+    style = { ...style, correlation: true };
+    sync();
+    expect(field('min').disabled).toBe(true);
+    change('min');
+    style = { ...style, correlation: false };
+    sync();
+    expect(field('min').value).toBe('-10');
+
+    input('stopCount', 9);
+    tab = { ...tab, id: 'other-owner' };
+    sync();
+    change('stopCount');
+    expect(commit).not.toHaveBeenCalled();
+    expect(field('stopCount').disabled).toBe(true);
+  });
+
+  test('Escape cancels the draft without committing', () => {
+    mount('heatmap');
+    input('stopCount', 7);
+    field('stopCount').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(field('stopCount').value).toBe('3');
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  test('the shared wheel gesture survives projection even before its coalesced input event', () => {
+    let phase = null;
+    window.Shared.workspaceToolbar = {
+      getNumericWheelPhase: () => phase,
+      numericWheelEndEventName: 'workspaceToolbar:numericWheelEnd'
+    };
+    mount('surface');
+    expect(field('stopCount').dataset.preparedNumericDraft).toBe('1');
+    phase = 'active';
+    field('stopCount').value = '4'; // Synchronous step before the wheel's RAF input.
+    sync();
+    expect(field('stopCount').value).toBe('4');
+    input('stopCount', 4);
+    phase = 'finished';
+    field('stopCount').dispatchEvent(new CustomEvent('workspaceToolbar:numericWheelEnd', {
+      detail: { committed: false, ownerTabId: tab.id }
+    }));
+    expect(field('stopCount').value).toBe('3');
+    expect(commit).not.toHaveBeenCalled();
+    phase = 'active';
+    input('stopCount', 5);
+    sync();
+    phase = 'commit';
+    change('stopCount');
+    expect(style.palette).toHaveLength(5);
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('colorSchemes — getSchemes()', () => {
@@ -491,6 +649,22 @@ describe('colorSchemes — applyToPayload()', () => {
     expect(JSON.stringify(payload)).toBe(before);
   });
 
+  test('owner presentation compilation retains source and view snapshots', () => {
+    const data = Object.freeze([Object.freeze(['Label', 'X', 'Y']), Object.freeze(['A', 1, 2])]);
+    const dataViews = Object.freeze({views:Object.freeze([{id:'raw',data}])});
+    const config = {colorScheme:'scientific', axis:{color:'#123456'}, labelColors:{A:'#123456'}};
+    const payload = {type:'scatter', data, dataViews, config};
+    const baseline = JSON.stringify(payload);
+    const result = cs.applyToPayload('scatter', payload, 'grayscale', {preserveSource:true});
+    expect(result).not.toBe(payload);
+    expect(result.data).toBe(data);
+    expect(result.dataViews).toBe(dataViews);
+    expect(result.config).not.toBe(config);
+    expect(result.config.axis).not.toBe(config.axis);
+    expect(result.config).toEqual(cs.applyToPayload('scatter', payload, 'grayscale').config);
+    expect(JSON.stringify(payload)).toBe(baseline);
+  });
+
   test('sets config.colorScheme to the requested scheme id', () => {
     const result = cs.applyToPayload('scatter', { config: {} }, 'soft');
     expect(result.config.colorScheme).toBe('soft');
@@ -574,11 +748,11 @@ describe('colorSchemes — applyToPayload()', () => {
       }
     }, 'normal');
 
-    expect(result.config.labelColors).toMatchObject({
-      'Mean reaction time': '#1f77b4',
-      'Median reaction time': '#e41a1c',
-      '25th percentile': '#4daf4a',
-      '75th percentile': '#984ea3'
+    expect(result.config.labelColors).toEqual({
+      'group:0': '#1f77b4',
+      'group:1': '#e41a1c',
+      'group:2': '#4daf4a',
+      'group:3': '#984ea3'
     });
   });
 
@@ -675,7 +849,11 @@ describe('historical palette compatibility oracle', () => {
 
   test('all built-in definitions, component defaults and payload transformations retain their exact historical values', () => {
     const cs = loadModule();
-    const schemes = Object.fromEntries(Object.entries(cs.getSchemes()).filter(([, scheme]) => !scheme.group));
+    // The full-resolution palettes are new identities. Keep the pre-existing
+    // oracle unchanged; their own exact samples are tested in theme.catalog.
+    const newIds = new Set(['viridis','magma','inferno','plasma'].flatMap(name =>
+      [`surface-${name}-256`, `surface-${name}-256-dark`]));
+    const schemes = Object.fromEntries(Object.entries(cs.getSchemes()).filter(([id, scheme]) => !scheme.group && !newIds.has(id)));
     expect(schemes).toMatchSnapshot('historical scheme definitions');
     const oracle = {};
     for (const [type, fixture] of Object.entries(inputs)) {
@@ -701,5 +879,128 @@ describe('historical palette compatibility oracle', () => {
       expect(digest(input)).toBe(before);
     }
     expect(oracle).toMatchSnapshot('historical component payload digests');
+  });
+});
+
+describe('XY palette target projection', () => {
+  let cs;
+  beforeEach(() => { cs = loadModule(); });
+
+  test.each(['line','scatter'])('%s native plot slots consume exactly one color each',type=>{
+    const field=type==='line'?'seriesStyles':'labelStyles';
+    const data=type==='line'?[['X','A','B'],[1,2,3]]:[['Label','X','A','B'],['A',1,2,3]];
+    const config={groupLabels:['A','B'],labelColors:{A:'#123456',B:'#654321'},
+      prismDatasetPresentation:[{plotObjectId:'4',order:1},{plotObjectId:'9',order:0}],
+      [field]:{'plot:4':{fill:'#654321',shape:'square'},'plot:9':{fill:'#123456',size:4}}};
+    const input={type,data,config};
+    const before=JSON.stringify(input);
+    const result=cs.applyToPayload(type,input,'colorblind');
+    const palette=cs.resolveCategoricalPaletteForType(type,{schemeId:'colorblind'});
+    expect(Object.keys(result.config[field]).sort()).toEqual(['group:0','group:1']);
+    expect(result.config[field]['group:0']).toMatchObject({fill:palette[0],size:4});
+    expect(result.config[field]['group:1']).toMatchObject({fill:palette[1],shape:'square'});
+    expect(result.config.labelColors).toEqual({A:palette[0],B:palette[1]});
+    expect(JSON.stringify(input)).toBe(before);
+  });
+
+  test.each(['line','scatter'])('%s summary palette uses physical blocks, never X coordinates',type=>{
+    const field=type==='line'?'seriesStyles':'labelStyles';
+    const input={type,data:[['X','Control','','','Treated','',''],[0,1,.2,4,2,.3,4],[12,3,.1,4,4,.2,4]],
+      config:{inputData:{layout:'xy',datasets:2,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}},
+        labelColors:type==='line'?{'group:0':'#123456','group:1':'#654321'}:{Control:'#123456',Treated:'#654321'},
+        [field]:{'group:0':{fill:'#123456',size:4},'group:1':{fill:'#654321',shape:'square'}}}};
+    const result=cs.applyToPayload(type,input,'colorblind');
+    const palette=cs.resolveCategoricalPaletteForType(type,{schemeId:'colorblind'});
+    expect(Object.keys(result.config[field]).sort()).toEqual(['group:0','group:1']);
+    expect(result.config[field]['group:0']).toMatchObject({fill:palette[0],size:4});
+    expect(result.config[field]['group:1']).toMatchObject({fill:palette[1],shape:'square'});
+    expect(Object.keys(result.config.labelColors).sort()).toEqual(type==='line'?['group:0','group:1']:['Control','Treated']);
+  });
+});
+
+describe('projected XY identity is independent of stored style-map keys', () => {
+  let cs;
+  beforeEach(() => { cs = loadModule(); });
+  test.each(['line','scatter'])('%s typed source follows the existing renderer projection',type=>{
+    const field=type==='line'?'seriesStyles':'labelStyles';
+    const input={type,data:[['X',' A ','',' A ',''],[6,1,.2,2,.3]],
+      config:{inputData:{layout:'xy',datasets:2,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:false}},
+        prismDatasetPresentation:[{plotObjectId:'4',order:0},{plotObjectId:'9',order:1}],
+        [field]:{}}};
+    const result=cs.applyToPayload(type,input,'colorblind-8');
+    const keys=['group:0','group:1'];
+    const palette=cs.resolveCategoricalPaletteForType(type,{schemeId:'colorblind-8'});
+    expect(Object.keys(result.config[field])).toEqual(keys);
+    expect(keys.map(key=>result.config[field][key].fill)).toEqual(palette.slice(0,2));
+    expect(result.config.labelColors).not.toHaveProperty('6');
+  });
+  test('Scatter typed summary palette does not synthesize title aliases',()=>{
+    const input={type:'scatter',data:[['X','Control','','Treated',''],[6,1,.2,2,.3]],
+      config:{inputData:{layout:'xy',datasets:2,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:false}},
+        prismDatasetPresentation:[{plotObjectId:'4',order:0},{plotObjectId:'9',order:1}],
+        labelColors:{Dormant:'#abcdef'},labelStyles:{'group:0':{fill:'#123456',size:4},'group:1':{fill:'#654321',shape:'square'}}}};
+    const result=cs.applyToPayload('scatter',input,'colorblind-8');
+    const palette=cs.resolveCategoricalPaletteForType('scatter',{schemeId:'colorblind-8'});
+    expect(result.config.labelStyles).toEqual({
+      'group:0':expect.objectContaining({fill:palette[0],size:4}),
+      'group:1':expect.objectContaining({fill:palette[1],shape:'square'})});
+    expect(result.config.labelColors).toEqual({Dormant:'#abcdef'});
+  });
+  test('Scatter does not consume series palette positions for observation-specific styles',()=>{
+    const input={type:'scatter',data:[['Label','X','A'],['A',1,2]],config:{
+      groupLabels:['A'],prismDatasetPresentation:[{plotObjectId:'4',order:0}],
+      labelColors:{A:'#123456'},labelStyles:{'plot:4':{fill:'#123456'},'plot:4|source-row:7':{fill:'#abcdef',size:5}}}};
+    const result=cs.applyToPayload('scatter',input,'colorblind-8');
+    const palette=cs.resolveCategoricalPaletteForType('scatter',{schemeId:'colorblind-8'});
+    expect(result.config.labelStyles['group:0'].fill).toBe(palette[0]);
+    expect(result.config.labelStyles['plot:4|source-row:7']).toEqual(input.config.labelStyles['plot:4|source-row:7']);
+    expect(Object.keys(result.config.labelStyles)).toEqual(['plot:4|source-row:7','group:0']);
+  });
+});
+
+
+describe('XY independent regression paint ownership',()=>{
+  let cs;
+  beforeEach(()=>{cs=loadModule();});
+  afterEach(()=>{delete window.Main;});
+  test.each(['line','scatter'])('%s palette identity excludes independent interval paint',type=>{
+    const data=type==='line'?[['X','Y'],[1,2]]:[['Label','X','Y'],['A',1,2]];
+    const input=cs.applyToPayload(type,{type,data,config:{}},'normal');
+    input.config.overlayStyles={
+      ...input.config.overlayStyles,confidence:{color:'#225588',colorIntent:'explicit',
+        boundaryColor:'#aa3311',boundaryMode:'curves',thickness:2,
+        ...(type==='scatter'?{linkColorToTrend:false}:{})},
+      ...(type==='line'?{bySeries:{A:{prediction:{color:'#123456',colorIntent:'explicit',boundaryColor:'inherit'}}}}:{})
+    };
+    const before=JSON.parse(JSON.stringify(input));
+    window.Main={session:{getActiveTab:()=>({type,payload:input})}};
+    expect(cs.resolveDisplayedSchemeIdForType(type)).toBe('normal');
+    const changed=cs.applyToPayload(type,input,'colorblind-8');
+    expect(changed.config.overlayStyles.confidence).toEqual(before.config.overlayStyles.confidence);
+    if(type==='line')expect(changed.config.overlayStyles.bySeries).toEqual(before.config.overlayStyles.bySeries);
+    expect(cs.applyAppearanceToPayload(type,changed,'dark').config.overlayStyles).toEqual(changed.config.overlayStyles);
+    expect(input).toEqual(before);
+  });
+  test('Scatter preserves legacy authored and dormant colors without changing palette-derived defaults',()=>{
+    const input=cs.applyToPayload('scatter',{type:'scatter',data:[['Label','X','Y'],['A',1,2]]},'normal');
+    const expected=cs.applyToPayload('scatter',input,'colorblind-8');
+    const defaults=JSON.parse(JSON.stringify(input));
+    defaults.config.overlayStyles.confidence.linkColorToTrend=true;
+    defaults.config.overlayStyles.prediction.linkColorToTrend=true;
+    const changed=cs.applyToPayload('scatter',defaults,'colorblind-8');
+    for(const role of ['confidence','prediction']){
+      expect(changed.config.overlayStyles[role].color).toBe(expected.config.overlayStyles[role].color);
+      expect(changed.config.overlayStyles[role]).not.toHaveProperty('colorIntent');
+      expect(changed.config.overlayStyles[role].linkColorToTrend).toBe(true);
+    }
+    const legacy=JSON.parse(JSON.stringify(defaults));
+    legacy.config.overlayStyles.confidence={color:'#225588',linkColorToTrend:false,boundaryColor:'inherit'};
+    legacy.config.overlayStyles.prediction={color:'#aa3311',linkColorToTrend:true,boundaryColor:'#012345'};
+    const preserved=cs.applyToPayload('scatter',legacy,'colorblind-8');
+    for(const role of ['confidence','prediction']){
+      expect(preserved.config.overlayStyles[role]).toEqual({...legacy.config.overlayStyles[role],colorIntent:'explicit'});
+    }
+    expect(cs.applyToPayload('scatter',preserved,'normal').config.overlayStyles.confidence)
+      .toEqual(preserved.config.overlayStyles.confidence);
   });
 });

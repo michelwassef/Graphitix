@@ -154,6 +154,70 @@ describe('graphSizing preserves resize baseline', () => {
     expect(enriched?.meta?.graphSizing).not.toHaveProperty('export');
   });
 
+  test.each([
+    [{ version: 1, mode: 'manual', zoomLevel: 1.5 }, 1.5],
+    [{ version: 1, mode: 'fit' }, 1],
+    [undefined, 1.5]
+  ])('explicit sizing replacement retains view intent and coherent frame aliases (%j)', (graphView, scale) => {
+    const graphSizing = window.Shared.graphSizing;
+    const layout = {
+      version: 1, graphView,
+      workspace: { version: 1, tableFraction: 0.4 },
+      svgBox: {
+        style: { width: '450px', height: '450px' },
+        dataset: {
+          graphWidthPx: '300', graphHeightPx: '300',
+          svgWidth: '300', svgHeight: '300',
+          resizerBaseWidth: '300', resizerBaseHeight: '300',
+          resizerWidth: '450px', resizerHeight: '450px',
+          resizerZoom: '1.5', resizerZoomLevel: '1.5',
+          resizerDefaultWidth: '300', resizerDefaultHeight: '300'
+        }
+      }
+    };
+    const before = JSON.stringify(layout);
+    const payload = graphSizing.setPayloadSizing({ type: 'box' }, { display: {
+      widthPx: 336, heightPx: 300, defaultWidthPx: 300, defaultHeightPx: 300,
+      minWidthPx: 90, minHeightPx: 90, maxWidthPx: 900, maxHeightPx: 900,
+      aspectLocked: false, proportionalFontResize: false
+    }});
+    const merged = graphSizing.mergePayloadSizingIntoLayout(layout, payload, { preferPayload: true });
+    expect(JSON.stringify(layout)).toBe(before);
+    expect(merged.graphView).toEqual(graphView);
+    expect(merged.workspace).toEqual(layout.workspace);
+    expect(merged.svgBox.style).toMatchObject({
+      width: `${336 * scale}px`, height: `${300 * scale}px`,
+      minWidth: `${90 * scale}px`, minHeight: `${90 * scale}px`
+    });
+    expect(merged.svgBox.dataset).toMatchObject({
+      graphWidthPx: '336', graphHeightPx: '300',
+      svgWidth: '336', svgHeight: '300',
+      resizerBaseWidth: '336', resizerBaseHeight: '300',
+      resizerWidth: `${336 * scale}px`, resizerHeight: `${300 * scale}px`,
+      resizerZoom: String(scale), resizerZoomLevel: String(scale),
+      resizerDefaultWidth: '300', resizerDefaultHeight: '300'
+    });
+    expect(graphSizing.captureLayoutSizing(merged).display).toMatchObject({ widthPx: 336, heightPx: 300 });
+  });
+
+  test.each([1, 1.25])('fractional physical sizing survives payload-layout projection at zoom %s', zoom => {
+    const sizing = window.Shared.graphSizing;
+    const display = { widthPx: 300.16, heightPx: 280.84, defaultWidthPx: 310.5, defaultHeightPx: 290.25,
+      minWidthPx: 90.25, minHeightPx: 85.5, maxWidthPx: 910.5, maxHeightPx: 880.25,
+      aspectLocked: true, proportionalFontResize: false };
+    const payload = sizing.setPayloadSizing({ type: 'line' }, { display });
+    const layout = { version: 1, graphView: { version: 1, mode: 'manual', zoomLevel: zoom },
+      svgBox: { style: {}, dataset: {} } };
+    const merged = sizing.mergePayloadSizingIntoLayout(layout, payload, { preferPayload: true });
+    expect(merged.svgBox.dataset).toMatchObject({ graphWidthPx: '300.16', graphHeightPx: '280.84',
+      svgWidth: '300.16', svgHeight: '280.84', resizerBaseWidth: '300.16', resizerBaseHeight: '280.84',
+      resizerDefaultWidth: '310.5', resizerDefaultHeight: '290.25' });
+    expect(merged.svgBox.style.width).toBe(zoom === 1 ? '300.16px' : '375.2px');
+    expect(merged.svgBox.style.height).toBe(zoom === 1 ? '280.84px' : '351.05px');
+    expect(sizing.captureLayoutSizing(merged).display).toMatchObject(display);
+    expect(layout.svgBox).toEqual({ style: {}, dataset: {} });
+  });
+
   test('box payload graph sizing can seed layout when no authoritative layout exists', () => {
     const graphSizing = window.Shared?.graphSizing;
     expect(graphSizing).toBeTruthy();

@@ -2,6 +2,9 @@
   'use strict';
   const Shared = global.Shared = global.Shared || {};
   const workspaceToolbar = Shared.workspaceToolbar = Shared.workspaceToolbar || {};
+  if(!Shared.linkedDatasets && typeof require === 'function'){
+    require('./linkedDatasets.js');
+  }
   const doc = global.document;
   const FALLBACK_TABLE_IMPORT_TOOLTIP = 'Import CSV, TSV, TXT, XLS, XLSX, ODS, PRISM, or PZFX files';
 
@@ -149,6 +152,38 @@
               }
             }
           ]
+        }
+      ]
+    },
+    graph: {
+      viewBox: '0 0 24 24',
+      elements: [
+        {
+          tag: 'path',
+          attrs: {
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            'stroke-width': '2',
+            d: 'M4 19V5M4 19h16M8 16v-5M12 16V8M16 16v-3'
+          }
+        }
+      ]
+    },
+    statistics: {
+      viewBox: '0 0 24 24',
+      elements: [
+        {
+          tag: 'path',
+          attrs: {
+            fill: 'none',
+            stroke: 'currentColor',
+            'stroke-linecap': 'round',
+            'stroke-linejoin': 'round',
+            'stroke-width': '2',
+            d: 'M5 4h14v16H5zM8 9h8M8 13h8M8 17h5'
+          }
         }
       ]
     },
@@ -361,10 +396,12 @@
   }
 
   function setNumericInputFallbackValue(input, direction){
-    const current = Number(input.value);
+    const current = input.dataset.figureDimension
+      ? Shared.chartStyle.dimensionField.stepBase(input) ?? NaN : Number(input.value);
     const min = input.min === '' ? null : Number(input.min);
     const max = input.max === '' ? null : Number(input.max);
     const step = fallbackNumericWheelStep(input);
+    if(input.dataset.figureDimension&&!Number.isFinite(current)) return;
     let next;
     if(Number.isFinite(current)){
       next = current + (direction * step);
@@ -381,13 +418,18 @@
     if(Number.isFinite(max)){
       next = Math.min(max, next);
     }
-    const precision = Math.min(12, Math.max(decimalPlaces(input.value), decimalPlaces(step)));
+    const precision = Math.min(12, Math.max(decimalPlaces(Number.isFinite(current)?String(current):input.value), decimalPlaces(step)));
     input.value = precision > 0 ? String(Number(next.toFixed(precision))) : String(next);
   }
 
   function stepToolbarNumericInputValue(input, direction){
     if(!input || !direction){ return false; }
     const previousValue = input.value;
+    if(input.dataset.figureDimension){
+      setNumericInputFallbackValue(input,direction);
+      if(!input.value || !Shared.chartStyle.dimensionField.read(input).valid) input.value=previousValue;
+      return input.value!==previousValue;
+    }
     try{
       if(input.step === 'any'){
         setNumericInputFallbackValue(input, direction);
@@ -544,6 +586,7 @@
   function finishNumericWheelGesture(options = {}){
     const gesture = activeNumericWheelGesture;
     if(!gesture){ return false; }
+    if(options.ownerTabId && String(gesture.ownerTabId || '') !== String(options.ownerTabId)) return false;
     cancelNumericWheelCommitTimer(gesture);
     flushNumericWheelInput(gesture, { armCommit: false });
     if(activeNumericWheelGesture !== gesture){
@@ -570,6 +613,7 @@
     });
     if(activeNumericWheelGesture === gesture){
       activeNumericWheelGesture = null;
+      Shared.notifyOwnerInteractionSettled?.(gesture.ownerTabId);
     }
     return committed;
   }
@@ -626,22 +670,29 @@
     const ownerTabId = resolveNumericWheelOwnerTabId(input);
     if(!ownerTabId || !numericWheelOwnerStillCurrent({ input, ownerTabId })){ return false; }
     event.preventDefault?.();
+    advanceNumericGesture(input,ownerTabId,event.deltaY<0?1:-1);
+    return true;
+  }
+
+  function advanceNumericGesture(input,ownerTabId,direction,immediate=false){
     const gesture = ensureNumericWheelGesture(input, ownerTabId);
     // Any new wheel activity invalidates the previous idle deadline. A changed
     // value arms the next deadline only after its RAF-coalesced live projection
     // has finished, so redraw cost cannot split one physical wheel burst.
     cancelNumericWheelCommitTimer(gesture);
-    const changed = stepToolbarNumericInputValue(input, event.deltaY < 0 ? 1 : -1);
+    const changed = stepToolbarNumericInputValue(input,direction);
     if(changed){
       gesture.changed = true;
       gesture.pendingInput = true;
-      scheduleNumericWheelInput(gesture);
-    }else if(!gesture.pendingInput && gesture.frameHandle == null){
+      if(!immediate) scheduleNumericWheelInput(gesture);
+    }
+    if(immediate){
+      finishNumericWheelGesture({reason:'keyboard-step'});
+    }else if(!changed && !gesture.pendingInput && gesture.frameHandle == null){
       // Reaching min/max still belongs to the current gesture. No live frame is
       // needed, but the gesture must eventually terminate after wheel idle.
       scheduleNumericWheelCommit(gesture);
     }
-    return true;
   }
 
   function bindNumericWheelProxy(surface, input){
@@ -703,6 +754,7 @@
       });
       if(activeTabOwnedNumericDragFinish === finish){
         activeTabOwnedNumericDragFinish = null;
+        Shared.notifyOwnerInteractionSettled?.(current.ownerTabId);
       }
       return committed;
     };
@@ -742,9 +794,11 @@
         ownerTabId: owner.tabId,
         ownerToken: owner.token,
         startX: Number(event.clientX) || 0,
-        startValue: Number(input.value) || 0,
+        startValue: input.dataset.figureDimension
+          ? Shared.chartStyle.dimensionField.stepBase(input) : Number(input.value) || 0,
         changed: false
       };
+      if(gesture.startValue==null){gesture=null;return;}
       options.onStart?.(event, owner);
       activeTabOwnedNumericDragFinish = finish;
       global.addEventListener('mousemove', onMove);
@@ -773,6 +827,10 @@
       return () => {};
     }
     numericInputMirrorTargets.set(mirrorInput, canonicalInput);
+    // An explicitly history-owned canonical control must not acquire a second DOM edit through its mirror.
+    if(canonicalInput.hasAttribute('data-undo-ignore')){
+      mirrorInput.setAttribute('data-undo-ignore', '1');
+    }
     const syncConstraints = () => {
       ['min', 'max', 'step'].forEach(attribute => {
         if(canonicalInput.hasAttribute?.(attribute)){
@@ -784,10 +842,28 @@
         mirrorInput.dataset.wheelStep = wheelStep;
       }
       mirrorInput.title = canonicalInput.title || '';
+      if(mirrorInput.dataset.figureDimension){
+        const draft=mirrorInput.value;
+        Shared.chartStyle.dimensionField.mirror(mirrorInput,canonicalInput);
+        mirrorInput.value=draft;
+      }
     };
+    let admittedPreview = false;
     const forwardValue = type => {
+      if(mirrorInput.dataset.figureDimension && !Shared.chartStyle.dimensionField.read(mirrorInput).valid){
+        if(type==='change'){
+          // Finish an admitted preview, if any, rather than forwarding an
+          // invalid draft as zero or a new automatic preference.
+          mirrorInput.value=canonicalInput.value;
+          if(admittedPreview) dispatchNumericWheelEvent(canonicalInput,'change');
+          admittedPreview=false;
+          syncConstraints();
+        }
+        return;
+      }
       canonicalInput.value = mirrorInput.value;
       dispatchNumericWheelEvent(canonicalInput, type);
+      admittedPreview=type==='input';
       if (type === 'change' && mirrorInput.value !== canonicalInput.value) {
         mirrorInput.value = canonicalInput.value;
       }
@@ -852,7 +928,8 @@
     doc.addEventListener('wheel', event => {
       const target = event.target;
       if(!target || target.nodeType !== 1 || !target.matches?.(TOOLBAR_NUMERIC_WHEEL_INPUT_SELECTOR)){ return; }
-      if(!target.closest?.(TOOLBAR_NUMERIC_WHEEL_SURFACE_SELECTOR)){ return; }
+      if(!target.closest?.(TOOLBAR_NUMERIC_WHEEL_SURFACE_SELECTOR)
+        && !(target.dataset.figureDimension && doc.activeElement===target)){ return; }
       handleNumericWheelEvent(event, target);
     }, { passive: false });
     // A wheel burst is one edit transaction. Commit before any pointer/keyboard
@@ -869,8 +946,19 @@
     }, true);
     doc.addEventListener('keydown', event => {
       if(activeNumericWheelGesture?.input === event.target){
-        finishNumericWheelGesture({ reason: 'keydown' });
+        const cancel = event.key === 'Escape' && event.target.dataset.preparedNumericDraft === '1';
+        finishNumericWheelGesture({ reason: 'keydown', commit: !cancel });
       }
+      const input=event.target;
+      if(!input?.matches?.('input[data-figure-dimension]')
+        || !['ArrowUp','ArrowDown'].includes(event.key)
+        || input.disabled || input.readOnly || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      // The browser starts a blank number input at its minimum, not at the
+      // owner-published effective dimension. Use the same transaction as wheel.
+      event.preventDefault();
+      const ownerTabId=resolveNumericWheelOwnerTabId(input);
+      if(!numericWheelOwnerStillCurrent({input,ownerTabId})) return;
+      advanceNumericGesture(input,ownerTabId,event.key==='ArrowUp'?1:-1,true);
     }, true);
     doc.addEventListener('visibilitychange', () => {
       if(doc.hidden && activeNumericWheelGesture){
@@ -1488,8 +1576,10 @@
         else await global.Main.tabs.changeInputMode(owner.id, undefined);
       }
     });
-    const content = getOverflowApi()?.getSectionContent(section) || section;
-    content.prepend(panel.panel);
+    const replicates = section.querySelector('.workspace-toolbar__panel--replicates');
+    // Insert at the actual sibling boundary, regardless of overflow wrapping.
+    // The Input data selector must precede the raw and summary layout controls.
+    replicates.before(panel.panel);
     // Box has two distinct summary layouts. The same owner transition governs
     // layout changes; populated tables are never regrouped implicitly.
     const layoutPanel = toolbar.dataset.toolbarKey === 'box' ? createSubPanel({ title:'Replicates', role:'group',
@@ -1545,7 +1635,7 @@
   // Permanent, owner-scoped Graph controls. Raw observations and entered
   // summaries share the view, not the physical source-data contract.
   function bindXYUncertaintyOwner(component,key,adapter){
-    component.getXYUncertaintyControlModel = tabId => {
+    component.getXYUncertaintyControlModel = (tabId,seriesKey = null) => {
       const session = adapter.resolveSession(tabId);
       if(!session || session.tabId !== tabId) return null;
       const schema = session.managers?.hot?.getSummarySourceSchema?.();
@@ -1571,18 +1661,501 @@
       const mixedIntervals = !summary && display === 'mixed'
         && state.prismDatasetPresentation?.some(record => ['bars','band'].includes(
           Shared.datasetPresentation.xyUncertaintyDisplayForRecord(record,key)));
-      return {display,metric,displayOptions:options,metricOptions,
+      const series = adapter.series?.(session,schema,state) || [];
+      const globalModel = {display,metric,displayOptions:options,metricOptions,series,scope:'global',
         confidenceLevel:summary?.confidenceLevel ?? 0.95,
-        configurableConfidence:!!summary,showMetric:['bars','band'].includes(display) || !!mixedIntervals};
+        configurableConfidence:!!summary,showMetric:['bars','band'].includes(display) || !!mixedIntervals,
+        metricEffective:metric,displayEffective:display};
+      if(seriesKey == null || seriesKey === 'global') return globalModel;
+      const selected = series.find(entry=>entry.key===seriesKey);
+      if(!selected) return null;
+      const inheritedDisplay = selected.display;
+      const inheritedMetric = selected.metric;
+      const inheritedConfidence = selected.confidenceLevel ?? globalModel.confidenceLevel;
+      const displayOptions = [{value:'inherit',label:`Inherit (${selected.displayLabel || inheritedDisplay})`},
+        ...selected.displayOptions.map(option=>({...option}))];
+      const selectedMetricOptions = [{value:'inherit',label:`Inherit (${selected.metricLabel || inheritedMetric})`},
+        ...selected.metricOptions.map(option=>({...option}))];
+      const effectiveDisplay = selected.displayOverride ?? inheritedDisplay;
+      const effectiveMetric = selected.metricOverride ?? inheritedMetric;
+      return {...globalModel,scope:seriesKey,display:selected.displayOverride ?? 'inherit',
+        metric:selected.metricOverride ?? 'inherit',confidenceLevel:selected.confidenceOverride ?? inheritedConfidence,
+        confidenceOverride:selected.confidenceOverride ?? null,displayOptions,metricOptions:selectedMetricOptions,
+        displayEffective:effectiveDisplay,metricEffective:effectiveMetric,
+        confidenceEffective:selected.confidenceOverride ?? inheritedConfidence,
+        configurableConfidence:selected.configurableConfidence === true,
+        showMetric:['bars','band'].includes(effectiveDisplay)};
     };
     component.setXYUncertaintyControls = (tabId,patch) => {
       const session = adapter.resolveSession(tabId);
+      if(!session || global.Main?.session?.getActiveTab?.()?.id !== tabId) return false;
+      const seriesKey = patch.datasetKey ?? null;
+      if(seriesKey != null){
+        const model = component.getXYUncertaintyControlModel(tabId,seriesKey);
+        if(!model || !adapter.changeSeries) return false;
+        const changes = {};
+        if(patch.uncertaintyDisplay !== undefined){
+          if(!model.displayOptions.some(option=>option.value===patch.uncertaintyDisplay&&!option.disabled)) return false;
+          changes.uncertaintyDisplay = patch.uncertaintyDisplay === 'inherit' ? undefined : patch.uncertaintyDisplay;
+        }
+        if(patch.uncertaintyMetric !== undefined){
+          if(!model.metricOptions.some(option=>option.value===patch.uncertaintyMetric&&!option.disabled)) return false;
+          changes.uncertaintyMetric = patch.uncertaintyMetric === 'inherit' ? undefined : patch.uncertaintyMetric;
+        }
+        if(patch.confidenceLevel !== undefined){
+          if(patch.confidenceLevel === 'inherit') changes.confidenceLevel = undefined;
+          else if(Number.isFinite(patch.confidenceLevel)&&patch.confidenceLevel>0&&patch.confidenceLevel<1){
+            changes.confidenceLevel = patch.confidenceLevel;
+          }else return false;
+        }
+        return Object.keys(changes).length ? adapter.changeSeries(session,seriesKey,changes) : false;
+      }
       const model = component.getXYUncertaintyControlModel(tabId);
-      if(!session || !model || global.Main?.session?.getActiveTab?.()?.id !== tabId) return false;
+      if(!model) return false;
       if(patch.uncertaintyDisplay !== undefined && !model.displayOptions.some(option=>option.value === patch.uncertaintyDisplay && !option.disabled)) return false;
       if(patch.uncertaintyMetric !== undefined && (patch.uncertaintyMetric === 'mixed' || !model.metricOptions.some(option=>option.value === patch.uncertaintyMetric))) return false;
       return adapter.change(session,patch);
     };
+  }
+
+  // The format panel and Graph controls share the same owner.
+  function bindXYUncertaintyAppearance(component,key,adapter){
+    component.getXYUncertaintyAppearance = tabId => {
+      const owner=adapter.resolveSession(tabId);
+      const model=component.getXYUncertaintyControlModel(tabId);
+      return owner && model?.showMetric ? adapter.entries(owner,model) : [];
+    };
+    component.setXYUncertaintyAppearance = (tabId,scope,role,field,value) => {
+      const owner=adapter.resolveSession(tabId);
+      if(!owner || global.Main?.session?.getActiveTab?.()?.id!==tabId) return false;
+      const entries=component.getXYUncertaintyAppearance(tabId);
+      const selected=entries.filter(entry=>entry.role===role && (scope==='global'||entry.key===scope));
+      if(!selected.length) return false;
+      const allowed=role==='bars'?['errorBarColor','errorBarOpacity','errorBarWidth']:
+        role==='band'&&key==='line'?['uncertaintyBandColor','uncertaintyBandOpacity']:[];
+      if(!allowed.includes(field)) return false;
+      if(field.endsWith('Color')){
+        if(typeof value!=='string'||!/^#[0-9a-f]{6}$/i.test(value)) return false;
+      }else if(!Number.isFinite(value)||value<0||value>(field==='errorBarWidth'?10:1)) return false;
+      const defaults={};
+      let override=value;
+      if(scope==='global'&&field==='errorBarWidth'){
+        defaults.errorBarWidth=String(value);override=undefined;
+      }else if(scope==='global'&&field==='uncertaintyBandOpacity'){
+        defaults.uncertaintyBandTransparency=String(Math.round((1-value)*100));override=undefined;
+      }
+      return adapter.change(owner,Object.fromEntries(selected.map(entry=>[entry.key,{[field]:override}])),
+        defaults,role==='bars'?'Error bar style':'Uncertainty band style');
+    };
+  }
+
+  // One ordinary owner-scoped control, reusable by components whose data
+  // renderers implement the shared composition plan.
+  function syncSeriesLayeringPanel(host,{tabId,entries,readStyles,commit,isLive,initialKey}){
+    if(!host?.isConnected || !isLive()) return false;
+    let panel=host.querySelector(':scope > [data-series-layering-panel]');
+    if(panel?.dataset.ownerTabId!==tabId){panel?.remove();panel=null;}
+    const getModel=()=>{
+      const values=entries();
+      return {values,plan:Shared.datasetPresentation.seriesPaintPlan(values.map(entry=>entry.key),readStyles())};
+    };
+    const available=({values,plan})=>plan.editable && (values.length>1 || plan.mode==='series');
+    if(!available(getModel())){panel?.remove();return false;}
+    if(!panel){
+      const parts=createSubPanel({panelClass:'additional-line-controls-panel',
+        title:'Series layering',rowClass:'additional-line-controls-panel__row'});
+      panel=parts.panel;
+      panel.dataset.seriesLayeringPanel='1';panel.dataset.ownerTabId=tabId;
+      parts.title.classList.add('additional-line-controls-panel__title');
+      const field=(label,aria)=>{
+        const control=Shared.formControls.createCustomizableSelect(doc);
+        control.setAttribute('aria-label',aria);
+        control.dataset.undoIgnore='1';control.dataset.sessionIgnoreDirty='1';
+        const wrapper=createLabeledField({fieldClass:'additional-line-controls-panel__field',label,
+          labelClass:'additional-line-controls-panel__field-label',control}).field;
+        parts.row.appendChild(wrapper);
+        return {control,wrapper};
+      };
+      const mode=field('Composition','Series composition');
+      const scope=field('Dataset','Layering dataset');
+      const position=field('Position','Dataset layer position');
+      const options=(select,values,selected)=>{
+        const signature=JSON.stringify(values);
+        if(select.dataset.optionsSignature!==signature){
+          select.options.length=0;
+          for(const [value,label] of values){
+            const option=doc.createElement('option');option.value=value;option.textContent=label;select.appendChild(option);
+          }
+          select.dataset.optionsSignature=signature;
+        }
+        select.value=selected;
+      };
+      options(mode.control,[['roles','By mark type'],['series','By series']],'roles');
+      const live=()=>panel.isConnected&&isLive();
+      let preferredKey=initialKey;
+      panel.refreshSeriesLayering=()=>{
+        if(!live()) return;
+        const model=getModel();
+        if(!available(model)){panel.remove();return;}
+        const {values,plan}=model;
+        mode.control.value=plan.mode;
+        scope.wrapper.hidden=position.wrapper.hidden=plan.mode!=='series';
+        const selected=preferredKey||scope.control.value;
+        preferredKey=null;
+        const key=plan.keys.includes(selected)?selected:plan.keys[0];
+        options(scope.control,values.map(entry=>[entry.key,entry.label]),key);
+        options(position.control,plan.keys.map((_,index)=>[String(index),
+          String(index+1)+(index===0?' (back)':index===plan.keys.length-1?' (front)':'')]),
+          String(plan.keys.indexOf(key)));
+      };
+      const apply=change=>{
+        if(!live()) return;
+        const model=getModel();
+        const changes=Shared.datasetPresentation.planSeriesPaintChange(model.values.map(entry=>entry.key),readStyles(),change);
+        if(Object.keys(changes).length) commit(changes,'Series layering');
+        panel.refreshSeriesLayering();
+      };
+      mode.control.addEventListener('change',()=>apply({mode:mode.control.value}));
+      scope.control.addEventListener('change',()=>panel.refreshSeriesLayering());
+      position.control.addEventListener('change',()=>apply({key:scope.control.value,position:Number(position.control.value)}));
+      host.appendChild(panel);
+    }
+    panel.refreshSeriesLayering();
+    return true;
+  }
+
+  // Ordinary regression appearance uses a single panel in both XY families.
+  function syncXYRegressionOverlayPanel(host,config){
+    const {owner,key,isLive}=config;
+    if(!host?.isConnected || !isLive()) return false;
+    let panel=host.querySelector(':scope > [data-xy-regression-overlay-panel]');
+    if(panel && panel.regressionOwner!==owner){panel.remove();panel=null;}
+    if(config.options().length<=1){panel?.remove();return false;}
+    if(!panel){
+      const parts=createSubPanel({panelClass:'additional-line-controls-panel '+key+'-overlay-inline-panel',
+        title:'Overlay',rowClass:'additional-line-controls-panel__row'});
+      panel=parts.panel;
+      panel.dataset.xyRegressionOverlayPanel='1';
+      panel.dataset.ownerTabId=owner.tabId;
+      panel.regressionOwner=owner;
+      parts.title.classList.add('additional-line-controls-panel__title');
+      const ignore=node=>{node.dataset.undoIgnore='1';node.dataset.sessionIgnoreDirty='1';};
+      const field=(label,control,suffix='')=>{
+        const wrapper=createLabeledField({
+          fieldClass:'additional-line-controls-panel__field'+(suffix?' additional-line-controls-panel__field--'+suffix:''),
+          label,labelClass:'additional-line-controls-panel__field-label',control
+        });
+        parts.row.appendChild(wrapper.field);
+        return wrapper;
+      };
+      const scope=doc.createElement('select');
+      scope.className='additional-line-controls-panel__input additional-line-controls-panel__input--select';
+      scope.setAttribute('aria-label','Regression overlay scope');ignore(scope);
+      field('Scope',scope,'scope');
+      const intervalScope=value=>config.labels(value).interval===true;
+      const fillPaint=createBorderStyleControl({chipTitle:'Edit interval fill color',chipAriaLabel:'Interval fill color'});
+      fillPaint.value.hidden=true;ignore(fillPaint.colorInput);
+      const fillField=field('Fill color',fillPaint.control);
+      const fillVisible=doc.createElement('input');
+      fillVisible.type='checkbox';fillVisible.setAttribute('aria-label','Show interval fill');ignore(fillVisible);
+      const fillVisibleField=field('Show fill',fillVisible);
+      const boundaryMode=doc.createElement('select');
+      boundaryMode.className=scope.className;
+      boundaryMode.setAttribute('aria-label','Interval boundary geometry');ignore(boundaryMode);
+      for(const [value,label] of [['off','None'],['perimeter','Perimeter'],['curves','Curves']]){
+        const option=doc.createElement('option');option.value=value;option.textContent=label;boundaryMode.appendChild(option);
+      }
+      const boundaryModeField=field('Boundary',boundaryMode);
+      const paint=createBorderStyleControl({chipTitle:'Edit color or thickness; use the mouse wheel to change thickness',
+        chipAriaLabel:'Regression overlay style',colorInputClass:'shared-border-style-input additional-line-controls-panel__color-input',
+        includeThicknessInput:true,thicknessInputAttrs:{min:'0',step:'0.5'}});
+      ignore(paint.colorInput);ignore(paint.thicknessInput);
+      paint.thicknessInput.setAttribute('aria-label','Regression overlay thickness');
+      paint.control.appendChild(paint.thicknessInput);
+      const styleField=field('Style',paint.control,'style');
+      const pattern=createLinePatternField({fieldClass:'additional-line-controls-panel__field additional-line-controls-panel__field--pattern',
+        label:'Pattern',labelClass:'additional-line-controls-panel__field-label',
+        selectClass:'additional-line-controls-panel__input additional-line-controls-panel__input--select'});
+      pattern.select.setAttribute('aria-label','Regression overlay pattern');ignore(pattern.select);
+      parts.row.appendChild(pattern.field);
+      const transparency=createTransparencyControl({wrapClass:'additional-line-controls-panel__range',
+        inputClass:'additional-line-controls-panel__transparency-input',
+        inputAttrs:{min:'0',max:'100',step:'1'},valueClass:'additional-line-controls-panel__range-value'});
+      transparency.input.setAttribute('aria-label','Regression overlay transparency');ignore(transparency.input);
+      const transparencyField=field('Transparency',transparency.wrap,'transparency');
+      const boundaryTransparency=doc.createElement('input');
+      Object.assign(boundaryTransparency,{type:'number',min:'0',max:'100',step:'1',placeholder:'Fill',
+        className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
+      boundaryTransparency.setAttribute('aria-label','Boundary transparency');ignore(boundaryTransparency);
+      boundaryTransparency.title='Leave blank to inherit fill transparency';
+      const boundaryTransparencyField=field('Boundary transparency (%)',boundaryTransparency);
+      const inheritColor=createButton({label:'Match fill',ariaLabel:'Inherit boundary color from fill'});
+      ignore(inheritColor);styleField.field.appendChild(inheritColor);
+      const live=()=>panel.isConnected&&isLive();
+      const range=doc.createElement('select');
+      range.className=scope.className;
+      range.setAttribute('aria-label','Regression curve range');ignore(range);
+      for(const [value,label] of [['default','Default'],['fitted','Fitted range'],['axis','Axis range'],['custom','Custom range']]){
+        const option=doc.createElement('option');option.value=value;option.textContent=label;range.appendChild(option);
+      }
+      const rangeField=field('Curve range',range);
+      const numeric=label=>{
+        const input=doc.createElement('input');input.type='number';input.step='any';
+        input.className='additional-line-controls-panel__input';
+        input.setAttribute('aria-label',label);ignore(input);
+        return input;
+      };
+      const from=numeric('Curve range minimum X'),to=numeric('Curve range maximum X');
+      const fromField=field('From X',from),toField=field('To X',to);
+      const apply=createButton({label:'Apply range',ariaLabel:'Apply regression curve range'});
+      ignore(apply);parts.row.appendChild(apply);
+      const syncRangeVisibility=()=>{
+        const available=!!config.canEditDisplaySupport?.();
+        rangeField.field.hidden=!available;
+        const custom=available&&range.value==='custom';
+        fromField.field.hidden=toField.field.hidden=apply.hidden=!custom;
+        apply.disabled=!custom||!from.value.trim()||!to.value.trim()
+          ||!Shared.chartStyle.normalizeXYRegressionDisplaySupport({mode:'custom',minX:from.valueAsNumber,maxX:to.valueAsNumber});
+      };
+      let rangeSignature;
+      const syncRange=()=>{
+        const saved=config.readDisplaySupport?.();
+        const signature=JSON.stringify(saved||null);
+        if(signature!==rangeSignature){
+          rangeSignature=signature;
+          range.value=saved?.mode||'default';
+          from.value=saved?.mode==='custom'?String(saved.minX):'';
+          to.value=saved?.mode==='custom'?String(saved.maxX):'';
+        }
+        syncRangeVisibility();
+      };
+      const commitRange=value=>{
+        if(live()&&config.canEditDisplaySupport?.()) config.commitDisplaySupport(value);
+        rangeSignature=undefined;
+        syncRange();
+      };
+      range.addEventListener('change',()=>{
+        if(!live()) return;
+        if(range.value==='custom') syncRangeVisibility();
+        else commitRange(range.value==='default'?null:{mode:range.value});
+      });
+      for(const input of [from,to]) input.addEventListener('input',syncRangeVisibility);
+      apply.addEventListener('click',()=>{
+        if(!apply.disabled) commitRange({mode:'custom',minX:from.valueAsNumber,maxX:to.valueAsNumber});
+      });
+      const updateChip=()=>{
+        paint.preview.style.background=paint.colorInput.value;
+        paint.value.textContent=(formatPxDisplayValue(paint.thicknessInput.value,paint.thicknessInput.step)||'0')+'px';
+        transparency.value.textContent=transparency.input.value+'%';
+      };
+      panel.refreshRegressionOverlay=preferred=>{
+        if(!live()) return false;
+        const options=config.options();
+        if(options.length<=1){panel.remove();return false;}
+        const signature=JSON.stringify(options),selection=preferred||scope.value||config.scope();
+        if(scope.dataset.optionsSignature!==signature){
+          scope.options.length=0;
+          for(const {value,label} of options){
+            const option=doc.createElement('option');option.value=value;option.textContent=label;scope.appendChild(option);
+          }
+          scope.dataset.optionsSignature=signature;
+        }
+        scope.value=options.some(option=>option.value===selection)?selection:'global';
+        const style=config.readStyle(scope.value),labels=config.labels(scope.value);
+        if(!style) return false;
+        const interval=intervalScope(scope.value);
+        const hex=value=>/^#[0-9a-f]{3}$/i.test(value||'')?value.replace(/[^#]/g,c=>c+c)
+          :/^#[0-9a-f]{6}$/i.test(value||'')?value:'#000000';
+        styleField.label.textContent=interval?'Boundary style':labels.colorLabel;
+        pattern.label.textContent=interval?'Boundary pattern':labels.patternLabel;
+        transparencyField.label.textContent=interval?'Fill transparency':labels.transparencyLabel;
+        for(const wrapper of [fillField,fillVisibleField,boundaryModeField,boundaryTransparencyField]){
+          wrapper.field.hidden=!interval;
+        }
+        inheritColor.hidden=!interval;
+        inheritColor.disabled=!style.boundaryColor||style.boundaryColor==='inherit';
+        fillPaint.colorInput.value=hex(style.color);
+        fillPaint.preview.style.background=fillPaint.colorInput.value;
+        fillVisible.checked=style.fillVisible!==false;
+        boundaryMode.value=style.boundaryVisible===false||Number(style.thickness)<=0?'off':style.boundaryMode||'perimeter';
+        boundaryTransparency.value=style.boundaryTransparency==null?'':String(style.boundaryTransparency);
+        paint.colorInput.value=hex(interval&&!inheritColor.disabled?style.boundaryColor:style.color);
+        paint.thicknessInput.value=String(style.thickness);
+        pattern.select.value=style.pattern;
+        transparency.input.value=String(Math.round(style.transparency));
+        syncRange();
+        updateChip();
+        return true;
+      };
+      const commit=(patch,selected=scope.value)=>{
+        if(live()&&config.options().some(option=>option.value===selected)) config.commit(selected,patch);
+        panel.refreshRegressionOverlay();
+      };
+      scope.addEventListener('change',()=>{
+        if(!live()) return;
+        config.setScope(scope.value);
+        panel.refreshRegressionOverlay();
+      });
+      paint.colorInput.addEventListener('input',updateChip);
+      const paintPatch=(selected,value)=>intervalScope(selected)?{boundaryColor:value}:{color:value};
+      paint.colorInput.addEventListener('change',()=>commit(paintPatch(scope.value,paint.colorInput.value)));
+      const commitInterval=(patch,selected=scope.value)=>{
+        if(intervalScope(selected)) commit(patch,selected);
+      };
+      fillVisible.addEventListener('change',()=>commitInterval({fillVisible:fillVisible.checked}));
+      fillPaint.colorInput.addEventListener('change',()=>commitInterval({color:fillPaint.colorInput.value}));
+      fillPaint.chip.addEventListener('click',event=>{
+        event.preventDefault();event.stopPropagation();
+        const selected=scope.value;
+        if(!live()||!intervalScope(selected)) return;
+        if(typeof Shared.openColorPicker!=='function'){fillPaint.colorInput.click();return;}
+        Shared.openColorPicker({anchor:fillPaint.chip,color:fillPaint.colorInput.value,element:fillPaint.colorInput,
+          onChange:value=>commitInterval({color:value},selected),
+          onClose:()=>panel.refreshRegressionOverlay()});
+      });
+      boundaryMode.addEventListener('change',()=>{
+        if(boundaryMode.value==='off') commitInterval({boundaryVisible:false});
+        else {
+          const style=config.readStyle(scope.value);
+          commitInterval({boundaryMode:boundaryMode.value,boundaryVisible:true,...(style.thickness>0?{}:{thickness:1})});
+        }
+      });
+      boundaryTransparency.addEventListener('change',()=>{
+        const value=boundaryTransparency.valueAsNumber;
+        if(!boundaryTransparency.value.trim()) commitInterval({boundaryTransparency:null});
+        else if(Number.isFinite(value)&&value>=0&&value<=100) commitInterval({boundaryTransparency:value});
+        else panel.refreshRegressionOverlay();
+      });
+      inheritColor.addEventListener('click',()=>commitInterval({boundaryColor:'inherit'}));
+      paint.thicknessInput.addEventListener('input',updateChip);
+      paint.thicknessInput.addEventListener('change',()=>{
+        const value=Number(paint.thicknessInput.value);
+        if(paint.thicknessInput.value.trim()&&Number.isFinite(value)&&value>=0) commit({thickness:value});
+        else panel.refreshRegressionOverlay();
+      });
+      bindNumericWheelProxy(paint.chip,paint.thicknessInput);
+      pattern.select.addEventListener('change',()=>commit({pattern:pattern.select.value}));
+      transparency.input.addEventListener('input',updateChip);
+      transparency.input.addEventListener('change',()=>commit({transparency:Number(transparency.input.value)}));
+      paint.chip.addEventListener('click',event=>{
+        event.preventDefault();event.stopPropagation();
+        if(!live()) return;
+        if(typeof Shared.openColorPicker!=='function'){paint.colorInput.click();return;}
+        const selected=scope.value;
+        let cleanup=null;
+        const picker=Shared.openColorPicker({anchor:paint.chip,color:paint.colorInput.value,element:paint.colorInput,
+          onInput:value=>{if(live()&&scope.value===selected){paint.colorInput.value=value;updateChip();}},
+          onChange:value=>commit(paintPatch(selected,value),selected),
+          onClose:()=>{cleanup?.();panel.refreshRegressionOverlay();}
+        });
+        cleanup=attachColorPickerNumericSection(picker,{canonicalInput:paint.thicknessInput,
+          title:config.labels(selected).thicknessLabel,ariaLabel:'Regression overlay thickness',
+          sectionClass:'shared-color-picker__section--additional-line-style',
+          clearSelector:'.shared-color-picker__section--additional-line-style'});
+      });
+      host.appendChild(panel);
+    }
+    const selected=config.initialScope;
+    if(selected && config.options().some(option=>option.value===selected)) config.setScope(selected);
+    return panel.refreshRegressionOverlay(selected||undefined);
+  }
+
+  function syncXYUncertaintyAppearancePanel(host,tabId,key){
+    if(!host?.isConnected || !tabId || global.Main?.session?.getActiveTab?.()?.id!==tabId) return;
+    let panel=host.querySelector(':scope > [data-xy-uncertainty-appearance]');
+    const component=global.Components?.[key];
+    if(!component?.getXYUncertaintyAppearance) return;
+    if(panel?.dataset.ownerTabId!==tabId){panel?.remove();panel=null;}
+    if(!panel){
+      const parts=createSubPanel({panelClass:'additional-line-controls-panel '+key+'-uncertainty-inline-panel',
+        title:'Uncertainty style',rowClass:'additional-line-controls-panel__row'});
+      panel=parts.panel;
+      panel.dataset.xyUncertaintyAppearance='1';panel.dataset.ownerTabId=tabId;
+      parts.title.classList.add('additional-line-controls-panel__title');
+      const field=(label,control)=>createLabeledField({
+        fieldClass:'additional-line-controls-panel__field',label,
+        labelClass:'additional-line-controls-panel__field-label',control
+      }).field;
+      const ignore=node=>{node.dataset.undoIgnore='1';node.dataset.sessionIgnoreDirty='1';};
+      const scope=Shared.formControls.createCustomizableSelect(doc);
+      scope.setAttribute('aria-label','Uncertainty style scope');ignore(scope);
+      parts.row.appendChild(field('Scope',scope));
+      const fields=[];
+      const live=()=>panel.isConnected&&global.Main?.session?.getActiveTab?.()?.id===tabId;
+      const commit=(role,name,value,selected=scope.value)=>{
+        if(live()) component.setXYUncertaintyAppearance(tabId,selected,role,name,value);
+        panel.refreshUncertaintyAppearance();
+      };
+      const addColor=(role,name,label,aria)=>{
+        const paint=createBorderStyleControl({chipTitle:aria,chipAriaLabel:aria});
+        paint.value.hidden=true;ignore(paint.colorInput);
+        const wrapper=field(label,paint.control);parts.row.appendChild(wrapper);
+        paint.colorInput.addEventListener('change',()=>commit(role,name,paint.colorInput.value));
+        paint.chip.addEventListener('click',event=>{
+          event.preventDefault();event.stopPropagation();
+          const selected=scope.value;
+          if(!live()) return;
+          if(typeof Shared.openColorPicker==='function'){
+            Shared.openColorPicker({anchor:paint.chip,color:paint.colorInput.value,element:paint.colorInput,
+              onChange:value=>commit(role,name,value,selected)});
+          }else paint.colorInput.click();
+        });
+        fields.push({role,wrapper,sync(values){
+          const value=values[0].color;
+          const mixed=values.some(p=>p.color!==value);
+          paint.colorInput.value=/^#[0-9a-f]{6}$/i.test(value||'')?value:'#000000';
+          paint.preview.style.background=mixed?'transparent':value;
+          paint.chip.setAttribute('aria-label',mixed?aria+' (mixed)':aria);
+        }});
+      };
+      const addNumber=(role,name,label,aria,max,read,convert)=>{
+        const input=doc.createElement('input');
+        Object.assign(input,{type:'number',min:'0',max:String(max),step:'any',
+          className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
+        input.setAttribute('aria-label',aria);ignore(input);input.placeholder='Mixed';
+        const wrapper=field(label,input);parts.row.appendChild(wrapper);
+        input.addEventListener('change',()=>{
+          const value=Number(input.value);
+          if(input.value.trim()&&Number.isFinite(value)) commit(role,name,convert(Math.max(0,Math.min(max,value))));
+          else panel.refreshUncertaintyAppearance();
+        });
+        fields.push({role,wrapper,sync(values){
+          const value=read(values[0]);
+          input.value=values.some(p=>read(p)!==value)?'':String(Number(value.toFixed(8)));
+        }});
+      };
+      addColor('bars','errorBarColor','Color','Error bar color');
+      addNumber('bars','errorBarWidth','Thickness','Error bar thickness',10,p=>p.width,v=>v);
+      addNumber('bars','errorBarOpacity','Transparency (%)','Error bar transparency',100,p=>(1-p.opacity)*100,v=>1-v/100);
+      if(key==='line'){
+        addColor('band','uncertaintyBandColor','Band color','Uncertainty band color');
+        addNumber('band','uncertaintyBandOpacity','Band transparency (%)','Uncertainty band transparency',100,p=>(1-p.opacity)*100,v=>1-v/100);
+      }
+      panel.refreshUncertaintyAppearance=()=>{
+        if(!live()) return;
+        const entries=component.getXYUncertaintyAppearance(tabId);
+        const options=[{key:'global',label:'All datasets'},...entries.filter(entry=>['bars','band'].includes(entry.role))];
+        const signature=JSON.stringify(options.map(({key,label})=>[key,label]));
+        if(scope.dataset.optionsSignature!==signature){
+          const previous=scope.value;scope.options.length=0;
+          for(const entry of options){
+            const option=doc.createElement('option');option.value=entry.key;option.textContent=entry.label;scope.appendChild(option);
+          }
+          scope.value=options.some(entry=>entry.key===previous)?previous:'global';
+          scope.dataset.optionsSignature=signature;
+        }
+        const selected=scope.value==='global'?entries:entries.filter(entry=>entry.key===scope.value);
+        panel.hidden=!selected.some(entry=>['bars','band'].includes(entry.role));
+        fields.forEach(({role,wrapper,sync})=>{
+          const values=selected.filter(entry=>entry.role===role).map(entry=>entry.paint);
+          wrapper.hidden=!values.length;
+          if(values.length) sync(values);
+        });
+      };
+      scope.addEventListener('change',()=>panel.refreshUncertaintyAppearance());
+      host.appendChild(panel);
+    }
+    panel.refreshUncertaintyAppearance();
   }
 
   function refreshXYUncertaintyControls(tab = global.Main?.session?.getActiveTab?.()){
@@ -1594,13 +2167,14 @@
     let row = host.querySelector('[data-xy-uncertainty-controls]');
     const component = global.Components?.[tab.type];
     const model = component?.getXYUncertaintyControlModel?.(tab.id);
+    root.querySelectorAll('[data-xy-uncertainty-appearance]').forEach(panel=>panel.refreshUncertaintyAppearance?.());
     if(!model){if(row) row.hidden = true;return;}
     if(!row){
       row = doc.createElement('div');
       row.className = 'xy-uncertainty-controls';
       row.dataset.xyUncertaintyControls = '1';
       row.dataset.ownerTabId = tab.id;
-      for(const [field,label,aria] of [['display','Display','Uncertainty display'],['metric','Uncertainty type','Uncertainty type'],['confidence','Confidence level','Confidence level']]){
+      for(const [field,label,aria] of [['scope','Dataset','Uncertainty dataset'],['display','Display','Uncertainty display'],['metric','Uncertainty type','Uncertainty type'],['confidence','Confidence level','Confidence level']]){
         const select = Shared.formControls.createCustomizableSelect(doc);
         select.setAttribute('aria-label',aria);
         select.dataset.xyUncertaintyField = field;
@@ -1613,14 +2187,22 @@
           const active = global.Main?.session?.getActiveTab?.();
           if(!active || active.id !== row.dataset.ownerTabId || root.dataset.workspaceTabId !== active.id
             || Shared.componentLifecycle.resolveControlEventTabId(event,{tabId:active.id}) !== active.id) return;
+          if(field === 'scope'){
+            refreshXYUncertaintyControls(active);
+            return;
+          }
+          const datasetKey=row.querySelector('[data-xy-uncertainty-field="scope"]')?.value;
           const patch = field === 'display' ? {uncertaintyDisplay:select.value}
-            : field === 'metric' ? {uncertaintyMetric:select.value} : {confidenceLevel:Number(select.value)};
+            : field === 'metric' ? {uncertaintyMetric:select.value}
+              : {confidenceLevel:select.value==='inherit'?'inherit':Number(select.value)};
+          if(datasetKey && datasetKey !== 'global') patch.datasetKey=datasetKey;
           global.Components?.[active.type]?.setXYUncertaintyControls?.(active.id,patch);
           refreshXYUncertaintyControls(active);
         });
       }
       host.insertBefore(row,host.querySelector(':scope > .stats-figure-controls'));
     }
+    const scope = row.querySelector('[data-xy-uncertainty-field="scope"]');
     const display = row.querySelector('[data-xy-uncertainty-field="display"]');
     const metric = row.querySelector('[data-xy-uncertainty-field="metric"]');
     const confidence = row.querySelector('[data-xy-uncertainty-field="confidence"]');
@@ -1638,12 +2220,28 @@
       }
       select.value = String(value);
     };
-    update(display,model.displayOptions,model.display);
-    update(metric,model.metricOptions.map(option=>({...option,disabled:option.value === 'mixed'})),model.metric);
-    metric.closest('label').hidden = !model.showMetric;
-    const levels = [...new Set([0.90,0.95,0.99,model.confidenceLevel])].sort((a,b)=>a-b);
-    update(confidence,levels.map(value=>({value,label:`${Number((value*100).toPrecision(12))}%`})),model.confidenceLevel);
-    confidence.closest('label').hidden = !model.showMetric || model.metric !== 'ci' || !model.configurableConfidence;
+    const scopeOptions=[{value:'global',label:'All datasets'},...model.series.map(item=>({value:item.key,label:item.label}))];
+    update(scope,scopeOptions,scopeOptions.some(option=>option.value===scope.value)?scope.value:'global');
+    const hasSeriesOverrides=model.series.some(item=>item.displayOverride!=null
+      || item.metricOverride!=null || item.confidenceOverride!=null);
+    const scopeVisible=model.series.length>1||hasSeriesOverrides;
+    scope.closest('label').hidden = !scopeVisible;
+    if(!scopeVisible) scope.value='global';
+    const selectedModel=scope.value==='global'?model:component.getXYUncertaintyControlModel?.(tab.id,scope.value);
+    if(!selectedModel){scope.value='global';refreshXYUncertaintyControls(tab);return;}
+    update(display,selectedModel.displayOptions,selectedModel.display);
+    update(metric,selectedModel.metricOptions.map(option=>({...option,disabled:option.disabled===true||option.value==='mixed'})),selectedModel.metric);
+    metric.closest('label').hidden = !selectedModel.showMetric;
+    const inherited=selectedModel.confidenceEffective ?? selectedModel.confidenceLevel;
+    const levels = [...new Set([0.90,0.95,0.99,inherited])].sort((a,b)=>a-b);
+    const confidenceOptions=scope.value==='global'
+      ? levels.map(value=>({value,label:`${Number((value*100).toPrecision(12))}%`}))
+      : [{value:'inherit',label:`Inherit (${Number((inherited*100).toPrecision(12))}%)`},
+        ...levels.map(value=>({value,label:`${Number((value*100).toPrecision(12))}%`}))];
+    update(confidence,confidenceOptions,scope.value!=='global'&&selectedModel.confidenceOverride==null
+      ? 'inherit' : selectedModel.confidenceLevel);
+    confidence.closest('label').hidden = !selectedModel.showMetric || selectedModel.metricEffective !== 'ci'
+      || !selectedModel.configurableConfidence;
     row.hidden = false;
   }
 
@@ -1701,8 +2299,9 @@
 
   function refreshSummaryDisplay(root, tab){
     const format = tab.payload?.config?.inputData?.format;
-    const host = root.querySelector('[data-graph-selection-fieldset="1"]');
-    if(!host) return;
+    const anchor = root.querySelector('[data-graph-selection-fieldset="1"] > [data-summary-display-anchor="before"]');
+    if(!anchor) return;
+    const host = anchor.parentElement;
     let row = host.querySelector('[data-summary-display-control]');
     if(!format){ if(row) row.hidden = true; return; }
     const component = global.Components?.[tab.type];
@@ -1720,7 +2319,7 @@
       const levelField = createLabeledField({ label: 'Confidence level', control: level });
       levelField.field.dataset.summaryConfidenceLevel = '1';
       row.append(metricField.field, levelField.field);
-      host.appendChild(row);
+      host.insertBefore(row, anchor);
       const change = event => {
         const active = global.Main?.session?.getActiveTab?.();
         if(!active || root.dataset.workspaceTabId !== active.id
@@ -1749,6 +2348,36 @@
     row.hidden = false;
   }
 
+  function syncPanelVisibilityControls(toolbar, tab){
+    if(!toolbar?.querySelectorAll || !tab?.type) return 0;
+    const preference = global.Main?.session?.readPanelVisibility?.(tab) || { graph: true, statistics: true };
+    const availability = Shared.componentLayout?.getPanelVisibility?.(tab) || { statisticsAvailable: true };
+    let count = 0;
+    toolbar.querySelectorAll('button[data-panel-visibility-toggle]').forEach(button => {
+      const panel = button.dataset.panelVisibilityToggle;
+      if(panel !== 'graph' && panel !== 'statistics') return;
+      const pressed = panel === 'graph' ? preference.graph !== false : preference.statistics !== false;
+      const unavailable = panel === 'statistics' && availability.statisticsAvailable === false;
+      const action = panel === 'graph'
+        ? (pressed ? 'Hide graph' : 'Show graph')
+        : (pressed ? 'Hide statistics' : 'Show statistics');
+      button.setAttribute('aria-pressed', String(pressed));
+      button.disabled = unavailable;
+      button.title = unavailable ? 'Statistics are unavailable for this summary layout.' : action;
+      button.dataset.tooltip = button.title;
+      count += 1;
+    });
+    return count;
+  }
+
+  function refreshPanelVisibility(tab){
+    const owner = tab || global.Main?.session?.getActiveTab?.() || null;
+    if(!owner?.type || owner.isWelcome) return false;
+    const root = Shared.workspaceTabs?.getMountedRoot?.(owner, owner.type);
+    const toolbar = root?.querySelector?.('.workspace-toolbar');
+    return toolbar ? syncPanelVisibilityControls(toolbar, owner) > 0 : false;
+  }
+
   function refreshInputData(tab){
     const root = Shared.workspaceTabs?.getMountedRoot?.(tab, tab?.type);
     if(!root || root.dataset.workspaceTabId !== tab?.id) return;
@@ -1758,6 +2387,8 @@
       && Shared.summaryData.supportsIndependentMeanInference(tab.type, tab.payload.config.inputData));
     const summaryRegression = typed && Shared.summaryData.supportsXYMeanRegression(tab.type, tab.payload.config.inputData);
     root.toggleAttribute('data-summary-xy-regression', summaryRegression);
+    Shared.componentLayout?.syncPanelVisibility?.(tab);
+    syncPanelVisibilityControls(root.querySelector('.workspace-toolbar'), tab);
     if(['line', 'scatter'].includes(tab.type)){
       for(const option of root.querySelectorAll(`#${tab.type}RegressionMode option`)){
         const unsupported = summaryRegression && !Shared.regressionTools.supportsSummaryRegression(option.value);
@@ -1774,7 +2405,7 @@
     const toolbar = root.querySelector('.workspace-toolbar');
     if(toolbar && !summaryInputPanels.has(toolbar)) mountSummaryInputControls(toolbar);
     summaryInputPanels.get(toolbar)?.refresh();
-    refreshXYTransformScope(toolbar?.querySelector(TRANSFORM_SECTION_SELECTOR));
+    refreshTransformControls(toolbar?.querySelector(TRANSFORM_SECTION_SELECTOR));
     if(['line','scatter'].includes(tab.type)) refreshXYUncertaintyControls(tab);
     else refreshSummaryDisplay(root, tab);
     if(tab.type === 'box'){
@@ -1931,6 +2562,7 @@
     const input = ownerDoc.createElement('input');
     input.className = 'shared-color-picker__scatter-style-input';
     input.type = 'number';
+    const dimension=Shared.chartStyle?.dimensionField?.mirror(input,canonicalInput)===true;
     input.title = resolveInputAttribute('title', '');
     const min = resolveInputAttribute('min', '0');
     const max = resolveInputAttribute('max', '10');
@@ -1938,8 +2570,8 @@
     if(min){ input.setAttribute('min', min); }
     if(max){ input.setAttribute('max', max); }
     if(step){ input.setAttribute('step', step); }
-    const rawValue = canonicalInput.value || String(config.value ?? '0');
-    const formattedValue = formatPxDisplayValue(rawValue, step);
+    const rawValue = dimension ? canonicalInput.value : canonicalInput.value || String(config.value ?? '0');
+    const formattedValue = dimension ? String(rawValue) : formatPxDisplayValue(rawValue, step);
     input.value = formattedValue || String(rawValue);
     const wheelStep = canonicalInput.dataset?.wheelStep || config.wheelStep;
     if(wheelStep){ input.dataset.wheelStep = String(wheelStep); }
@@ -2031,6 +2663,7 @@
     if(config.id){ button.id = config.id; }
     const ariaLabel = config.ariaLabel || config.label || null;
     if(ariaLabel){ button.setAttribute('aria-label', ariaLabel); }
+    if(typeof config.pressed === 'boolean'){ button.setAttribute('aria-pressed', String(config.pressed)); }
     if(config.ariaHasPopup){ button.setAttribute('aria-haspopup', String(config.ariaHasPopup)); }
     const importTooltip = config.icon === 'import' ? getTableImportTooltip() : null;
     const tooltip = config.tooltip;
@@ -2055,10 +2688,12 @@
     if(svg){ iconWrap.appendChild(svg); }
     button.appendChild(iconWrap);
 
-    const label = doc.createElement('span');
-    label.className = 'workspace-toolbar__label';
-    label.textContent = config.label || '';
-    button.appendChild(label);
+    if(config.label){
+      const label = doc.createElement('span');
+      label.className = 'workspace-toolbar__label';
+      label.textContent = config.label;
+      button.appendChild(label);
+    }
 
     if(config.dataset && config.dataset.transformOption){
       button.dataset.transformOption = String(config.dataset.transformOption);
@@ -2637,7 +3272,15 @@
       clearContext: options.clearContext === true
     });
     const activeSection = toolbar.querySelector(`${sectionSelector}[data-toolbar-section-id="${sectionId}"]`);
-    refreshXColumnFormat(toolbar);
+    refreshDataToolbarControls(toolbar);
+    // A manually selected Format section may expose ordinary owner controls
+    // without requiring a rendered mark or a second sidebar entry point.
+    if(options.manual===true&&activeSection?.classList.contains('workspace-toolbar__section--dock')){
+      const tab=global.Main?.session?.getActiveTab?.();
+      if(tab&&tab.id===resolveToolbarTabIdFromNode(toolbar)&&tab.type===toolbar.dataset.toolbarKey){
+        global.Components?.[tab.type]?.openDefaultFormatToolbar?.(tab.id,activeSection);
+      }
+    }
     getOverflowApi()?.activateSection?.(toolbar, activeSection, {
       ownerId: resolveToolbarTabIdFromNode(toolbar),
       reset: previousSectionId !== sectionId || options.resetOverflow === true
@@ -2964,10 +3607,9 @@
     return ['x','y','xy'].includes(scope)?scope:'y';
   }
 
-  function refreshTransformOutput(section){
+  function refreshTransformOutput(section, owner){
     const field = section?.querySelector('[data-transform-output]');
     if(!field) return;
-    const owner = resolveTransformControlOwner(section);
     const allowed = !!owner && global.Main?.tabs?.canCreateComputedRawTab?.(owner) === true;
     const state = owner && ensureToolbarState(owner.id, 'transform-output');
     field.options[1].disabled = !allowed;
@@ -2994,11 +3636,32 @@
     return label;
   }
 
-  function refreshXYTransformScope(section){
-    refreshTransformOutput(section);
+  function refreshTransformControls(section){
+    if(!section) return;
+    const owner = resolveTransformControlOwner(section);
+    refreshTransformOutput(section, owner);
+    const reduction=section.querySelector('[data-grouped-reduction]');
+    const reductionFields=section.querySelectorAll('[data-grouped-reduction-field]');
+    if(reductionFields.length){
+      const editing=section.dataset.transformKey==='heatmap';
+      const admitted=editing
+        ? global.Main?.session?.canEditGroupedReduction?.(owner)===true
+        : global.Main?.tabs?.canCreateGroupedReductionTab?.(owner)===true;
+      if(reduction) reduction.disabled=!admitted;
+      const panel=section.querySelector('[data-grouped-reduction-panel]');
+      if(panel){
+        panel.hidden=!admitted;
+        panel.title=admitted?'':editing?'The linked source is not available for editing.'
+          :'Select a grouped Raw data table to create a linked Heatmap.';
+      }
+      const recipe=readGroupedReductionRecipe(owner);
+      for(const field of reductionFields){
+        field.disabled=!admitted;
+        field.value=recipe[field.dataset.groupedReductionField] || 'source';
+      }
+    }
     const field=section?.querySelector('[data-xy-transform-scope]');
     if(!field) return;
-    const owner=resolveTransformControlOwner(section);
     const roles=owner&&Shared.dataTransforms?.rawXYTransformRoles(owner.type,owner.payload?.config);
     field.parentElement.hidden=!roles;
     if(roles){
@@ -3007,6 +3670,49 @@
       for(const option of field.options) option.disabled=duration&&option.value!=='y';
       if(duration) field.value='y';
     }
+  }
+
+  function readGroupedReductionRecipe(owner){
+    const computed=owner?.dataBindings?.[0]?.computed;
+    return Shared.linkedDatasets.groupedReductionRecipe(computed?.kind==='grouped-cell-reduction'
+      ? computed : owner?.uiState?.groupedReductionRecipe);
+  }
+
+  function createGroupedReductionField(key, caption, options){
+    const label=doc.createElement('label');
+    label.className='workspace-toolbar__input';
+    const text=doc.createElement('span');
+    text.textContent=caption;
+    const select=doc.createElement('select');
+    select.dataset.groupedReductionField=key;
+    select.dataset.undoIgnore='1';
+    select.dataset.sessionIgnoreDirty='1';
+    select.setAttribute('aria-label',caption);
+    select.disabled=true;
+    for(const [value,name] of options){
+      const option=doc.createElement('option');
+      option.value=value;option.textContent=name;select.appendChild(option);
+    }
+    label.append(text,select);
+    return label;
+  }
+
+  function createGroupedReductionPanel(type){
+    const editing=type==='heatmap';
+    const {panel,row}=createSubPanel({title:editing?'Linked reduction recipe':'Grouped reduction · linked graph',
+      role:'group',ariaLabel:editing?'Linked reduction recipe':'Create grouped reduction',
+      panelClass:'workspace-toolbar__panel--grouped-reduction',
+      rowClass:'workspace-toolbar__buttons workspace-toolbar__grouped-reduction-row',
+      dataset:{groupedReductionPanel:'1'}});
+    panel.hidden=true;
+    row.append(createGroupedReductionField('method','Grouped statistic',[
+      ['median','Median'],['mean','Mean'],['geomean','Geometric mean'],['sd','SD'],['sem','SEM'],['cv','CV (ratio)']
+    ]),createGroupedReductionField('rowLabelMode','Row labels',[['source','Source titles'],['ordinal','Numbers']]),
+    createGroupedReductionField('columnLabelMode','Column labels',[['source','Source titles'],['ordinal','Letters']]));
+    if(!editing) row.append(createButton({label:'Create Heatmap',classes:['workspace-toolbar__button--text-only'],
+      title:'Create a linked Heatmap of the selected statistic in each grouped cell.',
+      disabled:true,dataset:{groupedReduction:'1',undoIgnore:'1',sessionIgnoreDirty:'1'}}));
+    return panel;
   }
 
   function createXYTransformScopeField(){
@@ -3050,7 +3756,7 @@
       setTransformCustomDropdownOpen(section, false);
     }
     syncTransformCustomInputFromStore(section);
-    refreshXYTransformScope(section);
+    refreshTransformControls(section);
   }
 
   function syncTransformSections(root){
@@ -3064,13 +3770,34 @@
   function handleTransformToolbarChange(event){
     const target = event?.target;
     if(!target || typeof target.closest !== 'function'){ return; }
+    if(target.matches('[data-grouped-reduction-field]')){
+      const section=getTransformSection(target);
+      const owner=resolveTransformControlOwner(section);
+      if(section?.dataset.transformKey==='heatmap'){
+        global.Main?.session?.changeGroupedReduction?.(owner,{[target.dataset.groupedReductionField]:target.value});
+        refreshTransformControls(section);
+        return;
+      }
+      if(!owner || !global.Main?.tabs?.canCreateGroupedReductionTab?.(owner)) return;
+      const recipe=Shared.linkedDatasets.groupedReductionRecipe({
+        ...readGroupedReductionRecipe(owner),[target.dataset.groupedReductionField]:target.value
+      });
+      if(JSON.stringify(recipe)!==JSON.stringify(readGroupedReductionRecipe(owner))){
+        owner.uiState={...owner.uiState,groupedReductionRecipe:recipe};
+        global.Main.session.markTabUserModified(owner,'grouped-reduction-draft',{
+          affectsPayload:false,captureCanonical:false
+        });
+      }
+      refreshTransformControls(section);
+      return;
+    }
     if(target.matches('[data-transform-output]')){
       const section = getTransformSection(target);
       const owner = resolveTransformControlOwner(section);
       if(!owner || !['view','linked'].includes(target.value)) return;
       const state = ensureToolbarState(owner.id, 'transform-output');
       if(state) state.transformOutput = target.value;
-      refreshTransformOutput(section);
+      refreshTransformOutput(section, owner);
       return;
     }
     if(target.matches('[data-xy-transform-scope]')){
@@ -3097,6 +3824,16 @@
   function handleTransformToolbarClick(event){
     const target = event?.target;
     if(!target || typeof target.closest !== 'function'){ return; }
+    const reduction=target.closest('[data-grouped-reduction]');
+    if(reduction){
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const owner=resolveTransformControlOwner(getTransformSection(reduction));
+      if(global.Main?.tabs?.canCreateGroupedReductionTab?.(owner)){
+        global.Main.tabs.createGroupedReductionTab(owner.id,readGroupedReductionRecipe(owner)).catch(error=>global.alert?.(error.message));
+      }
+      return;
+    }
     const customClose = target.closest(TRANSFORM_CUSTOM_CLOSE_SELECTOR);
     if(customClose){
       const section = getTransformSection(customClose);
@@ -3425,7 +4162,11 @@
     panel.unit.value = panel.format?.unit || 'hours';
     panel.display.value = panel.format?.axisDisplay || 'duration';
     panel.unit.parentElement.hidden = panel.display.parentElement.hidden = !panel.format;
-    refreshXYTransformScope(toolbar.querySelector(TRANSFORM_SECTION_SELECTOR));
+  }
+
+  function refreshDataToolbarControls(toolbar){
+    refreshXColumnFormat(toolbar);
+    refreshTransformControls(toolbar?.querySelector(TRANSFORM_SECTION_SELECTOR));
   }
 
   function handleXColumnFormatChange(event){
@@ -3437,7 +4178,7 @@
     if(tabId !== panel?.tab.id) return;
     panel.component?.setXColumnFormat?.(tabId, panel.type.value === 'duration'
       ? { ...panel.format, type: 'duration', unit: panel.unit.value, axisDisplay: panel.display.value } : null);
-    refreshXColumnFormat(toolbar);
+    refreshDataToolbarControls(toolbar);
   }
 
   function createButtonsSection(section){
@@ -3452,6 +4193,18 @@
     if(section.ariaLabel){ sectionEl.setAttribute('aria-label', section.ariaLabel); }
     if(section.align === 'end'){
       sectionEl.classList.add('workspace-toolbar__section--align-end');
+    }
+
+    if(section.exampleButton){
+      const exampleActions = doc.createElement('div');
+      exampleActions.className = 'workspace-toolbar__example-actions';
+      exampleActions.appendChild(createButton(section.exampleButton));
+      const caption = doc.createElement('div');
+      caption.className = 'workspace-toolbar__panel-title';
+      caption.textContent = section.exampleButton.ariaLabel;
+      exampleActions.appendChild(caption);
+      sectionEl.appendChild(exampleActions);
+      if(!section.transformSection) return sectionEl;
     }
 
     const transformPanel = section.transformSection
@@ -3512,6 +4265,7 @@
       if(Shared.columnFormats && ['line', 'scatter'].includes(section.transformKey)){
         sectionEl.appendChild(createXColumnFormatPanel(section.transformKey));
       }
+      if(['box','heatmap'].includes(section.transformKey)) sectionEl.appendChild(createGroupedReductionPanel(section.transformKey));
       sectionEl.appendChild(transformPanel.panel);
       return sectionEl;
     }
@@ -3784,6 +4538,12 @@
     syncTransformSections(toolbar);
     refreshToolbarOverflow(toolbar);
     container.dataset.toolbarRendered = '1';
+    const toolbarTabId = resolveToolbarTabIdFromNode(toolbar);
+    const toolbarTab = toolbarTabId
+      ? (Shared.workspaceTabs?.resolveTab?.(toolbarTabId)
+        || global.Main?.session?.workspaceState?.tabs?.find?.(tab => tab.id === toolbarTabId))
+      : null;
+    if(toolbarTab){ syncPanelVisibilityControls(toolbar, toolbarTab); }
     logDebug('rendered toolbar', { key });
     ensureUndoSubscription();
     syncUndoButtonsAvailability();
@@ -3832,8 +4592,14 @@
   workspaceToolbar.createSubPanel = createSubPanel;
   workspaceToolbar.createSummaryInputModePanel = createSummaryInputModePanel;
   workspaceToolbar.refreshInputData = refreshInputData;
+  workspaceToolbar.refreshPanelVisibility = refreshPanelVisibility;
+  workspaceToolbar.syncPanelVisibilityControls = syncPanelVisibilityControls;
   workspaceToolbar.bindSummaryDisplayOwner = bindSummaryDisplayOwner;
   workspaceToolbar.bindXYUncertaintyOwner = bindXYUncertaintyOwner;
+  workspaceToolbar.bindXYUncertaintyAppearance = bindXYUncertaintyAppearance;
+  workspaceToolbar.syncSeriesLayeringPanel = syncSeriesLayeringPanel;
+  workspaceToolbar.syncXYRegressionOverlayPanel = syncXYRegressionOverlayPanel;
+  workspaceToolbar.syncXYUncertaintyAppearancePanel = syncXYUncertaintyAppearancePanel;
   workspaceToolbar.refreshXYUncertaintyControls = refreshXYUncertaintyControls;
   workspaceToolbar.commitXYUncertaintyChange = commitUncertaintyChange;
   workspaceToolbar.syncReplicateMode = syncReplicateMode;
@@ -3855,15 +4621,21 @@
   workspaceToolbar.bindNumericWheelEnd = bindNumericWheelEnd;
   workspaceToolbar.bindNumericInputMirror = bindNumericInputMirror;
   workspaceToolbar.flushNumericWheelGesture = finishNumericWheelGesture;
+  workspaceToolbar.hasActiveNumericGesture = () => !!activeNumericWheelGesture || !!activeTabOwnedNumericDragFinish;
   workspaceToolbar.getNumericWheelPhase = getNumericWheelPhase;
   workspaceToolbar.getNumericWheelStep = fallbackNumericWheelStep;
   workspaceToolbar.formatNumericValue = formatNumericValue;
   workspaceToolbar.formatPxDisplayValue = formatPxDisplayValue;
   workspaceToolbar.numericWheelCommitDelayMs = TOOLBAR_NUMERIC_WHEEL_COMMIT_DELAY_MS;
   workspaceToolbar.numericWheelEndEventName = TOOLBAR_NUMERIC_WHEEL_END_EVENT;
+  workspaceToolbar.refreshGroupedReduction = owner => {
+    const root=Shared.workspaceTabs?.getMountedRoot?.(owner.id,owner.type);
+    const section=root?.querySelector(TRANSFORM_SECTION_SELECTOR);
+    if(section && resolveTransformControlOwner(section)===owner) refreshTransformControls(section);
+  };
   workspaceToolbar.refreshXColumnFormat = (key, tabId) => {
     const root = tabId && Shared.workspaceTabs?.getMountedRoot?.(tabId, key);
-    refreshXColumnFormat(root?.querySelector('.workspace-toolbar'));
+    refreshDataToolbarControls(root?.querySelector('.workspace-toolbar'));
   };
   workspaceToolbar.activateSectionById = function activateSectionById(toolbarOrKey, sectionId, options){
     if(!doc){ return false; }
@@ -4083,7 +4855,8 @@
         })
       ]
     });
-    const dock = (scopeId) => ({
+    const dock = (scopeId, sectionIndex = 3) => ({
+      id: `${scopeId}-${sectionIndex}-format`,
       type: 'dock',
       caption: 'Format',
       ariaLabel: 'Format controls',
@@ -4091,9 +4864,20 @@
       hostId: `${scopeId}FontHost`,
       hint: DEFAULT_HINT
     });
-    const dataTransformsSection = (key, replicates = false) => ({
+    const exampleDataSection = key => ({
       type: 'buttons',
       tabLabel: 'Data',
+      caption: 'Data',
+      ariaLabel: 'Data actions',
+      exampleButton: button(key === 'venn' ? 'sample' : `${key}LoadExample`,
+        '', 'example', {
+          ariaLabel: 'Load example data',
+          title: 'Load example data',
+          dataset: { loadExampleData: '1' }
+        })
+    });
+    const dataTransformsSection = (key, replicates = false) => ({
+      ...exampleDataSection(key),
       caption: 'Data transformation',
       ariaLabel: 'Input data transforms',
       transformSection: true,
@@ -4147,13 +4931,25 @@
 
     const buildMatchStylesSection = () => ({
       type: 'buttons',
-      ariaLabel: 'Style synchronization',
+      ariaLabel: 'Display and style actions',
       align: 'end',
       caption: '',
       buttons: [
         button(null, 'Match Styles', 'matchStyles', {
           ariaLabel: 'Match styles across open graphs',
           dataset: { styleSyncTrigger: '1' }
+        }),
+        button(null, 'Graph', 'graph', {
+          ariaLabel: 'Graph',
+          title: 'Hide graph',
+          dataset: { panelVisibilityToggle: 'graph' },
+          pressed: true
+        }),
+        button(null, 'Statistics', 'statistics', {
+          ariaLabel: 'Statistics',
+          title: 'Hide statistics',
+          dataset: { panelVisibilityToggle: 'statistics' },
+          pressed: true
         })
       ]
     });
@@ -4169,12 +4965,12 @@
             buttons: [
               button('openVenn', 'Open', 'open', { menuItems: openMenuItems('Venn') }),
               directSaveButton('saveVenn'),
-              button('saveAsVenn', 'Save As', 'saveAs'),
-              button('sample', 'Load Example', 'example')
+              button('saveAsVenn', 'Save As', 'saveAs')
             ]
           },
           history('venn'),
-          dock('venn'),
+          exampleDataSection('venn'),
+          dock('venn', 2),
           buildMatchStylesSection()
         ]
       },
@@ -4189,8 +4985,7 @@
               button('openBox', 'Open', 'open', { menuItems: openMenuItems('Box') }),
               button('boxImport', 'Import', 'import'),
               directSaveButton('saveBox'),
-              button('saveAsBox', 'Save As', 'saveAs'),
-              button('boxLoadExample', 'Load Example', 'example')
+              button('saveAsBox', 'Save As', 'saveAs')
             ]
           },
           history('box'),
@@ -4210,8 +5005,7 @@
               button('openScatter', 'Open', 'open', { menuItems: openMenuItems('Scatter') }),
               button('scatterImport', 'Import', 'import'),
               directSaveButton('saveScatter'),
-              button('saveAsScatter', 'Save As', 'saveAs'),
-              button('scatterLoadExample', 'Load Example', 'example')
+              button('saveAsScatter', 'Save As', 'saveAs')
             ]
           },
           history('scatter'),
@@ -4231,8 +5025,7 @@
               button('openPca', 'Open', 'open', { menuItems: openMenuItems('Pca') }),
               button('pcaImport', 'Import', 'import'),
               directSaveButton('savePca'),
-              button('saveAsPca', 'Save As', 'saveAs'),
-              button('pcaLoadExample', 'Load Example', 'example')
+              button('saveAsPca', 'Save As', 'saveAs')
             ]
           },
           history('pca'),
@@ -4252,8 +5045,7 @@
               button('openLine', 'Open', 'open', { menuItems: openMenuItems('Line') }),
               button('lineImport', 'Import', 'import'),
               directSaveButton('saveLine'),
-              button('saveAsLine', 'Save As', 'saveAs'),
-              button('lineLoadExample', 'Load Example', 'example')
+              button('saveAsLine', 'Save As', 'saveAs')
             ]
           },
           history('line'),
@@ -4273,8 +5065,7 @@
               button('openHeatmap', 'Open', 'open', { menuItems: openMenuItems('Heatmap') }),
               button('heatmapImport', 'Import', 'import'),
               directSaveButton('saveHeatmap'),
-              button('saveAsHeatmap', 'Save As', 'saveAs'),
-              button('heatmapLoadExample', 'Load Example', 'example')
+              button('saveAsHeatmap', 'Save As', 'saveAs')
             ]
           },
           history('heatmap'),
@@ -4294,8 +5085,7 @@
               button('openSurface', 'Open', 'open', { menuItems: openMenuItems('Surface') }),
               button('surfaceImport', 'Import', 'import'),
               directSaveButton('saveSurface'),
-              button('saveAsSurface', 'Save As', 'saveAs'),
-              button('surfaceLoadExample', 'Load Example', 'example')
+              button('saveAsSurface', 'Save As', 'saveAs')
             ]
           },
           history('surface'),
@@ -4315,12 +5105,12 @@
               button('openRoc', 'Open', 'open', { menuItems: openMenuItems('Roc') }),
               button('rocImport', 'Import', 'import'),
               directSaveButton('saveRoc'),
-              button('saveAsRoc', 'Save As', 'saveAs'),
-              button('rocLoadExample', 'Load Example', 'example')
+              button('saveAsRoc', 'Save As', 'saveAs')
             ]
           },
           history('roc'),
-          dock('roc'),
+          exampleDataSection('roc'),
+          dock('roc', 2),
           buildMatchStylesSection()
         ]
       },
@@ -4335,12 +5125,12 @@
               button('openSurvival', 'Open', 'open', { menuItems: openMenuItems('Survival') }),
               button('survivalImport', 'Import', 'import'),
               directSaveButton('saveSurvival'),
-              button('saveAsSurvival', 'Save As', 'saveAs'),
-              button('survivalLoadExample', 'Load Example', 'example')
+              button('saveAsSurvival', 'Save As', 'saveAs')
             ]
           },
           history('survival'),
-          dock('survival'),
+          exampleDataSection('survival'),
+          dock('survival', 2),
           buildMatchStylesSection()
         ]
       },
@@ -4355,8 +5145,7 @@
               button('openHist', 'Open', 'open', { menuItems: openMenuItems('Hist') }),
               button('histImport', 'Import', 'import'),
               directSaveButton('saveHist'),
-              button('saveAsHist', 'Save As', 'saveAs'),
-              button('histLoadExample', 'Load Example', 'example')
+              button('saveAsHist', 'Save As', 'saveAs')
             ]
           },
           history('hist'),
@@ -4376,12 +5165,12 @@
               button('openPie', 'Open', 'open', { menuItems: openMenuItems('Pie') }),
               button('pieImport', 'Import', 'import'),
               directSaveButton('savePie'),
-              button('saveAsPie', 'Save As', 'saveAs'),
-              button('pieLoadExample', 'Load Example', 'example')
+              button('saveAsPie', 'Save As', 'saveAs')
             ]
           },
           history('pie'),
-          dock('pie'),
+          exampleDataSection('pie'),
+          dock('pie', 2),
           buildMatchStylesSection()
         ]
       }
@@ -4409,6 +5198,16 @@
 
     if(doc){
       doc.addEventListener('click', handleUndoCommandClick, true);
+      doc.addEventListener('click', event => {
+        const action = event.target?.closest?.('button[data-plot-example-action]');
+        if(!action) return;
+        const owner = global.Main?.session?.getActiveTab?.();
+        const root = owner && Shared.workspaceTabs?.getMountedRoot?.(owner.id, owner.type);
+        if(!root || root.dataset.workspaceTabId !== owner.id || !root.contains(action)) return;
+        const example = root.querySelector('button[data-load-example-data]');
+        if(!example || example.disabled) return;
+        example.click();
+      });
     }
   }
 })(window);

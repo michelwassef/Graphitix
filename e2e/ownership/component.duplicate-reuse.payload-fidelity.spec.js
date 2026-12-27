@@ -113,6 +113,12 @@ async function captureDuplicatePayloadComparison(page, sourceTabId) {
         });
       };
       strip(clone);
+      // A duplicate's source lifetime is deliberately new. Preserve all
+      // physical axes and allocator metadata in the equality comparison.
+      if (['scatter','line'].includes(clone?.type) && clone.sourceAxes) {
+        delete clone.sourceAxes.sourceId;
+        delete clone.sourceAxes.revision;
+      }
       if (clone?.type === 'venn' && clone.analysis) {
         // Automatic species recognition may finish after the duplicate snapshot.
         // Dedicated Venn persistence coverage asserts explicit species state.
@@ -224,6 +230,16 @@ for (const component of COMPONENT_MATRIX) {
     expect(comparison.sourceType).toBe(component.type);
     expect(comparison.duplicateType).toBe(component.type);
     expect(comparison.canonicalDiffPaths).toEqual([]);
+    if (['scatter','line'].includes(component.type)) {
+      const original = comparison.sourcePayload.sourceAxes;
+      const duplicate = comparison.duplicatePayload.sourceAxes;
+      expect(original?.sourceId).toBeTruthy();
+      expect(duplicate?.sourceId).toBeTruthy();
+      expect(duplicate.sourceId).not.toBe(original.sourceId);
+      expect(duplicate.revision).toBe(0);
+      expect(duplicate.rowIds).toEqual(original.rowIds);
+      expect(duplicate.columnIds).toEqual(original.columnIds);
+    }
 
     if (Array.isArray(comparison.sourceHeaderRow) || Array.isArray(comparison.duplicateHeaderRow)) {
       expect(comparison.duplicateHeaderRow).toEqual(comparison.sourceHeaderRow);

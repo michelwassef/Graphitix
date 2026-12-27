@@ -293,10 +293,36 @@
     Shared.fontControls.importScopeStyles(scope, styles, {
       tabId,
       prune: options.prune !== false,
-      broadcast: options.broadcast !== false
+      broadcast: options.broadcast !== false,
+      pruneLegacy: options.pruneLegacy,
+      patchKeys: options.patchKeys
     });
     return true;
   }
+
+  // An accepted owner-local font edit (including a clear) owns both the
+  // runtime font store and its legacy archive mirror. The mirror must not
+  // resurrect an override when the current payload no longer contains it.
+  namespace.projectAcceptedFontStyles = function(tab, styles, options = {}){
+    const resolved = resolveExplicitTab(tab,{tabId:tab?.id},'accepted-font-styles');
+    if(resolved.tab !== tab || !resolved.tabId) return false;
+    const type = tab.type;
+    const config = global.Main?.components?.registry?.[type];
+    const sharedState = ensureRecordShape(tab);
+    sharedState.styles[type] = sharedState.styles[type] || {};
+    if(styles && Object.keys(styles).length) sharedState.styles[type].fontStyles = styles;
+    else delete sharedState.styles[type].fontStyles;
+    return importFontStylesForTab(type,tab.id,styles,config,{...options,pruneLegacy:false});
+  };
+
+  // Whole-presentation commands (including inactive Match Styles and its
+  // history replay) must publish the same owner-local font receipt as a
+  // direct font edit. Read the component's established payload path, not
+  // a component-specific mirror or a mounted SVG.
+  namespace.readPayloadFontStyles = function(tab, payload){
+    const config=global.Main?.components?.registry?.[tab.type];
+    return readPath(payload,resolveFontStylesPath(tab.type,config)) || null;
+  };
 
   function stampWorkspaceScope(element, tabId){
     if(!element?.dataset){
@@ -433,7 +459,7 @@
         reason: meta.reason || null,
         err
       });
-      return undefined;
+      return hookName === 'activateTab' ? false : undefined;
     }
   }
 
@@ -1611,7 +1637,7 @@
     const activationReason = meta.reason || 'activate-workspace';
     if(component?.activateTab?.__supportsPrepareRuntimeTarget === true){
       try{
-        component.activateTab(tab, {
+        const prepared = component.activateTab(tab, {
           ...meta,
           tabId: tab.id,
           type: resolvedType || null,
@@ -1623,6 +1649,7 @@
           sessionGeneration: sessionRecord?.generation || 0,
           sessionRecord: sessionRecord || null
         });
+        if(prepared === false) return false;
         debugLog('Debug: workspaceTabs prepared runtime target before applying snapshot', {
           tabId: tab.id,
           type: resolvedType || null,
@@ -1634,6 +1661,7 @@
           type: resolvedType || null,
           err
         });
+        return false;
       }
     }
     const runtimeApplied = namespace.applyRuntimeState(tab, resolvedType, resolvedConfig, {
@@ -1642,7 +1670,7 @@
       type: resolvedType || null,
       reason: `${activationReason}:apply-runtime-state`
     });
-    invokeWorkspaceHook(resolvedConfig, 'activateTab', [tab, {
+    const activated = invokeWorkspaceHook(resolvedConfig, 'activateTab', [tab, {
       ...meta,
       tabId: tab.id,
       type: resolvedType || null,
@@ -1651,6 +1679,7 @@
       sessionGeneration: sessionRecord?.generation || 0,
       sessionRecord: sessionRecord || null
     }], meta);
+    if(activated === false) return false;
     Shared.statsInference?.activateOwner?.(activeRoot, tab.id);
     debugLog('Debug: workspaceTabs activated workspace', {
       tabId: tab.id,
@@ -1658,6 +1687,17 @@
       reason: meta.reason || 'activate-workspace'
     });
     return sharedState;
+  };
+
+  // Finish admitted owner interactions before a lifecycle checkpoint reads
+  // canonical layout or captures a cache. Wheel commit may register a final
+  // SVG-frame settlement, so it must precede the pointer-gesture settlement.
+  namespace.finishOwnerInteractions = function finishOwnerInteractions(tabLike, reason = 'workspace-deactivated'){
+    const tabId = normalizeTabId(tabLike?.id || tabLike);
+    if(!tabId) return;
+    Shared.workspaceToolbar?.flushNumericWheelGesture?.({ ownerTabId: tabId, reason });
+    Shared.workspaceToolbar?.finishTabOwnedNumericDrag?.(tabId, { commit: true, reason });
+    Shared.cancelSvgPointerGesturesForTab?.(tabId, reason);
   };
 
   namespace.deactivateWorkspace = function deactivateWorkspace(tabLike, config, meta = {}){
@@ -1668,11 +1708,7 @@
     if(!tab){
       return false;
     }
-    Shared.cancelSvgPointerGesturesForTab?.(tab.id, meta.reason || 'workspace-deactivated');
-    Shared.workspaceToolbar?.finishTabOwnedNumericDrag?.(tab.id, {
-      commit: true,
-      reason: meta.reason || 'workspace-deactivated'
-    });
+    namespace.finishOwnerInteractions(tab, meta.reason || 'workspace-deactivated');
     Shared.hot?.closeContextMenusForTab?.(tab.id, { reason: meta.reason || 'workspace-deactivated' });
     Shared.closeColorPickerForTab?.(tab.id, 'owner-changed');
     Shared.exporter?.closeMenusForTab?.(tab.id);

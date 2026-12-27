@@ -17,7 +17,7 @@ for (const component of COMPONENT_CATALOG) {
     });
     const root = page.locator(`#${component.pageId}:not([hidden])`);
     const picker = root.locator('.color-scheme-picker');
-    const targetScheme = component.type === 'surface' ? 'surface-plasma' : 'colorblind-8';
+    const targetScheme = ['heatmap', 'surface'].includes(component.type) ? 'surface-plasma' : 'colorblind-8';
     await picker.locator('[data-color-scheme-toggle="1"]').click();
     await picker.locator(`[data-scheme-id="${targetScheme}"]`).click();
     await expect(picker.locator('[data-color-scheme-choice="1"]')).toBeHidden();
@@ -25,6 +25,8 @@ for (const component of COMPONENT_CATALOG) {
     await expect(root.locator('select[data-color-scheme-select="1"]')).toHaveValue(targetScheme);
     expect(await page.evaluate(type => {
       const payload = window.Components[type].getPayload();
+      if(type === 'surface') return 'surface-' + payload.config.settings.colorRamp.palette;
+      if(type === 'heatmap') return 'surface-' + payload.config.colors.palette;
       return (type === 'venn' ? payload.style : payload.config).colorScheme;
     }, component.type)).toBe(targetScheme);
   });

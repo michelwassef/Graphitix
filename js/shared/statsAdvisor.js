@@ -71,8 +71,8 @@
         const context = readContext();
         const plan = decide(advisor.answers, context);
         if(!canApply(plan)){ refresh(context); return false; }
-        commit(plan, context);
-        return true;
+        const accepted = commit(plan, context);
+        return accepted !== false && accepted !== null;
       }
     };
   }

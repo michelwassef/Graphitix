@@ -57,7 +57,7 @@
   // selection and file content construction differ between execution paths.
   schema.buildTabRecords = function buildTabRecords(tab, payload, {
     index, datasetId = null, linkGroupId = null, dataBindings = [],
-    title, folder, runtimeTabId, rawDataMode, payloadMode, files
+    title, folder, runtimeTabId, rawDataMode, payloadMode, files, encodedPayload = payload
   }) {
     const binding = tab?.prismBinding;
     const metadata = {
@@ -75,8 +75,40 @@
     };
     return {
       manifest: { index, folder, ...metadata },
-      record: { ...metadata, matrixSignatures: Array.isArray(tab?.matrixSignatures) ? tab.matrixSignatures : [] }
+      record: { ...metadata, matrixSignatures: Array.isArray(tab?.matrixSignatures) ? tab.matrixSignatures : [],
+        ...(encodedPayload !== payload ? { payloadPropertyOrder: schema.capturePayloadPropertyOrder(payload) } : {}) }
     };
+  };
+
+  // Lite payloads externalize matrices and exclusions. Retain the original
+  // property slots in the tab record so the decoder reconstructs the same
+  // object, including its traversal order. Do not duplicate source matrices.
+  schema.capturePayloadPropertyOrder = function capturePayloadPropertyOrder(payload) {
+    return {
+      keys: Object.keys(payload || {}),
+      views: (payload?.dataViews?.views || []).filter(view => typeof view?.id === 'string')
+        .map(view => ({ id: view.id, keys: Object.keys(view) }))
+    };
+  };
+
+  schema.restorePayloadPropertyOrder = function restorePayloadPropertyOrder(payload, order) {
+    if (!order || !payload) return payload;
+    const reorder = (object, keys) => {
+      if (!object || !Array.isArray(keys) || keys.some(key => typeof key !== 'string')
+        || new Set(keys).size !== keys.length) throw new Error('Invalid archive payload property order.');
+      const entries = keys.filter(key => Object.hasOwn(object, key)).map(key => [key, object[key]]);
+      const listed = new Set(keys);
+      for (const key of Object.keys(object)) if (!listed.has(key)) entries.push([key, object[key]]);
+      return Object.fromEntries(entries);
+    };
+    if (!Array.isArray(order.views)) throw new Error('Invalid archive DataView property order.');
+    const byId = new Map(order.views.map(view => [view.id, view.keys]));
+    if (byId.size !== order.views.length) throw new Error('Duplicate archive DataView property order.');
+    if (Array.isArray(payload.dataViews?.views)) {
+      payload = { ...payload, dataViews: { ...payload.dataViews, views: payload.dataViews.views.map(view =>
+        byId.has(view?.id) ? reorder(view, byId.get(view.id)) : view) } };
+    }
+    return reorder(payload, order.keys);
   };
 
   // Verify structured cells before JSON encoding: JSON.stringify silently

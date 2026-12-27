@@ -117,15 +117,21 @@
     }
     let regression = null;
     let regressionTools = null;
+    let xyFitCache=null,fitAdmission=null;
     try{
       regressionTools = ensureRegressionTools();
       if(regressionTools && typeof regressionTools.fitRegression === 'function'){
-        regression = regressionTools.fitRegression(points, {
-          mode: regressionMode,
-          method: fitMethod,
-          fitSpec,
-          preferDoseResponse: regressionMode === 'logistic'
-        });
+        const options={mode:regressionMode,method:fitMethod,fitSpec,
+          observationUnit:payload.observationUnit,preferDoseResponse:regressionMode==='logistic'};
+        if(payload.requestXYFitTransfer===true){
+          fitAdmission=regressionTools.planRawXYFit(points,options);
+          if(fitAdmission){
+            // A private, per-job cache, never a worker-global owner store.
+            xyFitCache=regressionTools.createXYFitCache();
+            if(payload.xyFitTransfer) xyFitCache.acceptLiveTransfer(fitAdmission,payload.xyFitTransfer);
+          }
+        }
+        regression=regressionTools.fitRegression(points,{...options,xyFitCache});
         if(regression && domainOption){
           const minCandidate = Number.isFinite(domainOption.minX)
             ? domainOption.minX
@@ -167,6 +173,8 @@
       ...projected,
       pointCount: n,
       regression: serializedRegression,
+      ...(xyFitCache?{xyFitTransfer:xyFitCache.exportLiveTransfer(fitAdmission),
+        xyFitCacheStats:xyFitCache.stats()}:{}),
       curveSamples
     };
     logDebug('Debug: scatter worker stats computed', { count: n, method: label, regressionMode });

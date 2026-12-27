@@ -210,6 +210,52 @@
 
   api.strokeWidthToCssPixels = strokeWidthToCssPixels;
 
+  // Desktop vectors establish physical units for the continuous XY profile;
+  // the historical empirical width/nominal length conversions remain intact.
+  const calibratedXYStrokeUnits = Object.freeze([12, 18, 24]);
+  api.projectCalibratedXYTickPaint = function projectCalibratedXYTickPaint(profile) {
+    if(!calibratedXYStrokeUnits.includes(profile?.strokeUnits)) return null;
+    const result = {strokeWidth: profile.strokeUnits * 96 / 600};
+    for(const axis of ['x', 'y']){
+      const code = profile.codes?.[axis];
+      if(![2, 3, 4, 5].includes(code)) return null;
+      const extension = 15 * code;
+      result[axis] = {
+        majorTickLength: extension * 96 / 600,
+        minorTickLengthPercent: 100 * Math.floor(extension / 2) / extension,
+        minorTickStroke: 'axis',
+        tickLengthReference: 'edge'
+      };
+    }
+    return result;
+  };
+
+  api.invertCalibratedXYStrokeWidth = function invertCalibratedXYStrokeWidth(pixels) {
+    if(!Number.isFinite(pixels)) return null;
+    const units = calibratedXYStrokeUnits.find(value => Math.abs(value * 96 / 600 - pixels) < 1e-8);
+    return units === undefined ? null : units / 6 - 1;
+  };
+
+  // Only the three explicitly measured nominal choices are admitted.
+  // Native drawing units are 600/in; the ordinary value is a half-size.
+  const calibratedMarkerChoices = Object.freeze([3,6,10]);
+  api.projectCalibratedXYMarkerRadius = nominal =>
+    calibratedMarkerChoices.includes(nominal) ? nominal * 6 * 96 / 600 : null;
+  api.invertCalibratedXYMarkerRadius = radius => {
+    if(!Number.isFinite(radius)) return null;
+    return calibratedMarkerChoices.find(value=>Math.abs(api.projectCalibratedXYMarkerRadius(value)-radius)<1e-8) ?? null;
+  };
+
+  // The calibrated connected XY profile has a fixed 128-unit connection
+  // sample and 72-unit gap to the text origin in native desktop vectors,
+  // independent of the witnessed marker sizes. Only the complete visible
+  // legend occurrence profile is admitted by the importer. These are ordinary
+  // editable layout values, not authority to write arbitrary native spacing.
+  api.projectCalibratedXYLegendSample = pitch => ({
+    matchMarkers:true, sampleWidthPx:128 * 96 / 600, sampleGapPx:72 * 96 / 600,
+    ...(Number.isFinite(pitch) && pitch>0 ? {rowPitchPx:pitch} : {})
+  });
+
   // One projection is used by import and writeback readback. Native object
   // identifiers remain in exchange metadata, not ordinary graph controls.
   api.projectIdentityReferenceLine = function projectIdentityReferenceLine(line) {
@@ -254,7 +300,7 @@
         '^/payload/config/fontStyles/(?:xTick|yTick)/(?:fontSize|fontWeight|fontStyle|fontFamily)$',
         '^/payload/config/(?:showFrame|showGrid|logScale|logBase)$',
         '^/payload/config/axis/gridAxes(?:/[xy])?$',
-        '^/payload/config/axisPresentation2d/(?:axisVisibility|frameStyle|scaleBars/enabled|offset/gapPx)$',
+        '^/payload/config/axisPresentation2d/(?:axisVisibility|frameStyle|scaleBars/(?:enabled|axes)|offset/gapPx)$',
         '^/payload/config/log[XY]$',
         '^/payload/config/logBase[XY]$',
         '^/payload/config/axis/notation/(?:x|y)$',
@@ -271,6 +317,16 @@
     ], { units: 'CSS-pixel placement relative to the owned Cartesian plot',
       representability: 'existing visible plot-bound legend entries and cross-referenced unchanged plot frame; rigid translation',
       nativeEvidence: 'native expanded drawing-coordinate authority; paired compact/expanded translation' }),
+    paths('axis-title-distance', 'numeric', 'readNativeFieldBaseline', 'patchNativeFieldContracts', [
+      '^/payload/config/labelPositions/(?:xLabel|yLabel)$'
+    ], { units: 'CSS-pixel text-box distance from the plot or outer stroke',
+      representability: 'existing standard single-line axis titles in calibrated continuous XY profile; signed native unit lattice',
+      nativeEvidence: 'role-owned signed 0x002F; independent X and Y displacement and held-out desktop Save As' }),
+    paths('scale-bar-placement', 'numeric', 'readNativeFieldBaseline', 'patchNativeFieldContracts', [
+      '^/payload/config/axisPresentation2d/scaleBars/bars$'
+    ], { units: 'CSS-pixel anchors relative to the owned Cartesian plot',
+      representability: 'paired XY drawing objects and verified implicit-to-explicit transition; independent anchors on the native lattice; lengths remain major intervals',
+      nativeEvidence: 'independent X and Y native translations and interval-change witnesses' }),
     paths('identity-reference-line', 'numeric', 'readNativeFieldBaseline', 'patchNativeFieldContracts', [
       '^/payload/config/axis/equationLines$'
     ], { units: 'existing identity line, CSS-pixel stroke, RGBA and native pattern',
@@ -291,10 +347,15 @@
         '^/payload/config/axis/categoricalSeparators$'
       ],{units:'source category identities and Graphitix stroke units',representability:'verified native black dashed separator record profile; application certification outstanding'})
     }),
+    paths('legend-text','style','readLegendTextBaseline','patchLegendTextFields',[
+      '^/payload/config/legendText/[^/]+$'
+    ],{units:'ordinary per-occurrence mode and text',representability:'existing custom plain ASCII legend text on a verified entered-summary XY Scatter plot; no mode conversion'}),
     Object.freeze({
       ...paths('graph-style', 'style', 'readGraphStyleBaseline', 'patchGraphStyleFields', [
         '^/payload/config/graphType$',
         '^/payload/config/groupLayout$',
+        '^/payload/config/pointPlot/connectionStyle/(?:color|thickness)$',
+        '^/payload/config/pointPlot/connectSummaries$',
         '^/payload/config/axis/color$',
         '^/payload/config/errorBarWidth$',
         '^/payload/config/gridStyle/(?:color|transparency)$',
@@ -311,7 +372,9 @@
         '^/payload/config/uncertaintyDisplay$',
         '^/payload/config/(?:showErrorBars|showGroupedReplicatePoints)$',
         '^/payload/config/showLegend$',
+        '^/payload/config/legendMembership/[^/]+$',
         '^/payload/config/(?:dotSize|alpha|markerFillAlpha|markerOutlineAlpha|fill|border|borderWidth)$',
+        '^/payload/config/dotSizeOverrideRaw$',
         '^/payload/config/borderColor$',
         '^/payload/config/(?:colors|borderColors|groupShapes)$',
         '^/payload/config/(?:shapeStyles|summaryStyles)/\\d+/(?:fill|borderColor|thickness|color)$',
@@ -322,8 +385,12 @@
         '^/payload/config/pointGlobalStyle/(?:markerFillAlpha|markerOutlineAlpha)$',
         '^/payload/config/pointStyles/\\d+/(?:fill|stroke|borderColor|borderWidth|strokeWidth|opacity|markerFillAlpha|markerOutlineAlpha|size|shape|visible)$',
         '^/payload/config/(?:colors|borderColors|groupShapes|labelColors|labelShapes|labelStrokeWidth|labelOpacity)/[^/]+$',
+        '^/payload/config/colors/scale/(?:min|max)$',
+        '^/payload/config/matrixAppearance/colorBarTickCount$',
+        '^/payload/config/matrixExtentPt$',
+        '^/dataBindings/0/computed/(?:method|rowLabelMode|columnLabelMode|conditionCount)$',
         '^/payload/config/labelStyles/[^/]+/(?:fill|borderColor|borderWidth|alpha|markerFillAlpha|markerOutlineAlpha|size|shape)$',
-        '^/payload/config/seriesStyles/[^/]+/(?:lineStroke|lineAlpha|lineStrokeWidth|markerFill|markerStroke|markerStrokeWidth|markerAlpha|markerFillAlpha|markerOutlineAlpha|dotSize|fill|stroke|borderColor|connectLines)$',
+        '^/payload/config/seriesStyles/[^/]+/(?:lineStroke|lineAlpha|lineStrokeWidth|areaFillColor|areaFillOpacity|markerFill|markerStroke|markerStrokeWidth|markerAlpha|markerFillAlpha|markerOutlineAlpha|dotSize|fill|stroke|borderColor|connectLines)$',
         '^/payload/config/(?:outerBorderEnabled|outerBorderColor|outerBorderWidth)$'
       ], { units: 'component style values; coupled Prism records are written by the style adapter' })
     }),
@@ -355,6 +422,33 @@
 
   const savePathDispositions = Object.freeze([
     Object.freeze({
+      id:'derived-heatmap-quantitative-style',kind:'derived-transient',
+      components:Object.freeze(['heatmap']),
+      patterns:Object.freeze([
+        /^\/payload\/renderModelCache\/viewOptions\/(?:colors|palette)(?:\/|$)/,
+        /^\/payload\/renderModelCache\/viewOptions\/valueScale(?:\/(?:min|max))?$/,
+        /^\/payload\/renderModelCache\/viewOptions\/matrixAppearance(?:\/|$)/,
+        /^\/payload\/renderModelCache\/viewOptions\/matrixExtentPt$/,
+        /^\/payload\/stats\/(?:scaleMin|scaleMax|scaleCustomized)$/
+      ]),
+      reason:'Cached quantitative style inputs and resolved scale reporting duplicate the ordinary owner color configuration and computed domain. Native authority remains with payload.config.colors and independently verified source data.'
+    }),
+    Object.freeze({
+      id:'derived-heatmap-value-statistics',kind:'derived-transient',
+      components:Object.freeze(['heatmap']),
+      patterns:Object.freeze([/^\/payload\/stats\/(?:min|max|mean|finiteCount)$/]),
+      reason:'These values are computed summaries of the rendered matrix, never independent scientific settings.'
+    }),
+    Object.freeze({
+      id: 'derived-line-statistics-results', kind: 'derived-transient',
+      components: Object.freeze(['line']),
+      patterns: Object.freeze([
+        /^\/payload\/config\/regression\/seriesSummaries(?:\/|$)/,
+        /^\/payload\/config\/stats\/panelModel(?:\/|$)/
+      ]),
+      reason: 'Line fit summaries and statistics panel snapshots are computed outputs, not native analysis settings. Parameter transitions still require independent numerical verification.'
+    }),
+    Object.freeze({
       id: 'editor-navigation', kind: 'derived-transient',
       patterns: Object.freeze([
         /^\/metadata\/uiState\/(?:toolbarActiveSection|toolbarManualSection)$/,
@@ -374,9 +468,19 @@
       reason: 'Graphitix report number formatting is local; it does not edit the native analysis output p-value style.'
     }),
     Object.freeze({
+      id:'xy-prediction-disclosure',kind:'graphitix-local',
+      patterns:Object.freeze([/^\/payload\/config\/(?:stats|regression)\/predictionExpanded$/]),
+      reason:'Prediction control disclosure is local presentation, not an analysis setting.'
+    }),
+    Object.freeze({
       id: 'notes-panel-open', kind: 'graphitix-local',
       patterns: Object.freeze([/^\/payload\/config\/notes\/open$/]),
       reason: 'The notes panel state is local UI state.'
+    }),
+    Object.freeze({
+      id:'grouped-result-role-identity',kind:'graphitix-local',
+      patterns:Object.freeze([/^\/payload\/config\/groupedRoleIdentity(?:\/|$)/]),
+      reason:'Ordinary result-role lifetime metadata is local. Source closure and authored typography remain independently validated.'
     }),
     Object.freeze({
       id: 'viewport-layout', kind: 'graphitix-local',
@@ -420,7 +524,7 @@
     Object.freeze({
       id: 'derived-statistics-results', kind: 'derived-transient',
       patterns: Object.freeze([
-        /^\/payload\/config\/stats\/(?:annotationModel|assumptions|lastRunVersion|report|reportModel|resultsModel|tableModel|precomputedStats|precomputedSignature|deferredModel|deferredContextSignature|deferredContextVersion|deferredAutoShowSignificance)(?:\/|$)/
+        /^\/payload\/config\/stats\/(?:annotationModel|assumptions|lastRunVersion|report|reportModel|resultsModel|tableModel|precomputedStats|precomputedSignature|ordinaryFitArchive|deferredModel|deferredContextSignature|deferredContextVersion|deferredAutoShowSignificance)(?:\/|$)/
       ]),
       reason: 'Graphitix statistics results are recomputed and do not modify the native analysis.'
     }),
@@ -507,7 +611,8 @@
     }
     const field = api.classifyPath(value, component);
     if (field) return { kind: 'native-candidate', id: field.id, field, reason: 'Requires source-specific codec validation and candidate readback.' };
-    const disposition = savePathDispositions.find(item => item.patterns.some(pattern => pattern.test(value)));
+    const disposition = savePathDispositions.find(item => (!item.components || item.components.includes(component))
+      && item.patterns.some(pattern => pattern.test(value)));
     if (disposition) return { kind: disposition.kind, id: disposition.id, reason: disposition.reason };
     return {
       kind: 'native-meaningful-unwritable',

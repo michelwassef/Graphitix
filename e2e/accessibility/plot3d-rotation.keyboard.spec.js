@@ -16,7 +16,7 @@ for (const component of CASES) {
     await installLocalCdnOverrides(page);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-    await openComponentFromWelcome(page, component, { first: true });
+    await openComponentFromWelcome(page, component, { first: true, loadExample: component.type === 'scatter' });
     await waitForComponentOwnerReady(page, component.type, {
       requireMountedRoot: true,
       requireIdle: true,
@@ -39,6 +39,21 @@ for (const component of CASES) {
           : svg.dataset?.viewMode === '3d');
     }, { selector: svgSelector, type: component.type }, { timeout: 45_000 });
     await waitForComponentOwnerReady(page, component.type, { requireIdle: true, timeout: 45_000 });
+
+    // The exported SVG loses data attributes, so check the actual rectangle.
+    const surface = page.locator(svgSelector).locator('[data-plot3d-rotation-hit-surface="1"]');
+    await expect(surface).toHaveCount(1);
+    const exported = await page.locator(svgSelector).evaluate(svg => {
+      const xml = window.Shared.exporter.svgElementToXml(svg, 'rotation');
+      const doc = new DOMParser().parseFromString(xml, 'image/svg+xml');
+      return {
+        axes: doc.querySelectorAll('path, line').length,
+        hitTargets: doc.querySelectorAll('rect[fill="transparent"][pointer-events="all"]').length
+      };
+    });
+    expect(exported.axes).toBeGreaterThan(0);
+    expect(exported.hitTargets).toBe(0);
+    await expect(surface).toHaveCount(1);
 
     const focusTarget = page.locator(component.standaloneFocus
       ? svgSelector

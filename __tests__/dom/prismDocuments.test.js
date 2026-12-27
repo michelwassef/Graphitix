@@ -557,7 +557,7 @@ describe('Prism source ownership and restoration', () => {
 
     expect(session.persistActiveTabState).toHaveBeenCalledWith(tab, expect.objectContaining({
       reason: 'prism-import-saveback-baseline', origin: 'lifecycle',
-      snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false, snapshotCapture: true }
+      snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false, snapshotCapture: false }
     }));
     expect(tab.prismBinding.savebackProof).toMatchObject({ schemaVersion: 7, axisThicknessSupported: true,
       prismAxisThicknessPoints: points });

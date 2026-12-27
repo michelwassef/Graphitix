@@ -17,6 +17,7 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
     const statusStyle = status ? getComputedStyle(status) : null;
     return {
       buttonId: row.querySelector('button')?.id || '',
+      insideAnalysisSettings: Boolean(row.closest('.stats-analysis-settings__body')),
       buttonLabel: row.querySelector('button')?.textContent.trim() || '',
       display: style.display,
       gap: style.gap,
@@ -36,7 +37,15 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
   const actionPresentation = ({ display, gap, flexWrap, alignItems, marginTop, statusLive, statusFlex, statusMinWidth }) => ({
     display, gap, flexWrap, alignItems, marginTop, statusLive, statusFlex, statusMinWidth
   });
-  expect(statsActions.map(actionPresentation)).toEqual(Array(8).fill(actionPresentation(statsActions[0])));
+  for (const row of statsActions) {
+    const standalone = row.buttonId === 'calcSignificance';
+    expect(row.insideAnalysisSettings).toBe(!standalone);
+    expect(actionPresentation(row)).toEqual({
+      display: 'flex', gap: standalone ? '8px' : '12px', flexWrap: 'wrap',
+      alignItems: 'center', marginTop: standalone ? '8px' : '0px',
+      statusLive: 'polite', statusFlex: '1 1 192px', statusMinWidth: '0px'
+    });
+  }
   await expect(page.locator('#pcaPage .stats-action-row, #surfacePage .stats-action-row, #heatmapPage .stats-action-row')).toHaveCount(0);
 
   const styles = await page.evaluate(async () => {
@@ -366,6 +375,14 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
     );
     gridThemeProbe.appendChild(gridHeaderProbe);
     appShell.appendChild(gridThemeProbe);
+    // AG Grid applies configured header height to the row and cell inline;
+    // these synthetic probes do not instantiate AG Grid. Verify the CSS host
+    // against that configured geometry (real grids are tested in the workspace
+    // accessibility contract).
+    const configuredHeaderHeight = getComputedStyle(gridThemeProbe)
+      .getPropertyValue('--graphitix-ag-header-row-height').trim();
+    gridHeaderRowProbe.style.height = configuredHeaderHeight;
+    gridHeaderCellProbe.style.height = configuredHeaderHeight;
     const gridFontReference = document.createElement('div');
     gridFontReference.style.fontFamily = 'var(--ui-font-family)';
     appShell.appendChild(gridFontReference);
@@ -608,10 +625,12 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
         return { lineHeight: parseFloat(style.lineHeight), fontSize: parseFloat(style.fontSize) };
       }),
       tightLineHeightToken: rootStyle.getPropertyValue('--ui-line-height-tight').trim(),
-      tightLineHeights: [dataViewTab, statsCopyButton, significanceBadge, lineHeightTightVennTab, upsetToggle].map(element => {
+      tightLineHeights: [dataViewTab, statsCopyButton, lineHeightTightVennTab, upsetToggle].map(element => {
         const style = getComputedStyle(element);
         return { lineHeight: parseFloat(style.lineHeight), fontSize: parseFloat(style.fontSize) };
       }),
+      significanceBadgeLineHeight: parseFloat(getComputedStyle(significanceBadge).lineHeight),
+      significanceBadgeFontSize: parseFloat(getComputedStyle(significanceBadge).fontSize),
       tinyGapToken: rootStyle.getPropertyValue('--ui-gap-tiny').trim(),
       tinyGaps: [...welcomeMeasurementProbes, colorSwatchesProbe].map(element => getComputedStyle(element).gap),
       controlPaddingRoomyToken: rootStyle.getPropertyValue('--ui-control-padding-roomy').trim(),
@@ -687,16 +706,10 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
           new RegExp(`${property}\\s*:\\s*var\\(--ui-target-size-minimum\\)`).test(rule[1])
         )));
       }),
-      coarseCheckboxTargetSource: (() => {
-        const rule = css.match(/@media\s*\(any-pointer:\s*coarse\)[\s\S]*?\.ag-theme-balham \.ag-checkbox-input-wrapper\s*\{([^}]*)\}/);
-        return Boolean(rule && ['width', 'height', 'font-size', 'line-height'].every(property => (
-          new RegExp(`${property}\\s*:\\s*var\\(--ui-target-size-minimum\\)`).test(rule[1])
-        )));
-      })(),
-      coarseGridRowHeightSource: (() => {
-        const rule = css.match(/@media\s*\(any-pointer:\s*coarse\)[\s\S]*?\.ag-theme-balham\s*\{([^}]*)\}/);
-        return Boolean(rule && /--graphitix-ag-row-height\s*:\s*var\(--ui-target-size-minimum\)/.test(rule[1]));
-      })(),
+      // Compact data-grid rows have the same token on pointer and touch devices.
+      // Actual touch geometry is covered by workspace.accessibility.spec.js.
+      gridCompactRowHeightToken: rootStyle.getPropertyValue('--ui-grid-row-height-compact').trim(),
+      gridConfiguredRowHeight: getComputedStyle(gridThemeProbe).getPropertyValue('--graphitix-ag-row-height').trim(),
       resizerCornerDimensions: {
         width: getComputedStyle(resizerCornerProbe).width,
         height: getComputedStyle(resizerCornerProbe).height
@@ -772,6 +785,7 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
         leftBorderWidth: getComputedStyle(gridCellProbe).borderLeftWidth
       },
       gridHeaderSizing: {
+        configuredHeight: configuredHeaderHeight,
         rowHeight: getComputedStyle(gridHeaderRowProbe).height,
         hostBounds: [gridHeaderProbe, gridHeaderViewportProbe, gridHeaderContainerProbe].map(element => {
           const style = getComputedStyle(element);
@@ -808,6 +822,18 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
         })(),
         sectionBottomShadows: [gridPinnedTopProbe, gridFloatingTopProbe, gridPinnedLeftHeaderProbe, gridPinnedLeftFloatingTopProbe, gridPinnedRightFloatingTopProbe]
           .map(element => getComputedStyle(element).boxShadow),
+        floatingDivider: (() => {
+          const style = getComputedStyle(gridFloatingTopProbe, '::after');
+          return { bottom: style.bottom, height: style.height, color: style.backgroundColor, pointerEvents: style.pointerEvents };
+        })(),
+        expectedStrongBottomShadow: (() => {
+          const reference = document.createElement('div');
+          reference.style.boxShadow = 'inset 0 -1px 0 var(--gt-border-strong)';
+          gridThemeProbe.appendChild(reference);
+          const shadow = getComputedStyle(reference).boxShadow;
+          reference.remove();
+          return shadow;
+        })(),
         expectedBottomShadow: (() => {
           const reference = document.createElement('div');
           reference.style.boxShadow = 'inset 0 -1px 0 var(--gt-border)';
@@ -963,7 +989,7 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
   expect(styles.importMenuBorderColor).toBe(styles.borderColor);
   expect(styles.fitPanelBorderColor).toBe(styles.borderColor);
   expect(styles.controlBorderColor).toBe(styles.themeBorderColors.control);
-  expect(styles.contentPadding).toBe('10px 16px');
+  expect(styles.contentPadding).toBe('7px 12px');
   expect(styles.centeredColorInputs).toHaveLength(5);
   for (const style of styles.centeredColorInputs) {
     expect(style.display).toBe('block');
@@ -980,6 +1006,7 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
   for (const { lineHeight, fontSize } of styles.tightLineHeights) {
     expect(lineHeight).toBeCloseTo(fontSize * 1.2, 1);
   }
+  expect(styles.significanceBadgeLineHeight).toBe(styles.significanceBadgeFontSize);
   expect(styles.tinyGapToken).toBe('3px');
   expect(styles.tinyGaps).toEqual(['3px', '3px', '6px', '3px']);
   expect(styles.controlPaddingRoomyToken).toBe('6px 10px');
@@ -1027,8 +1054,8 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
     height: styles.targetSizeMinimumToken
   }));
   expect(styles.targetSizeActionSources).toEqual([true, true, true, true]);
-  expect(styles.coarseCheckboxTargetSource).toBe(true);
-  expect(styles.coarseGridRowHeightSource).toBe(true);
+  expect(styles.gridCompactRowHeightToken).toBe('20px');
+  expect(styles.gridConfiguredRowHeight).toBe(styles.gridCompactRowHeightToken);
   expect(styles.resizerCornerDimensions).toEqual({ width: '24px', height: '24px' });
   expect(styles.menuItemMinimumToken).toBe('24px');
   expect(styles.menuItemMinimumHeights).toEqual(Array(7).fill(styles.menuItemMinimumToken));
@@ -1049,7 +1076,7 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
   ]);
   expect(styles.buttonRadii).toEqual(Array(2).fill(styles.buttonRadiusToken));
   expect(styles.dataViewTabTopRadii).toEqual(Array(2).fill(styles.surfaceRadiusToken));
-  expect(styles.sharedSurfaceRadii).toEqual(Array(8).fill(styles.surfaceRadiusToken));
+  expect(styles.sharedSurfaceRadii).toEqual(['0px', '0px', ...Array(6).fill(styles.surfaceRadiusToken)]);
   expect(styles.menuBorderToken).toBe(styles.defaultBorderToken);
   expect(styles.defaultBorderEdges).toEqual(Array(3).fill({
     width: '1px',
@@ -1065,9 +1092,10 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
     leftBorderWidth: '0px'
   });
   expect(styles.gridHeaderSizing).toEqual({
-    rowHeight: '24px',
-    hostBounds: Array(3).fill(['24px', '24px', '24px']),
-    cellHeight: '24px',
+    configuredHeight: '20px',
+    rowHeight: '20px',
+    hostBounds: Array(3).fill(['20px', '20px', 'none']),
+    cellHeight: '20px',
     cellLineHeight: '16px',
     cellPadding: '0px'
   });
@@ -1079,14 +1107,16 @@ test('shared UI tokens preserve their computed interface values', async ({ page 
   });
   expect(styles.gridScrollBehavior).toBe('auto');
   expect(styles.gridPinnedRowChrome).toEqual({
-    rowOverflowY: ['hidden', 'hidden'],
+    rowOverflowY: ['visible', 'hidden'],
     viewportEdges: Array(2).fill(['0px', 'none', 'none']),
     sectionTopBorders: Array(2).fill(['0px', 'none']),
     cellBottomBorders: Array(2).fill(['0px', 'none']),
     groupedCellBottomBorder: ['1px', 'solid', styles.borderColor],
-    sectionBottomShadows: Array(5).fill(styles.gridPinnedRowChrome.expectedBottomShadow),
+    sectionBottomShadows: [styles.gridPinnedRowChrome.expectedStrongBottomShadow, 'none', styles.gridPinnedRowChrome.expectedBottomShadow, 'none', 'none'],
+    floatingDivider: { bottom: '4px', height: '1px', color: 'rgb(186, 192, 199)', pointerEvents: 'none' },
+    expectedStrongBottomShadow: styles.gridPinnedRowChrome.expectedStrongBottomShadow,
     expectedBottomShadow: styles.gridPinnedRowChrome.expectedBottomShadow,
-    leftSectionCellBorderColors: Array(5).fill(styles.borderColor),
+    leftSectionCellBorderColors: [...Array(3).fill(styles.borderColor), 'rgb(186, 192, 199)', 'rgb(186, 192, 199)'],
     leftSectionLastRowBorders: Array(2).fill(['1px', 'solid'])
   });
   expect(styles.gridHiddenScrollbar).toEqual(['0px', '0px', 'none']);
@@ -1386,7 +1416,8 @@ test('repeated interface foregrounds use semantic palette tokens', async ({ page
       { className: 'data-view-tabs__export-label' },
       { className: 'stats-report-panel__summary-item' },
       { className: 'axis-controls-panel__extra-head-cell' },
-      { className: 'font-controls-panel__color-indicator' }
+      { className: 'font-controls-panel__color-indicator' },
+      { className: 'axis-controls-panel__equations', childTag: 'strong' }
     ];
     const controlTextColorProbeDefinitions = [
       { className: 'shared-color-picker__shape-swatch' },
@@ -1403,7 +1434,7 @@ test('repeated interface foregrounds use semantic palette tokens', async ({ page
       { className: 'welcome-import-preview', tag: 'div' }
     ];
     const supportingColorProbeHosts = [];
-    const addPaletteProbes = definitions => definitions.map(({ className, id, hostId, tag = 'span', disabled = false }) => {
+    const addPaletteProbes = definitions => definitions.map(({ className, id, hostId, tag = 'span', disabled = false, childTag }) => {
       let parent = appShell;
       if (hostId) {
         parent = document.createElement('section');
@@ -1417,6 +1448,12 @@ test('repeated interface foregrounds use semantic palette tokens', async ({ page
       if (disabled) probe.disabled = true;
       probe.style.cssText = 'position:fixed;left:-2000px;top:0;visibility:hidden';
       parent.appendChild(probe);
+      if (childTag) {
+        const child = document.createElement(childTag);
+        probe.appendChild(child);
+        supportingColorProbeHosts.push(probe);
+        return child;
+      }
       return probe;
     });
     const supportingColorProbes = addPaletteProbes(supportingColorProbeDefinitions);
@@ -1492,29 +1529,29 @@ test('repeated interface foregrounds use semantic palette tokens', async ({ page
       subtleSurfaceExpected,
       subtleSurfaceUsage,
       tokenUsage,
-      hasRepeatedPaletteLiteral: /(?:^|[;{\s])color\s*:\s*#(?:111827|0f172a|1d2735|1e293b|111b2c|1f2937|1c2534|334155|475569|64748b)\b/i.test(css)
+      hasRepeatedPaletteLiteral: /(?:^|[;{\s])color\s*:\s*#(?:111827|0f172a|1d2735|1e293b|111b2c|1f2937|1c2534|334155|475569|64748b|22262d|33383f|585e65|767c83)\b/i.test(css)
     };
   });
 
   expect(measurements.tokens).toEqual({
     subtleSurface: '#f8fafc',
-    strong: '#111827',
-    emphasis: '#0f172a',
-    content: '#1d2735',
-    default: '#1e293b',
-    control: '#111b2c',
-    controlText: '#1f2937',
-    form: '#1c2534',
-    supporting: '#334155',
-    secondary: '#475569',
-    muted: '#64748b'
+    strong: '#22262d',
+    emphasis: '#22262d',
+    content: '#33383f',
+    default: '#33383f',
+    control: '#22262d',
+    controlText: '#22262d',
+    form: '#22262d',
+    supporting: '#585e65',
+    secondary: '#585e65',
+    muted: '#767c83'
   });
-  expect(measurements.tokenUsage).toEqual({ strong: 13, emphasis: 13, content: 14, default: 11, control: 14, 'control-text': 6, form: 9, supporting: 7, secondary: 10, muted: 8 });
+  expect(measurements.tokenUsage).toEqual({ strong: 17, emphasis: 17, content: 25, default: 9, control: 15, 'control-text': 7, form: 8, supporting: 7, secondary: 48, muted: 22 });
   expect(measurements.hasRepeatedPaletteLiteral).toBe(false);
   expect(measurements.actual).toEqual(measurements.expectedColors);
   expect(measurements.supportingActual).toEqual(Array(7).fill(measurements.supportingExpected));
   expect(measurements.controlTextActual).toEqual(Array(7).fill(measurements.controlTextExpected));
-  expect(measurements.subtleSurfaceUsage).toBe(7);
+  expect(measurements.subtleSurfaceUsage).toBe(9);
   expect(measurements.subtleSurfaceActual).toEqual(Array(4).fill(measurements.subtleSurfaceExpected));
 });
 
@@ -1631,19 +1668,21 @@ test('shared controls and white surfaces use semantic surface and text tokens', 
       colors: probes.map(probe => getComputedStyle(probe).color),
       backgroundTokenUsage: (css.match(/background\s*:\s*var\([^;]*--ui-surface-control-chip/gi) || []).length,
       colorTokenUsage: (css.match(/color\s*:\s*var\([^;]*--ui-color-control-chip/gi) || []).length,
-      hasRepeatedChipLiterals: /(?:background|color)\s*:\s*#(?:f9fafc|1e2633)\b/i.test(css)
+      hasRepeatedChipLiterals: /(?:background|color)\s*:\s*#(?:f9fafc|1e2633|f8fafc|22262d)\b/i.test(css)
     };
     [ ...temporaryHosts, ...temporaryElements, ...whiteSurfaceHosts, ...whiteSurfaceProbes, surfaceReference, textReference, controlTextReference, whiteSurfaceReference ].forEach(element => element.remove());
     return result;
   });
 
-  expect(measurements.surfaceToken).toBe('#f9fafc');
-  expect(measurements.textToken).toBe('#1e2633');
+  expect(measurements.surfaceToken).toBe('#f8fafc');
+  expect(measurements.textToken).toBe('#22262d');
   expect(measurements.backgroundTokenUsage).toBe(4);
   expect(measurements.colorTokenUsage).toBe(4);
   expect(measurements.hasRepeatedChipLiterals).toBe(false);
   expect(measurements.remainingWhiteSurfaceLiterals).toBe(0);
-  expect(measurements.whiteSurfaceColors).toEqual(Array(5).fill(measurements.whiteSurfaceExpected));
+  // The significance badge is now an inline text marker, not a white chip.
+  const white = measurements.whiteSurfaceExpected;
+  expect(measurements.whiteSurfaceColors).toEqual([white, 'rgba(0, 0, 0, 0)', white, white, white]);
   expect(measurements.axisLabelSurface).toBe(measurements.axisPanelSurface);
   expect(measurements.backgrounds.slice(0, 4)).toEqual(Array(4).fill(measurements.surfaceExpected));
   expect(measurements.backgrounds[4]).toBe('rgb(255, 243, 205)');
@@ -1715,14 +1754,14 @@ test('disabled controls use the shared disabled-text token', async ({ page }) =>
       expected: getComputedStyle(reference).color,
       actual: probes.map(probe => getComputedStyle(probe).color),
       tokenUsage: (css.match(/(?:^|[;{\s])color\s*:\s*var\(--ui-color-disabled\)/g) || []).length,
-      repeatedLiteral: /(?:^|[;{\s])color\s*:\s*#94a3b8\b/i.test(css)
+      repeatedLiteral: /(?:^|[;{\s])color\s*:\s*#(?:94a3b8|979da4)\b/i.test(css)
     };
     host.remove();
     return result;
   });
 
-  expect(measurements.token).toBe('#94a3b8');
-  expect(measurements.tokenUsage).toBe(5);
+  expect(measurements.token).toBe('#979da4');
+  expect(measurements.tokenUsage).toBe(12);
   expect(measurements.repeatedLiteral).toBe(false);
   expect(measurements.actual).toEqual(Array(5).fill(measurements.expected));
 });
@@ -1743,12 +1782,11 @@ test('Welcome descriptions use one semantic text-color token', async ({ page }) 
     const dropSupporting = document.createElement('span');
     dropCopy.append(dropTitle, dropSupporting);
     const probes = [
-      dropTitle,
       Object.assign(document.createElement('div'), { className: 'welcome-drop-zone__supporting' }),
       Object.assign(document.createElement('p'), { className: 'welcome-graph-finder__hint' }),
       Object.assign(document.createElement('p'), { className: 'graph-card__description' })
     ];
-    host.append(dropCopy, probes[1], probes[2], probes[3]);
+    host.append(dropCopy, ...probes);
     const reference = document.createElement('span');
     reference.style.color = 'var(--ui-color-ink-description)';
     host.appendChild(reference);
@@ -1757,17 +1795,20 @@ test('Welcome descriptions use one semantic text-color token', async ({ page }) 
       token: getComputedStyle(document.documentElement).getPropertyValue('--ui-color-ink-description').trim(),
       expected: getComputedStyle(reference).color,
       actual: probes.map(probe => getComputedStyle(probe).color),
+      titleColor: getComputedStyle(dropTitle).color,
+      titleExpected: (() => { const ref = document.createElement('span'); ref.style.color = 'var(--gt-ink)'; host.appendChild(ref); return getComputedStyle(ref).color; })(),
       tokenUsage: (css.match(/(?:^|[;{\s])color\s*:\s*var\(--ui-color-ink-description\)/g) || []).length,
-      repeatedLiteral: /(?:^|[;{\s])color\s*:\s*#3f4b5a\b/i.test(css)
+      repeatedLiteral: /(?:^|[;{\s])color\s*:\s*#(?:3f4b5a|585e65)\b/i.test(css)
     };
     host.remove();
     return result;
   });
 
-  expect(measurements.token).toBe('#3f4b5a');
-  expect(measurements.tokenUsage).toBe(4);
+  expect(measurements.token).toBe('#585e65');
+  expect(measurements.tokenUsage).toBe(3);
   expect(measurements.repeatedLiteral).toBe(false);
-  expect(measurements.actual).toEqual(Array(4).fill(measurements.expected));
+  expect(measurements.actual).toEqual(Array(3).fill(measurements.expected));
+  expect(measurements.titleColor).toBe(measurements.titleExpected);
 });
 
 test('repeated control measurements resolve through shared UI tokens', async ({ page }) => {
@@ -1828,21 +1869,14 @@ test('repeated control measurements resolve through shared UI tokens', async ({ 
 
     add('wideMinimum', host, 'div', 'workspace-toolbar__section--form');
     add('wideMinimum', parent('config-panel'), 'button', 'color-scheme-picker__button');
-    const surfacePage = addIdRoot('surfacePage');
-    add('wideMinimum', parent('diagram-area', surfacePage), 'div', 'config-panel');
     const significanceField = add('wideMinimum', host, 'div', 'significance-controls-panel__field--label-mode');
     add('wideMinimum', significanceField, 'select', 'significance-controls-panel__input significance-controls-panel__input--select');
-    add('wideMinimum', host, 'div', 'additional-line-controls-panel__field--scatter-grouped-controls');
 
     const fitBody = parent('fit-specification-body');
     add('insetPadding', fitBody, 'textarea', 'fit-textarea');
     add('insetPadding', host, 'div', 'stats-inference-controls stats-inference-controls--compact');
-    add('insetPadding', parent('svgbox'), 'div', 'resizer-axeslength-menu');
-    add('insetPadding', parent('config-panel'), 'button', 'color-scheme-picker__option');
+    add('insetPadding', parent('graph-controls-header'), 'div', 'resizer-axeslength-menu');
     add('insetPadding', host, 'div', 'config-panel__warning');
-    const nativeSelect = document.createElement('select');
-    host.appendChild(nativeSelect);
-    add('insetPadding', nativeSelect, 'option', '');
 
     const picker = parent('shared-color-picker');
     add('tightPadding', picker, 'input', 'shared-color-picker__scatter-style-input');
@@ -1851,11 +1885,9 @@ test('repeated control measurements resolve through shared UI tokens', async ({ 
     add('tightPadding', filterPopup, 'input', 'ag-hot-filter-menu__search ag-hot-filter-menu__input');
     add('tightPadding', filterPopup, 'div', 'ag-hot-filter-menu__check');
     document.body.appendChild(filterPopup);
-    add('tightPadding', parent('resizer-control-tray', parent('svgbox')), 'button', 'resizer-zoom-control');
     add('tightPadding', host, 'input', 'axis-controls-panel__extra-input');
 
     const welcomeProbeHost = addScopedHost(document.getElementById('welcomeScreen'));
-    add('rowPadding', welcomeProbeHost, 'div', 'welcome-popular__grid');
     let significanceSection = document.getElementById('significanceSection');
     if (!significanceSection) {
       significanceSection = document.createElement('div');
@@ -1873,6 +1905,7 @@ test('repeated control measurements resolve through shared UI tokens', async ({ 
 
     const vennPage = addIdRoot('vennPage');
     add('circularRadius', welcomeProbeHost, 'div', 'welcome-import-format-check__icon');
+    add('circularRadius', welcomeProbeHost, 'button', 'welcome-carousel__button');
     add('circularRadius', host, 'div', 'workspace-job-activity__spinner');
     add('circularRadius', vennPage, 'div', 'venn-loading-overlay__spinner');
     add('circularRadius', host, 'div', 'document-open-overlay__spinner');
@@ -1937,23 +1970,23 @@ test('repeated control measurements resolve through shared UI tokens', async ({ 
   });
   expect(measurements.tokenUseCounts).toEqual({
     'ui-control-width-standard': 9,
-    'ui-layout-min-width-wide': 6,
-    'ui-control-padding-inset': 6,
-    'ui-control-padding-tight': 5,
-    'ui-content-padding-row': 5,
-    'ui-line-height-compact-tight': 4,
-    'ui-radius-circle': 4
+    'ui-layout-min-width-wide': 4,
+    'ui-control-padding-inset': 4,
+    'ui-control-padding-tight': 4,
+    'ui-content-padding-row': 4,
+    'ui-line-height-compact-tight': 3,
+    'ui-radius-circle': 5
   });
   expect(measurements.standardWidth[0]).toEqual({ width: '108px', minWidth: '108px', maxWidth: '108px' });
   expect(measurements.standardWidth.slice(1).map(style => style.minWidth)).toEqual(Array(3).fill('108px'));
   expect(measurements.standardMaxWidth).toEqual(Array(3).fill({ maxWidth: '108px' }));
-  expect(measurements.wideMinimums).toEqual(Array(6).fill({ minWidth: '220px' }));
-  expect(measurements.insetPaddings).toEqual(Array(6).fill({ padding: '6px 8px' }));
-  expect(measurements.tightPaddings).toEqual(Array(5).fill({ padding: '2px 6px' }));
-  expect(measurements.rowPaddings).toEqual(Array(5).fill({ padding: '0px 6px' }));
+  expect(measurements.wideMinimums).toEqual(Array(4).fill({ minWidth: '220px' }));
+  expect(measurements.insetPaddings).toEqual(Array(4).fill({ padding: '6px 8px' }));
+  expect(measurements.tightPaddings).toEqual(Array(4).fill({ padding: '2px 6px' }));
+  expect(measurements.rowPaddings).toEqual(Array(4).fill({ padding: '0px 6px' }));
   expect(measurements.controlHeightToken).toBe('26px');
   expect(measurements.controlMinimumHeights).toEqual(Array(4).fill({ minHeight: '26px' }));
-  expect(measurements.circularRadii).toEqual(Array(4).fill({ borderTopLeftRadius: '50%' }));
+  expect(measurements.circularRadii).toEqual(Array(5).fill({ borderTopLeftRadius: '50%' }));
   for (const { lineHeight, fontSize } of measurements.normalLineHeights) {
     expect(Number.parseFloat(lineHeight) / Number.parseFloat(fontSize)).toBeCloseTo(1.4, 2);
   }

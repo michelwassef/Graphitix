@@ -63,6 +63,37 @@
     return typeof saved === 'string' && saved.length > 0 && saved === current;
   };
 
+  // An accepted analysis context is independent of whether Calculate has run.
+  // Restore its identity from the owner payload, never the mounted predecessor.
+  namespace.readSavedStatisticsContext = function readSavedStatisticsContext(signature, version){
+    const revision = Number(version);
+    return typeof signature === 'string' && signature.length > 0
+      && Number.isSafeInteger(revision) && revision > 0
+      ? {signature, version:revision} : null;
+  };
+
+  // For analyses whose interpretation ignores unentered trailing cells,
+  // identify the evaluated observations rather than the allocated editor.
+  // Retain every interior position, including excluded cells. This is a
+  // signature input only, never a source matrix or an editor mutation.
+  namespace.canonicalBlankPaddedAnalysisMatrix = function canonicalBlankPaddedAnalysisMatrix(matrix){
+    if(!Array.isArray(matrix)) return [];
+    const present = value => value != null && value !== '';
+    let rows = 0, columns = 0;
+    matrix.forEach((row, r) => {
+      if(!Array.isArray(row)) return;
+      for(let c = row.length - 1; c >= 0; c--){
+        if(present(row[c])){
+          rows = r + 1;
+          columns = Math.max(columns, c + 1);
+          break;
+        }
+      }
+    });
+    return Array.from({length: rows}, (_, r) =>
+      Array.from({length: columns}, (_, c) => present(matrix[r]?.[c]) ? matrix[r][c] : null));
+  };
+
   namespace.isPresentationOnlyDraw = function isPresentationOnlyDraw(options = {}){
     const impact = namespace.normalizeRenderImpact(options?.renderImpact, 'analysis');
     return impact === 'paint' || impact === 'layout';
@@ -92,6 +123,10 @@
     return true;
   };
 
+  function getComponentWorkRevision(tab){
+    return global.Main?.session?.getComponentWorkRevision?.(tab) ?? (Number(tab?.userRevision) || 0);
+  }
+
   // A deferred calculation belongs to the exact source revision, not to
   // a result model, a projected DOM, or the currently selected component.
   namespace.captureStatsRequestSource = function captureStatsRequestSource(owner, tab){
@@ -103,7 +138,7 @@
     if(!Array.isArray(matrix) || !viewId || !view
       || typeof Shared.hot?.computeSourceContentSignature !== 'function') return null;
     return {
-      tab, revision: Number(tab.userRevision) || 0,
+      tab, revision: getComponentWorkRevision(tab),
       viewId, signature: Shared.hot.computeSourceContentSignature(matrix),
       exclusions: JSON.stringify(view.exclusions || null)
     };
@@ -213,10 +248,28 @@
     }
   }
 
+  // A fit can remain current while an independently requested analysis output
+  // is stale. Use the same owner scheduler and require every registered output
+  // to be current before completing the shared calculation intent.
+  function requiredOutputsCurrent(tab){
+    const check = calculationAdapters.get(tab.type)?.outputsCurrent;
+    return !check || check(tab.id) === true;
+  }
+
   function completeCalculation(tab){
+    if(!requiredOutputsCurrent(tab)) return false;
+    recordAcceptedCalculation(tab,true);
+    return true;
+  }
+
+  // A fit and its dependent report have separate admission lifetimes. An
+  // accepted fit is durable calculation evidence even if a newer report
+  // request still requires confirmation. Do not lose that evidence or mark
+  // the complete request current merely because the numerical fit finished.
+  function recordAcceptedCalculation(tab,outputsCurrent){
     const policy = readCalculationPolicy(tab);
     writeCalculationPolicy(tab, { ...policy, hasCalculated: true,
-      confirmationRequired: false, pendingData: false });
+      confirmationRequired: !outputsCurrent, pendingData: false });
     cancelCalculationTask(calculationRuntime(tab, false));
   }
 
@@ -232,8 +285,13 @@
     return workspace?.documentOperation?.active === true || workspace?.prismImportOperation?.active === true;
   }
 
+  function calculationSourceAdmitted(tab){
+    return !tab.activationError && !tab.linkedDatasetProjectionPending
+      && !global.Main?.session?.hasPendingLinkedSummaryTable?.(tab);
+  }
+
   function scheduleAutomaticCalculation(tab){
-    if(!activeCalculationTab(tab) || !readCalculationPolicy(tab).pendingData) return;
+    if(!activeCalculationTab(tab) || !calculationSourceAdmitted(tab) || !readCalculationPolicy(tab).pendingData) return;
     const runtime = calculationRuntime(tab);
     if(!runtime || runtime.task) return;
     const task = { stage: 'queued', timer: null };
@@ -241,7 +299,7 @@
     const isCurrent = () => calculationTab(tab.type, tab) === tab
       && calculationRuntime(tab, false) === runtime && runtime.task === task
       && readCalculationPolicy(tab).pendingData;
-    const isActive = () => isCurrent() && activeCalculationTab(tab);
+    const isActive = () => isCurrent() && activeCalculationTab(tab) && calculationSourceAdmitted(tab);
     const pause = () => { if(runtime.task === task) cancelCalculationTask(runtime); };
     const settle = async () => {
       const component = global.Components?.[tab.type];
@@ -267,7 +325,7 @@
           pause(); scheduleAutomaticCalculation(tab); return;
         }
         if(!ready){ abandonAutomaticCalculation(tab, runtime, 'Statistics could not be updated automatically. Recalculate statistics to retry.'); return; }
-        if(runtime.phase === 'current'){
+        if(runtime.phase === 'current' && requiredOutputsCurrent(tab)){
           // An existing owner calculation (including native import) already
           // produced current results, or the effective observations did not change.
           completeCalculation(tab); refreshCalculationAction(tab); return;
@@ -279,7 +337,7 @@
         if(result === false){ abandonAutomaticCalculation(tab, runtime, 'Statistics could not be updated automatically. Recalculate statistics to retry.'); return; }
         const finished = await settle();
         if(!isActive()){ pause(); return; }
-        if(finished && runtime.phase === 'current'){
+        if(finished && runtime.phase === 'current' && requiredOutputsCurrent(tab)){
           completeCalculation(tab); refreshCalculationAction(tab);
         }else{
           // Failure or insufficient input is a manual retry, not a retry loop.
@@ -298,7 +356,58 @@
     if(typeof adapter?.run !== 'function' || typeof adapter?.buttonId !== 'string'){
       throw new TypeError('Statistics calculation requires a run adapter and button ID.');
     }
-    calculationAdapters.set(componentKey, Object.freeze({ run: adapter.run, buttonId: adapter.buttonId, afterProjection: adapter.afterProjection, replaysSource: adapter.replaysSource }));
+    if(adapter.outputsCurrent != null && typeof adapter.outputsCurrent !== 'function'){
+      throw new TypeError('Statistics output currentness must be an owner-scoped predicate.');
+    }
+    if(adapter.invalidateOutputs != null && typeof adapter.invalidateOutputs !== 'function'){
+      throw new TypeError('Statistics output invalidation must be an owner-scoped operation.');
+    }
+    calculationAdapters.set(componentKey, Object.freeze({ run: adapter.run, buttonId: adapter.buttonId,
+      afterProjection: adapter.afterProjection, replaysSource: adapter.replaysSource, outputsCurrent: adapter.outputsCurrent,
+      invalidateOutputs:adapter.invalidateOutputs }));
+  };
+
+  // A real Calculate click may mark the owner dirty before its handler runs.
+  // Calculations that require committed observations must settle that owner's
+  // existing canonical capture before acquiring a derived-publication receipt.
+  // Do not infer completion from the persistence return value (no-op is valid).
+  calculationPolicy.prepareCommittedSource = function prepareCommittedCalculationSource(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab || !activeCalculationTab(tab) || tab.linkedDatasetProjectionPending) return false;
+    const api = global.Main.session;
+    if(tab.payloadDirty){
+      api.persistActiveTabState?.(tab, {
+        reason: 'stats-compute-source-checkpoint', origin: 'lifecycle',
+        snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
+      });
+    }
+    return activeCalculationTab(tab) && !tab.payloadDirty && !tab.linkedDatasetProjectionPending
+      && tab.payload?.type === componentKey;
+  };
+
+  // The admitted graph's analysis context is durable even before Calculate
+  // runs. Publish only its own context fields, at the same owner boundary as
+  // the accepted scene. Never use a later paint edit or archive capture to
+  // smuggle an uncommitted context into the payload.
+  calculationPolicy.publishXYReadyContext = function(componentKey, owner, drawReceipt, state){
+    const tab = calculationTab(componentKey, owner);
+    if(!['line','scatter'].includes(componentKey) || !tab || !state
+      || !calculationSourceAdmitted(tab) || !namespace.isCurrentOwnerDrawPublication(drawReceipt,tab)) return false;
+    const context = namespace.readSavedStatisticsContext(state.signature,state.version);
+    if(!context || state.lastRunVersion !== 0 || state.computationPending || state.restorePending) return false;
+    const api = global.Main.session;
+    const table = Shared.hot?.getOwnedTable?.(tab);
+    const manager = table && Shared.hot.getAttachedDataViewsManager(table);
+    const raw = manager?.getView('raw');
+    if(!raw || !Shared.dataViewPersistence.sameRawValues(raw.data,tab.payload?.data)) return false;
+    const fields = componentKey === 'line'
+      ? {'config.stats.signature':context.signature,'config.stats.version':context.version}
+      : {'config.stats.contextSignature':context.signature,'config.stats.contextVersion':context.version};
+    // A previous calculated endpoint is retired by the scientific/source
+    // transaction, not by a context-only scene publication.
+    if(tab.payload?.config?.stats?.lastRunVersion > 0) return false;
+    const receipt = api.captureDerivedPublicationOwner(tab);
+    return !!receipt && api.publishDerivedTabPayload(receipt,fields,{reason:componentKey+'-analysis-context-ready',acceptUnchanged:true});
   };
 
   calculationPolicy.read = function readStatsCalculation(componentKey, owner){
@@ -316,36 +425,119 @@
     return true;
   };
 
-  calculationPolicy.settingsChanged = function statsSettingsChanged(componentKey, owner){
+  calculationPolicy.settingsChanged = function statsSettingsChanged(componentKey, owner, {outputOnly=false,previousPolicy,outputsPrepared=false}={}){
     const tab = calculationTab(componentKey, owner);
     if(!tab) return;
-    const policy = readCalculationPolicy(tab);
-    invalidateCalculationIntent(calculationRuntime(tab));
+    const policy = previousPolicy || readCalculationPolicy(tab);
+    calculationAdapters.get(componentKey).invalidateOutputs?.(tab.id,'settings',{outputsPrepared});
+    const runtime=calculationRuntime(tab);
+    const preserveBasis=outputOnly&&['current','calculating'].includes(runtime?.phase);
+    if(preserveBasis) cancelCalculationTask(runtime);
+    else invalidateCalculationIntent(runtime);
     if(policy.hasCalculated) writeCalculationPolicy(tab, { ...policy, confirmationRequired: true, pendingData: false });
   };
 
-  calculationPolicy.sourceChanged = function statsSourceChanged(tab, previousPayload = tab?.payload){
+  // Scientific controls are drafts until the owner and its computed outputs
+  // have been admitted together. Reuse field-local owner history; recipes and
+  // native identity remain ordinary configuration, not a second analysis model.
+  calculationPolicy.commitSettings = function commitScientificSettings(componentKey,owner,{
+    preparePayload,project,outputKeys,selectSourceView,selectInferenceState,preparePredictionChange, ...command
+  }){
+    const tab = calculationTab(componentKey,owner);
+    if(!tab || !activeCalculationTab(tab) || !calculationSourceAdmitted(tab)) return false;
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      ...command,tab,scientificSettings:!preparePredictionChange,xyPredictionPreferences:!!preparePredictionChange,
+      prepareCommit(candidate,state){
+        if(!calculationSourceAdmitted(tab) || calculationTab(componentKey,owner)!==tab) return null;
+        const change=preparePredictionChange?preparePredictionChange(candidate,state):{
+          impact:'scientific',outputKeys,payload:preparePayload(candidate,state)};
+        if(!change?.payload || change.impact==='none') return null;
+        const keys=change.outputKeys||[];
+        const retireKeys=change.retireKeys||[];
+        const previousPolicy = readCalculationPolicy(tab);
+        const table = Shared.hot?.getOwnedTable?.(tab);
+        const manager = table && Shared.hot.getAttachedDataViewsManager(table);
+        const selectViewId=selectSourceView?.(state);
+        const outputs = keys.length||selectViewId!==undefined
+          ? manager?.prepareComputedInvalidation(keys,{selectViewId,retireKeys}) : null;
+        if(selectViewId!==undefined&&!outputs) return null;
+        const inference=selectInferenceState
+          ? Shared.statsInference.prepareTabState(tab,selectInferenceState(state),{reason:command.reason}) : null;
+        if(selectInferenceState&&!inference) return null;
+        // A persisted current output cannot be silently retained if its
+        // ordinary live DataViews owner is unavailable.
+        const ownedOutputs = (candidate.dataViews?.views || []).filter(view=>
+          view.kind==='derived' && view.transformSpec?.runtimeOnly===true
+          && view.replayable!==true && keys.includes(view.computationKey));
+        const required=ownedOutputs.filter(view=>view.sourceDataStale!==true);
+        const retired=ownedOutputs.filter(view=>retireKeys.includes(view.computationKey));
+        if(required.length !== (outputs?.count || 0)
+          || required.some(view=>!outputs.outputIds.includes(view.id))
+          || retired.length!==(outputs?.retiredIds?.length||0)
+          || retired.some(view=>!outputs.retiredIds.includes(view.id))) return null;
+        let payload = change.payload;
+        if(outputs?.count||outputs?.retiredIds?.length||outputs?.selectionChanged){
+          const graph = outputs.serialize({includeData:true});
+          if(!Shared.dataViewPersistence.sameRawValues(Shared.dataViewPersistence.findRawView(graph)?.data,payload.data)) return null;
+          payload = {...payload,dataViews:graph,activeDataViewId:graph.activeViewId};
+        }
+        return {payload,previousPolicy,change,isCurrent:()=>outputs?.isCurrent()!==false&&inference?.isCurrent()!==false,
+          install(){outputs?.publish({deferNotifications:true});inference?.install();},
+          notify(){outputs?.notify();inference?.notify();}};
+      },
+      project(state,phase,prepared){
+        if(prepared.change.impact!=='presentation') calculationPolicy.settingsChanged(componentKey,owner,{
+          outputOnly:prepared.change.impact==='report',previousPolicy:prepared.previousPolicy,outputsPrepared:true});
+        project(state,phase,prepared);
+        // Output readiness must read the newly installed preferences, not
+        // the request which this transaction has just superseded.
+        if(prepared.change.impact==='report'){
+          const runtime=calculationRuntime(tab,false);
+          const complete=runtime?.phase==='current'&&completeCalculation(tab);
+          refreshCalculationAction(tab,complete?'Statistics up to date.'
+            :runtime?.phase==='calculating'?undefined:calculationPolicy.invalidationMessage(componentKey,owner));
+        }
+      }
+    });
+  };
+
+  calculationPolicy.sourceChanged = function statsSourceChanged(tab, previousPayload = tab?.payload, {deferNotification} = {}){
     if(!tab || calculationTab(tab.type, tab) !== tab) return;
     // Replayable native computed views already follow their source through
     // DataViews. Do not schedule a second calculation for those recipes.
     if(calculationAdapters.get(tab.type).replaysSource?.(previousPayload)) return;
+    calculationAdapters.get(tab.type).invalidateOutputs?.(tab.id,'source',{deferNotification});
     const policy = readCalculationPolicy(tab, previousPayload);
     if(!policy.hasCalculated) return;
     const runtime = calculationRuntime(tab);
     invalidateCalculationIntent(runtime);
     writeCalculationPolicy(tab, { ...policy, pendingData: policy.autoRecalculate && !policy.confirmationRequired });
     // Do not leave a completed action visible until the scheduled redraw.
-    refreshCalculationAction(tab, calculationPolicy.invalidationMessage(tab.type, tab));
-    scheduleAutomaticCalculation(tab);
+    const notify = () => {
+      refreshCalculationAction(tab, calculationPolicy.invalidationMessage(tab.type, tab));
+      scheduleAutomaticCalculation(tab);
+    };
+    if(deferNotification) deferNotification(notify);
+    else notify();
   };
 
-  calculationPolicy.succeeded = function statsCalculationSucceeded(componentKey, owner){
+  // An admitted scientific endpoint is installed before any owner projection.
+  // Presentation is not the mechanism that completes its calculation intent.
+  calculationPolicy.installAccepted = function installAcceptedCalculation(componentKey, owner){
     const tab = calculationTab(componentKey, owner);
     if(!tab) return;
     const runtime = calculationRuntime(tab);
+    const completed = requiredOutputsCurrent(tab);
+    recordAcceptedCalculation(tab,completed);
     if(runtime){ runtime.phase = 'current'; runtime.disabled = false; }
-    completeCalculation(tab);
+    return completed;
+  };
+  calculationPolicy.succeeded = function statsCalculationSucceeded(componentKey, owner){
+    const tab = calculationTab(componentKey, owner);
+    if(!tab) return;
+    const completed = calculationPolicy.installAccepted(componentKey, tab);
     refreshCalculationAction(tab);
+    return completed;
   };
 
   calculationPolicy.resume = function resumeStatsCalculation(tab){
@@ -372,8 +564,12 @@
   };
 
   calculationPolicy.invalidationMessage = function statisticsInvalidationMessage(componentKey, owner, message){
-    const policy = calculationPolicy.read(componentKey, owner);
+    const tab=calculationTab(componentKey,owner);
+    const policy = tab&&readCalculationPolicy(tab);
     if(!policy) return message || 'Statistics ready to calculate.';
+    if(calculationRuntime(tab,false)?.phase==='current'&&!requiredOutputsCurrent(tab)){
+      return 'Fit is up to date. Update predictions to calculate the requested results.';
+    }
     if(!policy.hasCalculated) return 'Statistics ready to calculate.';
     if(policy.pendingData) return 'Updating statistics following data changes.';
     return message || 'Statistics settings or data changed. Recalculate statistics to update the results.';
@@ -386,10 +582,12 @@
     if(!tab || !activeCalculationTab(tab)) return null;
     const runtime = calculationRuntime(tab);
     if(!runtime) return null;
+    // The component supplies the basis phase; dependent-output readiness is
+    // projected independently and must not overwrite that scientific state.
     runtime.phase = phase;
     if(typeof disabled === 'boolean') runtime.disabled = disabled;
     const policy = readCalculationPolicy(tab);
-    if(phase === 'current' && (!policy.pendingData || runtime.task?.stage === 'calculating')){
+    if(runtime.phase === 'current' && (!policy.pendingData || runtime.task?.stage === 'calculating')){
       completeCalculation(tab);
     }
     scheduleAutomaticCalculation(tab);
@@ -405,7 +603,8 @@
     const busy = runtime.phase === 'calculating' || runtime.phase === 'preparing';
     return {
       phase: policy.pendingData && (!runtime.disabled || busy) ? 'recalculating'
-        : busy || runtime.phase === 'current' ? runtime.phase
+        : busy ? runtime.phase
+        : runtime.phase==='current' ? (requiredOutputsCurrent(tab)?'current':'outputs-pending')
         : policy.hasCalculated ? 'invalidated' : 'ready',
       disabled: runtime.disabled,
       autoRecalculate: policy.autoRecalculate,
@@ -1017,6 +1216,13 @@
             const isRecord = value => value && typeof value === 'object' && !Array.isArray(value);
             const exactConfigFields = new Set(Array.isArray(source.replaceConfigFields) ? source.replaceConfigFields : []);
             const merge = (target, patch, inConfig = false) => {
+              // An explicitly replaced field is owned in its entirety,
+              // including absence in the component's canonical projection.
+              if(inConfig){
+                for(const field of exactConfigFields){
+                  if(!Object.hasOwn(patch,field)) delete target[field];
+                }
+              }
               Object.entries(patch).forEach(([field, value]) => {
                 // Undo snapshots own whole style maps; recursive merge would resurrect removed overrides.
                 if(inConfig && exactConfigFields.has(field)){
@@ -1452,7 +1658,7 @@
     if(!manager){
       return null;
     }
-    manager.updateActiveData?.(hotInstance.getData() || []);
+    manager.updateActiveData?.(Shared.hot.readDataViewsInputMatrix(hotInstance));
     const updateExclusions = manager.updateActiveExclusions || manager.updateSharedExclusions;
     updateExclusions?.call(manager, hotInstance.exportExclusions?.() || null);
     manager.updateActiveFilters?.(hotInstance.exportFilters?.() || null);
@@ -1577,11 +1783,15 @@
     return control;
   };
 
+  namespace.isResizePreviewDraw = function isResizePreviewDraw(options = {}){
+    return options.reason === 'resize' && (options.resizePhase === 'start' || options.resizePhase === 'move');
+  };
+
   namespace.resolveDrawCooldownMs = function resolveDrawCooldownMs(options = {}, config = {}){
     if(options.force || options.forceOverlay){
       return 0;
     }
-    const isResizeLive = options.reason === 'resize' && (options.resizePhase === 'start' || options.resizePhase === 'move');
+    const isResizeLive = namespace.isResizePreviewDraw(options);
     if(options.viewOnly){
       if(isResizeLive){
         return Number.isFinite(Number(config.resizeLiveMs)) ? Math.max(0, Number(config.resizeLiveMs)) : 0;
@@ -1824,6 +2034,16 @@
         idleError = err?.message || String(err);
       }
     }
+    // A component's local idle flag covers its own transient state, not the
+    // asynchronous publication which follows an accepted draw. In particular,
+    // the frame may be committed before descriptive reports and owner state.
+    // Use the same exact-owner attempt receipt as render-cache admission.
+    const owner = resolveDrawAttemptOwner(componentKey,tabId);
+    const attempt = owner && ownerDrawAttempts.get(owner.tab);
+    const publishing = !!attempt && attempt.status === 'pending'
+      && matchesDrawOwner(attempt.receipt,owner);
+    const queued = !!tabId && target?.__asyncScope?.snapshot?.(tabId)?.idle === false;
+    idle = idle && !publishing && !queued;
     const root = resolveSnapshotPublicationRoot(componentKey, { ...meta, tabId });
     let staged = false;
     try{
@@ -2086,6 +2306,8 @@
           return null;
         }
       }
+      if(Shared.renderCacheSchema?.copySceneCapabilities
+        && !Shared.renderCacheSchema.copySceneCapabilities(child,snapshotNode)) return null;
       fragment.appendChild(snapshotNode);
       count += 1;
     }
@@ -2375,6 +2597,157 @@
     }
     return normalized;
   };
+  // A draw attempt is not a workspace initialization. Track the newest
+  // attempt for the exact tab object, independently of its canonical payload
+  // and layout certificate. Component renderers still own scene admission.
+  const ownerDrawAttempts = new WeakMap();
+  const trackedDrawSettlements = new WeakSet();
+  let ownerDrawSequence = 0;
+
+  function resolveDrawAttemptOwner(componentKey, tabId){
+    const session = global.Main?.session;
+    const workspace = session?.workspaceState;
+    const tab = workspace?.tabs?.find(item => item.id === tabId && item.type === componentKey);
+    if(!tab || workspace.activeTabId !== tab.id) return null;
+    const record = Shared.workspaceTabs?.getSessionRecord?.(tab, componentKey) || null;
+    const datasetId = tab.datasetId || null;
+    return { workspace, tab, record, generation: record?.generation ?? null,
+      documentGeneration: workspace.documentGeneration, workRevision: getComponentWorkRevision(tab),
+      datasetId, datasetRevision: datasetId ? session.linkedDatasetStore?.get(datasetId)?.revision : null };
+  }
+
+  function matchesDrawOwner(receipt, owner){
+    return !!owner && owner.workspace === receipt.workspace
+      && owner.tab === receipt.tab && owner.record === receipt.record
+      && owner.generation === receipt.generation && owner.documentGeneration === receipt.documentGeneration
+      && owner.datasetId === receipt.datasetId
+      && (!receipt.datasetId || (Number.isSafeInteger(receipt.datasetRevision) && owner.datasetRevision === receipt.datasetRevision));
+  }
+
+  function readDrawRetainedEndpoint(tab, target){
+    const { frame, plot } = target || {};
+    if(!frame?.isConnected || !plot?.isConnected || !frame.contains(plot)) return null;
+    return { payload: tab.payload, payloadVersion: tab.payloadVersion, payloadSignature: tab.payloadSignature,
+      layout: tab.layoutState, layoutVersion: tab.layoutVersion, layoutSignature: tab.layoutSignature,
+      frameMarkup: frame.outerHTML, nodes: Array.from(plot.childNodes) };
+  }
+
+  namespace.beginOwnerDrawPublication = function beginOwnerDrawPublication(componentKey, tabId, retainedTarget = null){
+    const owner = resolveDrawAttemptOwner(componentKey, tabId);
+    if(!owner) return null;
+    const prior = ownerDrawAttempts.get(owner.tab);
+    const graphHiddenAtStart = namespace.isGraphHidden(componentKey, { tabId: owner.tab.id }) === true;
+    const receipt = Object.freeze({ ...owner, componentKey, id: ++ownerDrawSequence, graphHiddenAtStart });
+    const retained = retainedTarget && prior?.status === namespace.DRAW_OUTCOME.COMPLETE
+      && matchesDrawOwner(prior.receipt, owner) && prior.revision === owner.workRevision
+      ? readDrawRetainedEndpoint(owner.tab, retainedTarget) : null;
+    ownerDrawAttempts.set(owner.tab, { receipt, status: 'pending', revision: owner.workRevision,
+      retained, retainedTarget, hiddenSuppressed: graphHiddenAtStart });
+    return receipt;
+  };
+
+  namespace.isCurrentOwnerDrawPublication = function isCurrentOwnerDrawPublication(receipt, tab){
+    if(!receipt || receipt.tab !== tab) return false;
+    const latest = ownerDrawAttempts.get(tab);
+    const owner = resolveDrawAttemptOwner(receipt.componentKey, tab.id);
+    return latest?.receipt === receipt && latest.status === 'pending'
+      && matchesDrawOwner(receipt, owner) && owner.workRevision === receipt.workRevision;
+  };
+
+  // A hidden Graph panel owns no live paint. Draws may still compute analysis
+  // and update the Statistics panel, but they must never certify a figure
+  // publication until the Graph panel is visible again.
+  namespace.isGraphHidden = function isGraphHidden(componentKey, meta = {}){
+    const session = global.Main?.session || null;
+    if(!session || typeof session.readPanelVisibility !== 'function') return false;
+    const tabId = String(meta.tabId || meta.workspaceTabId || meta.tab?.id || '').trim();
+    if(!tabId) return false;
+    const tabs = session.workspaceState?.tabs;
+    if(!Array.isArray(tabs)) return false;
+    const key = normalizeLifecycleComponentKey(componentKey || meta.componentKey || meta.component || meta.type || '');
+    const tab = tabs.find(item => item && item.id === tabId && (!key || item.type === key));
+    return !!tab && session.readPanelVisibility(tab)?.graph === false;
+  };
+
+  namespace.markOwnerDrawGraphHidden = function markOwnerDrawGraphHidden(componentKey, tabId){
+    const owner = resolveDrawAttemptOwner(componentKey, tabId);
+    if(!owner) return false;
+    const latest = ownerDrawAttempts.get(owner.tab);
+    if(!latest || latest.status !== 'pending' || !matchesDrawOwner(latest.receipt, owner)) return false;
+    latest.hiddenSuppressed = true;
+    return true;
+  };
+
+  namespace.settleOwnerDrawPublication = function settleOwnerDrawPublication(receipt, event, { presentation = null, retainPrevious = false } = {}){
+    if(!receipt) return namespace.emitLifecycleEvent(event);
+    const latest = ownerDrawAttempts.get(receipt.tab);
+    const owner = resolveDrawAttemptOwner(receipt.componentKey, receipt.tab.id);
+    const sameAttempt = latest?.receipt === receipt && latest.status === 'pending';
+    const ownerCurrent = sameAttempt && matchesDrawOwner(receipt, owner);
+    const transition = ownerCurrent && presentation
+      && global.Main.session.consumeDrawPresentation?.(presentation, receipt) === true;
+    const current = ownerCurrent && (owner.workRevision === receipt.workRevision || transition);
+    const graphHiddenSuppressed = event.phase === namespace.DRAW_OUTCOME.COMPLETE
+      && (receipt.graphHiddenAtStart === true
+        || (sameAttempt && latest?.hiddenSuppressed === true)
+        || namespace.isGraphHidden(receipt.componentKey, { tabId: receipt.tab.id }));
+    const settledPhase = graphHiddenSuppressed ? namespace.DRAW_OUTCOME.CANCELLED : event.phase;
+    let retained = false;
+    if(current && retainPrevious && settledPhase === namespace.DRAW_OUTCOME.CANCELLED && latest.retained){
+      const before = latest.retained;
+      const after = readDrawRetainedEndpoint(owner.tab, latest.retainedTarget);
+      retained = !!after && Object.keys(before).filter(key => key !== 'nodes').every(key => Object.is(before[key], after[key]))
+        && before.nodes.length === after.nodes.length && before.nodes.every((node, i) => node === after.nodes[i]);
+    }
+    if(sameAttempt){
+      latest.status = current ? (retained ? namespace.DRAW_OUTCOME.COMPLETE : settledPhase) : 'stale';
+      latest.revision = owner?.workRevision;
+      latest.retained = null;
+      latest.retainedTarget = null;
+    }
+    const publication = Object.freeze({ id: receipt.id, current: !!current,
+      accepted: !!current && settledPhase === namespace.DRAW_OUTCOME.COMPLETE,
+      ...(graphHiddenSuppressed ? { graphHiddenSuppressed: true } : {}),
+      ...(retained ? { retained: true } : {}) });
+    trackedDrawSettlements.add(publication);
+    if(publication.accepted){
+      const root = Shared.workspaceTabs?.getMountedRoot?.(receipt.tab, receipt.componentKey);
+      Shared.cartesianAxisPresentationControls?.projectPublishedBars?.(root, receipt.componentKey);
+      Shared.graphPresentationToolbar?.projectPublishedLegendDimensions?.(root, receipt.componentKey);
+      global.Components?.[receipt.componentKey]?.projectPublishedDimensions?.(root);
+    }
+    return namespace.emitLifecycleEvent({ ...event, phase: settledPhase, componentKey: receipt.componentKey,
+      tabId: receipt.tab.id, details: { ...event.details, publication,
+        ...(graphHiddenSuppressed ? { requestedPhase: event.phase } : {}) } });
+  };
+
+  namespace.isTrackedDrawSettlement = function isTrackedDrawSettlement(event){
+    return trackedDrawSettlements.has(event?.details?.publication);
+  };
+
+  namespace.canReuseOwnerDrawPublication = function canReuseOwnerDrawPublication(tab){
+    const latest = ownerDrawAttempts.get(tab);
+    // A tab can be converted to another graph family; do not carry the
+    // previous component's attempt into its new owner lifecycle.
+    if(!latest || latest.receipt.componentKey !== tab.type) return true;
+    const workspace = global.Main?.session?.workspaceState;
+    return latest.receipt.workspace === workspace && workspace?.tabs?.includes(tab)
+      && latest.receipt.documentGeneration === workspace.documentGeneration
+      && latest.status === namespace.DRAW_OUTCOME.COMPLETE;
+  };
+
+  // Called only after the existing cache owner/provenance checks and actual
+  // scene restoration have succeeded, never merely on activation completion.
+  namespace.acceptRestoredOwnerDrawPublication = function acceptRestoredOwnerDrawPublication(tab){
+    const latest = ownerDrawAttempts.get(tab);
+    if(!latest) return true;
+    const owner = resolveDrawAttemptOwner(tab.type, tab.id);
+    if(!owner || owner.tab !== tab) return false;
+    const receipt = Object.freeze({ ...owner, componentKey: tab.type, id: ++ownerDrawSequence });
+    ownerDrawAttempts.set(tab, { receipt, status: namespace.DRAW_OUTCOME.COMPLETE, revision: owner.workRevision });
+    return true;
+  };
+
   namespace.getLifecycleEvents = function getLifecycleEvents(cursor = 0){
     return lifecycleEventLog.slice(Math.max(0, Number(cursor) || 0));
   };
@@ -2688,6 +3061,11 @@
     const interactionValidation = svgs.map(validateRehydratedSvgInteractions);
     const semanticReady = interactionValidation.every(entry => entry.ok);
     const ok = commonReady && componentReady && semanticReady;
+    if(ok && tabId && root === Shared.workspaceTabs?.getMountedRoot?.(tabId,key)){
+      Shared.cartesianAxisPresentationControls?.projectPublishedBars?.(root,key);
+      Shared.graphPresentationToolbar?.projectPublishedLegendDimensions?.(root,key);
+      component?.projectPublishedDimensions?.(root);
+    }
     namespace.emitLifecycleEvent({
       componentKey: key,
       tabId,
@@ -3186,7 +3564,7 @@
     return true;
   }
 
-  function hasRenderableBox(element){
+  function hasRenderableBox(element, minimumExtent = 1){
     if(!element || typeof element.getBoundingClientRect !== 'function'){
       return null;
     }
@@ -3197,7 +3575,7 @@
       if(!Number.isFinite(width) || !Number.isFinite(height)){
         return null;
       }
-      return width > 1 && height > 1;
+      return width > minimumExtent && height > minimumExtent;
     }catch(_err){
       return null;
     }
@@ -3309,10 +3687,12 @@
     if(!canvas || !isElementChainVisible(canvas)){
       return false;
     }
-    const box = hasRenderableBox(canvas);
+    // A raster data mark can legitimately occupy a fractional CSS pixel.
+    // Its backing store and projected geometry are independent quantities.
+    const box = hasRenderableBox(canvas, 0);
     const pixelWidth = Number(canvas.width) || 0;
     const pixelHeight = Number(canvas.height) || 0;
-    return (box !== false && pixelWidth > 1 && pixelHeight > 1) || box === true;
+    return box !== false && pixelWidth > 0 && pixelHeight > 0;
   }
 
   function hasRenderableSelectedContent(scope, contentSelectors){
@@ -3345,6 +3725,26 @@
     return false;
   }
 
+  // A finished Cartesian scene need not contain a visible data mark: the
+  // ordinary axis range may exclude every observation. Require both the
+  // existing committed frame and its owner-published layout, not bare axes.
+  function hasPublishedCartesianScene(scope, owner){
+    if(!owner?.tabId || !owner?.component) return false;
+    return collectScopeElements(scope, 'svg[data-cartesian-layout-complete="true"]').some(svg => {
+      const frame = svg.closest('[data-graph-frame-publication]');
+      if(!frame || !scope.contains(frame) || frame.dataset.graphFramePublication !== 'committed'
+        || frame.dataset.graphFrameOwnerTabId !== String(owner.tabId)
+        || frame.dataset.graphFrameComponent !== owner.component
+        || !isElementChainVisible(svg) || hasRenderableBox(svg) === false) return false;
+      const provenance = Shared.cartesianLayout?.capturePublicationProvenance?.(svg, owner);
+      return provenance?.complete === true
+        && ['cartesianPlotWidth', 'cartesianPlotHeight'].every(key => {
+          const value = Number(svg.dataset[key]);
+          return Number.isFinite(value) && value > 0;
+        });
+    });
+  }
+
   namespace.hasRenderableGraphContent = function hasRenderableGraphContent(root, options = {}){
     if(!root || typeof root.querySelector !== 'function'){
       return false;
@@ -3374,7 +3774,8 @@
         continue;
       }
       if(contentSelectors.length > 0){
-        if(hasRenderableSelectedContent(scope, contentSelectors)){
+        if(hasRenderableSelectedContent(scope, contentSelectors)
+          || hasPublishedCartesianScene(scope, options.owner)){
           return true;
         }
         continue;
@@ -3411,7 +3812,7 @@
   };
 
   namespace.canReuseLiveDom = function canReuseLiveDom(tab, meta = {}){
-    if(!tab || !tab.id || !tab.type || meta.forceReload === true){
+    if(!tab || !tab.id || !tab.type || meta.forceReload === true || !namespace.canReuseOwnerDrawPublication(tab)){
       return false;
     }
     const root = meta.root || Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || Shared.workspaceTabs?.getSessionRecord?.(tab, tab.type)?.dom?.root || null;
@@ -4100,6 +4501,9 @@
       }
       return Number(meta.asyncGeneration) === Number(scope.generation);
     }
+    function notifySettlement(tabId, reason){
+      namespace.emitLifecycleEvent({componentKey:key,tabId,action:'async-settled',reason});
+    }
     return {
       getMeta: makeMeta,
       isCurrent,
@@ -4120,10 +4524,14 @@
         const scope = getScope(scoped.tabId);
         const timer = global.setTimeout(() => {
           scope.timers.delete(timer);
-          if(isCurrent(scoped)){
-            fn(scoped);
-          }else{
-            debug('Debug: lifecycle async timeout skipped stale scope', { componentKey: key, tabId: scoped.tabId });
+          try{
+            if(isCurrent(scoped)){
+              fn(scoped);
+            }else{
+              debug('Debug: lifecycle async timeout skipped stale scope', { componentKey: key, tabId: scoped.tabId });
+            }
+          }finally{
+            notifySettlement(scoped.tabId,scoped.reason || 'owner-timeout');
           }
         }, Math.max(0, Number(delay) || 0));
         scope.timers.add(timer);
@@ -4134,11 +4542,12 @@
           return false;
         }
         let cleared = false;
-        tabScopes.forEach(scope => {
+        tabScopes.forEach((scope,tabId) => {
           if(scope?.timers?.has?.(timer)){
             try{ global.clearTimeout(timer); }catch(_err){}
             scope.timers.delete(timer);
             cleared = true;
+            notifySettlement(tabId,'owner-timeout-cancelled');
           }
         });
         return cleared;
@@ -4160,13 +4569,19 @@
           if(entry){
             scope.rafs.delete(entry);
           }
-          if(isCurrent(scoped)){
-            fn(scoped);
-          }else{
-            debug('Debug: lifecycle async frame skipped stale scope', { componentKey: key, tabId: scoped.tabId });
-            if(typeof onStale === 'function'){
-              onStale(scoped);
+          try{
+            if(isCurrent(scoped)){
+              fn(scoped);
+            }else{
+              debug('Debug: lifecycle async frame skipped stale scope', { componentKey: key, tabId: scoped.tabId });
+              if(typeof onStale === 'function'){
+                onStale(scoped);
+              }
             }
+          }finally{
+            // A synchronous frame can enqueue further owner work. Notify only
+            // after its callback has established the resulting barrier state.
+            notifySettlement(scoped.tabId,scoped.reason || 'owner-frame');
           }
         });
         entry = { id: raf, cancel };
@@ -4178,7 +4593,7 @@
           return false;
         }
         let cancelled = false;
-        tabScopes.forEach(scope => {
+        tabScopes.forEach((scope,tabId) => {
           if(!scope?.rafs){
             return;
           }
@@ -4187,6 +4602,7 @@
               try{ entry.cancel(entry.id); }catch(_err){}
               scope.rafs.delete(entry);
               cancelled = true;
+              notifySettlement(tabId,'owner-frame-cancelled');
             }
           });
         });
@@ -4217,18 +4633,23 @@
         const scope = getScope(scoped.tabId);
         const wrapped = Promise.resolve(promise)
           .then(value => {
-            scope.promises.delete(wrapped);
             if(isCurrent(scoped) && typeof onResolve === 'function'){
               return onResolve(value, scoped);
             }
             return value;
           })
           .catch(err => {
-            scope.promises.delete(wrapped);
             if(isCurrent(scoped) && typeof onReject === 'function'){
               return onReject(err, scoped);
             }
             throw err;
+          })
+          .finally(() => {
+            // Acceptance callbacks can themselves publish asynchronously.
+            // Release the owner barrier only after that work has settled.
+            if(scope.promises.delete(wrapped)){
+              notifySettlement(scoped.tabId,scoped.reason || 'owner-promise');
+            }
           });
         scope.promises.add(wrapped);
         return wrapped;
@@ -4271,6 +4692,7 @@
         scope.rafs.clear();
         scope.promises.clear();
         debug('Debug: lifecycle async scope cancelled', { componentKey: key, tabId: id, generation: scope.generation, reason });
+        notifySettlement(id,reason);
         return true;
       }
     };
@@ -4448,7 +4870,7 @@
         try{
           const result = fn.apply(pending.context, pending.args || []);
           if(result && typeof result.then === 'function'){
-            result.then(() => {
+            const publication = result.then(() => {
               traceMarker?.(tabId, 'component-draw-end', {
                 componentKey: key,
                 reason: meta.reason || options.reason || 'tab-scoped-frame-debounce',
@@ -4465,6 +4887,9 @@
               });
               throw error;
             });
+            // The animation-frame receipt has been consumed, but the
+            // scheduled owner's graph/report publication is still running.
+            scope.runPromise({...meta,tabId},publication);
           }else{
             traceMarker?.(tabId, 'component-draw-end', {
               componentKey: key,
@@ -4704,7 +5129,7 @@
     const lifetime = getRuntimeOwnerLifetime(tab, componentKey);
     return !!lifetime && stamp.lifetime === lifetime.id
       && stamp.sequence === lifetime.sequence
-      && stamp.userRevision === (Number(tab.userRevision) || 0)
+      && stamp.userRevision === getComponentWorkRevision(tab)
       && stamp.payloadVersion === (Number(tab.payloadVersion) || 0);
   }
 
@@ -4748,7 +5173,7 @@
       ? { lifetime: priorStamp.lifetime, sequence: priorStamp.sequence,
           userRevision: priorStamp.userRevision, payloadVersion: priorStamp.payloadVersion }
       : (lifetime ? { lifetime: lifetime.id, sequence: ++lifetime.sequence,
-          userRevision: Number(tab.userRevision) || 0, payloadVersion: Number(tab.payloadVersion) || 0 } : {});
+          userRevision: getComponentWorkRevision(tab), payloadVersion: Number(tab.payloadVersion) || 0 } : {});
     owned.__runtimeOwner = {
       version: lifetime ? 3 : 2,
       componentKey,

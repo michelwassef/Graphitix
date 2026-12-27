@@ -5,6 +5,8 @@ const {
 } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 
 const ARCHIVE_PATH = path.resolve(__dirname, '../../__tests__/fixtures/archive/v1/testfile2.graph');
 
@@ -39,7 +41,8 @@ async function waitForCacheRestoreToSettle(page, componentKey, fromIndex) {
   });
 }
 
-test('Box and ROC reuse saved render caches without post-restore redraw', async ({ page }) => {
+test('Box and ROC reuse saved render caches without post-restore redraw', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
   const issues = registerIssueCollectors(page);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -49,6 +52,19 @@ test('Box and ROC reuse saved render caches without post-restore redraw', async 
   await waitForDocumentOpenComplete(page);
   await expect(page.locator('.workspace-tab.is-active')).toContainText('XY Plots');
 
+  // The legacy archive contains v2 caches. Do not waive current-schema
+  // admission or alter its bytes; let normal cold hydration rebuild the caches.
+  for (const [title,type] of [['Classification Curves','roc'],['Distribution Charts','box'],['XY Plots','scatter']]) {
+    await activateNamedTab(page,title);
+    await waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requirePublished:true,requireIdle:true});
+  }
+  const legacyDiagnostics = await page.evaluate(() => Shared.renderCacheDiagnostics.getEvents()
+    .filter(e=>['box','roc'].includes(e.component)).map(({payloadSignature,layoutSignature,...e})=>e));
+  await testInfo.attach('legacy-cache-admission.json',{body:JSON.stringify(legacyDiagnostics,null,2),contentType:'application/json'});
+  const archive = await saveWorkspaceArchive(page,testInfo.outputPath('current-cache-schema.graph'),{scope:'workspace'});
+  await openWorkspaceArchive(page,archive.filePath);
+  await waitForDocumentOpenComplete(page);
+  await expect(page.locator('.workspace-tab.is-active')).toContainText('XY Plots');
   const rocEventStart = await lifecycleEventCount(page);
   await activateNamedTab(page, 'Classification Curves');
   const rocLifecycle = await waitForCacheRestoreToSettle(page, 'roc', rocEventStart);

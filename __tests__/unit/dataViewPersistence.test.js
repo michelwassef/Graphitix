@@ -9,6 +9,61 @@ describe('dataViewPersistence raw-data and lite-archive contract', () => {
     delete window.Shared;
   });
 
+  test('computed output reconciliation preserves the scientific source and refuses unrelated changes', () => {
+    const { reconcileComputedOutputGraph, HEATMAP_NUMERICAL_VERSION } = window.Shared.dataViewPersistence;
+    const exclusions = {rows:[2],cols:[],cells:[]}, filters = {version:1,columns:{}};
+    const raw = {id:'raw',kind:'raw',data:[['A'],[10],[100]],revision:4,readOnly:false,exclusions,filters};
+    const result = {id:'corr',kind:'derived',data:[['A'],[1]],readOnly:false,sourceViewId:'raw',
+      sourceDatasetRevision:4,computationKey:'heatmap:correlation-matrix',replayable:false,
+      shareExclusions:false,transformSpec:{type:'heatmapCorrelationMatrix',numericalVersion:HEATMAP_NUMERICAL_VERSION}};
+    const graph = (views,activeViewId='raw') => ({views,activeViewId,sharedExclusions:exclusions});
+    const contract = {computationKey:result.computationKey,transformType:result.transformSpec.type,expectOutput:true};
+    const source = {viewId:'raw',revision:4};
+    const compact = {data:raw.data,exclusions,filters};
+    const created = reconcileComputedOutputGraph(compact,graph([raw,result]),contract,source);
+    expect(created.dataViews.views).toEqual([raw,result]);
+    const old = {...compact,dataViews:graph([raw,result],'corr'),activeDataViewId:'corr',
+      exclusions:{rows:[],cols:[],cells:[]}};
+    const removed = reconcileComputedOutputGraph(old,graph([raw]),{...contract,expectOutput:false},source);
+    expect(removed).toEqual({dataViews:undefined,activeDataViewId:undefined,exclusions,filters});
+    const updated = {...result,data:[['A'],[0.8]]};
+    expect(reconcileComputedOutputGraph(old,graph([raw,updated],'corr'),contract,source).dataViews.views[1]).toEqual(updated);
+    expect(reconcileComputedOutputGraph(old,graph([raw,{...result,sourceDatasetRevision:3}],'corr'),contract,source)).toBeNull();
+    expect(reconcileComputedOutputGraph(old,graph([{...raw,exclusions:null},result],'corr'),contract,source)).toBeNull();
+    expect(reconcileComputedOutputGraph(old,graph([{...raw,data:[['A'],[9],[100]]},result],'corr'),contract,source)).toBeNull();
+    expect(reconcileComputedOutputGraph(old,graph([raw,result,{...result,id:'other',computationKey:'other'}],'corr'),contract,source)).toBeNull();
+    expect(reconcileComputedOutputGraph(old,graph([raw,result],'corr'),contract,{...source,revision:3})).toBeNull();
+  });
+
+  test('saved scientific source follows current selected lineage, never a Raw fallback', () => {
+    const {resolveSavedAnalysisSource} = window.Shared.dataViewPersistence;
+    const raw = {id:'raw',kind:'raw',revision:4,data:[['A'],[10],[100]],exclusions:{rows:[2]}};
+    const log = {id:'log',kind:'derived',sourceViewId:'raw',sourceDatasetRevision:4,revision:1,
+      transformSpec:{type:'log10'},data:[['A'],[1],[2]],exclusions:{rows:[1]}};
+    const report = {id:'report',kind:'derived',sourceViewId:'log',sourceDatasetRevision:1,revision:0,
+      transformSpec:{type:'descriptiveStatistics',presentationOnly:true,runtimeOnly:true},
+      replayable:false,computationKey:'test:report',data:[['N'],[2]],exclusions:{rows:[]}};
+    const payload = (selected, views = [raw,log,report]) => ({
+      data:raw.data,activeDataViewId:selected,dataViews:{activeViewId:selected,views}
+    });
+    const compact = {data:raw.data,exclusions:raw.exclusions};
+    expect(resolveSavedAnalysisSource(compact)).toEqual({selectedViewId:'raw',viewId:'raw',data:raw.data,
+      exclusions:raw.exclusions,filters:null});
+    expect(resolveSavedAnalysisSource({...compact,activeDataViewId:'log'})).toBeNull();
+    expect(resolveSavedAnalysisSource(payload('log'))).toEqual({selectedViewId:'log',viewId:'log',
+      data:log.data,exclusions:log.exclusions,filters:null});
+    expect(resolveSavedAnalysisSource({...payload('log'),exclusions:{rows:[2]}}).exclusions).toEqual({rows:[2]});
+    expect(resolveSavedAnalysisSource({...payload('report'),exclusions:{rows:[]}})).toEqual({
+      selectedViewId:'report',viewId:'log',data:log.data,exclusions:log.exclusions,filters:null});
+    expect(resolveSavedAnalysisSource(payload('missing'))).toBeNull();
+    for(const bad of [{sourceDataStale:true},{sourceDatasetRevision:3},{data:undefined}]){
+      expect(resolveSavedAnalysisSource(payload('log',[raw,{...log,...bad}]))).toBeNull();
+    }
+    expect(resolveSavedAnalysisSource({...payload('log'),activeDataViewId:'raw'})).toBeNull();
+    expect(resolveSavedAnalysisSource(payload('report',[raw,{...log,sourceDataStale:true},report]))).toBeNull();
+    expect(resolveSavedAnalysisSource(payload('log',[raw,log,log]))).toBeNull();
+  });
+
   test('retains computed primary identity even when no secondary views exist', () => {
     const {shouldPersistDataViews} = window.Shared.dataViewPersistence;
     const raw = {id:'raw',kind:'raw',title:'Raw',data:[['X'],[1]]};
@@ -355,6 +410,27 @@ describe('DataViews malformed-lineage recovery', () => {
   });
 
   afterEach(() => { delete window.Shared; });
+
+  test('compact replay restores certified revisions throughout a chain but advances changed inputs', () => {
+    const persistence = window.Shared.dataViewPersistence;
+    const manager = window.Shared.dataViews.createManager({componentKey: 'box', initialData: [['A'], [2], [4]]});
+    const first = manager.applyTransform({type: 'add', value: 1}, {sourceViewId: 'raw', headerRows: 1});
+    expect(first.ok).toBe(true);
+    const second = manager.applyTransform({type: 'multiply', value: 2}, {sourceViewId: first.view.id, headerRows: 1});
+    expect(second.ok).toBe(true);
+    const original = manager.serialize({includeData: true});
+    const compact = persistence.prepareDataViewsForLiteArchive(original);
+    const records = compact.views.map((view, index) => index === 0 ? original.views[0] : view);
+    expect(records.slice(1).every(view => !Object.hasOwn(view, 'data'))).toBe(true);
+    const restored = persistence.recomputeDependents(records, 'raw', {reuseCurrent: true, preserveMaterialized: true});
+    expect(restored.views).toEqual(original.views);
+    const changed = records.map((view, index) => index === 0
+      ? {...view, revision: view.revision + 1, data: [['A'], [3], [4]]} : view);
+    const updated = persistence.recomputeDependents(changed, 'raw', {reuseCurrent: true, preserveMaterialized: true});
+    expect(updated.views.slice(1).map(view => view.revision)).toEqual(original.views.slice(1).map(view => view.revision + 1));
+    expect(updated.views[2].data).not.toEqual(original.views[2].data);
+    manager.destroy();
+  });
 
   test('orphan matrices remain recoverable but are never marked current', () => {
     const views = [

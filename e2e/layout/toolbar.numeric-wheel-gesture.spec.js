@@ -13,9 +13,13 @@ if(!HISTOGRAM){
   throw new Error('Missing Histogram workspace harness entry');
 }
 
-async function openHistogramAxisToolbar(page, axisKey = 'y') {
+async function openHistogramAxisToolbar(page, axisKey = 'y', { actualSize = false } = {}) {
   await openComponentFromWelcome(page, HISTOGRAM, { first: true, loadExample: true });
   await clickExpectedExampleButton(page, HISTOGRAM.exampleButtonId);
+  if(actualSize){
+    await page.locator(`#${HISTOGRAM.pageId}:not([hidden])`)
+      .getByRole('button', { name: 'View graph at actual size', exact: true }).click();
+  }
   const axis = page.locator(`#${HISTOGRAM.pageId}:not([hidden]) #histSvg [data-axis-control="1"][data-axis-key="${axisKey}"]`).first();
   await expect(axis).toHaveCount(1, { timeout: 30_000 });
   await axis.dispatchEvent('click');
@@ -76,6 +80,60 @@ function expectMonotonic(values, direction, tolerance = 0.01) {
     }
   }
 }
+
+test('switching Histogram owners settles an outgoing axis wheel frame before the lifecycle checkpoint', async ({ page }) => {
+  test.setTimeout(90_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openHistogramAxisToolbar(page, 'x', { actualSize: true });
+  const firstId = await page.evaluate(() => Main.session.workspaceState.activeTabId);
+  await openComponentFromWelcome(page, HISTOGRAM, { loadExample: true });
+  const secondId = await page.evaluate(() => Main.session.workspaceState.activeTabId);
+  expect(secondId).not.toBe(firstId);
+  await waitForComponentOwnerReady(page, 'hist', { expectedTabId: secondId, requireMountedRoot: true, requireIdle: true });
+  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstId}"]`).click();
+  await waitForComponentOwnerReady(page, 'hist', { expectedTabId: firstId, requireMountedRoot: true, requireIdle: true });
+  await page.locator(`#${HISTOGRAM.pageId}:not([hidden]) #histSvg [data-axis-control="1"][data-axis-key="x"]`).first().dispatchEvent('click');
+  const input = page.locator('.axis-controls-panel[data-open="1"] .axis-controls-panel__field--length input[type="number"]');
+  await expect(input).toBeEnabled();
+  await clearActiveUndoHistory(page);
+  const readOwner = id => page.evaluate(tabId => {
+    const tab = Main.session.workspaceState.tabs.find(entry => entry.id === tabId);
+    const data = tab.layoutState.svgBox.dataset;
+    return { frame: [data.graphWidthPx, data.graphHeightPx], revision: tab.userRevision,
+      payloadSignature: tab.payloadSignature, history: Shared.undoManager.getTabHistoryInfo(tabId) };
+  }, id);
+  const before = await readOwner(firstId);
+  const siblingBefore = await readOwner(secondId);
+  // Keyboard activation dispatches a tab click without a preceding pointerdown.
+  // Enter that actual UI path while the wheel preview is demonstrably live.
+  const preview = await input.evaluate((element, nextId) => new Promise(resolve => {
+    for(let i=0; i<7; i++) element.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -100 }));
+    requestAnimationFrame(() => {
+      const box = document.querySelector('#histPage:not([hidden]) .svgbox');
+      const state = { phase: Shared.workspaceToolbar.getNumericWheelPhase(element),
+        frame: [box.dataset.graphWidthPx, box.dataset.graphHeightPx] };
+      document.querySelector(`#workspaceTabsList .workspace-tab[data-tab-id="${nextId}"]`).click();
+      resolve(state);
+    });
+  }), secondId);
+  expect(preview.phase).toBe('active');
+  expect(preview.frame).not.toEqual(before.frame);
+  await waitForComponentOwnerReady(page, 'hist', { expectedTabId: secondId, requireMountedRoot: true, requireIdle: true });
+  const after = await readOwner(firstId);
+  expect(after.frame).toEqual(preview.frame);
+  expect(after.revision).toBe(before.revision + 1);
+  expect(after.history.stackLength).toBe(before.history.stackLength + 1);
+  expect(await readOwner(secondId)).toEqual(siblingBefore);
+  expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), firstId)).toBe(true);
+  expect((await readOwner(firstId)).frame).toEqual(before.frame);
+  expect(await readOwner(secondId)).toEqual(siblingBefore);
+  expect(await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), firstId)).toBe(true);
+  expect((await readOwner(firstId)).frame).toEqual(after.frame);
+  expect(await readOwner(secondId)).toEqual(siblingBefore);
+  expect(issues.critical).toEqual([]);
+});
 
 test('axis thickness wheel burst is monotonic, uses the declared step, and records one undoable gesture', async ({ page }, testInfo) => {
   test.setTimeout(90_000);
@@ -157,7 +215,7 @@ for(const axisKey of ['x', 'y']){
     const issues = registerIssueCollectors(page);
     await installLocalCdnOverrides(page);
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-    const { panel } = await openHistogramAxisToolbar(page, axisKey);
+    const { panel } = await openHistogramAxisToolbar(page, axisKey, { actualSize: true });
 
     const lengthInput = panel.locator('.axis-controls-panel__field--length input[type="number"]');
     await expect(lengthInput).toHaveCount(1);
@@ -212,7 +270,7 @@ for(const axisKey of ['x', 'y']){
     const issues = registerIssueCollectors(page);
     await installLocalCdnOverrides(page);
     await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
-    const { panel } = await openHistogramAxisToolbar(page, axisKey);
+    const { panel } = await openHistogramAxisToolbar(page, axisKey, { actualSize: true });
     await clearActiveUndoHistory(page);
 
     const lengthInput = panel.locator('.axis-controls-panel__field--length input[type="number"]');
@@ -246,7 +304,10 @@ for(const axisKey of ['x', 'y']){
       return {
         input: Number(input?.value),
         step: Number(input?.step),
-        boxDimension: rect?.[dimensionKey] || 0
+        boxDimension: rect?.[dimensionKey] || 0,
+        revision: Main.session.getActiveTab().userRevision,
+        savedFrame: ['graphWidthPx', 'graphHeightPx'].map(key => Main.session.getActiveTab().layoutState.svgBox.dataset[key]),
+        history: Shared.undoManager.getTabHistoryInfo(Main.session.getActiveTab().id)
       };
     }, { pageId: HISTOGRAM.pageId, dimensionKey });
     expect(before.step).toBeGreaterThan(0);
@@ -277,7 +338,10 @@ for(const axisKey of ['x', 'y']){
             input: Number(input.value),
             boxDimension: rect?.[dimensionKey] || 0,
             phase: window.Shared?.workspaceToolbar?.getNumericWheelPhase?.(input) || null,
-            requests: (window.__numericWheelResizeRequests || []).slice()
+            requests: (window.__numericWheelResizeRequests || []).slice(),
+            revision: Main.session.getActiveTab().userRevision,
+            savedFrame: ['graphWidthPx', 'graphHeightPx'].map(key => Main.session.getActiveTab().layoutState.svgBox.dataset[key]),
+            history: Shared.undoManager.getTabHistoryInfo(Main.session.getActiveTab().id)
           });
         });
       })
@@ -288,6 +352,7 @@ for(const axisKey of ['x', 'y']){
       dimensionKey
     });
 
+    await testInfo.attach(`axis-${axisKey}-length-wheel-live.json`, {body:JSON.stringify({before,burst},null,2),contentType:'application/json'});
     const requestsDuringBurst = burst.requests || [];
     expect(requestsDuringBurst.length).toBeGreaterThan(0);
     expect(
@@ -303,6 +368,9 @@ for(const axisKey of ['x', 'y']){
     expectMonotonic(burst.rawInputValues, 'increase');
     expect(burst.input).toBeGreaterThan(before.input);
     expect(burst.boxDimension).toBeGreaterThan(before.boxDimension);
+    expect(burst.revision).toBe(before.revision);
+    expect(burst.savedFrame).toEqual(before.savedFrame);
+    expect(burst.history).toEqual(before.history);
 
     await waitForNumericWheelCommit(
       page,
@@ -322,7 +390,11 @@ for(const axisKey of ['x', 'y']){
       return {
         boxDimension: rect?.[dimensionKey] || 0,
         requests,
-        canUndo: !!window.Shared?.undoManager?.canUndo?.()
+        canUndo: !!window.Shared?.undoManager?.canUndo?.(),
+        revision: Main.session.getActiveTab().userRevision,
+        savedFrame: ['graphWidthPx', 'graphHeightPx'].map(key => Main.session.getActiveTab().layoutState.svgBox.dataset[key]),
+        liveFrame: ['graphWidthPx', 'graphHeightPx'].map(key => box.dataset[key]),
+        history: Shared.undoManager.getTabHistoryInfo(Main.session.getActiveTab().id)
       };
     }, { pageId: HISTOGRAM.pageId, dimensionKey });
 
@@ -334,6 +406,11 @@ for(const axisKey of ['x', 'y']){
     expect(liveRefinements).toHaveLength(0);
     expect(finalRefinements.length).toBeLessThanOrEqual(6);
     expect(after.canUndo).toBe(true);
+    expect(after.revision).toBe(before.revision + 1);
+    expect(after.savedFrame).not.toEqual(before.savedFrame);
+    expect(after.savedFrame).toEqual(after.liveFrame);
+    expect(after.history.stackLength).toBe(before.history.stackLength + 1);
+    expect(after.history.pointer).toBe(before.history.pointer + 1);
 
     const lastLiveDimension = burst.boxDimension;
     expect(
@@ -349,6 +426,13 @@ for(const axisKey of ['x', 'y']){
       return rect?.[dimensionKey] || 0;
     }, { pageId: HISTOGRAM.pageId, dimensionKey });
     expect(Math.abs(undoneDimension - before.boxDimension)).toBeLessThanOrEqual(4);
+    const readSavedFrame = () => page.evaluate(() => ['graphWidthPx', 'graphHeightPx'].map(key => Main.session.getActiveTab().layoutState.svgBox.dataset[key]));
+    expect(await readSavedFrame()).toEqual(before.savedFrame);
+    expect(await page.evaluate(() => Shared.undoManager.getTabHistoryInfo(Main.session.getActiveTab().id).pointer)).toBe(before.history.pointer);
+    expect(await page.evaluate(() => Shared.undoManager.redo())).toBe(true);
+    await waitForHistogramDimension(page, dimensionKey, after.boxDimension);
+    expect(await readSavedFrame()).toEqual(after.savedFrame);
+    expect(await page.evaluate(() => Shared.undoManager.getTabHistoryInfo(Main.session.getActiveTab().id))).toEqual(after.history);
 
     await testInfo.attach(`axis-${axisKey}-length-wheel-samples.json`, {
       body: Buffer.from(JSON.stringify({ before, burst, after, issues: issues.all }, null, 2), 'utf8'),

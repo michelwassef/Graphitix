@@ -413,210 +413,6 @@
     }
   }
 
-  function buildTabSnapshotSignature(snapshot){
-    if(!snapshot){
-      return '__null__';
-    }
-    return [
-      normalizeTabId(snapshot.tabId || ''),
-      serializeComparable(snapshot.payload),
-      serializeComparable(snapshot.layoutState),
-      serializeComparable(snapshot.sharedState),
-      serializeComparable({
-        previewMarkup: snapshot.previewMarkup,
-        previewMeta: snapshot.previewMeta,
-        previewSignature: snapshot.previewSignature,
-        payloadSignature: snapshot.payloadSignature,
-        layoutSignature: snapshot.layoutSignature
-      })
-    ].join('::');
-  }
-
-  function captureTabState(tabLike, options = {}){
-    const tab = resolveTabFromValue(tabLike);
-    if(!tab){
-      return null;
-    }
-    const session = resolveSession();
-    const tabId = normalizeTabId(tab.id);
-    const activeTabId = resolveActiveTabId();
-    if(options.persistActive !== false && session && typeof session.persistActiveTabState === 'function' && activeTabId && tabId === activeTabId){
-      try{
-        session.persistActiveTabState(tab, {
-          reason: options.reason || 'undo-capture',
-          origin: 'lifecycle',
-          forcePreviewCapture: options.forcePreviewCapture === true
-        });
-      }catch(err){
-        console.error('Shared.undoManager captureTabState persist error', err);
-      }
-    }
-    const snapshot = {
-      tabId,
-      type: String(tab.type || '').trim() || null,
-      title: tab.title || '',
-      payload: cloneValue(tab.payload || null),
-      payloadSignature: tab.payloadSignature || null,
-      layoutState: cloneValue(tab.layoutState || null),
-      layoutSignature: tab.layoutSignature || null,
-      sharedState: cloneValue(tab.sharedState || { runtime: {}, resources: {}, styles: {}, metadata: {} }),
-      previewMarkup: tab.previewMarkup || null,
-      previewSignature: tab.previewSignature || null,
-      previewMeta: cloneValue(tab.previewMeta || null)
-    };
-    snapshot.signature = buildTabSnapshotSignature(snapshot);
-    undoDebug('Debug: undo captured tab state', {
-      tabId,
-      type: snapshot.type,
-      reason: options.reason || 'undo-capture',
-      hasPayload: !!snapshot.payload,
-      hasLayout: !!snapshot.layoutState
-    });
-    return snapshot;
-  }
-
-  function ensureTabSharedState(tab, sharedState){
-    const nextSharedState = sharedState && typeof sharedState === 'object'
-      ? cloneValue(sharedState)
-      : { runtime: {}, resources: {}, styles: {}, metadata: {} };
-    tab.sharedState = nextSharedState;
-    try{
-      Shared.workspaceTabs?.ensureTabState?.(tab);
-    }catch(err){
-      console.error('Shared.undoManager ensureTabSharedState error', err);
-    }
-    return tab.sharedState;
-  }
-
-  function applyTabState(snapshot, options = {}){
-    if(!snapshot || !snapshot.tabId){
-      return false;
-    }
-    const tab = resolveTabFromValue(snapshot.tabId);
-    const session = resolveSession();
-    if(!tab || !session){
-      return false;
-    }
-    const payloadClone = cloneValue(snapshot.payload || null);
-    const layoutClone = cloneValue(snapshot.layoutState || null);
-    const sharedStateClone = cloneValue(snapshot.sharedState || { runtime: {}, resources: {}, styles: {}, metadata: {} });
-    const reason = options.reason || 'undo-apply-tab-state';
-    try{
-      if(typeof session.assignTabPayload === 'function'){
-        session.assignTabPayload(tab, payloadClone, { reason });
-      }else{
-        tab.payload = payloadClone;
-      }
-      tab.payloadSignature = snapshot.payloadSignature || serializeComparable(payloadClone);
-      tab.layoutState = layoutClone;
-      tab.layoutSignature = snapshot.layoutSignature || serializeComparable(layoutClone);
-      ensureTabSharedState(tab, sharedStateClone);
-      tab.previewMarkup = snapshot.previewMarkup || null;
-      tab.previewSignature = snapshot.previewSignature || null;
-      tab.previewMeta = cloneValue(snapshot.previewMeta || null);
-      if(typeof session.markTabUserModified === 'function'){
-        session.markTabUserModified(tab, reason, {
-          origin: 'user',
-          affectsPayload: false
-        });
-      }else if(typeof session.markSessionDirty === 'function'){
-        session.markSessionDirty(reason, {
-          tabId: tab.id,
-          type: tab.type || snapshot.type || null,
-          origin: 'user'
-        });
-      }
-    }catch(err){
-      console.error('Shared.undoManager applyTabState assign error', err);
-      return false;
-    }
-
-    const activeTabId = resolveActiveTabId();
-    if(activeTabId && activeTabId === snapshot.tabId){
-      const type = String(tab.type || snapshot.type || '').trim();
-      const workspaces = global.Main?.components?.registry || null;
-      const config = workspaces?.[type] || null;
-      try{
-        if(config && global.Main?.domControls?.applyWorkspacePayload){
-          global.Main.domControls.applyWorkspacePayload(config, cloneValue(payloadClone), {
-            reason,
-            tabId: tab.id,
-            skipPayloadSizing: false,
-            payloadSizingOptions: {
-              context: reason,
-              forceExact: true,
-              preserveAspectLock: true,
-              updateAspectRatio: true,
-              updateDefaults: true
-            }
-          });
-        }
-      }catch(err){
-        console.error('Shared.undoManager applyTabState workspace payload error', err);
-      }
-      try{
-        if(config && typeof config.applyLayoutState === 'function'){
-          config.applyLayoutState(cloneValue(layoutClone), {
-            reason,
-            tabId: tab?.id || null,
-            resetStyles: true,
-            resetDataset: true
-          });
-        }else if(Shared.componentLayout?.applyStateFor && type){
-          Shared.componentLayout.applyStateFor(type, cloneValue(layoutClone), {
-            reason,
-            tabId: tab?.id || null,
-            resetStyles: true,
-            resetDataset: true
-          });
-        }
-      }catch(err){
-        console.error('Shared.undoManager applyTabState layout error', err);
-      }
-      try{
-        if(Shared.workspaceTabs?.applySharedPayloadState){
-          Shared.workspaceTabs.applySharedPayloadState(tab, type, payloadClone, config, { reason });
-        }
-      }catch(err){
-        console.error('Shared.undoManager applyTabState shared payload error', err);
-      }
-      try{
-        if(Shared.workspaceTabs?.applyRuntimeState){
-          Shared.workspaceTabs.applyRuntimeState(tab, type, config, { reason });
-        }
-      }catch(err){
-        console.error('Shared.undoManager applyTabState runtime error', err);
-      }
-      try{
-        if(config && typeof config.draw === 'function'){
-          config.draw();
-        }
-      }catch(err){
-        console.error('Shared.undoManager applyTabState draw error', err);
-      }
-    }
-    try{
-      if(global.Main?.previews?.syncTabPreviewIndicator){
-        global.Main.previews.syncTabPreviewIndicator(tab);
-      }
-    }catch(err){
-      console.error('Shared.undoManager applyTabState preview error', err);
-    }
-    try{
-      if(global.Main?.tabs?.renderTabs){
-        global.Main.tabs.renderTabs();
-      }
-    }catch(err){
-      console.error('Shared.undoManager applyTabState renderTabs error', err);
-    }
-    undoDebug('Debug: undo applied tab state', {
-      tabId: snapshot.tabId,
-      type: snapshot.type || tab.type || null,
-      reason
-    });
-    return true;
-  }
-
   function getStateSnapshot(meta = {}){
     const requestedTabId = normalizeTabId(meta.tabId || meta.viewTabId || resolveActiveTabId() || '');
     const fallbackGlobal = requestedTabId ? false : true;
@@ -688,7 +484,7 @@
     return '';
   }
 
-  function pushEntryToBucket(entry){
+  function pushEntryToBucket(entry, {deferNotification} = {}){
     const tabId = normalizeTabId(entry.tabId || '');
     const key = entry.sharedScope ? `shared:${entry.sharedScope}` : tabId;
     if(entry.sharedScope && !sharedScopes.has(key)) throw new Error('Shared history scope is not registered.');
@@ -715,8 +511,12 @@
       length: bucket.stack.length,
       pointer: bucket.pointer
     });
-    releaseEntries(discarded);
-    notifyChange('record', { tabId });
+    const notify = () => {
+      releaseEntries(discarded);
+      notifyChange('record', { tabId });
+    };
+    if(deferNotification) deferNotification(notify);
+    else notify();
     return true;
   }
 
@@ -772,6 +572,7 @@
         label: input.label || (element ? `state:${describeElement(element)}` : 'state-change'),
         scope: input.scope || (element ? inferScope(element) : null),
         tabId,
+        sourceHistory: input.sourceHistory === true,
         sessionCommit: input.sessionCommit !== false,
         sessionReason: input.sessionReason || input.label || null,
         affectsPayload: input.affectsPayload !== false,
@@ -786,9 +587,13 @@
     return {
       label: input.label || 'action',
       sharedScope: input.sharedScope || null,
+      sourceComposition: input.sourceComposition || null,
+      sourceStructureHistory: input.sourceStructureHistory || null,
+      prepareSourceRebase: input.prepareSourceRebase || null,
       async: input.async === true,
       onDiscard: typeof input.onDiscard === 'function' ? input.onDiscard : undefined,
       ownerIds: Array.isArray(input.ownerIds) ? input.ownerIds.map(normalizeTabId) : [],
+      sourceHistory: input.sourceHistory === true,
       scope: input.scope || null,
       tabId,
       sessionCommit: input.sessionCommit === true,
@@ -815,7 +620,7 @@
     return null;
   }
 
-  function recordAction(entry){
+  function recordAction(entry, options){
     if(!entry || typeof entry.undo !== 'function'){
       return false;
     }
@@ -834,7 +639,7 @@
       });
       return true;
     }
-    const recorded = pushEntryToBucket(entry);
+    const recorded = pushEntryToBucket(entry, options);
     if(recorded){
       markSessionMutationForEntry(entry);
     }
@@ -888,6 +693,7 @@
         label: tx.label || single.label || 'transaction',
         scope: tx.scope || single.scope || null,
         tabId: tx.tabId || single.tabId || '',
+        sourceHistory: single.sourceHistory === true,
         undo: single.undo,
         redo: typeof single.redo === 'function' ? single.redo : undefined
       };
@@ -897,6 +703,7 @@
       label: tx.label || 'transaction',
       scope: tx.scope || null,
       tabId: tx.tabId || '',
+      sourceHistory: entries.some(entry => entry.sourceHistory === true),
       undo: () => {
         for(let i = entries.length - 1; i >= 0; i -= 1){
           const entry = entries[i];
@@ -927,8 +734,28 @@
     };
   }
 
-  undoNamespace.record = function record(entry){
-    return recordAction(normalizeUndoEntry(entry, 'action'));
+  undoNamespace.record = function record(entry, options){
+    return recordAction(normalizeUndoEntry(entry, 'action'),options);
+  };
+
+  // Compose two already accepted source endpoints, never two replay callbacks.
+  // The cut must still be the current shared command for every affected owner.
+  undoNamespace.replaceCurrentSharedSource = function replaceCurrentSharedSource(token, input){
+    const entry = normalizeUndoEntry(input, 'action');
+    if(!token || !entry?.sharedScope || entry.async || entry.onDiscard || pendingReplay) return false;
+    const key = `shared:${entry.sharedScope}`;
+    const bucket = histories.get(key);
+    const previous = bucket?.stack[bucket.pointer];
+    const owners = sharedScopes.get(key)?.owners();
+    if(!owners?.length || previous?.sourceComposition !== token || previous.tabId !== entry.tabId
+      || owners.some(id => selectHistoryEntry(id,'undo')?.entry !== previous
+        || !!getMatchingTransaction({tabId:id})
+        || historyBucketsForTab(id).some(item => item.pointer !== item.stack.length-1))) return false;
+    entry.sequence = ++historySequence;
+    bucket.stack[bucket.pointer] = entry;
+    bucket.updatedAt = Date.now();
+    notifyChange('record', { tabId:entry.tabId });
+    return true;
   };
 
   undoNamespace.recordStateChange = function recordStateChange(opts){
@@ -1101,34 +928,468 @@
     return performHistoryCommand(command, options || {});
   };
 
-  undoNamespace.captureTabState = function(tabLike, options = {}){
-    return captureTabState(tabLike, options || {});
-  };
-
-  undoNamespace.applyTabState = function(snapshot, options = {}){
-    return applyTabState(snapshot, options || {});
-  };
-
-  undoNamespace.recordTabStateChange = function recordTabStateChange(options = {}){
-    const from = options.from || null;
-    const to = options.to || null;
-    if(!from || !to){
-      return false;
+  // Apply only leaves changed by the compiler. Historical values outside
+  // that change (including other properties of a styled dataset) have no
+  // authority over the current owner.
+  function sameOwnerFields(a,b){
+    if(Object.is(a,b)) return true;
+    if(a instanceof Map || b instanceof Map){
+      return a instanceof Map && b instanceof Map && a.size === b.size
+        && [...a].every(([key,value])=>b.has(key) && sameOwnerFields(value,b.get(key)));
     }
-    const fromSignature = from.signature || buildTabSnapshotSignature(from);
-    const toSignature = to.signature || buildTabSnapshotSignature(to);
-    if(fromSignature === toSignature){
-      return false;
+    if(!a || !b || typeof a !== 'object' || typeof b !== 'object'
+      || Array.isArray(a) !== Array.isArray(b)) return false;
+    if(Array.isArray(a)){
+      // Canonical arrays are sequences, not bags of runtime properties.
+      // Compare every authored index, including sparse-array presence;
+      // matrix acceleration metadata is not part of an archived endpoint.
+      if(a.length!==b.length) return false;
+      for(let index=0;index<a.length;index++){
+        if(Object.hasOwn(a,index)!==Object.hasOwn(b,index)||!sameOwnerFields(a[index],b[index])) return false;
+      }
+      return true;
     }
-    const tabId = normalizeTabId(options.tabId || to.tabId || from.tabId || '');
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length
+      && keys.every(key => Object.hasOwn(b,key) && sameOwnerFields(a[key],b[key]));
+  }
+
+  function replayAppearanceChange(current, from, to, accepted){
+    // When recording, the compiler defines ownership; the accepted value
+    // defines representation (including absent fields). Replay uses to itself.
+    if(arguments.length === 3) accepted = to;
+    if(sameOwnerFields(from,to)) return current;
+    if(from instanceof Map || to instanceof Map){
+      const entries = new Map(current instanceof Map ? current : []);
+      const keys = new Set([...(from instanceof Map ? from.keys() : []), ...(to instanceof Map ? to.keys() : [])]);
+      for(const key of keys){
+        const value = replayAppearanceChange(entries.get(key), from?.get(key), to?.get(key), accepted?.get(key));
+        if(value === undefined) entries.delete(key);
+        else entries.set(key,value);
+      }
+      return entries.size || accepted !== undefined ? entries : undefined;
+    }
+    const container = value => value !== null && typeof value === 'object';
+    if((container(from) || from === undefined) && (container(to) || to === undefined)
+      && (from === undefined || to === undefined || Array.isArray(from) === Array.isArray(to))){
+      const array = Array.isArray(from) || Array.isArray(to);
+      const base = container(current) && Array.isArray(current) === array ? current : (array ? [] : {});
+      const keys = new Set([...Object.keys(from || {}), ...Object.keys(to || {})]);
+      const entries = new Map(Object.entries(base));
+      for(const key of keys){
+        const value = replayAppearanceChange(entries.get(key), from?.[key], to?.[key], accepted?.[key]);
+        if(value === undefined) entries.delete(key);
+        else entries.set(key, value);
+      }
+      if(!entries.size && accepted === undefined) return undefined;
+      return array ? Object.assign([], Object.fromEntries(entries)) : Object.fromEntries(entries);
+    }
+    return cloneValue(accepted);
+  }
+
+  function appearanceSnapshot(payload){
+    return { config: cloneValue(payload.config || {}), style: cloneValue(payload.style) };
+  }
+
+  // Source history and presentation history can advance independently on
+  // linked tabs. Rebase both ends of a presentation change through the same
+  // physical-column planner used by the source transaction, never by label.
+  function rebaseAppearanceHistory(tab, original, snapshot, current){
+    const { record, binding, payload } = original;
+    if(!record || !current || record.id !== current.id) return null;
+    const api = Shared.linkedDatasets;
+    const columnChange = api.sourceAxisChanged(record, current, 'column');
+    const summary = api.isSummaryProjection(binding?.projection);
+    const rowChange = summary && api.sourceAxisChanged(record, current, 'row');
+    const source = { ...payload, ...snapshot };
+    let roleChange = null;
+    if(!summary && tab.type === 'box'){
+      const currentPayload=tab.payload;
+      const from=api.describeGroupedSourceRoles(source,record);
+      const to=api.describeGroupedSourceRoles(currentPayload,current);
+      if(from || to){
+        if(!from || !to) return null;
+        if(from.span!==to.span || from.count!==to.count){
+          roleChange={from,to,before:record,after:current};
+        }
+      }
+    }
+    if(!columnChange && !rowChange && !roleChange) return snapshot;
+    const component = global.Components?.[tab.type];
+    if(typeof component?.planLinkedColumnTransform !== 'function') return null;
+    if(summary){
+      const layouts = api.describeSummaryAxisOwners([tab], current, columnChange ? 'dataset' : 'condition');
+      const groups = layouts?.get(tab.id)?.groups.map(group => group.id);
+      if(!groups) return null;
+      const projected = api.projectSummaryAxes(source, binding, record, current, new Map(), groups);
+      if(!projected) return null;
+      const planned = component.planLinkedColumnTransform(source, projected.transform,
+        projected.payload.data, projected.transform.exclusions(source.exclusions), projected);
+      return planned && appearanceSnapshot(planned);
+    }
+    if(binding?.projection || binding?.computed) return null;
+    const transform = api.columnIdentityTransform(record.columnIds, current.columnIds);
+    const planned = component.planLinkedColumnTransform({ ...source, data: record.cells }, transform,
+      current.cells, transform.exclusions(source.exclusions),null,roleChange);
+    return planned && appearanceSnapshot(planned);
+  }
+
+
+
+  function capturePresentationOwner(tab){
+    const session = resolveSession(), document = session?.workspaceState;
+    if(!document?.tabs?.includes(tab)) return null;
+    const datasetId = tab.datasetId || null;
+    const datasetRevision = datasetId ? session.linkedDatasetStore?.get(datasetId)?.revision : null;
+    if(datasetId && !Number.isSafeInteger(datasetRevision)) return null;
+    return {
+      tab, session, document, tabs: document.tabs, generation: document.documentGeneration,
+      type: tab.type, payload: tab.payload, layout: tab.layoutState, revision: presentationWorkRevision(tab),
+      datasetId, datasetRevision
+    };
+  }
+
+  // A visibility-only preference edit advances save coverage without retiring
+  // pending presentation work. Real data and layout edits still retire it.
+  function presentationWorkRevision(tab){
+    const session = resolveSession();
+    return typeof session?.getComponentWorkRevision === 'function'
+      ? session.getComponentWorkRevision(tab)
+      : (Number(tab?.userRevision) || 0);
+  }
+
+  function isPresentationOwnerCurrent(receipt){
+    if(!receipt) return false;
+    const {tab, session, document, tabs, datasetId, datasetRevision} = receipt;
+    return resolveSession() === session && session.workspaceState === document
+      && document.tabs === tabs && tabs.includes(tab)
+      && document.documentGeneration === receipt.generation && tab.type === receipt.type
+      && tab.payload === receipt.payload && tab.layoutState === receipt.layout
+      && presentationWorkRevision(tab) === receipt.revision && !tab.linkedDatasetProjectionPending
+      && (tab.datasetId || null) === datasetId
+      && (!datasetId || session.linkedDatasetStore.get(datasetId)?.revision === datasetRevision);
+  }
+
+  // Project presentation provisionally under the existing owner restore
+  // transaction. Durable state and history change only after acceptance.
+  async function commitPresentation(tab, payload, layout, options = {}){
+    const receipt = options.receipt || capturePresentationOwner(tab);
+    if(receipt?.tab !== tab) return false;
+    const {session} = receipt;
+    const active = resolveActiveTab() === tab;
+    const controls = global.Main.domControls;
+    const token = controls.getActivationSequence?.();
+    const ownerActive = () => resolveActiveTab() === tab && controls.isActivationCurrent?.(token) !== false;
+    const ownerCurrent = () => isPresentationOwnerCurrent(receipt) && (!active || ownerActive());
+    const isCurrent = () => ownerCurrent() && options.isCurrent?.() !== false;
+    const payloadChanged = payload !== undefined
+      && serializeComparable(payload) !== serializeComparable(receipt.payload);
+    const layoutChanged = layout !== undefined
+      && serializeComparable(layout) !== serializeComparable(receipt.layout);
+    const sizingChanged = payloadChanged
+      && serializeComparable(payload?.meta?.graphSizing) !== serializeComparable(receipt.payload?.meta?.graphSizing);
+    const reason = options.reason || 'presentation-change';
+    const workspace = global.Main?.components?.registry?.[tab.type];
+    const meta = {
+      tab, tabId: tab.id, type: tab.type, reason, styleOnly: true,
+      skipDataLoad: true, viewOnly: true, skipDraw: true, skipSchedule: true,
+      canCommit: isCurrent, workspaceActivationToken: token,
+      sessionGeneration: Shared.workspaceTabs?.getSessionRecord?.(tab, tab.type)?.generation || 0,
+      skipPayloadSizing: layoutChanged || !sizingChanged
+    };
+    const fontState=Shared.workspaceTabs;
+    const fontsChanged=payloadChanged && fontState?.readPayloadFontStyles
+      && !sameOwnerFields(fontState.readPayloadFontStyles(tab,receipt.payload),fontState.readPayloadFontStyles(tab,payload));
+    const projectAcceptedOwner=fontsChanged ? ()=>{
+      fontState.projectAcceptedFontStyles(tab,fontState.readPayloadFontStyles(tab,tab.payload));
+    } : undefined;
+    const commit = () => payloadChanged
+      ? session.commitTabPayload(tab, payload, {
+        reason, origin: 'user', installAcceptedOwner:options.installAcceptedOwner,projectAcceptedOwner,
+        ...(layoutChanged ? {presentationLayout:layout} : {})
+      }) === true
+      : session.commitTabLayout(tab, layout, {reason,installAcceptedOwner:options.installAcceptedOwner}) === true;
+    if(!isCurrent()) return false;
+    if(!payloadChanged && !layoutChanged){
+      options.installAcceptedOwner?.();
+      return true;
+    }
+    if(!active){
+      if(!commit()) return false;
+      global.Main?.previews?.syncTabPreviewIndicator?.(tab);
+      return true;
+    }
+    if(!workspace || tab.activationError) return false;
+    const end = Shared.componentLifecycle.beginRestoreTransaction(tab.type, {
+      ...meta, passiveControls: true, suppressDraw: true
+    });
+    let payloadAttempted = false, layoutAttempted = false, accepted = false;
+    const applyLayout = (value, projectionMeta) => workspace.applyLayoutState(cloneValue(value), {
+      ...projectionMeta, resetStyles: true, resetDataset: true
+    });
+    try{
+      if(payloadChanged){
+        payloadAttempted = true;
+        const result = controls.applyWorkspacePayload(workspace, cloneValue(payload), meta);
+        if((result?.then ? await result : result) === false || !isCurrent()) return false;
+      }
+      if(layoutChanged){
+        layoutAttempted = true;
+        const result = applyLayout(layout, meta);
+        if((result?.then ? await result : result) === false || !isCurrent()) return false;
+      }
+      accepted = commit();
+    }catch(error){
+      console.error('Presentation projection failed', error);
+    }finally{
+      try{
+        if(!accepted && ownerCurrent()){
+          // A refused second stage must not leave the first stage installed.
+          // Reproject only the pre-edit presentation of this still-current owner.
+          const rollbackMeta = {...meta, reason: reason + ':rollback', skipPayloadSizing: true, canCommit: ownerCurrent};
+          if(payloadAttempted){
+            const result = controls.applyWorkspacePayload(workspace, cloneValue(receipt.payload), rollbackMeta);
+            if((result?.then ? await result : result) === false) console.error('Presentation rollback refused payload');
+          }
+          if(ownerCurrent() && (layoutAttempted || sizingChanged)){
+            const result = applyLayout(receipt.layout, rollbackMeta);
+            if((result?.then ? await result : result) === false) console.error('Presentation rollback refused layout');
+          }
+        }
+      }finally{
+        end({reason});
+      }
+    }
+    // Rendering follows the accepted canonical edit; it is not history authority.
+    if(accepted && ownerActive()){
+      try{
+        const result = workspace.draw?.({
+          tab, tabId: tab.id, type: tab.type, reason, sessionGeneration: meta.sessionGeneration,
+          viewOnly: true, renderImpact: layoutChanged || sizingChanged ? 'layout' : 'paint'
+        });
+        result?.catch?.(error => console.error('Presentation redraw failed', error));
+      }catch(error){
+        console.error('Presentation redraw failed', error);
+      }
+    }
+    if(accepted) global.Main?.previews?.syncTabPreviewIndicator?.(tab);
+    return accepted;
+  }
+
+  // History endpoints contain presentation only. The original source witness
+  // is retained solely to rebase series identities, never to restore data.
+  function presentationEndpoint(payload, layout){
+    return {
+      appearance: payload ? appearanceSnapshot(payload) : undefined,
+      sizing: payload ? cloneValue(payload.meta?.graphSizing) : undefined,
+      layout: cloneValue(layout)
+    };
+  }
+
+  function recordPresentationChange({tab, beforePayload, afterPayload, beforeLayout, afterLayout, label, undoReason, redoReason, sourceHistory=false, apply, deferNotification}){
+    const session = resolveSession();
+    if(!session?.workspaceState?.tabs?.includes(tab)) return false;
+    let from = presentationEndpoint(beforePayload, beforeLayout);
+    const planned = presentationEndpoint(afterPayload, afterLayout);
+    const actual = presentationEndpoint(afterPayload ? tab.payload : undefined, afterLayout);
+    let to = replayAppearanceChange(from, from, planned, actual);
+    if(serializeComparable(from) === serializeComparable(to)) return false;
+    const sourceId = tab.datasetId || null;
+    const retired = new WeakMap();
+    // Transport the command through the actual accepted structural planner.
+    // Detached variants are keyed by that source command, not by an endpoint
+    // layout that could have been reached through an unrelated transition.
+    const prepareSourceRebase = (history, current, project) => {
+      if(!from.appearance && !to.appearance) return ()=>{};
+      if(sourceId !== tab.datasetId) return ()=>{};
+      const saved = retired.get(history);
+      const base = history.columns.get(tab.id);
+      const endpoint = (start,end,variant,other) => {
+        const appearance = replayAppearanceChange(appearanceSnapshot(current),start.appearance,end.appearance);
+        const detached = saved ? replayAppearanceChange(base,other,variant) : base;
+        const result = project({...current,...appearance},detached);
+        return result && {appearance:appearanceSnapshot(result.payload),detached:result.detached};
+      };
+      const first = endpoint(to,from,saved?.from,saved?.to);
+      const last = endpoint(from,to,saved?.to,saved?.from);
+      if(!first || !last) return null;
+      return ()=>{
+        from = {...from,appearance:first.appearance};
+        to = {...to,appearance:last.appearance};
+        retired.set(history,{from:first.detached,to:last.detached});
+      };
+    };
+    const replay = (start, end, reason, context = {isCurrent:()=>true}) => {
+      const refused = apply ? BLOCKED : false;
+      if(!session.workspaceState.tabs.includes(tab) || !context.isCurrent()) return refused;
+      if(tab.linkedDatasetProjectionPending){
+        if(resolveActiveTab() === tab) return refused;
+        session.projectLinkedDatasetTab(tab);
+      }
+      let payload;
+      if(start.appearance || end.appearance){
+        const first = start.appearance, last = end.appearance;
+        if(sourceId !== (tab.datasetId || null)) return refused;
+        payload = {...tab.payload, config: replayAppearanceChange(tab.payload.config, first.config, last.config)};
+        if(first.style !== undefined || last.style !== undefined){
+          const style = replayAppearanceChange(tab.payload.style, first.style, last.style);
+          if(style === undefined) delete payload.style;
+          else payload.style = style;
+        }
+        if(serializeComparable(start.sizing) !== serializeComparable(end.sizing)){
+          payload.meta = {...payload.meta};
+          const sizing = replayAppearanceChange(payload.meta.graphSizing, start.sizing, end.sizing);
+          if(sizing === undefined) delete payload.meta.graphSizing;
+          else payload.meta.graphSizing = sizing;
+        }
+      }
+      const layout = serializeComparable(start.layout) !== serializeComparable(end.layout)
+        ? replayAppearanceChange(tab.layoutState, start.layout, end.layout)
+        : undefined;
+      const detachedEdits = [];
+      for(const entry of histories.get(`shared:${sourceId}`)?.stack || []){
+        const history = entry.sourceStructureHistory;
+        const saved = history && retired.get(history);
+        if(!saved) continue;
+        const current = history.columns.get(tab.id);
+        const next = replayAppearanceChange(current,
+          start === from ? saved.from : saved.to, end === from ? saved.from : saved.to);
+        if(!sameOwnerFields(current,next)) detachedEdits.push([history,next]);
+      }
+      const options = {reason, isCurrent: context.isCurrent,
+        installAcceptedOwner:detachedEdits.length ? ()=>{
+          for(const [history,next] of detachedEdits) history.columns.set(tab.id,next);
+        } : undefined};
+      if(apply){
+        if(sameOwnerFields(payload,tab.payload) && layout === undefined){
+          options.installAcceptedOwner?.();
+          return true;
+        }
+        return apply(payload,layout,options) === true ? true : BLOCKED;
+      }
+      return commitPresentation(tab, payload, layout, options);
+    };
     return recordAction(normalizeUndoEntry({
-      label: options.label || `tab-state:${tabId || 'global'}`,
-      scope: options.scope || null,
-      tabId,
-      undo: () => applyTabState(from, { reason: options.undoReason || 'undo-tab-state' }),
-      redo: () => applyTabState(to, { reason: options.redoReason || 'redo-tab-state' })
-    }, 'action'));
-  };
+      tabId: tab.id, scope: tab.type, label, async: !apply, sourceHistory,prepareSourceRebase,
+      undo: context => replay(to, from, undoReason || 'undo-presentation', context),
+      redo: context => replay(from, to, redoReason || 'redo-presentation', context)
+    }, 'action'), {deferNotification});
+  }
+
+  // Small synchronous owner edits share presentation ownership and leaf
+  // replay, without the full payload/layout restore needed by Match Styles.
+  // Selectors contain only canonical payload fields owned by this edit.
+  // Prepare from the admitted owner, install history and project on acceptance,
+  // then notify observers of the completed command.
+  function commitOwnedConfigFields({tab, isLive, label, scope, reason,
+    read, next, selectConfig, configChange, selectStyle, styleChange, captureInitialPayload, project, afterCommit,
+    selectMeta, metaChange, selectStats, statsChange, selectAnalysis, analysisChange,
+    prepareCommit, scientificSettings=false, sourceHistory=false,
+    rebaseLinkedAppearance=false, history=true, xyPredictionPreferences=false, xyOverlayPreferences=false}){
+    if(!isLive() || resolveActiveTab() !== tab) return false;
+    const receipt = capturePresentationOwner(tab);
+    if(!isPresentationOwnerCurrent(receipt)) return false;
+    const before = cloneValue(read());
+    const after = cloneValue(next);
+    // Field-local endpoints are plain records. Leaf replay can insert a new
+    // optional field after an existing one; insertion order is not authority.
+    const equal = sameOwnerFields;
+    if(equal(before,after)) return false;
+    const baseline = receipt.payload ?? captureInitialPayload?.();
+    if(baseline?.type !== tab.type || !baseline.config || !isPresentationOwnerCurrent(receipt)
+      || !isLive() || !equal(read(),before)) return false;
+    const fields = [['config',selectConfig,configChange],
+      ...(selectStyle?[['style',selectStyle,styleChange]]:[]),
+      ...(selectMeta?[['meta',selectMeta,metaChange]]:[]),
+      ...(selectStats?[['stats',selectStats,statsChange]]:[]),
+      ...(selectAnalysis?[['analysis',selectAnalysis,analysisChange]]:[])];
+    const from = {state:before,...Object.fromEntries(fields.map(([key,select])=>
+      [key,cloneValue(select(baseline[key]||{}))]))};
+    const to = {state:after,...Object.fromEntries(fields.map(([key,,change])=>
+      [key,cloneValue(change)]))};
+    if(fields.every(([key])=>equal(from[key],to[key]))) return false;
+
+    const matchesEndpoint = (payload,endpoint) => fields.every(([key,select])=>
+      equal(select(payload[key]||{}),endpoint[key]));
+
+    const recordHistory = (candidate, deferNotification) => {
+      if(rebaseLinkedAppearance && receipt.datasetId){
+        return recordPresentationChange({
+          tab, beforePayload: baseline, afterPayload: candidate, label,
+          undoReason: 'undo-' + reason, redoReason: 'redo-' + reason,
+          sourceHistory, deferNotification
+        });
+      }
+      return recordAction(normalizeUndoEntry({
+        tabId: tab.id, scope, label, from, to, sessionCommit: false, sourceHistory,
+        apply(endpoint, phase){
+          const current = capturePresentationOwner(tab);
+          return apply(phase === 'undo' ? to : from, endpoint, current, current?.payload, phase);
+        }
+      }, 'state-change'), {deferNotification});
+    };
+
+    const apply = (expected, endpoint, ownerReceipt, payload, phase) => {
+      if(!isLive() || !isPresentationOwnerCurrent(ownerReceipt)
+        || payload?.type !== tab.type || !payload.config
+        || !equal(read(),expected.state)
+        || !matchesEndpoint(payload,expected)) return BLOCKED;
+      const candidate = {...payload};
+      for(const [key] of fields){
+        const value = replayAppearanceChange(payload[key],expected[key],endpoint[key]);
+        if(value===undefined) delete candidate[key];
+        else candidate[key]=value;
+      }
+      if(!matchesEndpoint(candidate,endpoint)) return BLOCKED;
+      const prepared = prepareCommit?.(candidate,cloneValue(endpoint.state),phase);
+      if(prepareCommit && (!prepared || prepared.payload?.type !== tab.type
+        || !matchesEndpoint(prepared.payload,endpoint)
+        || prepared.isCurrent?.() === false || !isPresentationOwnerCurrent(ownerReceipt))) return BLOCKED;
+      // The canonical commit is the acceptance authority. In particular,
+      // false is not success, and no runtime or history change follows refusal.
+      let recorded = phase !== 'commit' || !history;
+      let notifyHistory;
+      const projectAcceptedOwner = () => {
+        if(phase === 'commit' && history){
+          // Install the pointer before any projection or document observer
+          // samples the accepted fields. History listeners and disposal of
+          // discarded redo resources wait until projection has completed.
+          recorded = recordHistory(candidate, notify => { notifyHistory = notify; });
+        }
+        project(cloneValue(endpoint.state),phase,prepared);
+        Shared.workspaceTabs.captureRuntimeState(tab,tab.type,global.Main.components.registry[tab.type],{
+          reason,source:'owner-session-write-through'
+        });
+      };
+      if(ownerReceipt.session.commitTabPayload(tab,prepared?.payload || candidate,{
+        reason,origin:'user',installAcceptedOwner:prepared?.install,projectAcceptedOwner,scientificSettings,
+        xyPredictionPreferences,xyOverlayPreferences,renderEquivalent:prepared?.renderEquivalent===true
+      }) !== true) return BLOCKED;
+      notifyHistory?.();
+      prepared?.notify?.();
+      afterCommit?.(phase);
+      return recorded ? true : BLOCKED;
+    };
+    return apply(from,to,receipt,baseline,'commit') === true;
+  }
+
+  undoNamespace.presentation = Object.freeze({
+    snapshot: appearanceSnapshot, rebase: rebaseAppearanceHistory,
+    replayFields: replayAppearanceChange, sameFields: sameOwnerFields, commit: commitPresentation,
+    captureOwner: capturePresentationOwner, current: isPresentationOwnerCurrent,
+    record: recordPresentationChange,
+    prepareSourceRebase(tab,history,payload,project){
+      const prepared = [];
+      for(const entry of getHistoryBucket(tab.id,false)?.stack || []){
+        if(!entry.prepareSourceRebase) continue;
+        const install = entry.prepareSourceRebase(history,payload,project);
+        if(!install) return null;
+        prepared.push(install);
+      }
+      return ()=>prepared.forEach(install=>install());
+    },
+    commitOwnedConfigFields
+  });
 
   // Unlike synchronous edits, an owner lifecycle operation may await a
   // component load or activation. Reserve its exact history entry without
@@ -1297,12 +1558,15 @@
     return clearAllHistories(options.reason || 'clear');
   };
 
-  // Explicit source detachment changes topology permanently, but does not
-  // discard unrelated owner-local graph edits.
+  // Explicit detachment starts a new source lifetime. Retire its old
+  // topology and owner-local source commands, including whole atomic compound
+  // commands. Shared data history still belongs to the remaining linked owners;
+  // unrelated owner-local graph edits are not part of this retirement.
   undoNamespace.discardOwnerTopology = function discardOwnerTopology(tabId){
     const id = normalizeTabId(tabId);
     if(!id) return 0;
-    const discarded = discardMatchingEntries(entry => entry.ownerIds?.includes(id));
+    const discarded = discardMatchingEntries(entry => entry.ownerIds?.includes(id)
+      || (entry.tabId === id && entry.sourceHistory === true && !entry.sharedScope));
     if(discarded) notifyChange('discard-owner-topology', { tabId: id });
     return discarded;
   };

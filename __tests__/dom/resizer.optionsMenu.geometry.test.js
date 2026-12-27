@@ -10,6 +10,26 @@ describe('Shared resizer aspect and geometry contracts', () => {
 
   beforeEach(harness.setup);
 
+  test('passive aspect projection never authors payload or layout in an accepted owner', () => {
+    const previousMain = window.Main;
+    const tab = { id: 'tab-a', type: 'line', payload: { type: 'line', config: {} },
+      layoutState: { version: 1, svgBox: { dataset: { resizerAspectLocked: 'true', resizerAspectRatio: '1.3125' } } } };
+    window.Main = { session: { workspaceState: { activeTabId: tab.id, tabs: [tab] }, getActiveTab: () => tab } };
+    try {
+      require('../../js/shared/graphSizing.js');
+      const before = JSON.stringify([tab.payload, tab.layoutState]);
+      const box = harness.createSvgBox();
+      window.Shared.attachResizableBox(box, { componentName: 'line', tabId: tab.id,
+        defaultWidth: 420, defaultHeight: 320, aspectLocked: true });
+      const api = box.__sharedResizableBoxApi;
+      api.setAspectLocked(false, { reason: 'control-sync' });
+      expect(api.getState().aspectLocked).toBe(false);
+      api.setAspectLocked(true, { reason: 'restore-policy' });
+      expect(api.getState().aspectLocked).toBe(true);
+      expect(JSON.stringify([tab.payload, tab.layoutState])).toBe(before);
+    } finally { window.Main = previousMain; }
+  });
+
   test.each([false, true])('zoom projects the canonical locked frame without solving resize constraints (Cartesian: %s)', cartesianLayoutTransactionEnabled => {
     const previousMain = window.Main;
     const tab = { id: 'tab-a', type: 'line' };
@@ -231,16 +251,27 @@ describe('Shared resizer aspect and geometry contracts', () => {
   });
 
   test('Cartesian live drag keeps its starting layout transaction across redraw publications', () => {
+    require('../../js/shared/componentLayout.js');
     const box = harness.createSvgBox();
     box.style.width = '500px';
     box.style.height = '400px';
-    let replacementPlan = null;
+    const previews = [];
     const onResize = jest.fn(phase => {
-      if(phase === 'move' && replacementPlan){
-        window.Shared.cartesianLayout.publishCartesianLayout(box, replacementPlan, {
-          tabId: 'tab-a', component: 'box', generation: 2
-        });
-      }
+      if(phase !== 'move') return;
+      const { width, height } = window.Shared.componentLayout.resolveDrawableFrame({ svgBox: box });
+      const generation = previews.length + 2;
+      const replacementPlan = window.Shared.cartesianLayout.planCartesianLayout({
+        owner: { tabId: 'tab-a', component: 'box', generation },
+        userFrame: { width, height },
+        baselineMargins: { top: 90, right: 70, bottom: 150, left: 160 },
+        requiredMargins: { top: 90, right: 70, bottom: 150, left: 160 },
+        lock: { enabled: true, targetRatio: 0.75, drive: 'width' },
+        minimumPlot: { width: 20, height: 20 }
+      });
+      previews.push({ width, height });
+      expect(window.Shared.cartesianLayout.publishCartesianLayout(box, replacementPlan, {
+        tabId: 'tab-a', component: 'box', generation, resizePhase: 'move'
+      })).toBe(true);
     });
 
     window.Shared.attachResizableBox(box, {
@@ -258,14 +289,6 @@ describe('Shared resizer aspect and geometry contracts', () => {
       baselineMargins: { top: 30, right: 20, bottom: 60, left: 70 },
       requiredMargins: { top: 30, right: 20, bottom: 110, left: 120 },
       lock: { enabled: true, targetRatio: 1.5, drive: 'width' },
-      minimumPlot: { width: 20, height: 20 }
-    });
-    replacementPlan = window.Shared.cartesianLayout.planCartesianLayout({
-      owner: { tabId: 'tab-a', component: 'box', generation: 2 },
-      userFrame: { width: 460, height: 360 },
-      baselineMargins: { top: 90, right: 70, bottom: 150, left: 160 },
-      requiredMargins: { top: 90, right: 70, bottom: 150, left: 160 },
-      lock: { enabled: true, targetRatio: 0.75, drive: 'width' },
       minimumPlot: { width: 20, height: 20 }
     });
     expect(window.Shared.cartesianLayout.publishCartesianLayout(box, startingPlan, {
@@ -287,8 +310,13 @@ describe('Shared resizer aspect and geometry contracts', () => {
       bounds: { minWidth: 120, minHeight: 90, maxWidth: 1200, maxHeight: 1000 },
       minimumPlot: startingPlan.minimumPlot
     });
-    expect(Number.parseFloat(box.style.width)).toBe(Math.round(expected.userFrame.width));
-    expect(Number.parseFloat(box.style.height)).toBe(Math.round(expected.userFrame.height));
+    expect(previews).toHaveLength(2);
+    expect(previews[1]).toEqual(expected.userFrame);
+    expect(box.__sharedResizableBoxApi.getCartesianLayoutPlan()).toBe(startingPlan);
+    expect(Number.parseFloat(box.style.width)).toBe(expected.userFrame.width);
+    expect(Number.parseFloat(box.style.height)).toBe(expected.userFrame.height);
+    expect(Number(box.dataset.graphWidthPx)).toBe(expected.userFrame.width);
+    expect(Number(box.dataset.graphHeightPx)).toBe(expected.userFrame.height);
 
     document.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 430, clientY: 200 }));
   });
@@ -506,11 +534,120 @@ describe('Shared resizer aspect and geometry contracts', () => {
     observerCallback?.();
     expect(onResize).toHaveBeenCalledTimes(1);
 
+    const measure = box.getBoundingClientRect;
+    box.getBoundingClientRect = () => ({ width: 0, height: 0 });
+    observerCallback();
+    box.getBoundingClientRect = measure;
+    observerCallback();
+    expect(onResize).toHaveBeenCalledTimes(1);
+
     box.style.width = '470px';
-    observerCallback?.();
+    observerCallback();
     expect(onResize).toHaveBeenLastCalledWith('observe');
     dateNow.mockRestore();
     window.ResizeObserver = originalResizeObserver;
+  });
+
+  test.each([false, true])('exact two-axis projection refuses out-of-bounds frames without mutation (locked=%s)', locked => {
+    const box = harness.createSvgBox();
+    const onResize = jest.fn();
+    window.Shared.attachResizableBox(box, { defaultWidth: 420, defaultHeight: 320,
+      minWidth: 120, minHeight: 90, maxWidth: 600, maxHeight: 500, aspectLocked: locked, onResize });
+    const api = box.__sharedResizableBoxApi;
+    api.setZoomLevel(1.25);
+    onResize.mockClear();
+    const snapshot = () => ({ style: box.style.cssText, dataset: { ...box.dataset }, api: api.getState() });
+    const before = snapshot();
+    const project = (width, height) => api.applySize({ axis: 'both', width, height,
+      forceExact: true, requireExactFrame: true, preserveAspectLock: true,
+      updateDefaults: false, authorityMode: 'transient', suppressOnResize: true });
+    for (const [width, height] of [[601, 300.16], [300.16, 501], [1, 300.16], [300.16, 1]]) {
+      expect(project(width, height)).toBeNull();
+      expect(snapshot()).toEqual(before);
+      expect(onResize).not.toHaveBeenCalled();
+    }
+    expect(project(310.16, 280.84)).toMatchObject({ baseWidth: 310.16, baseHeight: 280.84 });
+    expect(api.getState()).toMatchObject({ defaultWidth: before.api.defaultWidth,
+      defaultHeight: before.api.defaultHeight, aspectLocked: locked, zoomLevel: 1.25 });
+    expect(box.dataset).toMatchObject({ graphWidthPx: '310.16', graphHeightPx: '280.84',
+      resizerBaseWidth: '310.16', resizerBaseHeight: '280.84' });
+    expect(box.style.width).toBe('387.7px');
+    expect(box.style.height).toBe('351.05px');
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])('prepared exact size is owner-bound and publishes ordinary fractional geometry once (locked=%s)', locked => {
+    const box = harness.createSvgBox();
+    const peer = harness.createSvgBox();
+    const onResize = jest.fn();
+    for (const target of [box, peer]) {
+      window.Shared.attachResizableBox(target, { defaultWidth: 420, defaultHeight: 320,
+        minWidth: 120, minHeight: 90, maxWidth: 600, maxHeight: 500, aspectLocked: locked, onResize });
+      target.__sharedResizableBoxApi.setZoomLevel(1.25);
+    }
+    onResize.mockClear();
+    const api = box.__sharedResizableBoxApi;
+    const peerApi = peer.__sharedResizableBoxApi;
+    const snapshot = target => ({ style: target.style.cssText, dataset: { ...target.dataset }, api: target.__sharedResizableBoxApi.getState() });
+    const before = snapshot(box);
+    const peerBefore = snapshot(peer);
+    const options = { axis: 'both', width: 310.16, height: 280.84, forceExact: true,
+      requireExactFrame: true, preserveAspectLock: true, updateDefaults: false,
+      authorityMode: 'transient', suppressOnResize: true };
+    expect(api.prepareExactSize({ ...options, width: 601 })).toBeNull();
+    expect(api.prepareExactSize({ ...options, suppressOnResize: false })).toBeNull();
+    const receipt = api.prepareExactSize(options);
+    expect(receipt).toEqual({ width: 310.16, height: 280.84 });
+    expect(Object.isFrozen(receipt)).toBe(true);
+    expect(snapshot(box)).toEqual(before);
+    expect(peerApi.canPublishExactSize(receipt)).toBe(false);
+    expect(peerApi.publishExactSize(receipt)).toBeNull();
+    expect(snapshot(peer)).toEqual(peerBefore);
+    expect(api.publishExactSize({ ...receipt })).toBeNull();
+    expect(api.canPublishExactSize(receipt)).toBe(true);
+    expect(api.publishExactSize(receipt)).toMatchObject({ baseWidth: 310.16, baseHeight: 280.84 });
+    expect(api.publishExactSize(receipt)).toBeNull();
+    expect(peerApi.applySize(options)).toMatchObject({ baseWidth: 310.16, baseHeight: 280.84 });
+    expect(api.getState()).toEqual(peerApi.getState());
+    expect(box.style.width).toBe(peer.style.width);
+    expect(box.style.height).toBe(peer.style.height);
+    expect(onResize).not.toHaveBeenCalled();
+    const stale = api.prepareExactSize({ ...options, width: 350 });
+    api.setZoomLevel(1.5);
+    onResize.mockClear();
+    const zoomed = snapshot(box);
+    expect(api.canPublishExactSize(stale)).toBe(false);
+    expect(api.publishExactSize(stale)).toBeNull();
+    expect(snapshot(box)).toEqual(zoomed);
+    expect(onResize).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])('prepared layout projects the exact base frame and saved zoom without live writes (locked=%s)', locked => {
+    require('../../js/shared/graphSizing.js');
+    const box = harness.createSvgBox();
+    window.Shared.attachResizableBox(box, { defaultWidth: 420, defaultHeight: 320,
+      minWidth: 120, minHeight: 90, maxWidth: 600, maxHeight: 500, aspectLocked: locked });
+    const api = box.__sharedResizableBoxApi;
+    api.setZoomLevel(1.25);
+    const layout = { version: 1, graphView: { mode: 'manual', zoomLevel: 1.25 },
+      workspace: { tableFraction: 0.4 }, svgBox: { style: { width: box.style.width, height: box.style.height }, dataset: { ...box.dataset } } };
+    const before = JSON.stringify(layout);
+    const live = box.outerHTML;
+    const receipt = api.prepareExactSize({ axis: 'both', width: 310.16, height: 280.84,
+      forceExact: true, requireExactFrame: true, updateAspectRatio: true, preserveAspectLock: true,
+      authorityMode: 'transient', suppressOnResize: true });
+    const next = api.projectPreparedFrameLayout(layout, receipt, null);
+    expect(JSON.stringify(layout)).toBe(before);
+    expect(box.outerHTML).toBe(live);
+    expect(next.workspace).toEqual(layout.workspace);
+    expect(next.svgBox.dataset).toMatchObject({ graphWidthPx: '310.16', graphHeightPx: '280.84',
+      resizerBaseWidth: '310.16', resizerBaseHeight: '280.84', resizerDefaultWidth: '420', resizerDefaultHeight: '320',
+      resizerAspectLocked: String(locked), resizerAspectRatio: String(310.16 / 280.84) });
+    expect(next.svgBox.style).toMatchObject({ width: '387.7px', height: '351.05px' });
+    expect(api.publishExactSize(receipt)).toMatchObject({ baseWidth: 310.16, baseHeight: 280.84 });
+    expect(box.style.width).toBe(next.svgBox.style.width);
+    expect(box.style.height).toBe(next.svgBox.style.height);
+    expect(api.projectPreparedFrameLayout(layout, receipt, null)).toBeNull();
   });
 
   test('transient programmatic sizing preserves the manual-resize state', () => {

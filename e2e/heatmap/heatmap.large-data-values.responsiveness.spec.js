@@ -4,22 +4,48 @@ const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
-const { waitForAnimationFrame } = require('../helpers/contractWaits');
+const { waitForAnimationFrame, waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 const LARGE_VALUES_CSV = path.resolve(__dirname, '..', '..', '__tests__', 'fixtures', 'scatter', 'v1', 'test-scatter-medium.csv');
 
 async function readHeatmapLayout(page) {
   return page.evaluate(() => {
+    const rectValues=rect=>({left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width,height:rect.height});
     const bounds = selector => {
       const rect = document.querySelector(selector)?.getBoundingClientRect?.();
-      return rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height } : null;
+      return rect ? rectValues(rect) : null;
+    };
+    const project=(box,ctm)=>{
+      const points=[new DOMPoint(box.x,box.y),new DOMPoint(box.x+box.width,box.y),
+        new DOMPoint(box.x,box.y+box.height),new DOMPoint(box.x+box.width,box.y+box.height)]
+        .map(point=>point.matrixTransform(ctm));
+      return {left:Math.min(...points.map(p=>p.x)),right:Math.max(...points.map(p=>p.x)),
+        top:Math.min(...points.map(p=>p.y)),bottom:Math.max(...points.map(p=>p.y))};
+    };
+    const authoredRect=node=>Object.fromEntries(['x','y','width','height'].map(key=>[key,node[key].baseVal.value]));
+    const matrixHit=document.querySelector('#heatmapSvg [data-heatmap-cell-hit-layer="1"]');
+    const dendrogramAudit=orientation=>{
+      const group=document.querySelector(`#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="${orientation}"]`);
+      if(!group) return null;
+      const path=group.querySelector('path');
+      const ctm=group.getScreenCTM();
+      const clipId=/^url\(#(.+)\)$/.exec(group.getAttribute('clip-path')||'')?.[1];
+      const clipPath=clipId&&document.getElementById(clipId);
+      const clip=clipPath?.querySelector('rect');
+      return {raw:rectValues(group.getBoundingClientRect()),centerline:project(path.getBBox(),path.getScreenCTM()),
+        clip:clip?project(authoredRect(clip),ctm):null,clipUnits:clipPath?.getAttribute('clipPathUnits')||null,
+        clipApplied:!!clipId&&getComputedStyle(group).clipPath.includes('#'+clipId),stroke:getComputedStyle(path).strokeWidth,
+        vectorEffect:getComputedStyle(path).vectorEffect};
     };
     return {
       matrix: bounds('#heatmapSvg [data-heatmap-cell-hit-layer="1"]')
         || bounds('#heatmapSvg [data-export-layer="heatmap-cells"]'),
+      matrixGeometry:matrixHit?project(authoredRect(matrixHit),matrixHit.getScreenCTM()):null,
       rowDendrogram: bounds('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]'),
       rowLabels: bounds('#heatmapSvg [data-layer="row-labels"]'),
       columnDendrogram: bounds('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="horizontal"]'),
+      rowDendrogramAudit:dendrogramAudit('vertical'),
+      columnDendrogramAudit:dendrogramAudit('horizontal'),
       scale: bounds('#heatmapSvg [data-heatmap-color-scale-bar="1"]')
     };
   });
@@ -231,7 +257,7 @@ test('large Data-values heatmap stays responsive, cancellable, and exportable wi
   });
   const largeLayout = await readHeatmapLayout(page);
   await testInfo.attach('heatmap-large-values-metrics.json', {
-    body: JSON.stringify(metrics, null, 2),
+    body: JSON.stringify({...metrics,smallLayout,largeLayout}, null, 2),
     contentType: 'application/json'
   });
   expect(metrics.rows).toBe(7358);
@@ -304,12 +330,23 @@ test('large Data-values heatmap stays responsive, cancellable, and exportable wi
   expect(largeLayout.matrix.width).toBeGreaterThan(40);
   expect(largeLayout.matrix.height).toBeGreaterThan(60);
   expect(largeLayout.rowDendrogram).toBeNull();
-  expect(largeLayout.columnDendrogram.height).toBeGreaterThan(20);
+  const matrixGeometry=largeLayout.matrixGeometry;
+  const tree=largeLayout.columnDendrogramAudit;
+  expect(matrixGeometry).toBeTruthy();
+  expect(tree.clipApplied).toBe(true);
+  expect(tree.clipUnits).toBe('userSpaceOnUse');
+  expect(tree.clip.bottom-tree.clip.top).toBeGreaterThan(20);
+  expect(tree.centerline.bottom-tree.centerline.top).toBeGreaterThan(20);
   expect(largeLayout.rowLabels.left).toBeGreaterThanOrEqual(largeLayout.matrix.right - 1);
   expect(largeLayout.scale.left).toBeGreaterThan(largeLayout.rowLabels.right);
-  expect(largeLayout.columnDendrogram.top).toBeGreaterThanOrEqual(largeLayout.matrix.bottom - 2);
-  expect(largeLayout.columnDendrogram.left).toBeGreaterThanOrEqual(largeLayout.matrix.left);
-  expect(largeLayout.columnDendrogram.right).toBeLessThanOrEqual(largeLayout.matrix.right);
+  // SVG group client bounds are not clipped paint bounds: Firefox includes
+  // stroke expansion and Chromium does not. Verify the actual projected
+  // branch geometry and the installed user-space clip, not an engine-specific
+  // unpainted bounding box. The terminal boundary must coincide to 0.01 px.
+  expect(tree.centerline.top).toBeCloseTo(matrixGeometry.bottom,2);
+  expect(tree.clip.top).toBeCloseTo(matrixGeometry.bottom,2);
+  expect(tree.centerline.left).toBeGreaterThanOrEqual(matrixGeometry.left);
+  expect(tree.centerline.right).toBeLessThanOrEqual(matrixGeometry.right);
   expect(Math.abs(largeLayout.scale.top - largeLayout.matrix.top)).toBeLessThan(3);
   expect(Math.abs(largeLayout.scale.bottom - largeLayout.matrix.bottom)).toBeLessThan(3);
   expect(metrics.responsiveness.ticks).toBeGreaterThan(2);
@@ -447,8 +484,20 @@ test('Data-values row clustering accepts the exact 512-item boundary and rejects
       && window.Components.heatmap.__testHooks.getWorkerRecords().some(record => record.itemCount === 512 && record.status === 'done');
   });
   const layout = await readHeatmapLayout(page);
-  expect(layout.rowDendrogram.width).toBeGreaterThan(20);
-  expect(layout.rowDendrogram.right).toBeLessThanOrEqual(layout.matrix.left + 2);
+  const tree = layout.rowDendrogramAudit;
+  const matrix = layout.matrixGeometry;
+  expect(matrix).toBeTruthy();
+  expect(tree.clipApplied).toBe(true);
+  expect(tree.clipUnits).toBe('userSpaceOnUse');
+  expect(tree.centerline.right - tree.centerline.left).toBeGreaterThan(20);
+  expect(tree.clip.right - tree.clip.left).toBeGreaterThan(20);
+  // As for the column tree above, browser group bounds can include paint
+  // outside the actual clip. Require the projected branch and clip boundary
+  // to meet the matrix exactly, without changing either authored geometry.
+  expect(tree.centerline.right).toBeCloseTo(matrix.left, 2);
+  expect(tree.clip.right).toBeCloseTo(matrix.left, 2);
+  expect(tree.centerline.top).toBeGreaterThanOrEqual(matrix.top);
+  expect(tree.centerline.bottom).toBeLessThanOrEqual(matrix.bottom);
   const cluster = await page.evaluate(() => {
     const tree = document.querySelector('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]');
     return {
@@ -470,8 +519,134 @@ test('Data-values row clustering accepts the exact 512-item boundary and rejects
   await expect(page.locator('#heatmapGraphPanel')).toContainText('The supported limit is 512 items.');
   expect(await page.evaluate(() => window.Components.heatmap.__testHooks.getWorkerRecords()
     .some(record => record.itemCount === 513))).toBe(false);
+  await waitForComponentOwnerReady(page, 'heatmap', {
+    requireMountedRoot: true, requireIdle: true, requirePublished: false
+  });
+  const blocked = await readHeatmapPublication(page);
+  expect(blocked.ownerStats?.type).toBe('empty');
+  expect(blocked.canonicalStats).toMatchObject({ type: 'empty', message: blocked.ownerStats.message });
+  expect(blocked).toMatchObject({ reportMatches: true, canonicalResult: false, liveResult: false, cache: null });
   await page.locator('#heatmapClusterGenes').uncheck();
   await page.waitForFunction(() => window.Components.heatmap.__testHooks.getRenderCommitMeta()?.rowCount === 513);
   await expect(page.locator('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]')).toHaveCount(0);
+  expect(issues.critical).toEqual([]);
+});
+async function readHeatmapPublication(page) {
+  return page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const owner = Components.heatmap.__testHooks.getSession(tab.id);
+    const hot = Shared.hot.getOwnedTable(tab);
+    const manager = Shared.hot.getAttachedDataViewsManager(hot);
+    const raw = manager.serialize({ includeData: true }).views.find(v => v.kind === 'raw');
+    return {
+      raw: raw.data,
+      clustering: tab.payload.config.clustering,
+      ownerClustering: owner.state.controls.clustering,
+      canonicalStats: tab.payload.stats ?? null,
+      ownerStats: owner.results.stats ?? null,
+      reportMatches: JSON.stringify(tab.payload.config.statsPanelModel) === JSON.stringify(owner.results.statsPanelModel),
+      canonicalResult: !!tab.payload.dataViews?.views.some(v => v.transformSpec?.type === 'heatmapCorrelationMatrix'),
+      liveResult: manager.getViews().some(v => v.transformSpec?.type === 'heatmapCorrelationMatrix'),
+      cache: tab.payload.renderModelCache ?? null
+    };
+  });
+}
+
+async function expectTerminalHeatmapPublication(page, before, message) {
+  await expect(page.locator('#heatmapGraphPanel')).toContainText(message);
+  await waitForComponentOwnerReady(page, 'heatmap', {
+    requireMountedRoot: true, requireIdle: true, requirePublished: false
+  });
+  const result = await readHeatmapPublication(page);
+  expect(result.raw).toEqual(before.raw);
+  expect(result.ownerStats).toMatchObject({ type: 'empty', message: expect.stringContaining(message) });
+  expect(result.canonicalStats).toMatchObject({ type: 'empty', message: result.ownerStats.message });
+  expect(result).toMatchObject({ reportMatches: true, canonicalResult: false, liveResult: false, cache: null });
+}
+
+test('Row correlation over the pairwise limit publishes a terminal empty result', async ({ page }) => {
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage' }, { first: true });
+  const lines = fs.readFileSync(LARGE_VALUES_CSV, 'utf8').trim().split(/\r?\n/);
+  await page.locator('#heatmapView').selectOption('corr-columns');
+  await page.locator('#heatmapFile').evaluate(input => { input.dataset.importOptionsConfirmed = 'true'; });
+  await page.locator('#heatmapFile').setInputFiles({
+    name: 'over-limit-correlation.csv', mimeType: 'text/csv',
+    buffer: Buffer.from(lines.slice(0, 514).join('\n'))
+  });
+  const ready = () => waitForComponentOwnerReady(page, 'heatmap', {
+    requireMountedRoot: true, requireIdle: true, requirePublished: true
+  });
+  await ready();
+  const before = await readHeatmapPublication(page);
+  expect(before.raw.length).toBe(514);
+  expect(before.clustering.rows.enabled).toBe(false);
+  expect(before.clustering.columns.enabled).toBe(true);
+  expect(before.ownerClustering).toEqual(before.clustering);
+  expect(before.clustering.columns.showDendrogram).toBe(true);
+  await expect(page.locator('#heatmapClusterArrays')).toBeChecked();
+  expect(before.canonicalStats?.type).toBe('correlation');
+  expect(before.canonicalResult).toBe(true);
+  await page.locator('#heatmapView').selectOption('corr-rows');
+  await expectTerminalHeatmapPublication(page, before, 'The supported limit is 512 items.');
+  const blocked = await readHeatmapPublication(page);
+  expect(blocked.clustering).toEqual(before.clustering);
+  expect(blocked.ownerClustering).toEqual(before.clustering);
+  await page.locator('#heatmapView').selectOption('corr-columns');
+  await ready();
+  const after = await readHeatmapPublication(page);
+  expect(after.raw).toEqual(before.raw);
+  expect(after.clustering).toEqual(before.clustering);
+  expect(after.ownerClustering).toEqual(before.clustering);
+  expect(after.canonicalStats).toEqual(before.canonicalStats);
+  expect(after).toMatchObject({ reportMatches: true, canonicalResult: true, liveResult: true });
+  expect(issues.critical).toEqual([]);
+});
+
+test('Invalid Euclidean row clustering publishes a terminal empty correlation result', async ({ page }) => {
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage' }, { first: true });
+  await page.locator('#heatmapView').selectOption('corr-rows');
+  await page.locator('#heatmapFile').evaluate(input => { input.dataset.importOptionsConfirmed = 'true'; });
+  await page.locator('#heatmapFile').setInputFiles({
+    name: 'disjoint-observations.csv', mimeType: 'text/csv',
+    buffer: Buffer.from('Feature,A,B,C,D\nRow A,1,2,,\nRow B,,,3,4\nRow C,2,4,6,8\n')
+  });
+  await page.locator('#heatmapClusterGenes').check();
+  await page.locator('#heatmapGenesMetric').selectOption('pearson');
+  const ready = () => waitForComponentOwnerReady(page, 'heatmap', {
+    requireMountedRoot: true, requireIdle: true, requirePublished: true
+  });
+  await ready();
+  const before = await readHeatmapPublication(page);
+  expect(before.canonicalStats?.type).toBe('correlation');
+  expect(before.canonicalResult).toBe(true);
+  await page.locator('#heatmapGenesMetric').selectOption('euclidean');
+  await expectTerminalHeatmapPublication(page, before, 'Euclidean clustering requires a shared observed coordinate');
+  await page.locator('#heatmapGenesMetric').selectOption('pearson');
+  await ready();
+  const after = await readHeatmapPublication(page);
+  expect(after.raw).toEqual(before.raw);
+  expect(after.clustering).toEqual(before.clustering);
+  expect(after.canonicalStats).toEqual(before.canonicalStats);
+  expect(after).toMatchObject({ reportMatches: true, canonicalResult: true, liveResult: true });
+  await page.locator('#heatmapView').selectOption('corr-columns');
+  await ready();
+  await page.locator('#heatmapClusterArrays').check();
+  await page.locator('#heatmapArraysMetric').selectOption('spearman');
+  await ready();
+  const columns = await readHeatmapPublication(page);
+  expect(columns.clustering.rows).toEqual(before.clustering.rows);
+  expect(columns.clustering.columns.metric).toBe('spearman');
+  await page.locator('#heatmapView').selectOption('corr-rows');
+  await ready();
+  const rows = await readHeatmapPublication(page);
+  expect(rows.clustering).toEqual(columns.clustering);
+  expect(rows.ownerClustering).toEqual(columns.clustering);
+  expect(rows.canonicalStats).toEqual(before.canonicalStats);
   expect(issues.critical).toEqual([]);
 });

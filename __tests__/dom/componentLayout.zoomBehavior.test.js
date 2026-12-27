@@ -89,7 +89,14 @@ describe('componentLayout zoom behavior contract', () => {
     box.dataset.graphContentEnvelope = 'true';
     box.dataset.graphPresentationWidth = '500';
     box.dataset.cartesianLayoutGeneration = '7';
+    box.dataset.boxRenderFrameWidthPx = '500';
+    box.dataset.boxRenderFrameHeightPx = '400';
+    box.dataset.boxRenderFrameAspectRatio = '1.25';
+    box.dataset.boxRenderFrameAspectLocked = 'true';
     const state = layout.captureState();
+    for (const key of ['WidthPx', 'HeightPx', 'AspectRatio', 'AspectLocked']) {
+      expect(state.svgBox.dataset[`boxRenderFrame${key}`]).toBeUndefined();
+    }
     expect(state.svgBox.dataset.graphContentEnvelope).toBeUndefined();
     expect(state.svgBox.dataset.graphPresentationWidth).toBeUndefined();
     expect(state.svgBox.dataset.cartesianLayoutGeneration).toBeUndefined();
@@ -100,11 +107,78 @@ describe('componentLayout zoom behavior contract', () => {
     state.svgBox.dataset.graphContentEnvelope = 'false';
     state.svgBox.dataset.graphPresentationWidth = '100';
     state.svgBox.dataset.cartesianLayoutGeneration = '2';
+    state.svgBox.dataset.boxRenderFrameWidthPx = '100';
     layout.applyState(state, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    expect(box.dataset.boxRenderFrameWidthPx).toBe('500');
     expect(box.dataset.graphContentEnvelope).toBe('true');
     expect(box.dataset.graphPresentationWidth).toBe('500');
     expect(box.dataset.cartesianLayoutGeneration).toBe('7');
     layout.destroy();
+  });
+
+  test('revealing a hidden Graph panel schedules one owner redraw', () => {
+    const previousMain = window.Main;
+    const previousWorkspaceTabs = window.Shared.workspaceTabs;
+    const previousLifecycle = window.Shared.componentLifecycle;
+    const lifecycleEvents = [];
+    const visibility = { graph: true, statistics: true };
+    const tab = { id: 'reveal-tab', type: 'line', payload: {}, layoutState: {} };
+    const scheduleDraw = jest.fn();
+    window.Shared.componentLifecycle = {
+      getLifecycleEventCursor: () => lifecycleEvents.length,
+      emitLifecycleEvent: event => {
+        lifecycleEvents.push(event);
+        return event;
+      },
+      getLifecycleEvents: cursor => lifecycleEvents.slice(cursor)
+    };
+    window.Main = {
+      session: {
+        getActiveTab: () => tab,
+        readPanelVisibility: () => ({ ...visibility })
+      }
+    };
+    window.Shared.workspaceTabs = {
+      getMountedRoot: () => null,
+      resolveTab: id => (id === tab.id ? tab : null)
+    };
+    const layout = window.Shared.componentLayout.createStandardPanels({
+      componentName: 'line',
+      tabId: tab.id,
+      scheduleDraw,
+      selectors: {
+        tablePanel: '#lineTablePanel', graphPanel: '#lineGraphPanel',
+        configPanel: '#lineConfigPanel', panelResizer: '#linePanelResizer',
+        svgBox: '#lineSvgBox', resizeTarget: '#lineSvgBox'
+      }
+    });
+    try {
+      const graphPanel = document.getElementById('lineGraphPanel');
+      const cursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
+      scheduleDraw.mockClear();
+      visibility.graph = false;
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(graphPanel.hasAttribute('data-workspace-graph-hidden')).toBe(true);
+      expect(scheduleDraw).not.toHaveBeenCalled();
+      visibility.graph = true;
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(graphPanel.hasAttribute('data-workspace-graph-hidden')).toBe(false);
+      expect(scheduleDraw).toHaveBeenCalledTimes(1);
+      expect(scheduleDraw).toHaveBeenCalledWith(expect.objectContaining({
+        tabId: tab.id,
+        reason: 'graph-panel-revealed',
+        source: 'panel-visibility'
+      }));
+      const revealEvents = window.Shared.componentLifecycle.getLifecycleEvents(cursor)
+        .filter(event => event.action === 'draw-request' && event.reason === 'graph-panel-revealed');
+      expect(revealEvents).toHaveLength(1);
+      expect(revealEvents[0]).toMatchObject({ componentKey: 'line', tabId: tab.id });
+    } finally {
+      layout.destroy();
+      window.Main = previousMain;
+      window.Shared.workspaceTabs = previousWorkspaceTabs;
+      window.Shared.componentLifecycle = previousLifecycle;
+    }
   });
 
   test('rendered theme marker never becomes a layout authority', () => {
@@ -171,6 +245,58 @@ describe('componentLayout zoom behavior contract', () => {
     const actual = window.Shared.componentLayout.resolveDrawableFrame({ svgBox: box });
     expect(actual.width).toBe(frame.width);
     expect(actual.height).toBe(frame.height);
+  });
+
+  test.each([false, true])('fractional canonical figure survives sizing, viewing zoom and layout restoration (locked=%s)', locked => {
+    const layout = window.Shared.componentLayout.createStandardPanels({
+      componentName: 'line',
+      selectors: { tablePanel: '#lineTablePanel', graphPanel: '#lineGraphPanel',
+        configPanel: '#lineConfigPanel', panelResizer: '#linePanelResizer',
+        svgBox: '#lineSvgBox', resizeTarget: '#lineSvgBox' }
+    });
+    const box = layout.elements.svgBox;
+    const api = box.__sharedResizableBoxApi;
+    api.setAspectLocked(locked, { preserveGeometry: true });
+    api.applySize({ width: 300.16, height: 280.84, forceExact: true, suppressOnResize: true });
+    const assertBase = () => expect(box.dataset).toMatchObject({ graphWidthPx: '300.16', graphHeightPx: '280.84',
+      svgWidth: '300.16', svgHeight: '280.84', resizerBaseWidth: '300.16', resizerBaseHeight: '280.84' });
+    assertBase();
+    window.Shared.applyResizableBoxZoom(box, { level: 1.25, reason: 'zoom-test' });
+    assertBase();
+    expect(box.style.width).toBe('375.2px');
+    expect(box.style.height).toBe('351.05px');
+    const saved = layout.captureState();
+    expect(saved.svgBox.dataset).toMatchObject({ graphWidthPx: '300.16', graphHeightPx: '280.84',
+      resizerBaseWidth: '300.16', resizerBaseHeight: '280.84' });
+    api.applySize({ width: 420, height: 390, forceExact: true, suppressOnResize: true });
+    layout.applyState(saved, { resetStyles: true, resetDataset: true, skipSchedule: true });
+    assertBase();
+    expect(box.style.width).toBe('375.2px');
+    expect(box.style.height).toBe('351.05px');
+    expect(layout.captureState().svgBox).toEqual(saved.svgBox);
+    layout.destroy();
+  });
+
+  test('Cartesian panel synchronization preserves the admitted frame despite CSS zoom quantization', () => {
+    const layout = window.Shared.componentLayout.createStandardPanels({
+      componentName: 'line',
+      selectors: { tablePanel: '#lineTablePanel', graphPanel: '#lineGraphPanel',
+        configPanel: '#lineConfigPanel', panelResizer: '#linePanelResizer',
+        svgBox: '#lineSvgBox', resizeTarget: '#lineSvgBox' },
+      resizableBoxOptions: { cartesianLayoutTransactionEnabled: true }
+    });
+    const box = layout.elements.svgBox;
+    box.__sharedResizableBoxApi.applySize({ width: 398.8375, height: 334, forceExact: true, suppressOnResize: true });
+    window.Shared.applyResizableBoxZoom(box, { level: 1.25, reason: 'zoom-test' });
+    // Chromium serializes 498.546875px to 498.547px.
+    box.style.width = '498.547px';
+    box.dataset.resizerWidth = box.style.width;
+    layout.syncPanels({ source: 'resize', phase: 'end', skipSchedule: true });
+    const expected = { graphWidthPx: '398.8375', svgWidth: '398.8375', resizerBaseWidth: '398.8375',
+      graphHeightPx: '334', svgHeight: '334', resizerBaseHeight: '334' };
+    expect(box.dataset).toMatchObject(expected);
+    expect(layout.captureState().svgBox.dataset).toMatchObject(expected);
+    layout.destroy();
   });
 
   test('saved sizing bounds retain figures smaller than the current new-figure minimum', () => {
@@ -777,6 +903,198 @@ describe('componentLayout observer scheduling contract', () => {
     layout.destroy();
     expect(window.Shared.syncPanelWidths).not.toHaveBeenCalled();
     expect(replacementApi.destroy).not.toHaveBeenCalled();
+  });
+
+  test('Statistics-only projection moves the bound PCA method control into its Statistics host and restores it', () => {
+    const previousMain = window.Main;
+    const previousShared = window.Shared;
+    try {
+      jest.resetModules();
+      document.body.innerHTML = `
+        <div id="pcaPage" class="workspace-page">
+          <div class="wrap">
+            <div id="pcaTablePanel" class="panel"></div>
+            <div id="pcaPanelResizer" class="panel-resizer"></div>
+            <div id="pcaGraphPanel" class="panel">
+              <fieldset id="pcaMethodCtl"><select id="pcaMethod"></select></fieldset>
+              <span id="pcaSibling"></span>
+              <div id="pcaStatsAlgorithmHost" class="stats-region-control-host" hidden></div>
+              <div id="pcaSvgBox" class="svgbox"></div>
+              <div id="pcaConfigPanel" class="config-options"></div>
+            </div>
+          </div>
+        </div>
+      `;
+      const tab = { id: 'pca-tab', type: 'pca', payload: { config: {} },
+        uiState: { panelVisibility: { graph: false, statistics: true } } };
+      window.Shared = {
+        chartStyle: {
+          DEFAULT_WIDTH: 320, DEFAULT_HEIGHT: 320,
+          RESIZE_MIN_SCALE: 0.3, RESIZE_MAX_SCALE: 3,
+          DEFAULT_ASPECT_RATIO: 1, DEFAULT_ASPECT_LOCKED: false,
+          isProportionalFontResizeEnabled: () => false,
+          registerProportionalFontResizeControl: () => {}
+        },
+        graphSizing: {
+          ensureCssVariables: () => {},
+          getSizing: () => ({ width: 320, height: 320, minWidth: 120, minHeight: 120,
+            maxWidth: 1200, maxHeight: 1200, aspectRatio: 1, aspectLocked: false })
+        },
+        workspaceTabs: { resolveTab: id => id === tab.id ? tab : null },
+        isDebugEnabled: () => false,
+        syncPanelWidths: jest.fn()
+      };
+      const graphPanel = document.getElementById('pcaGraphPanel');
+      const fieldset = document.getElementById('pcaMethodCtl');
+      const select = document.getElementById('pcaMethod');
+      const sibling = document.getElementById('pcaSibling');
+      const host = document.getElementById('pcaStatsAlgorithmHost');
+      const tablePanel = document.getElementById('pcaTablePanel');
+      const configPanel = document.getElementById('pcaConfigPanel');
+      const svgBox = document.getElementById('pcaSvgBox');
+      [tablePanel, graphPanel, configPanel, svgBox].forEach(el => {
+        Object.defineProperty(el, 'offsetParent', { configurable: true, get(){ return document.body; } });
+        el.getClientRects = () => [{ width: 1, height: 1 }];
+      });
+      tablePanel.getBoundingClientRect = () => ({ width: 240, height: 400 });
+      graphPanel.getBoundingClientRect = () => ({ width: 500, height: 500 });
+      configPanel.getBoundingClientRect = () => ({ width: 300, height: 500 });
+      svgBox.getBoundingClientRect = () => ({ width: 320, height: 320 });
+      require('../../js/shared/resizer.js');
+      require('../../js/shared/componentLayout.js');
+      window.Main = { session: { readPanelVisibility: () => ({ graph: false, statistics: true }) } };
+      const layout = window.Shared.componentLayout.createStandardPanels({
+        componentName: 'pca',
+        tabId: 'pca-tab',
+        selectors: {
+          tablePanel: '#pcaTablePanel', graphPanel: '#pcaGraphPanel',
+          configPanel: '#pcaConfigPanel', panelResizer: '#pcaPanelResizer',
+          svgBox: '#pcaSvgBox', resizeTarget: '#pcaSvgBox'
+        }
+      });
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(graphPanel.hasAttribute('data-workspace-graph-hidden')).toBe(true);
+      expect(host.hidden).toBe(false);
+      expect(fieldset.parentElement).toBe(host);
+      expect(host.contains(select)).toBe(true);
+      select.focus();
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(fieldset.parentElement).toBe(host);
+      expect(document.activeElement).toBe(select);
+      window.Main.session.readPanelVisibility = () => ({ graph: true, statistics: true });
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(fieldset.parentElement).toBe(graphPanel);
+      expect(fieldset.nextElementSibling).toBe(sibling);
+      expect(host.hidden).toBe(true);
+      expect(host.childElementCount).toBe(0);
+      layout.destroy();
+    } finally {
+      window.Main = previousMain;
+      window.Shared = previousShared;
+    }
+  });
+
+  test.each([
+    ['surface', 'surfaceInterpretationFieldset', 'surfaceStatsInterpretationHost'],
+    ['heatmap', 'heatmapClusteringFieldset', 'heatmapStatsClusteringHost'],
+    ['roc', 'rocClassificationFieldset', 'rocStatsClassificationHost'],
+    ['hist', 'histBinsFieldset', 'histStatsBinsHost']
+  ])('Statistics-only projection moves the bound %s analysis control into its Statistics host and restores it', (type, sourceId, hostId) => {
+    const previousMain = window.Main;
+    const previousShared = window.Shared;
+    try {
+      jest.resetModules();
+      document.body.innerHTML = `
+        <div id="${type}Page" class="workspace-page">
+          <div class="wrap">
+            <div id="${type}TablePanel" class="panel"></div>
+            <div id="${type}PanelResizer" class="panel-resizer"></div>
+            <div id="${type}GraphPanel" class="panel">
+              <fieldset id="${sourceId}"><select id="${type}SharedControl"></select></fieldset>
+              <span id="${type}Sibling"></span>
+              <div id="${hostId}" class="stats-region-control-host" hidden></div>
+              <div id="${type}SvgBox" class="svgbox"></div>
+              <div id="${type}ConfigPanel" class="config-options"></div>
+            </div>
+          </div>
+        </div>
+      `;
+      const tab = { id: `${type}-tab`, type, payload: { config: {} },
+        uiState: { panelVisibility: { graph: false, statistics: true } } };
+      window.Shared = {
+        chartStyle: {
+          DEFAULT_WIDTH: 320, DEFAULT_HEIGHT: 320,
+          RESIZE_MIN_SCALE: 0.3, RESIZE_MAX_SCALE: 3,
+          DEFAULT_ASPECT_RATIO: 1, DEFAULT_ASPECT_LOCKED: false,
+          isProportionalFontResizeEnabled: () => false,
+          registerProportionalFontResizeControl: () => {}
+        },
+        graphSizing: {
+          ensureCssVariables: () => {},
+          getSizing: () => ({ width: 320, height: 320, minWidth: 120, minHeight: 120,
+            maxWidth: 1200, maxHeight: 1200, aspectRatio: 1, aspectLocked: false })
+        },
+        workspaceTabs: { resolveTab: id => id === tab.id ? tab : null },
+        isDebugEnabled: () => false,
+        syncPanelWidths: jest.fn()
+      };
+      const graphPanel = document.getElementById(`${type}GraphPanel`);
+      const fieldset = document.getElementById(sourceId);
+      const select = document.getElementById(`${type}SharedControl`);
+      const sibling = document.getElementById(`${type}Sibling`);
+      const host = document.getElementById(hostId);
+      const tablePanel = document.getElementById(`${type}TablePanel`);
+      const configPanel = document.getElementById(`${type}ConfigPanel`);
+      const svgBox = document.getElementById(`${type}SvgBox`);
+      [tablePanel, graphPanel, configPanel, svgBox].forEach(el => {
+        Object.defineProperty(el, 'offsetParent', {
+          configurable: true,
+          get(){
+            return document.body;
+          }
+        });
+        el.getClientRects = () => [{ width: 1, height: 1 }];
+      });
+      tablePanel.getBoundingClientRect = () => ({ width: 240, height: 400 });
+      graphPanel.getBoundingClientRect = () => ({ width: 500, height: 500 });
+      configPanel.getBoundingClientRect = () => ({ width: 300, height: 500 });
+      svgBox.getBoundingClientRect = () => ({ width: 320, height: 320 });
+      require('../../js/shared/resizer.js');
+      require('../../js/shared/componentLayout.js');
+      window.Main = { session: { readPanelVisibility: () => ({ graph: false, statistics: true }) } };
+      const layout = window.Shared.componentLayout.createStandardPanels({
+        componentName: type,
+        tabId: tab.id,
+        selectors: {
+          tablePanel: `#${type}TablePanel`, graphPanel: `#${type}GraphPanel`,
+          configPanel: `#${type}ConfigPanel`, panelResizer: `#${type}PanelResizer`,
+          svgBox: `#${type}SvgBox`, resizeTarget: `#${type}SvgBox`
+        }
+      });
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(host.hidden).toBe(false);
+      expect(fieldset.parentElement).toBe(host);
+      expect(host.contains(select)).toBe(true);
+      select.focus();
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(fieldset.parentElement).toBe(host);
+      expect(document.activeElement).toBe(select);
+      window.Main.session.readPanelVisibility = () => ({ graph: true, statistics: true });
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(fieldset.parentElement).toBe(graphPanel);
+      expect(fieldset.nextElementSibling).toBe(sibling);
+      expect(host.hidden).toBe(true);
+      expect(host.childElementCount).toBe(0);
+      window.Main.session.readPanelVisibility = () => ({ graph: true, statistics: false });
+      window.Shared.componentLayout.syncPanelVisibility(tab);
+      expect(fieldset.parentElement).toBe(graphPanel);
+      expect(fieldset.nextElementSibling).toBe(sibling);
+      expect(host.hidden).toBe(true);
+      layout.destroy();
+    } finally {
+      window.Main = previousMain;
+      window.Shared = previousShared;
+    }
   });
 
 });

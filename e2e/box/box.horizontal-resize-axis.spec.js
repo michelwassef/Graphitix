@@ -89,7 +89,7 @@ function readBoxAxisMetrics() {
     yAxisScreenX,
     yAxisPageX: yAxisScreenX == null ? null : yAxisScreenX + window.scrollX,
     yTitlePageX: titleRect ? ((titleRect.left + titleRect.right) / 2) + window.scrollX : null,
-    plotHeight: Number(svg.dataset.boxPlotH),
+    plotHeight: Number(svg.dataset.cartesianPlotHeight),
     bottomViewportExtensionPx: Number(boxState?.graphGeometry?.reserves?.xLabelPx) || 0,
     significanceViewportExtensionPx: Number(boxState?.graphGeometry?.reserves?.significancePx) || 0,
     marginLeft: Number(yAxis?.x1)
@@ -303,7 +303,7 @@ test('box reset at default size preserves initial graph placement', async ({ pag
       box: box.getBoundingClientRect().toJSON(), plot: plot.getBoundingClientRect().toJSON(),
       svg: svg.getBoundingClientRect().toJSON(), title: title.getBoundingClientRect().toJSON(),
       viewBox: svg.getAttribute('viewBox'), plotStyle: plot.getAttribute('style'),
-      plotH: svg.dataset.boxPlotH, top: box.style.getPropertyValue('--graph-content-extra-top')
+      plotH: svg.dataset.cartesianPlotHeight, top: box.style.getPropertyValue('--graph-content-extra-top')
     };
   };
   const before = await page.evaluate(read);
@@ -339,8 +339,8 @@ test('box pointer horizontal drag keeps y-axis line stable in page coordinates',
 for (const axis of ['x', 'y']) {
 test(`box live ${axis} resize keeps the displayed envelope consistent`, async ({ page }) => {
   await prepareBox(page);
-  const dimensionKey = axis === 'x' ? 'boxPlotW' : 'boxPlotH';
-  const initialDimension = await page.locator('#boxPlot svg').first().getAttribute(`data-box-plot-${axis === 'x' ? 'w' : 'h'}`);
+  const dimensionKey = axis === 'x' ? 'cartesianPlotWidth' : 'cartesianPlotHeight';
+  const initialDimension = await page.locator('#boxPlot svg').first().getAttribute(`data-cartesian-plot-${axis === 'x' ? 'width' : 'height'}`);
   const liveDimensions = [];
   await page.evaluate(() => {
     window.__boxEnvelopeMismatches = [];

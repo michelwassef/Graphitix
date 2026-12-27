@@ -6,6 +6,21 @@
 
   const DEFAULT_SNAPSHOT_KIND = 'lifecycle-checkpoint';
 
+  function getAutomaticSnapshotBlocker(kind, Shared = window.Shared) {
+    if (kind !== 'recovery' && kind !== 'autosave') return null;
+    if (kind === 'recovery' && Shared?.plot3d?.hasActiveRotationGesture?.() === true) {
+      return 'active-rotation-gesture';
+    }
+    // Neither an automatic cache checkpoint nor a lean autosave may promote
+    // a transient owner presentation into an accepted layout. Use the same
+    // interaction ownership as the deactivation/settlement path.
+    if (Shared?.hasActiveSvgPointerGestures?.() === true
+      || Shared?.workspaceToolbar?.hasActiveNumericGesture?.() === true) {
+      return 'pending-owner-interaction';
+    }
+    return Shared?.hasPendingInlineTitleDraft?.() === true ? 'pending-inline-title-draft' : null;
+  }
+
   function cloneSnapshotIntent(intent) {
     if (!intent || typeof intent !== 'object') {
       return {};
@@ -161,4 +176,5 @@
   namespace.normalizeSnapshotKind = normalizeSnapshotKind;
   namespace.resolvePersistSnapshotIntent = resolvePersistSnapshotIntent;
   namespace.resolveArchiveBuildPolicy = resolveArchiveBuildPolicy;
+  namespace.getAutomaticSnapshotBlocker = getAutomaticSnapshotBlocker;
 })();

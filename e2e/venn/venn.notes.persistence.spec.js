@@ -32,8 +32,9 @@ async function setNotes(page, tabId, text) {
   await activateTab(page, tabId, VENN, { requireMountedRoot: true });
   const notes = page.locator('#vennPage:not([hidden]) [data-notes-id="venn-notes"]');
   await expect(notes).toBeVisible();
-  if (!(await notes.locator('summary').evaluate(node => node.parentElement.open))) {
-    await notes.locator('summary').click();
+  const summary = notes.locator(':scope > summary.shared-notes__summary');
+  if (!(await summary.evaluate(node => node.parentElement.open))) {
+    await summary.click();
   }
   const editor = notes.locator('[data-notes-editor="1"]');
   await editor.fill(text);

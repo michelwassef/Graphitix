@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { expectToothGrowthTukeyReport } = require('../helpers/boxTukeyReport');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
@@ -230,9 +231,11 @@ for(const componentCase of CASES){
     });
     expect(layout.text).not.toContain('unavailable (invalid probability)');
     if(componentCase.type === 'box'){
-      // ToothGrowth: the calculated Tukey q for VC 0.5 vs VC 2.0 is 15.8140.
-      const pair = layout.rowGeometry.find(row => row.labelText === 'VC 0.5 mg vs VC 2.0 mg');
-      expect(pair?.valueText).toContain('statistic = q = 15.81; df = 54; difference = -18.16');
+      // Large families are represented as a whole; their individual numerical
+      // results must still be retained in the complete detailed report.
+      const family = layout.rowGeometry.find(row => row.labelText === 'Pairwise comparisons');
+      expect(family?.valueText.replace(/\s+/g,' ')).toContain('15 comparisons evaluated; individual results in the complete statistical report.');
+      await expectToothGrowthTukeyReport(page);
     }
     expect(layout.reserve).toBeGreaterThan(0);
     expect(layout.overflowBottom).toBeLessThanOrEqual(2);

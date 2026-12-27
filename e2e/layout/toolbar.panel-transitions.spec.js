@@ -1,3 +1,4 @@
+const { clickPaintedSvgTarget } = require('../helpers/svgGeometry');
 const { test, expect } = require('@playwright/test');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
@@ -86,6 +87,8 @@ for(const width of [1920, 1024]) {
     await installLocalCdnOverrides(page);
     await page.goto('/index.html');
     await openBox(page);
+    await page.locator('#boxPointMode').selectOption('none');
+    await page.waitForFunction(() => window.Components.box.isIdleForSnapshot());
     for(let repetition = 0; repetition < 2; repetition++) {
       await clickTrace(page);
       await assertPanels(page, ['Trace']);
@@ -341,7 +344,7 @@ for(const type of ['venn', 'box', 'scatter', 'pca', 'line', 'heatmap', 'surface'
       await expect(host.locator('.font-controls-panel[data-open="1"]')).toBeVisible();
       await expect(host.locator('.workspace-toolbar__panel--symbol')).toHaveCount(0);
       if(hasAxis) {
-        await axis.click({ force: true });
+        await clickPaintedSvgTarget(page, axis);
         await expect(host.locator('.axis-controls-panel[data-open="1"]')).toBeVisible();
         await expect(host.locator('.font-controls-panel')).toHaveCount(0);
       }

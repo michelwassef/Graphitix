@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -34,9 +35,18 @@ function readMarkClip() {
     markTop: Number(mark.getAttribute('y')),
     markBottom: Number(mark.getAttribute('y')) + Number(mark.getAttribute('height')),
     layerClip: layer.getAttribute('clip-path') || '',
+    railClip: `url(#${rail.parentElement.id})`,
     glyphClips: Array.from(layer.children)
       .filter(child => child.getAttribute('data-export-layer') !== 'box-points')
-      .map(child => child.getAttribute('clip-path') || ''),
+      .map(child => {
+        const clip = child.getAttribute('clip-path') || '';
+        const innerId = child.getAttribute('data-inner-stroke-clip');
+        if (innerId && clip === `url(#${innerId})`) {
+          const inner = Array.from(svg.querySelectorAll('clipPath')).find(node => node.id === innerId);
+          return inner?.firstElementChild?.getAttribute('clip-path') || '';
+        }
+        return clip;
+      }),
     marks,
     warning: warning ? { hidden: warning.hidden, text: (warning.textContent || '').trim() } : null
   };
@@ -51,7 +61,7 @@ async function openExampleBox(page) {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await waitForComponentOwnerReady(page, 'box', { requireMountedRoot: true, requireIdle: true, timeout: 60_000 });
 }
 
@@ -71,7 +81,7 @@ test('Box draws a point symbol that overlaps a manual bound whole instead of sli
   expect(snapshot.layerClip).toContain('box-mark-area-');
   expect(snapshot.markTop).toBeLessThan(snapshot.railTop);
   expect(snapshot.glyphClips.length).toBeGreaterThan(0);
-  snapshot.glyphClips.forEach(clip => expect(clip).toContain('box-plot-area-'));
+  snapshot.glyphClips.forEach(clip => expect(clip).toBe(snapshot.railClip));
 
   const straddling = snapshot.marks.filter(mark => mark.cy - mark.r < snapshot.railTop && mark.cy + mark.r > snapshot.railTop);
   expect(straddling.length).toBeGreaterThan(0);

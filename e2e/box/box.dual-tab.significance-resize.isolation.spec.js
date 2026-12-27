@@ -56,9 +56,12 @@ async function resizeActiveBoxFrame(page, dy) {
     if (!svgBox) {
       throw new Error('Missing active Box svgbox');
     }
-    const rect = svgBox.getBoundingClientRect();
-    const width = Math.max(120, Math.round(Number(rect.width) || 0));
-    const height = Math.max(120, Math.round((Number(rect.height) || 0) + Number(delta || 0)));
+    const width = Number(svgBox.dataset.graphWidthPx);
+    const originalHeight = Number(svgBox.dataset.graphHeightPx);
+    if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(originalHeight) || originalHeight <= 0) {
+      throw new Error('Missing canonical Box frame dimensions');
+    }
+    const height = Math.max(120, Math.round(originalHeight + delta));
     const result = window.Shared?.applyResizableBoxSize?.(svgBox, {
       axis: 'both',
       width,
@@ -70,12 +73,7 @@ async function resizeActiveBoxFrame(page, dy) {
       reason: 'e2e-box-significance-resize'
     });
     if (!result) {
-      svgBox.style.width = `${width}px`;
-      svgBox.style.height = `${height}px`;
-      svgBox.dataset.resizerWidth = `${width}px`;
-      svgBox.dataset.resizerHeight = `${height}px`;
-      svgBox.dataset.graphWidthPx = String(width);
-      svgBox.dataset.graphHeightPx = String(height);
+      throw new Error('Shared resizer did not accept the canonical frame resize');
     }
     if (typeof window.Components?.box?.__testHooks?.drawResizeEndForTest === 'function') {
       window.__boxResizeEndForTestPromise = window.Components.box.__testHooks.drawResizeEndForTest();
@@ -227,10 +225,12 @@ async function readBoxMetrics(page) {
     const state = window.Components?.box?.__getState?.() || null;
     const boxRect = svgBox?.getBoundingClientRect?.() || null;
     const svgRect = svg?.getBoundingClientRect?.() || null;
-    const plotH = Number(svg?.dataset?.boxPlotH || NaN);
-    const plotTop = Number(svg?.dataset?.boxPlotTop || NaN);
+    const plotH = Number(svg?.dataset?.cartesianPlotHeight || NaN);
+    const plotTop = Number(svg?.dataset?.cartesianPlotY || NaN);
     const graphGeometry = state?.graphGeometry || null;
     const svgHeight = Number(svgRect?.height || NaN);
+    const viewBoxHeight = Number(svg?.getAttribute('viewBox')?.trim().split(/[\s,]+/)[3]);
+    const displayZoom = Number(svgBox?.dataset?.resizerZoomLevel);
     return {
       activeTabId,
       scope: svgBox?.dataset?.resizerProportionalFontResizeScope || null,
@@ -250,7 +250,9 @@ async function readBoxMetrics(page) {
       plotTop: Number.isFinite(plotTop) ? Math.round(plotTop) : null,
       plotH: Number.isFinite(plotH) ? plotH : null,
       svgHeight: Number.isFinite(svgHeight) ? svgHeight : null,
-      ratio: Number.isFinite(plotH) && Number.isFinite(svgHeight) && svgHeight > 0 ? plotH / svgHeight : null,
+      viewBoxHeight,
+      displayZoom,
+      ratio: Number.isFinite(plotH) && viewBoxHeight > 0 ? plotH / viewBoxHeight : null,
       restoredLock: !!state?.restoredSignificanceGeometryLock
     };
   });
@@ -470,9 +472,33 @@ test('box dual-tab pairwise resize keeps per-tab scope isolation and stable plot
   expect(secondAfterReturn.ratio).not.toBeNull();
   expect(secondAfterResize.ratio).toBeGreaterThan(0.32);
   expect(secondAfterReturn.ratio).toBeGreaterThan(0.32);
-  expect(secondBeforeResize.boxHeight).not.toBeNull();
-  expect(secondAfterResize.boxHeight).not.toBeNull();
-  expect(Math.abs(secondAfterResize.boxHeight - secondBeforeResize.boxHeight)).toBeGreaterThan(40);
+  // Auto-fit zoom may keep the CSS height nearly unchanged. Verify the
+  // requested intrinsic resize independently from the displayed dimensions.
+  expect(Number(secondAfterResize.graphHeightPx) - Number(secondBeforeResize.graphHeightPx)).toBe(140);
+  expect(secondAfterResize.geometryFrame.heightPx - secondBeforeResize.geometryFrame.heightPx).toBe(140);
+  expect(secondAfterResize.plotH - secondBeforeResize.plotH).toBeCloseTo(140, 0);
+  expect(secondAfterResize.graphWidthPx).toBe(secondBeforeResize.graphWidthPx);
+  for (const snapshot of [firstBeforeSwitch, secondBeforeResize, secondAfterResize,
+    secondAfterPairwiseOff, secondAfterPairwiseOn, firstAfterSwitch, secondAfterReturn,
+    secondAfterLineReturnBeforeDrag, secondAfterLineReturnDrag, secondAfterLineReturnHandleClick, firstAfterReturn]) {
+    expect(snapshot.displayZoom).toBeGreaterThan(0);
+    expect(Math.abs(snapshot.boxHeight - Number(snapshot.graphHeightPx) * snapshot.displayZoom)).toBeLessThanOrEqual(1);
+    expect(Math.abs(snapshot.boxWidth - Number(snapshot.graphWidthPx) * snapshot.displayZoom)).toBeLessThanOrEqual(1);
+  }
+  for (const snapshot of [secondAfterPairwiseOff, secondAfterPairwiseOn, secondAfterReturn, secondAfterLineReturnBeforeDrag]) {
+    expect(snapshot.graphWidthPx).toBe(secondAfterResize.graphWidthPx);
+    expect(snapshot.graphHeightPx).toBe(secondAfterResize.graphHeightPx);
+    expect(snapshot.plotH).toBe(secondAfterResize.plotH);
+  }
+  expect(secondAfterLineReturnDrag.graphWidthPx).not.toBe(secondAfterLineReturnBeforeDrag.graphWidthPx);
+  expect(secondAfterLineReturnDrag.graphHeightPx).toBe(secondAfterLineReturnBeforeDrag.graphHeightPx);
+  expect(secondAfterLineReturnHandleClick.graphWidthPx).toBe(secondAfterLineReturnDrag.graphWidthPx);
+  expect(secondAfterLineReturnHandleClick.graphHeightPx).toBe(secondAfterLineReturnDrag.graphHeightPx);
+  for (const snapshot of [firstAfterSwitch, firstAfterReturn]) {
+    expect(snapshot.graphWidthPx).toBe(firstBeforeSwitch.graphWidthPx);
+    expect(snapshot.graphHeightPx).toBe(firstBeforeSwitch.graphHeightPx);
+    expect(snapshot.plotH).toBe(firstBeforeSwitch.plotH);
+  }
   expect(secondAfterReturn.boxHeight).toBe(secondAfterPairwiseOn.boxHeight);
   expect(secondAfterReturn.boxWidth).toBe(secondAfterPairwiseOn.boxWidth);
   expect(firstAfterSwitch.boxHeight).toBe(firstBeforeSwitch.boxHeight);

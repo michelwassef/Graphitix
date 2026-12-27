@@ -37,14 +37,8 @@ test('ROC classification controls are visible, effective, undoable, and warnings
   );
   expect(order.slice(0, 3)).toEqual(['graph', 'classification', 'color']);
 
-  const payloadAfterInput = await root.locator('#rocPositiveClass').evaluate(select => {
-    const target = Array.from(select.options).find(option => option.textContent === '0');
-    select.value = target.value;
-    select.dispatchEvent(new Event('input', { bubbles: true }));
-    return window.Components.roc.getPayload();
-  });
-  expect(payloadAfterInput.config.positiveClass).toBe(0);
-  await root.locator('#rocPositiveClass').dispatchEvent('change');
+  await root.locator('#rocPositiveClass').selectOption('0');
+  await waitForClassification(page, { positiveClass: 0, scoreDirection: 'higher' });
   await root.locator('#rocScoreDirection').selectOption('lower');
   await waitForClassification(page, { positiveClass: 0, scoreDirection: 'lower' });
   await expect(root.locator('#rocStatsResults')).toContainText('Score ≤', { timeout: 30_000 });

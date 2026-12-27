@@ -211,3 +211,32 @@ describe('domControls default payload authority', () => {
   });
 });
 
+
+describe('complete owner maps during default hydration', () => {
+  beforeEach(installDomControls);
+
+  test.each(['line', 'scatter', 'pca', 'box', 'hist', 'roc', 'survival', 'pie'])(
+    '%s preserves explicit maps but fills missing structural settings', type => {
+      const field = {line:'seriesStyles',scatter:'labelStyles',pca:'labelPointStyles',
+        box:'shapeStyles',hist:'seriesColors',roc:'labelColors',survival:'labelColors',pie:'colors'}[type];
+      const defaults = {type,config:{[field]:{'Series 1':{fill:'#111111'},'plot:0':{fill:'#222222',size:5}},
+        axis:{color:'#000000',width:1}}};
+      const saved = {type,config:{[field]:{'plot:0':{fill:'#abcdef'}},axis:{width:2}}};
+      const merge = (payload) => window.Main.domControls.mergePayloadWithDefaults(type,payload,defaults);
+      const restored = merge(saved);
+      expect(restored.config[field]).toEqual(saved.config[field]);
+      expect(restored.config.axis).toEqual({color:'#000000',width:2});
+      expect(merge({type,config:{[field]:{}}}).config[field]).toEqual({});
+      expect(merge({type,config:{}}).config[field]).toEqual(defaults.config[field]);
+      restored.config[field]['plot:0'].fill = '#ffffff';
+      expect(saved.config[field]['plot:0'].fill).toBe('#abcdef');
+      expect(defaults.config[field]['plot:0'].fill).toBe('#222222');
+    });
+
+  test('Heatmap color roles are structural rather than categorical map keys', () => {
+    const merged = window.Main.domControls.mergePayloadWithDefaults('heatmap',
+      {config:{colors:{positive:'#123456'}}},
+      {config:{colors:{positive:'#ffffff',negative:'#000000',zero:'#888888'}}});
+    expect(merged.config.colors).toEqual({positive:'#123456',negative:'#000000',zero:'#888888'});
+  });
+});

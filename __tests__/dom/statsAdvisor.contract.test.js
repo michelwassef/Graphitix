@@ -39,6 +39,13 @@ describe('statistics advisor projection and Apply contract', () => {
     expect(apply(view)).toBe(true);
     expect(commit).toHaveBeenCalledWith({ready:true,settings:{model:'curved'}},{available:true});
   });
+  test.each([false,null])('reports a refused owner command (%j) without claiming Apply succeeded',refusal=>{
+    const {view}=mount();
+    commit.mockReturnValue(refusal);
+    expect(apply(view)).toBe(false);
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
   test.each(['inactive','hydrated','retired'])('rejects %s callbacks before reading data',mode=>{
     const {view}=mount();
     if(mode==='inactive'){ active=false; }

@@ -1,6 +1,9 @@
 (function(global){
   'use strict';
   const Shared = global.Shared = global.Shared || {};
+  const {plan:planRawXYGroupedHeaders, sanitizeScatterGroupLabel, formatScatterGroupHeaderTitle,
+    inferScatterGroupBaseName, normalizeScatterGroupLabels} =
+    (Shared.summaryData || (typeof require === 'function' ? require('../shared/summaryData.js') : null)).rawXYGroupedHeaders;
   if(!Shared.numericMoments){
     if(typeof require === 'function') Shared.numericMoments = require('../shared/numericMoments.js');
     else if(typeof global.importScripts === 'function') global.importScripts('../shared/numericMoments.js');
@@ -767,13 +770,17 @@
       let populatedSeriesCount = 0;
       for(let seriesIndex = 0; seriesIndex < seriesCount; seriesIndex += 1){
         const startCol = getScatterGroupedSeriesStartCol(seriesIndex, replicates, groupedOptions);
-        const hasValues = rows.slice(1).some(row => {
-          if(!Array.isArray(row)){ return false; }
+        let hasValues = false;
+        for(let r = 1; r < rows.length && !hasValues; r += 1){
+          const row = rows[r];
+          if(!Array.isArray(row)) continue;
           for(let offset = 0; offset < replicates; offset += 1){
-            if(Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[startCol + offset]))){ return true; }
+            if(Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[startCol + offset]))){
+              hasValues = true;
+              break;
+            }
           }
-          return false;
-        });
+        }
         if(hasValues){ populatedSeriesCount += 1; }
       }
       if(!populatedSeriesCount){
@@ -788,12 +795,13 @@
       };
     }
     const labels = [];
-    rows.slice(1).forEach(row => {
-      if(!Array.isArray(row)){ return; }
+    for(let r = 1; r < rows.length; r += 1){
+      const row = rows[r];
+      if(!Array.isArray(row)) continue;
       if(Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[1])) && Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[2]))){
         labels.push(row[0]);
       }
-    });
+    }
     if(!labels.length){
       return { applicable: false, schemeId: getScatterDefaultSchemeId(), singlePointFormat: false };
     }
@@ -823,48 +831,30 @@
     if(!policy.applicable){
       return { payload: source, policy, changed: false };
     }
-    const shouldAutoHideLegend = policy.singlePointFormat && config.legendUserOverride !== true;
-    const shouldRestoreAutoHiddenLegend = !policy.singlePointFormat
-      && config.legendAutoHidden === true
-      && config.legendUserOverride !== true;
-    const needsSchemeUpdate = config.colorScheme !== policy.schemeId;
-    const needsLegendUpdate = shouldAutoHideLegend
-      ? (config.showLegend !== false || config.legendAutoHidden !== true || config.legendUserOverride === true)
-      : (shouldRestoreAutoHiddenLegend
-        && (config.showLegend !== true || config.legendAutoHidden !== false || config.legendUserOverride === true));
-    const needsGridSeed = !config.gridStyle || typeof config.gridStyle !== 'object';
-    const needsUniformPaletteCleanup = policy.singlePointFormat
-      && Object.keys(config.labelColors && typeof config.labelColors === 'object' ? config.labelColors : {}).length > 0;
-    if(!needsSchemeUpdate && !needsLegendUpdate && !needsGridSeed && !needsUniformPaletteCleanup){
+    const {needsSchemeUpdate, needsGridSeed} = describeScatterPaletteChanges(source, policy);
+    if(!needsSchemeUpdate && !needsGridSeed){
       return { payload: source, policy, changed: false };
     }
-    const schemeSource = cloneSimple(source);
-    schemeSource.config = schemeSource.config && typeof schemeSource.config === 'object' ? schemeSource.config : {};
+    const schemeSource = {...source, config:{...config}};
     if(!schemeSource.config.gridStyle || typeof schemeSource.config.gridStyle !== 'object'){
       schemeSource.config.gridStyle = createDefaultScatterGridStyle(schemeSource.config.axis?.strokeWidth);
     }
     const nextPayload = (needsSchemeUpdate || needsGridSeed)
-      ? (Shared.colorSchemes?.applyToPayload?.('scatter', schemeSource, policy.schemeId) || schemeSource)
-      : cloneSimple(source);
+      ? (Shared.colorSchemes?.applyToPayload?.('scatter', schemeSource, policy.schemeId, {preserveSource:true,preserveCategoryOverrides:true}) || schemeSource)
+      : schemeSource;
     nextPayload.config = nextPayload.config && typeof nextPayload.config === 'object' ? nextPayload.config : {};
     nextPayload.config.colorScheme = policy.schemeId;
     nextPayload.config.colorSchemeUserOverride = false;
-    if(policy.singlePointFormat){
-      nextPayload.config.labelColors = {};
-      nextPayload.config.labelStyles = Object.fromEntries(
-        Object.entries(source.config?.labelStyles && typeof source.config.labelStyles === 'object'
-          ? source.config.labelStyles
-          : {})
-          .filter(([, style]) => style && typeof style === 'object' && Object.keys(style).length > 0)
-          .map(([label, style]) => [label, cloneSimple(style)])
-      );
-    }
-    if(shouldAutoHideLegend || shouldRestoreAutoHiddenLegend){
-      nextPayload.config.showLegend = shouldRestoreAutoHiddenLegend;
-      nextPayload.config.legendUserOverride = false;
-      nextPayload.config.legendAutoHidden = shouldAutoHideLegend;
-    }
     return { payload: nextPayload, policy, changed: true };
+  }
+
+  function describeScatterPaletteChanges(payload, policy){
+    // Effective legend visibility depends on the rendered view and is committed
+    // with its owner after drawing; palette defaults only choose color settings.
+    const config = payload.config;
+    const needsSchemeUpdate = config.colorScheme !== policy.schemeId;
+    const needsGridSeed = !config.gridStyle || typeof config.gridStyle !== 'object';
+    return {needsSchemeUpdate, needsGridSeed};
   }
 
   function commitScatterPaletteProjectionToOwner(session, config){
@@ -924,40 +914,21 @@
     if(colorSchemeUserOverride !== false){
       return null;
     }
-    const sourcePayload = cloneSimple(payload);
-    sourcePayload.config = { ...sourcePayload.config, colorSchemeUserOverride: false };
+    const sourcePayload = {...payload,config:{...config,colorSchemeUserOverride:false}};
     const ownerOptions = { ...options, tabId: tab?.id || tabId, session: ownerSession };
     const resolvedDefaults = applyScatterDataAwareDefaultsToPayload(sourcePayload, matrix, ownerOptions);
     const policy = resolvedDefaults.policy;
     if(!policy.applicable){
       return policy;
     }
-    const controlsRuntime = getScatterControlsRuntime(ownerSession);
-    const shouldAutoHideLegend = policy.singlePointFormat && !controlsRuntime.legendUserOverride;
-    const shouldRestoreAutoHiddenLegend = !policy.singlePointFormat
-      && controlsRuntime.legendAutoHidden
-      && !controlsRuntime.legendUserOverride;
     const ownerIsActive = isScatterSessionActiveForModuleState(ownerSession);
-    if((shouldAutoHideLegend || shouldRestoreAutoHiddenLegend) && ownerIsActive){
-      if(scatterShowLegend){
-        scatterLegendControlSyncing = true;
-        try{
-          scatterShowLegend.checked = shouldRestoreAutoHiddenLegend;
-        }finally{
-          scatterLegendControlSyncing = false;
-        }
-      }
-      updateScatterControlsRuntime(runtime => {
-        runtime.legendAutoHidden = shouldAutoHideLegend;
-      }, { session: ownerSession, reason: 'scatter-data-aware-legend-default' });
-    }
     const nextPayload = resolvedDefaults.payload;
     const sessionApi = global.Main?.session;
-    if(resolvedDefaults.changed && typeof sessionApi?.updateTabPayload === 'function'){
-      sessionApi.updateTabPayload(tab, () => cloneSimple(nextPayload), {
+    if(resolvedDefaults.changed && typeof sessionApi?.commitTabPayload === 'function'){
+      if(!sessionApi.commitTabPayload(tab, nextPayload, {
         reason: 'scatter-data-aware-color-default',
         origin: 'lifecycle'
-      });
+      })) return policy;
     }else if(resolvedDefaults.changed){
       tab.payload = cloneSimple(nextPayload);
     }
@@ -1159,11 +1130,17 @@
     };
   }
 
+  function normalizeScatterErrorBarWidth(value){
+    const numeric=value==null || value==='' ? NaN : Number(value);
+    return String(Number.isFinite(numeric)?Math.max(0,Math.min(10,numeric)):1);
+  }
+
   function createDefaultScatterOwnedStyleState(){
     return {
       fill: null,
       border: null,
       borderWidth: null,
+      errorBarWidth: '1',
       alpha: null,
       markerFillAlpha: null,
       markerOutlineAlpha: null,
@@ -1185,6 +1162,7 @@
       fill: input.fill == null ? null : String(input.fill),
       border: input.border == null ? null : String(input.border),
       borderWidth: input.borderWidth == null ? null : String(input.borderWidth),
+      errorBarWidth: normalizeScatterErrorBarWidth(input.errorBarWidth),
       alpha: input.alpha == null ? null : String(input.alpha),
       markerFillAlpha: symbolGeometry.normalizeAlpha(input.markerFillAlpha),
       markerOutlineAlpha: symbolGeometry.normalizeAlpha(input.markerOutlineAlpha),
@@ -1243,6 +1221,7 @@
     parameterConfidenceMethod:'scatterParameterConfidenceMethod', confidenceLevel:'scatterConfidenceLevel',
     doseResponseXScale:'scatterDoseResponseXScale',
     associationConfidenceLevel:'scatterAssociationConfidenceLevel',
+    curveConfidenceLevel:'scatterCurveConfidenceLevel',
     fitRangeMinX:'scatterFitRangeMinX', fitRangeMaxX:'scatterFitRangeMaxX',
     initialValuesJson:'scatterInitialValuesJson', parameterConstraintsJson:'scatterParameterConstraintsJson',
     globalFitJson:'scatterGlobalFitJson'
@@ -1250,16 +1229,10 @@
 
   function normalizeScatterAnalysisSettings(value = {}){
     const settings = { statType:value.statType || 'auto', regressionMode:value.regressionMode || 'linear', fitMethod:value.fitMethod || 'ols',
-      observationUnit: value.observationUnit === 'mean' ? 'mean' : 'individual',
-      summaryObservationUnit: value.summaryObservationUnit === 'mean' ? 'mean' : 'individual',
-      comparisonIntent: regressionTools.normalizeXYComparisonIntent(value.comparisonIntent),
+      ...regressionTools.normalizeXYCommonAnalysisSettings(value,'scatter'),
       showLine:value.showLine===true, showPlotStats:value.showPlotStats===true, showCI:value.showCI===true, showPI:value.showPI===true,
-      parameterConfidenceMethod: regressionTools.normalizeParameterConfidencePreference(value.parameterConfidenceMethod),
       doseResponseXScale: value.doseResponseXScale === 'raw-concentration' ? 'raw-concentration' : 'log10',
       correlationInference: value.correlationInference === 'asymptotic-t' ? 'asymptotic-t' : 'permutation',
-      confidenceLevel: Number.isFinite(Number(value.confidenceLevel))
-        && Number(value.confidenceLevel) > 0 && Number(value.confidenceLevel) <= 99.9
-        ? Number(value.confidenceLevel) : 95,
       // null inherits the fit level. A non-null value is an independent
       // association inference setting owned by this Scatter session.
       associationConfidenceLevel: value.associationConfidenceLevel == null
@@ -1282,9 +1255,10 @@
     return next;
   }
 
-  function readScatterAnalysisControls(session){
+  function readScatterAnalysisControls(session, keys = Object.keys(SCATTER_ANALYSIS_CONTROLS)){
     const values = {};
-    Object.entries(SCATTER_ANALYSIS_CONTROLS).forEach(([key,id]) => {
+    keys.forEach(key => {
+      const id = SCATTER_ANALYSIS_CONTROLS[key];
       const node = getScatterNodeById(id,session.tabId);
       const target = key==='observationUnit' && session.managers?.hot?.getSummarySourceSchema?.()
         ? 'summaryObservationUnit' : key;
@@ -1315,7 +1289,10 @@
     const entered = !!session.managers?.hot?.getSummarySourceSchema?.();
     const summaryRegression = entered && Shared.summaryData.supportsXYMeanRegression('scatter',session.managers.hot.getSummarySourceSchema());
     const associationConfidenceRow=getScatterNodeById('scatterAssociationConfidenceRow',session.tabId);
-    if(associationConfidenceRow) associationConfidenceRow.hidden=entered;
+    if(associationConfidenceRow) associationConfidenceRow.hidden=entered
+      || session.state.analysisSettings.statType === 'none';
+    const curveConfidenceRow=getScatterNodeById('scatterCurveConfidenceRow',session.tabId);
+    if(curveConfidenceRow) curveConfidenceRow.hidden=(entered&&!summaryRegression)||!regressionTools.supportsIndependentCurveConfidence(mode,entered?'ols':session.state.analysisSettings.fitMethod);
     const unitRow = getScatterNodeById('scatterObservationUnitRow',session.tabId);
     if(unitRow) unitRow.hidden = entered ? !summaryRegression : !isScatterGroupedMode({ graphType: scatterCurrentGraphType,
       tableFormat: session.state.grouped?.tableFormat });
@@ -1332,7 +1309,7 @@
       plan:scatterParameterConfidencePlan(session.state.analysisSettings,entered),
       hidden:entered&&!summaryRegression
     });
-    projectScatterComparison(session, getScatterStatsRuntime(session)?.context);
+    projectScatterAnalysisPlan(session, getScatterStatsRuntime(session)?.context);
   }
 
   function scatterParameterConfidencePlan(analysis,entered){
@@ -1341,7 +1318,7 @@
       preference:analysis.parameterConfidenceMethod});
   }
 
-  function projectScatterComparison(session,context){
+  function projectScatterAnalysisPlan(session,context){
     if(!session || !isScatterSessionActiveForModuleState(session)) return;
     const settings=session.state.analysisSettings;
     const count=context?.groupedSeries?.length||0;
@@ -1352,6 +1329,52 @@
       select:getScatterNodeById('scatterComparisonIntent',session.tabId),
       note:getScatterNodeById('scatterComparisonNote',session.tabId),plan,seriesCount:count,
       hidden:!!session.managers?.hot?.getSummarySourceSchema?.()||context?.graphType!=='scatter'});
+    projectScatterPredictionControls(session,context);
+  }
+
+  const scatterPredictionAdapter={
+    isLive:owner=>getScatterSession(owner.tabId,{reason:'prediction-controls'},{create:false})===owner,
+    isCurrentOwner:owner=>scatterPredictionAdapter.isLive(owner)&&isScatterSessionActiveForModuleState(owner),
+    read:owner=>owner.state.analysisSettings,
+    readReportSeries:owner=>buildScatterStatsContextFromOwnerData(owner)?.predictionSeries,
+    write:(owner,prefs)=>setScatterAnalysisSettings(owner,prefs),
+    fitOutputKeys:['scatter:residuals','scatter:residual-qq'],
+    prepareFitChange(owner,prefs){
+      const context=buildScatterStatsContextFromOwnerData(owner,{predictionPreferences:prefs});
+      const controlSignature=getScatterStatsControlSignature(owner);
+      const signature=value=>buildScatterStatsSignature(value,{controlSignature});
+      const before=owner.state.stats.contextSignature||signature(buildScatterStatsContextFromOwnerData(owner));
+      return {context,changed:signature(context)!==before};
+    },
+    invalidateFitPayload:invalidateScatterScientificPayload,
+    reconcile(owner,fit){
+      if(isScatterSessionActiveForModuleState(owner)){
+        primeScatterStatsContext(fit.context,{settingsPrepared:true});
+        if(fit.changed) scheduleScatterDrawForSession(owner,{reason:'scatter-prediction-source-roles',renderImpact:'analysis'});
+      }else if(fit.changed){
+        clearScatterStatsComputationRuntime(owner,null,{},{force:true});
+        setScatterSessionStatsState(owner,{...createDefaultScatterOwnedStatsState(),contextVersion:owner.state.stats.contextVersion},
+          {reason:'scatter-prediction-source-roles'});
+        updateScatterStatsRuntime(owner,runtime=>{runtime.context=null;});
+      }
+    },
+    project:owner=>projectScatterPredictionControls(owner)
+  };
+
+  function projectScatterPredictionControls(session,context=getScatterStatsRuntime(session)?.context){
+    const analysis=session.state.analysisSettings;
+    const schema=session.managers?.hot?.getSummarySourceSchema?.();
+    const plan=scatterPredictionPlan(session);
+    return Shared.statsInference.projectOwnedXYPredictionControls({
+      host:getScatterNodeById('scatterPredictionControls',session.tabId),owner:session,componentKey:'scatter',
+      adapter:scatterPredictionAdapter,
+      view:{settings:analysis.predictionSettings,expanded:analysis.predictionExpanded,
+        eligible:plan.eligible,series:context?.predictionSeries,
+        grouped:schema?schema.datasets>1:isScatterGroupedMode(session.state.grouped),
+        inheritedConfidence:analysis.confidenceLevel,modelMode:analysis.regressionMode,
+        observationUnit:schema?analysis.summaryObservationUnit:analysis.observationUnit,
+        reason:regressionTools.xyPredictionEligibilityReason}
+    });
   }
 
   function createDefaultScatterOwnedStatsState(){
@@ -1954,9 +1977,44 @@
     }, meta);
   }
 
+  function commitScatterLabelPosition(owner, key, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner?.tabId);
+    if(!tab) return false;
+    const reason = key === 'legend' ? 'scatter-legend-position' : 'scatter-title-position';
+    return Shared.styleUndo.commitLabelPosition({
+      tab, key, value, read: () => getScatterLabelsState(owner).positions[key],
+      isLive: () => scatterSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: owner.tabId }),
+      project(position){
+        patchScatterLabelsState(owner, {
+          positions: { ...getScatterLabelsState(owner).positions, [key]: position }
+        }, { reason });
+        if(key !== 'legend' && isScatterSessionActiveForModuleState(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      },
+      afterCommit(phase){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: owner.tabId, reason });
+        if((key !== 'legend' || phase !== 'commit') && isScatterSessionActiveForModuleState(owner)) scheduleScatterDrawForSession(owner, {
+          reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true
+        });
+      }
+    });
+  }
+
   function bindScatterInlineTextInteraction(node, ownerSession = null, stateKey = ''){
     const owner = (ownerSession || getActiveScatterSessionForState());
     if(!node || !owner || !['title', 'x', 'y', 'z'].includes(stateKey)){ return false; }
+    if(stateKey==='title'){
+      const read=()=>String(getScatterLabelsState(owner)?.title??'');
+      makeEditableLocal(node,null,{getInitialValue:read,titleOwner:{
+        tabId:owner.tabId,read,isLive:()=>getScatterSession(owner.tabId,{}, {create:false})===owner,
+        project:value=>patchScatterLabelsState(owner,{title:value},{reason:'scatter-inline-title'}),
+        refresh(){
+          if(isScatterSessionActiveForModuleState(owner)) scheduleScatterDrawForSession(owner,{tabId:owner.tabId,
+            reason:'scatter-inline-title',renderImpact:'layout',viewOnly:true});
+        }
+      }});
+      return true;
+    }
     let editInitialValue = null;
     let editInitialAxisMode = null;
     const applyDraft = value => {
@@ -2097,7 +2155,9 @@
       scaleY: metrics.scaleY,
       positionAnchor: chartStyle.LEGEND_POSITION_ANCHOR,
       undoLabel: `scatter-${mode}-legend-position`,
+      preparedPosition: mode !== '3d',
       onCommit: (position, dragOwner) => {
+        if(mode !== '3d') return commitScatterLabelPosition(dragOwner, 'legend', position);
         const nextPositions = cloneSimple(getScatterLabelsState(dragOwner).positions) || {};
         nextPositions.legend = position;
         patchScatterLabelsState(dragOwner, { positions: nextPositions }, {
@@ -2610,6 +2670,10 @@
       labels: createDefaultScatterOwnedLabelsState(),
       axisSettings: typeof createScatterAxisSettings === 'function' ? createScatterAxisSettings() : null,
       axisPresentation2d: Shared.cartesianAxisPresentation.normalize(null),
+      legendLayout: null,
+      legendMembership: null,
+      legendText: null,
+      markerSizePolicy: null,
       gridStyle: null,
       analysisSettings:normalizeScatterAnalysisSettings({parameterConfidenceMethod:'auto'}),
       stats: createDefaultScatterOwnedStatsState(),
@@ -2713,12 +2777,17 @@
       // parity; with OLS, the fit stays at its independent 95% confidence.
       setScatterAnalysisSettings(ownerSession, {
         observationUnit: regression?.observationUnit || 'individual',
+        ...(regression?.controls.regressionMode==='linear'?{
+          predictionSettings:regression.predictionSettings,
+          predictionExpanded:!!regression.predictionSettings
+        }:{}),
         ...(correlation ? {
           statType: correlation.method,
           correlationInference: correlation.pValueCalibration
         } : {}),
         associationConfidenceLevel: correlation?.confidenceLevel ?? null,
         confidenceLevel: regression?.confidenceLevel ?? correlation?.confidenceLevel ?? 95,
+        curveConfidenceLevel: regression?.controls.curveConfidenceLevel ?? null,
         ...(regression ? { ...regression.controls, showLine: true,
           statType:correlation?.method || 'none',showCI:!!regression.controls.showCI,showPI:!!regression.controls.showPI } : {
           regressionMode: 'none', showLine: false, showCI: false,
@@ -2735,7 +2804,7 @@
         });
       }
       setScatterSessionStatsState(ownerSession, {
-        ...ownerSession.state.stats, recomputeRequested
+        ...ownerSession.state.stats, recomputeRequested:recomputeRequested&&!regression?.predictionSettings
       }, { reason: 'prism-xy-analysis-batch-import' });
       projectScatterAnalysisSettings(ownerSession);
       if(regression?.deferredNativeOutputs?.length){
@@ -2848,6 +2917,33 @@
     return records;
   }
 
+  function migrateScatterSeriesStyleKeys(styles, presentation){
+    const source = styles && typeof styles === 'object' ? styles : {};
+    const migrated = { ...source };
+    for(const field of ['labelColors','labelShapes','labelStyles']){
+      if(!Object.hasOwn(source,field)) continue;
+      const next = Shared.datasetPresentation.migratePlotSeriesStyles(source[field],presentation);
+      if(next === null) return null;
+      migrated[field] = next;
+    }
+    const overlayStyles = source.overlayStyles && typeof source.overlayStyles === 'object'
+      ? source.overlayStyles : {};
+    if(Object.hasOwn(overlayStyles,'bySeries')){
+      const bySeries = Shared.datasetPresentation.migratePlotSeriesStyles(overlayStyles.bySeries,presentation);
+      if(bySeries === null) return null;
+      migrated.overlayStyles = { ...overlayStyles, bySeries };
+    }
+    return migrated;
+  }
+
+  function migrateScatterPayloadSeriesStyles(payload){
+    const config = payload?.config;
+    if(!config || typeof config !== 'object') return null;
+    const migrated = migrateScatterSeriesStyleKeys(config,
+      normalizeScatterPrismDatasetPresentation(config.prismDatasetPresentation));
+    return migrated ? { ...payload, config: migrated } : null;
+  }
+
   function getScatterUncertaintySettings(owner){
     const settings = Shared.datasetPresentation.normalizeXYUncertaintySettings(owner?.state || {},'scatter');
     if(owner?.managers?.hot?.getSummarySourceSchema?.()){
@@ -2916,6 +3012,9 @@
     record.grouped = normalizeScatterOwnedGroupedState(record.grouped);
     const prismPresentation = getScatterPrismPresentationRecords(record);
     writeScatterPrismPresentationState(record, prismPresentation);
+    const styles = migrateScatterSeriesStyleKeys(record.styles,prismPresentation);
+    if(!styles) throw new Error('Scatter series styles have ambiguous native plot ownership.');
+    record.styles = normalizeScatterOwnedStyleState(styles);
     record.prismDatasetIds = normalizeScatterPrismDatasetIds(record.prismDatasetIds)
       || deriveScatterPrismDatasetIds(record.prismDatasetPresentation);
     Object.assign(record,Shared.datasetPresentation.normalizeXYUncertaintySettings(record,'scatter'));
@@ -2929,6 +3028,10 @@
     record.labels = normalizeScatterOwnedLabelsState(record.labels);
     record.axisSettings = cloneSimple(record.axisSettings) || (typeof createScatterAxisSettings === 'function' ? createScatterAxisSettings() : null);
     record.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(record.axisPresentation2d);
+    record.legendLayout = chartStyle.normalizeLegendLayout(record.legendLayout);
+    record.legendMembership = Shared.datasetPresentation.legendOccurrences.normalize(record.legendMembership);
+    record.legendText = Shared.datasetPresentation.legendOccurrences.normalizeText(record.legendText);
+    record.markerSizePolicy = symbolGeometry.normalizeSizePolicy(record.markerSizePolicy);
     record.gridStyle = cloneSimple(record.gridStyle) || null;
     record.fileName = typeof record.fileName === 'string' && record.fileName.trim() ? record.fileName.trim() : 'scatter.graph';
     if(record.analysisSettings){ record.analysisSettings=normalizeScatterAnalysisSettings(record.analysisSettings); }
@@ -3172,7 +3275,7 @@
     if(!session || !isScatterSessionActiveForModuleState(session)){ return; }
     const styles = session.state.styles || {};
     for(const [field, id] of [['fill', 'scatterFill'], ['border', 'scatterBorder'],
-      ['borderWidth', 'scatterBorderWidth'], ['alpha', 'scatterAlpha']]){
+      ['borderWidth', 'scatterBorderWidth'], ['errorBarWidth','scatterErrorBarWidth'], ['alpha', 'scatterAlpha']]){
       const control = getScatterNodeById(id, session.tabId);
       if(control && styles[field] != null){ control.value = String(styles[field]); }
     }
@@ -4093,6 +4196,10 @@
       xColumnFormat: Shared.columnFormats?.normalizeDurationFormat(record.xColumnFormat) ?? null,
       axisSettings: cloneSimple(record.axisSettings) || (typeof createScatterAxisSettings === 'function' ? createScatterAxisSettings() : null),
       axisPresentation2d: Shared.cartesianAxisPresentation.normalize(record.axisPresentation2d),
+      legendLayout: chartStyle.normalizeLegendLayout(record.legendLayout),
+      legendMembership: Shared.datasetPresentation.legendOccurrences.normalize(record.legendMembership),
+      legendText: Shared.datasetPresentation.legendOccurrences.normalizeText(record.legendText),
+      markerSizePolicy: symbolGeometry.normalizeSizePolicy(record.markerSizePolicy),
       gridStyle: cloneSimple(record.gridStyle) || null,
       stats: {
         contextSignature: record.stats?.contextSignature || null,
@@ -4231,6 +4338,7 @@
         fill: liveFillControl?.value ?? record.styles?.fill ?? null,
         border: liveBorderControl?.value ?? record.styles?.border ?? null,
         borderWidth: liveBorderWidthControl?.value ?? record.styles?.borderWidth ?? null,
+        errorBarWidth: ownedState?.styles?.errorBarWidth ?? record.styles?.errorBarWidth,
         alpha: liveAlphaControl?.value ?? record.styles?.alpha ?? null,
         markerFillAlpha: ownedState?.styles?.markerFillAlpha ?? record.styles?.markerFillAlpha ?? null,
         markerOutlineAlpha: ownedState?.styles?.markerOutlineAlpha ?? record.styles?.markerOutlineAlpha ?? null,
@@ -4325,6 +4433,10 @@
     if(Object.prototype.hasOwnProperty.call(snapshot, 'axisPresentation2d')){
       record.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(snapshot.axisPresentation2d);
     }
+    if(Object.hasOwn(snapshot, 'legendLayout')) record.legendLayout = chartStyle.normalizeLegendLayout(snapshot.legendLayout);
+    if(Object.hasOwn(snapshot, 'legendMembership')) record.legendMembership = Shared.datasetPresentation.legendOccurrences.normalize(snapshot.legendMembership);
+    if(Object.hasOwn(snapshot, 'legendText')) record.legendText = Shared.datasetPresentation.legendOccurrences.normalizeText(snapshot.legendText);
+    if(Object.hasOwn(snapshot,'markerSizePolicy')) record.markerSizePolicy = symbolGeometry.normalizeSizePolicy(snapshot.markerSizePolicy);
     if(snapshot.gridStyle && typeof snapshot.gridStyle === 'object'){
       record.gridStyle = cloneSimple(snapshot.gridStyle) || record.gridStyle;
     }
@@ -4486,12 +4598,10 @@
     scheduleScatterDrawForSession(ownerSession || getActiveScatterSessionForState(), scheduleOptions);
   }
 
-  function shouldRedrawScatterAfterStatsCompute(){
-    if(scatterCurrentGraphType !== 'scatter'){
-      return false;
-    }
-    return !!(scatterShowLine && scatterShowLine.checked)
-      || !!(scatterShowPlotStats && scatterShowPlotStats.checked);
+  function shouldRedrawScatterAfterStatsCompute(owner){
+    const analysis=owner?.state?.analysisSettings;
+    return owner?.state?.grouped?.graphType==='scatter' &&
+      !!(analysis?.showLine||analysis?.showPlotStats);
   }
 
   function invalidateScatterRenderCacheForTab(tabLike, reason){
@@ -4521,25 +4631,6 @@
       scatterDebug('Debug: scatter render cache invalidation failed', { reason: reason || null, message: err?.message || String(err) });
       return false;
     }
-  }
-
-  function scheduleScatterPublicationStyleStabilization(reason){
-    const tabId = getScatterProjectionTabId() || null;
-    const queueSecondPass = () => {
-      scheduleScatterViewRefresh(reason || 'publication-style-stabilize', {
-        force: true,
-        renderImpact: 'layout'
-      });
-    };
-    Shared.componentLifecycle?.scheduleComponentFrame?.(scatter, 'scatter', {
-      tabId,
-      reason: reason || 'publication-style-stabilize-first-frame'
-    }, () => {
-      Shared.componentLifecycle?.scheduleComponentFrame?.(scatter, 'scatter', {
-        tabId,
-        reason: reason || 'publication-style-stabilize-second-frame'
-      }, queueSecondPass);
-    });
   }
 
   let scatterFontEventBound = false;
@@ -4579,7 +4670,7 @@
         }
         preserveRenderedScatterPointLabelPositions(owner, 'scatter-point-label-font-position');
       }
-      scheduleScatterViewRefresh('font-style-change', { tabId: eventTabId || null, renderImpact: 'layout' });
+      scheduleScatterViewRefresh('font-style-change', { tabId: eventTabId || null, renderImpact: 'layout', userInitiated: detail.canonicalCommitted !== true });
     });
     scatterFontEventBound = true;
     console.debug('Debug: scatter font style listener attached');
@@ -4820,18 +4911,6 @@
   let emptyPayloadTemplate = null;
   let scatterLabelColors = {};
   let scatterLabelShapes = {};
-  const scatterLabelCache = {
-    colorsSet: null,
-    shapesSet: null,
-    colorsValid: false,
-    shapesValid: false
-  };
-  function invalidateScatterLabelStyleCache(){
-    scatterLabelCache.colorsSet = null;
-    scatterLabelCache.shapesSet = null;
-    scatterLabelCache.colorsValid = false;
-    scatterLabelCache.shapesValid = false;
-  }
   let scatterLabelStyles = {};
   let scatterGlobalShape = null;
   const SCATTER_OVERLAY_LINKABLE_KEYS = Object.freeze(new Set(['confidence', 'prediction']));
@@ -4848,11 +4927,7 @@
     };
   }
   function sanitizeScatterOverlayKey(key){
-    const normalized = String(key || '').trim().toLowerCase();
-    if(normalized === 'trend' || normalized === 'confidence' || normalized === 'prediction'){
-      return normalized;
-    }
-    return null;
+    return chartStyle.normalizeXYRegressionOverlayKey(key);
   }
   function sanitizeScatterOverlayStyleEntry(entry, key){
     const safeKey = sanitizeScatterOverlayKey(key);
@@ -4864,18 +4939,7 @@
     const color = typeof next.color === 'string' && next.color.trim()
       ? next.color.trim()
       : fallback.color;
-    const thicknessRaw = Number(next.thickness);
-    const thickness = Number.isFinite(thicknessRaw)
-      ? Math.max(0, thicknessRaw)
-      : fallback.thickness;
-    const transparencyRaw = Number(next.transparency);
-    const transparency = Number.isFinite(transparencyRaw)
-      ? Math.min(100, Math.max(0, transparencyRaw))
-      : fallback.transparency;
-    const patternRaw = String(next.pattern || next.linePattern || fallback.pattern || 'solid').toLowerCase();
-    const pattern = (patternRaw === 'dashed' || patternRaw === 'dotted' || patternRaw === 'solid' || patternRaw === 'continuous')
-      ? (patternRaw === 'continuous' ? 'solid' : patternRaw)
-      : 'solid';
+    const stroke = chartStyle.normalizeXYRegressionStroke(next, fallback);
     const linkColorToTrend = SCATTER_OVERLAY_LINKABLE_KEYS.has(safeKey)
       ? (() => {
           if(Object.prototype.hasOwnProperty.call(next, 'linkColorToTrend')){
@@ -4894,18 +4958,10 @@
           return !!fallback.linkColorToTrend;
         })()
       : false;
-    return { color, thickness, transparency, pattern, linkColorToTrend };
-  }
-  function scatterOverlayPatternToDasharray(pattern, width){
-    const normalized = String(pattern || 'solid').toLowerCase();
-    const thickness = Number.isFinite(Number(width)) ? Math.max(0.5, Number(width)) : 1;
-    if(normalized === 'dashed'){
-      return `${Math.max(2, Math.round(thickness * 4))} ${Math.max(2, Math.round(thickness * 2.4))}`;
-    }
-    if(normalized === 'dotted'){
-      return `${Math.max(1, Math.round(thickness))} ${Math.max(2, Math.round(thickness * 2.2))}`;
-    }
-    return '';
+    return { color, ...stroke, linkColorToTrend,
+      ...(safeKey!=='trend'?chartStyle.normalizeXYRegressionIntervalAppearance(next):{}),
+      ...(next.colorIntent === 'explicit'
+        ? { colorIntent: 'explicit' } : {}) };
   }
   function sanitizeScatterOverlayStylesMap(value){
     const defaults = cloneScatterOverlayStyleDefaults();
@@ -4915,6 +4971,8 @@
     Object.keys(defaults).forEach(key => {
       defaults[key] = sanitizeScatterOverlayStyleEntry(value[key], key) || defaults[key];
     });
+    const support=chartStyle.normalizeXYRegressionDisplaySupport(value.displaySupport);
+    if(support) defaults.displaySupport=support;
     return defaults;
   }
   let scatterOverlayStyles = cloneScatterOverlayStyleDefaults();
@@ -4926,11 +4984,6 @@
     }
     const safeKey = sanitizeScatterOverlayKey(normalized);
     return safeKey ? [safeKey] : ['trend'];
-  }
-  function getScatterOverlayPreviewStyle(scopeKey){
-    const keys = getScatterOverlayScopeKeys(scopeKey);
-    const firstKey = keys.length ? keys[0] : 'trend';
-    return getScatterOverlayStyle(firstKey);
   }
   let scatterSelectionSyncInProgress = false;
   let scatterThresholdSelectionPending = false;
@@ -5011,49 +5064,51 @@
     const numeric = Number(value);
     return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
   }
-  function getScatterOverlayStoredStyle(key){
-    const safeKey = sanitizeScatterOverlayKey(key);
-    if(!safeKey){
-      return null;
-    }
-    return sanitizeScatterOverlayStyleEntry(scatterOverlayStyles?.[safeKey], safeKey)
-      || sanitizeScatterOverlayStyleEntry(SCATTER_OVERLAY_STYLE_DEFAULTS[safeKey], safeKey);
+  function getScatterOverlayStoredStyle(key,styles){
+    const safeKey=sanitizeScatterOverlayKey(key);
+    return safeKey?sanitizeScatterOverlayStyleEntry(styles?.[safeKey],safeKey):null;
   }
-  function getScatterOverlayStyle(key){
-    const safeKey = sanitizeScatterOverlayKey(key);
-    if(!safeKey){
-      return null;
-    }
-    const style = getScatterOverlayStoredStyle(safeKey);
-    if(!style){
-      return null;
-    }
-    if(SCATTER_OVERLAY_LINKABLE_KEYS.has(safeKey) && style.linkColorToTrend){
-      const trendStyle = getScatterOverlayStoredStyle('trend');
-      return { ...style, color: trendStyle?.color || style.color };
+  function getScatterOverlayStyle(key,styles){
+    const safeKey=sanitizeScatterOverlayKey(key);
+    const style=getScatterOverlayStoredStyle(safeKey,styles);
+    if(!style) return null;
+    if(SCATTER_OVERLAY_LINKABLE_KEYS.has(safeKey)&&style.linkColorToTrend){
+      return {...style,color:getScatterOverlayStoredStyle('trend',styles)?.color||style.color};
     }
     return style;
   }
-  function updateScatterOverlayStyle(key, patch){
-    const safeKey = sanitizeScatterOverlayKey(key);
-    if(!safeKey){
-      return;
+
+  function writeScatterRegressionOverlayStyles(owner,overlays,renderImpact='paint'){
+    const reason='scatter-regression-overlay-style';
+    const styles=patchScatterSessionStyleState(owner,{overlayStyles:overlays},{reason});
+    if(isScatterSessionActiveForModuleState(owner)){
+        scatterOverlayStyles=sanitizeScatterOverlayStylesMap(styles.overlayStyles);
     }
-    const nextPatch = (patch && typeof patch === 'object')
-      ? { ...patch }
-      : {};
-    if(SCATTER_OVERLAY_LINKABLE_KEYS.has(safeKey) && Object.prototype.hasOwnProperty.call(nextPatch, 'color')){
-      nextPatch.linkColorToTrend = false;
+    Shared.componentLifecycle.persistOwnedUserState('scatter',owner,{
+      reason,payloadPatch:{config:{overlayStyles:styles.overlayStyles}},replaceConfigFields:['overlayStyles']
+    });
+    if(isScatterSessionActiveForModuleState(owner)){
+      resolveScatterRoot(owner.tabId)?.querySelector('[data-xy-regression-overlay-panel]')?.refreshRegressionOverlay?.();
     }
-    const previous = getScatterOverlayStoredStyle(safeKey) || sanitizeScatterOverlayStyleEntry(null, safeKey);
-    const merged = sanitizeScatterOverlayStyleEntry(Object.assign({}, previous || {}, nextPatch), safeKey);
-    if(!merged){
-      return;
+    if(isScatterSessionActiveForModuleState(owner)||renderImpact==='geometry'){
+      scheduleScatterViewRefresh(reason,{tabId:owner.tabId,renderImpact});
     }
-    scatterOverlayStyles = scatterOverlayStyles && typeof scatterOverlayStyles === 'object'
-      ? scatterOverlayStyles
-      : cloneScatterOverlayStyleDefaults();
-    scatterOverlayStyles[safeKey] = merged;
+    return true;
+  }
+
+  function commitScatterRegressionOverlay(owner,scope,patch){
+    return Shared.styleUndo.commitOwnedOverlayFields({
+      tabId:owner.tabId,scope:'scatterGraphPanel',label:'Regression overlay: '+scope,
+      isActive:()=>isScatterSessionActiveForModuleState(owner),
+      isLive:()=>getScatterSession(owner.tabId,{}, {create:false})===owner,
+      targets:getScatterOverlayScopeKeys(scope).map(key=>({key})),patch,
+      readOverlayStyles:()=>owner.state.styles.overlayStyles,
+      resolveStyle:(map,target)=>getScatterOverlayStoredStyle(target.key,map),
+      normalizeStyle:sanitizeScatterOverlayStyleEntry,
+      patchForTarget:(target,value)=>SCATTER_OVERLAY_LINKABLE_KEYS.has(target.key)&&Object.hasOwn(value,'color')
+        ?{...value,linkColorToTrend:false}:value,
+      writeOverlayStyles:overlays=>writeScatterRegressionOverlayStyles(owner,overlays)
+    });
   }
   function normalizeScatterOverlayToolbarScope(value){
     const normalized = String(value == null ? '' : value).trim().toLowerCase();
@@ -5073,24 +5128,12 @@
       };
     }
     return {
+      interval: true,
       colorLabel: 'Fill',
       thicknessLabel: 'Border thickness',
       patternLabel: 'Pattern',
       transparencyLabel: 'Transparency'
     };
-  }
-  function getScatterOverlaySummary(scopeKey){
-    const safeScope = normalizeScatterOverlayToolbarScope(scopeKey);
-    if(safeScope === 'global'){
-      return 'Global';
-    }
-    if(safeScope === 'confidence'){
-      return 'Confidence interval';
-    }
-    if(safeScope === 'prediction'){
-      return 'Prediction interval';
-    }
-    return 'Trend line';
   }
   function resolveScatterToolbarHost(doc){
     if(!doc){ return null; }
@@ -5108,33 +5151,111 @@
     host.style.removeProperty('column-gap');
     host.style.removeProperty('align-items');
   }
-  function clearScatterSymbolPanel(host){
-    if(!host || !host.querySelectorAll){ return; }
-    host.querySelectorAll('.workspace-toolbar__panel--symbol').forEach(node => node.remove());
-    host.querySelectorAll('.scatter-point-controls.workspace-toolbar__form--single').forEach(node => {
-      const panel = node.closest ? node.closest('.workspace-toolbar__panel') : null;
-      if(panel && panel.parentNode){
-        panel.parentNode.removeChild(panel);
-      }else if(node.parentNode){
-        node.parentNode.removeChild(node);
+  function getScatterSeriesStyleKey(source = {}){
+    return Shared.datasetPresentation.xySeriesStyleKey(source);
+  }
+
+  function getScatterXYUncertaintySeries(owner,schema){
+    if(!owner?.state || global.Main?.session?.getActiveTab?.()?.id!==owner.tabId) return [];
+    const source=getScatterXYSourceModel(owner,schema);
+    const identities=source?.identities||[];
+    if(!identities.length || identities.length!==source.labels.length
+      || identities.some(item=>!item?.datasetId)
+      || new Set(identities.map(item=>item.datasetId)).size!==identities.length) return [];
+    const styles=owner.state.styles?.labelStyles||{};
+    const grouped=normalizeScatterOwnedGroupedState(owner.state.grouped);
+    const metricOptions=schema
+      ? Shared.summaryData.displayOptions(schema.format).filter(option=>option.value!=='none')
+      : Shared.datasetPresentation.XY_UNCERTAINTY_OPTIONS.filter(option=>option.value!=='mixed');
+    const displayOptions=[{value:'bars',label:'Error bars'},{value:'none',label:'No uncertainty'}];
+    if(!schema&&!grouped.groupedXReplicates) displayOptions.unshift({value:'individual',label:'Individual values'});
+    const displayLabel=value=>({bars:'Error bars',none:'No uncertainty',individual:'Individual values'})[value]||String(value||'');
+    const metricLabel=value=>metricOptions.find(option=>option.value===value)?.label||String(value||'');
+    return identities.map((identity,index)=>{
+      const record=resolveScatterXYPresentationRecord(owner.state,identity,index);
+      const styleKey=Shared.datasetPresentation.groupKey(index);
+      const settings=resolveScatterXYUncertaintySettings(owner,record,schema,styles[styleKey]);
+      return {key:identity.datasetId,styleKey,label:source.labels[index],display:settings.sourceDisplay,
+        metric:settings.sourceMetric,confidenceLevel:settings.confidenceLevel,
+        displayOverride:settings.displayOverride,metricOverride:settings.metricOverride,
+        confidenceOverride:settings.confidenceOverride,displayEffective:settings.display,
+        metricEffective:settings.metric,displayLabel:displayLabel(settings.sourceDisplay),
+        metricLabel:metricLabel(settings.sourceMetric),displayOptions,metricOptions,
+        configurableConfidence:metricOptions.some(option=>option.value==='ci')};
+    });
+  }
+
+  function changeScatterXYUncertaintySeries(owner,datasetId,patch){
+    if(!owner||!isScatterSessionActiveForModuleState(owner)) return false;
+    const schema=owner.managers?.hot?.getSummarySourceSchema?.();
+    const entry=getScatterXYUncertaintySeries(owner,schema).find(item=>item.key===datasetId);
+    if(!entry) return false;
+    const stylePatch={};
+    if(Object.hasOwn(patch,'uncertaintyDisplay')) stylePatch.xyUncertaintyDisplay=patch.uncertaintyDisplay;
+    if(Object.hasOwn(patch,'uncertaintyMetric')) stylePatch.xyUncertaintyMetric=patch.uncertaintyMetric;
+    if(Object.hasOwn(patch,'confidenceLevel')) stylePatch.xyUncertaintyConfidenceLevel=patch.confidenceLevel;
+    if(!Object.keys(stylePatch).length) return false;
+    return commitScatterUncertaintyAppearance(owner,{[entry.styleKey]:stylePatch},{},'XY uncertainty',{
+      reason:'scatter-series-xy-uncertainty',renderImpact:'structural'
+    });
+  }
+
+  function getScatterUncertaintyAppearanceEntries(owner,model){
+    const summary=owner.managers?.hot?.getSummarySourcePayload?.();
+    const labels=summary
+      ? Shared.summaryData.createSourceReader(summary.schema).blocks.map(block=>
+        Shared.summaryData.xyDatasetTitle(block.dataset,summary.matrix[0][block.firstColumn]))
+      : owner.state.grouped.seriesGroupLabels;
+    const source=resolveScatterSourceSeries(owner.state);
+    const styles=owner.state.styles;
+    const uncertaintyByStyle=new Map(getScatterXYUncertaintySeries(owner,owner.managers?.hot?.getSummarySourceSchema?.())
+      .map(entry=>[entry.styleKey,entry.displayEffective]));
+    const palette=getActiveScatterPalette({tabId:owner.tabId});
+    const counts=new Map();
+    labels.forEach(label=>counts.set(label,(counts.get(label)||0)+1));
+    return labels.map((name,index)=>{
+      const record=source.recordAt(index);
+      const key=summary ? Shared.datasetPresentation.groupKey(index)
+        : getScatterSeriesStyleKey({datasetIndex:index,plotObjectId:record?.plotObjectId});
+      const style=styles.labelStyles[key]||styles.labelStyles[name]||{};
+      const role=uncertaintyByStyle.get(Shared.datasetPresentation.groupKey(index))
+        ?? (model.display==='mixed'?Shared.datasetPresentation.xyUncertaintyDisplayForRecord(record,'scatter'):model.display);
+      const color=style.fill||style.color||(counts.get(name)===1?styles.labelColors[name]:null)
+        ||palette[index%Math.max(1,palette.length)]||styles.fill||'#0000ff';
+      const paint=chartStyle.resolveXYUncertaintyPaint(style,role,{
+        color,opacity:1-(symbolGeometry.normalizeAlpha(style.alpha)??symbolGeometry.normalizeAlpha(styles.alpha)??0),
+        width:Number(normalizeScatterErrorBarWidth(styles.errorBarWidth))
+      });
+      return {key,label:counts.get(name)>1?name+' (dataset '+(index+1)+')':name,role,paint};
+    });
+  }
+
+  function commitScatterUncertaintyAppearance(owner,changes,defaultChanges,label,options={}){
+    return Shared.styleUndo.commitOwnedStyleFields({
+      tabId:owner.tabId,scope:'scatterGraphPanel',label,changes,defaultChanges,
+      isActive:()=>isScatterSessionActiveForModuleState(owner),
+      isLive:()=>getScatterSession(owner.tabId,{}, {create:false})===owner,
+      readStyles:()=>owner.state.styles.labelStyles,
+      readDefaults:()=>({errorBarWidth:owner.state.styles.errorBarWidth}),
+      writeStyles(styles,defaults){
+        const reason=options.reason||'scatter-uncertainty-style';
+        patchScatterSessionStyleState(owner,{labelStyles:styles,...defaults},{reason});
+        if(isScatterSessionActiveForModuleState(owner)){
+          scatterLabelStyles=cloneSimple(styles);          projectScatterOwnedSymbolControls(owner);
+        }
+        Shared.componentLifecycle.persistOwnedUserState('scatter',owner,{
+          reason,payloadPatch:{config:{labelStyles:styles,...defaults}},replaceConfigFields:['labelStyles']
+        });
+        if(isScatterSessionActiveForModuleState(owner)) Shared.workspaceToolbar.refreshXYUncertaintyControls();
+        scheduleScatterViewRefresh(reason,{tabId:owner.tabId,renderImpact:options.renderImpact||'geometry'});
+        return true;
       }
     });
   }
-  function isScatterTrendLineEnabled(){
-    const toggle = getScatterNodeById('scatterShowLine');
-    return !!(toggle && toggle.checked);
-  }
-  function getScatterSeriesStyleKey(source = {}){
-    const plotKey = source.plotObjectId != null
-      ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: source.plotObjectId })
-      : null;
-    return plotKey || (source.seriesId != null ? String(source.seriesId)
-      : (source.datasetIndex != null ? `group:${source.datasetIndex}` : null));
-  }
 
   function scatterFitSeriesKey(entry){
-    return getScatterSeriesStyleKey({seriesId:entry?.id,plotObjectId:entry?.plotObjectId,
-      datasetIndex:entry?.datasetIndex});
+    return getScatterSeriesStyleKey({styleKey:entry?.styleKey,seriesId:entry?.id,
+      plotObjectId:entry?.plotObjectId,datasetIndex:entry?.datasetIndex});
   }
 
   function syncScatterFitCurveOptions(owner, entries, enabled){
@@ -5148,9 +5269,7 @@
         const reason='scatter-fit-curve-visibility';
         patchScatterSessionStyleState(owner,{labelStyles:styles},{reason});
         if(isScatterSessionActiveForModuleState(owner)){
-          scatterLabelStyles=cloneSimple(styles);
-          invalidateScatterLabelStyleCache();
-        }
+          scatterLabelStyles=cloneSimple(styles);        }
         Shared.componentLifecycle.persistOwnedUserState('scatter',owner,{
           reason,payloadPatch:{config:{labelStyles:styles}},replaceConfigFields:['labelStyles']
         });
@@ -5171,8 +5290,11 @@
           id, label: String(point?.series || point?.label || '').trim(),
           datasetIndex: point?.datasetIndex ?? null,
           plotObjectId: point?.plotObjectId ?? null,
+          occurrenceId: point?.occurrenceId ?? null,
           styleKey: getScatterSeriesStyleKey(point) || id
         });
+      }else if(series.get(id).occurrenceId !== (point?.occurrenceId ?? null)){
+        series.get(id).occurrenceId = null;
       }
     });
     // Dataset order, not the first row containing a finite observation,
@@ -5195,7 +5317,9 @@
 
   function getScatterLabelStyle(label, options = {}){
     const styleKey = getScatterSeriesStyleKey(options);
-    const style = (styleKey && scatterLabelStyles[styleKey]) || (label ? scatterLabelStyles[label] : null);
+    const labelStyles = options.labelStyles && typeof options.labelStyles === 'object'
+      ? options.labelStyles : scatterLabelStyles;
+    const style = (styleKey && labelStyles[styleKey]) || (label ? labelStyles[label] : null);
     return style && typeof style === 'object' ? style : null;
   }
 
@@ -5228,7 +5352,7 @@
     const fallbackShape = options.fallbackShape || 'circle';
     const paletteFill = options.duplicateGroupLabel
       ? (options.groupColorFallback || fallbackFill)
-      : (scatterLabelColors[label] || fallbackFill);
+      : ((Object.hasOwn(scatterLabelColors,label) && scatterLabelColors[label]) || options.groupColorFallback || options.paletteColor || fallbackFill);
     return {
       fill: style?.fill || style?.color || (uniform ? fallbackFill : paletteFill),
       shape: style?.shape
@@ -5314,9 +5438,7 @@
     }, { reason: `scatter-symbol-style-${phase || 'apply'}` });
     setScatterSessionViewState(ownerSession, createScatterOwnedViewStateFromMirrors(), {
       reason: `scatter-symbol-style-${phase || 'apply'}`
-    });
-    invalidateScatterLabelStyleCache();
-    scheduleScatterViewRefresh(`symbol-style-${phase || 'apply'}`, { renderImpact: 'paint' });
+    });    scheduleScatterViewRefresh(`symbol-style-${phase || 'apply'}`, { renderImpact: 'paint' });
     return true;
   }
 
@@ -5361,7 +5483,9 @@
 
   function buildScatterCollectCacheSignature(options = {}){
     return JSON.stringify({
-      version: 2,
+      version: 3,
+      sourceWitness: options.sourceWitness || null,
+      ...(options.predictionRole ? { predictionRole: options.predictionRole } : {}),
       uncertainty: options.uncertainty || null,
       dataRevision: Math.max(0, Number(options.dataRevision) || 0),
       graphType: String(options.graphType || 'scatter'),
@@ -5762,14 +5886,7 @@
       try{ element.removeEventListener(type, previous, options); }catch(_err){}
     }
     const wrapped = event => runScatterEventOwnerCallback(event, `scatter-control-${safeKey}`, owner => {
-      const analysisControl = Object.values(SCATTER_ANALYSIS_CONTROLS).includes(element.id);
-      if(analysisControl){ setScatterAnalysisSettings(owner.session, readScatterAnalysisControls(owner.session)); }
-      const result = handler.call(element,event,owner);
-      if(analysisControl){
-        setScatterAnalysisSettings(owner.session, readScatterAnalysisControls(owner.session));
-        Shared.componentLifecycle?.persistOwnedUserState?.('scatter',owner,{ reason:'scatter-analysis-control' });
-      }
-      return result;
+      return handler.call(element,event,owner);
     });
     element[prop] = wrapped;
     element.addEventListener(type, wrapped, options);
@@ -5832,6 +5949,7 @@
         fill: fillControl?.value ?? null,
         border: borderControl?.value ?? null,
         borderWidth: borderWidthControl?.value ?? null,
+        errorBarWidth: snapshotState?.styles?.errorBarWidth,
         alpha: alphaControl?.value ?? null,
         markerFillAlpha: snapshotState?.styles?.markerFillAlpha ?? null,
         markerOutlineAlpha: snapshotState?.styles?.markerOutlineAlpha ?? null,
@@ -5966,9 +6084,7 @@
       scatterLabelStyles = (styles.labelStyles && typeof styles.labelStyles === 'object') ? { ...styles.labelStyles } : {};
       scatterGlobalShape = SCATTER_SHAPE_VALUES.has(styles.globalShape) ? styles.globalShape : null;
       scatterOverlayStyles = sanitizeScatterOverlayStylesMap(styles.overlayStyles);
-      scatterOverlayToolbarScope = normalizeScatterOverlayToolbarScope(styles.overlayToolbarScope || scatterOverlayToolbarScope);
-      invalidateScatterLabelStyleCache();
-    }
+      scatterOverlayToolbarScope = normalizeScatterOverlayToolbarScope(styles.overlayToolbarScope || scatterOverlayToolbarScope);    }
     if(runtime?.axisSettings && applyStateSession?.state?.axisSettings){
       applyScatterAxisSettings(applyStateSession.state.axisSettings, applyStateSession);
     }
@@ -6281,10 +6397,16 @@
       gridLayer.replaceChildren();
       axisLayer.replaceChildren();
       frontFrameLayer.replaceChildren();
-      const createElement = (tag, attrs, text, targetNode) => {
+            const createElement = (tag, attrs, text, targetNode) => {
         const node = global.document.createElementNS(NS, tag);
         Object.keys(attrs || {}).forEach(key => node.setAttribute(key, String(attrs[key])));
-        if(text != null && text !== ''){ node.textContent = String(text); }
+        if(text != null && text !== ''){
+          if(tag === 'text'){
+            chartStyle.setSvgMathText(node, String(text));
+          }else{
+            node.textContent = String(text);
+          }
+        }
         (targetNode || axisLayer).appendChild(node);
         return node;
       };
@@ -6632,6 +6754,7 @@
       // Browser builds load regression.js before the component.
     }
   }
+  const SCATTER_ANALYSIS_PRESENTATION_KEYS = regressionTools.xyOverlay.keys('scatter');
   const getScatterJStat = () => global.jStat || global.window?.jStat || null;
 
 
@@ -6640,8 +6763,6 @@
   const DEFAULT_GRID_COLOR = Shared.colorSchemes?.resolveThemeState?.('scatter', {
     config: { colorScheme: Shared.colorSchemes?.getDefaultSchemeId?.('scatter') || 'normal' }
   })?.gridColor || '#d4d4d4';
-  const MIN_MINOR_TICK_SUBDIVISIONS = 1;
-  const MAX_MINOR_TICK_SUBDIVISIONS = 9;
   const DEFAULT_MINOR_TICK_SUBDIVISIONS = Number.isFinite(chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS)
     ? chartStyle.DEFAULT_MINOR_TICK_SUBDIVISIONS
     : 3;
@@ -6656,14 +6777,6 @@
     lineTransparency: 0
   });
 
-  function clampMinorTickSubdivisions(value){
-    const numeric = Number(value);
-    if(!Number.isFinite(numeric)){
-      return DEFAULT_MINOR_TICK_SUBDIVISIONS;
-    }
-    const rounded = Math.round(numeric);
-    return Math.max(MIN_MINOR_TICK_SUBDIVISIONS, Math.min(MAX_MINOR_TICK_SUBDIVISIONS, rounded));
-  }
 
   function sanitizeScatterAxisAdditionalTickEntry(entry){
     if(axisExtras && typeof axisExtras.sanitizeEntry === 'function'){
@@ -6789,7 +6902,7 @@
   function fitScatterLowessRegressionCore(inputPoints, options = {}){
     return scatterLowessModel.fitScatterLowessRegression(inputPoints, options || {});
   }
-  function collectScatterStatPairsCore(points, options = {}){
+  function collectScatterStatPairsCore(points){
     const safePoints = Array.isArray(points) ? points : [];
     const pairedPoints = [];
     const xValues = [];
@@ -6801,7 +6914,8 @@
       if(!Number.isFinite(x) || !Number.isFinite(y)){
         continue;
       }
-      pairedPoints.push(options.preservePointFields ? { ...point, x, y } : { x, y });
+      // Retain the physical observation identity in every estimator path.
+      pairedPoints.push({ ...point, x, y });
       xValues.push(x);
       yValues.push(y);
     }
@@ -6931,6 +7045,7 @@
     let regression=null;
     try{
       regression=fit(paired.points,{mode:regressionMode,method:fitMethod,fitSpec,
+        observationUnit:safeOptions.observationUnit,xyFitCache:safeOptions.xyFitCache,
         domain:domainOption,preferDoseResponse:regressionMode==='logistic'});
     }catch(err){
       console.error('Regression fit error',err);
@@ -7892,53 +8007,6 @@
     return baseCols + safeSeriesIndex * safeReplicates;
   }
 
-  function sanitizeScatterGroupLabel(value, index){
-    const trimmed = value == null ? '' : String(value).trim();
-    return trimmed || `Group ${index + 1}`;
-  }
-
-  function formatScatterGroupHeaderTitle(value, index){
-    const trimmed = value == null ? '' : String(value).trim();
-    if(!trimmed){
-      return `Group ${index + 1} title`;
-    }
-    if(/^group\s*\d+$/i.test(trimmed)){
-      return `${trimmed} title`;
-    }
-    return trimmed;
-  }
-
-  function inferScatterGroupBaseName(value, fallback){
-    const base = value == null ? '' : String(value).trim();
-    if(!base){
-      return fallback;
-    }
-    if(/^y\s*title$/i.test(base) || /^z\s*title$/i.test(base)){
-      return fallback;
-    }
-    if(/^rep(?:licate)?\s*\d+$/i.test(base)){
-      return fallback;
-    }
-    const stripped = base
-      .replace(/[:\-]\s*rep(?:licate)?\s*\d+$/i, '')
-      .replace(/\s+rep(?:licate)?\s*\d+$/i, '')
-      .replace(/\s+title$/i, '')
-      .replace(/[:\-]\s*$/, '')
-      .trim();
-    return stripped || fallback;
-  }
-
-  function normalizeScatterGroupLabels(count, sourceLabels, baseNames){
-    const target = Math.max(0, Number(count) || 0);
-    const resolved = new Array(target).fill('');
-    for(let i = 0; i < target; i += 1){
-      const candidate = Array.isArray(sourceLabels) ? sourceLabels[i] : null;
-      const base = Array.isArray(baseNames) ? baseNames[i] : null;
-      resolved[i] = sanitizeScatterGroupLabel(candidate != null && String(candidate).trim() ? candidate : base, i);
-    }
-    return resolved;
-  }
-
   function getScatterGroupedHeaderCellRole(colIndex, options = {}){
     const col = Number(colIndex);
     if(!Number.isInteger(col) || col < 0){
@@ -8024,66 +8092,14 @@
     }
     const data = hot.getData() || [];
     const headerRow = Array.isArray(data[0]) ? data[0] : [];
-    const shouldFill = value => value == null || String(value).trim() === '';
     const replicates = clampScatterReplicateCount(options.replicates ?? scatterReplicates);
     const xReplicatesEnabled = isScatterGroupedXReplicatesEnabled(options);
     const xReplicateCount = getScatterGroupedXReplicateCount(replicates, { xReplicatesEnabled });
     const baseCols = getScatterGroupedBaseCols(replicates, { xReplicatesEnabled });
     const usedSeriesCols = computeScatterUsedSeriesColumns(data, { startCol: baseCols, replicates, xReplicatesEnabled });
     const seriesCount = Math.max(1, Math.ceil(usedSeriesCols / Math.max(replicates, 1)));
-    const minCols = baseCols + seriesCount * replicates;
-    const changes = [];
-    for(let c = headerRow.length; c < minCols; c += 1){
-      changes.push([0, c, '']);
-    }
-    if(shouldFill(headerRow[0])){
-      changes.push([0, 0, SCATTER_LABEL_HEADER]);
-    }
-    const xAnchorRaw = headerRow[1] != null ? String(headerRow[1]).trim() : '';
-    const genericLegacyXHeader = /^x(?:\s*(?:value|values|title))?$/i.test(xAnchorRaw);
-    const xAnchorValue = (!xAnchorRaw || genericLegacyXHeader) ? 'X title' : xAnchorRaw;
-    if(String(headerRow[1] ?? '').trim() !== xAnchorValue){
-      changes.push([0, 1, xAnchorValue]);
-    }
-    for(let xRep = 1; xRep < xReplicateCount; xRep += 1){
-      const xCol = 1 + xRep;
-      const xValue = headerRow[xCol];
-      if(xValue != null && String(xValue).trim() !== ''){
-        changes.push([0, xCol, '']);
-      }
-    }
-    const baseNames = [];
-    for(let s = 0; s < seriesCount; s += 1){
-      const startCol = getScatterGroupedSeriesStartCol(s, replicates, { xReplicatesEnabled });
-      const raw = headerRow[startCol] != null ? String(headerRow[startCol]).trim() : '';
-      baseNames.push(raw || `Group ${s + 1}`);
-    }
-    const labels = normalizeScatterGroupLabels(seriesCount, scatterSeriesGroupLabels, baseNames);
-    for(let s = 0; s < seriesCount; s += 1){
-      const startCol = getScatterGroupedSeriesStartCol(s, replicates, { xReplicatesEnabled });
-      const currentRaw = headerRow[startCol] != null ? String(headerRow[startCol]).trim() : '';
-      const genericLegacyHeader = /^rep(?:licate)?\s*\d+$/i.test(currentRaw)
-        || /^series\s*\d+$/i.test(currentRaw)
-        || /^y\s*title$/i.test(currentRaw)
-        || /^z\s*title$/i.test(currentRaw);
-      const usableRaw = genericLegacyHeader ? '' : currentRaw;
-      const nextBaseLabel = inferScatterGroupBaseName(
-        sanitizeScatterGroupLabel(usableRaw || labels[s], s),
-        `Group ${s + 1}`
-      );
-      labels[s] = nextBaseLabel;
-      const nextHeaderLabel = formatScatterGroupHeaderTitle(usableRaw || nextBaseLabel, s);
-      if(currentRaw !== nextHeaderLabel){
-        changes.push([0, startCol, nextHeaderLabel]);
-      }
-      for(let rep = 1; rep < replicates; rep += 1){
-        const col = startCol + rep;
-        const repValue = headerRow[col];
-        if(repValue != null && String(repValue).trim() !== ''){
-          changes.push([0, col, '']);
-        }
-      }
-    }
+    const {changes, labels} = planRawXYGroupedHeaders(headerRow, {component:'scatter', replicates,
+      seriesCount, xReplicateCount, groupLabels:scatterSeriesGroupLabels, labelHeader:SCATTER_LABEL_HEADER});
     scatterSeriesGroupLabels = labels.slice();
     if(!changes.length){
       return false;
@@ -8537,7 +8553,7 @@
     return layout;
   }
 
-  function buildScatterColumnLayout(data, grouped){
+  function buildScatterColumnLayout(data, grouped, sourceRoleColumns=null){
     const headerRow = Array.isArray(data?.[0]) ? data[0] : [];
 
     if(isScatterGroupedMode(grouped)){
@@ -8545,12 +8561,14 @@
       const xReplicatesEnabled = grouped.groupedXReplicates;
       const xReplicateCount = getScatterGroupedXReplicateCount(replicates, { xReplicatesEnabled });
       const baseCols = getScatterGroupedBaseCols(replicates, { xReplicatesEnabled });
-      const usedSeriesCols = computeScatterUsedSeriesColumns(data, { startCol: baseCols, replicates, xReplicatesEnabled });
+      const usedSeriesCols = Math.max(
+        computeScatterUsedSeriesColumns(data, { startCol: baseCols, replicates, xReplicatesEnabled }),
+        Shared.summaryData.rawXYSourceResponseExtent(sourceRoleColumns,baseCols));
       const seriesCount = Math.max(1, Math.ceil(usedSeriesCols / Math.max(replicates, 1)));
       const baseNames = [];
       for(let s = 0; s < seriesCount; s += 1){
         const idx = getScatterGroupedSeriesStartCol(s, replicates, { xReplicatesEnabled });
-        baseNames.push(inferScatterGroupBaseName(headerRow[idx], `Series ${s + 1}`));
+        baseNames.push(inferScatterGroupBaseName(headerRow[idx]??sourceRoleColumns?.[idx]?.header, `Series ${s + 1}`));
       }
       const labels = normalizeScatterGroupLabels(seriesCount, grouped.seriesGroupLabels, baseNames);
       const groups = labels.map((label, index) => {
@@ -8603,7 +8621,13 @@
     const groups = (layout.groups || []).map(group => ({
       ...group, columns: y.filter(col => col >= group.startCol && col <= group.endCol)
     })).filter(group => group.columns.length);
-    return { x, y, groups };
+    const physical = cols => cols.filter(col=>col<analysis.colCount).map(col=>analysis.toPhysicalColumn?.(col));
+    const responseBlocks = layout.grouped ? layout.groups.map(group=>physical(
+      Array.from({length:group.endCol-group.startCol+1},(_,i)=>group.startCol+i))) : [physical(layout.yCols)];
+    const sourceDatasets = Shared.summaryData.bindXYSourceDatasets(analysis.sourceEvidence, {
+      kind:'raw', xColumns:physical(layout.xCols), responseBlocks
+    });
+    return { x, y, groups, ...(analysis.sourceEvidence ? {sourceDatasets} : {}) };
   }
 
   function resolveScatterSourceSeries(state){
@@ -8619,6 +8643,75 @@
       plotObjectIdAt: index => byIndex[index]?.plotObjectId ?? null,
       nativeDatasetIdAt: index => ids[index] || null
     };
+  }
+
+  function getScatterXYSourceModel(owner,schema){
+    const hot=owner?.managers?.hot;
+    if(!hot) return null;
+    if(schema){
+      const source=hot.getSummarySourceSnapshot?.();
+      if(!source?.sourceEvidence) return null;
+      const reader=Shared.summaryData.createSourceReader(source.schema);
+      const identities=Shared.summaryData.bindXYSummarySourceDatasets(source.sourceEvidence,reader);
+      return {identities,labels:reader.blocks.map((block,index)=>(
+        Shared.summaryData.xyDatasetTitle(block.dataset,source.matrix[0][block.firstColumn]).trim()||`Series ${index+1}`
+      ))};
+    }
+    const analysis=hot.getAnalysisData?.()||Shared.hot.getAnalysisData(hot);
+    if(!analysis?.sourceEvidence) return null;
+    const grouped=normalizeScatterOwnedGroupedState(owner.state.grouped);
+    const layout=buildScatterColumnLayout(analysis.data,grouped,analysis.sourceRoleColumns);
+    if(!layout.grouped) return null;
+    const sourceColumns=resolveScatterSourceColumns(analysis,layout);
+    return {identities:sourceColumns.sourceDatasets||[],labels:layout.groups.map(group=>group.label)};
+  }
+
+  function resolveScatterXYPresentationRecord(state,dataset,index){
+    const records=getScatterPrismPresentationRecords(state)||[];
+    const bound=records.filter(record=>record.sourceDatasetId);
+    if(bound.length){
+      const matches=bound.filter(record=>record.sourceDatasetId===dataset?.datasetId);
+      return matches.length===1?matches[0]:null;
+    }
+    const ids=normalizeScatterPrismDatasetIds(state?.prismDatasetIds)||[];
+    return Shared.datasetPresentation.resolve(records,{sourceId:ids[index]||null,index});
+  }
+
+  function resolveScatterXYUncertaintySettings(owner,record,schema,override={}){
+    const controls=getScatterUncertaintySettings(owner);
+    const summary=schema?Shared.summaryData.normalizeDisplaySettings(owner.state.summaryDisplay,schema.format):null;
+    const metricOptions=schema
+      ? Shared.summaryData.displayOptions(schema.format).filter(option=>option.value!=='none')
+      : Shared.datasetPresentation.XY_UNCERTAINTY_OPTIONS.filter(option=>option.value!=='mixed');
+    return Shared.datasetPresentation.resolveXYSeriesUncertaintySettings(record,'scatter',{
+      schema,display:summary?.metric==='none'?'none':controls.uncertaintyDisplay,
+      metric:summary?.metric??controls.uncertaintyMetric,
+      confidenceLevel:summary?.confidenceLevel??0.95,override,metricOptions
+    });
+  }
+
+  function resolveScatterLegendCandidates(owner,tab){
+    const model = Shared.datasetPresentation.legendOccurrences;
+    const grouped = normalizeScatterOwnedGroupedState(owner.state.grouped);
+    const schema = tab.payload?.config?.inputData;
+    if(grouped.graphType !== 'scatter' || owner.state.view?.viewMode !== '2d'
+      || (!schema && owner.managers?.dataViews?.getAnalysisViewId() !== 'raw')) return [];
+    const source = model.ownerSource(tab);
+    if(!source) return [];
+    const native = resolveScatterSourceSeries(owner.state);
+    const key = dataset=>model.forDataset(dataset,native.records);
+    if(schema){
+      const reader = Shared.summaryData.createSourceReader(schema);
+      if(!['xy','xy-labelled'].includes(reader.schema.layout)) return [];
+      const datasets = Shared.summaryData.bindXYSummarySourceDatasets(source.sourceEvidence,reader);
+      return reader.blocks.map(block=>({label:Shared.summaryData.xyDatasetTitle(block.dataset,source.matrix[0][block.firstColumn]).trim(),
+        occurrenceId:key(datasets[block.dataset])}));
+    }
+    const layout = buildScatterColumnLayout(source.matrix,grouped,source.sourceRoleColumns);
+    if(!layout.grouped) return [];
+    const columns = resolveScatterSourceColumns({sourceEvidence:source.sourceEvidence,
+      colCount:source.columnIds.length,toPhysicalColumn:index=>index},layout);
+    return layout.groups.map(group=>({label:group.label,occurrenceId:key(columns.sourceDatasets?.[group.index])}));
   }
 
   function getScatterHeaderValue(data, colIndex){
@@ -8744,17 +8837,75 @@
     markScatterRenderRuntimeDirty(owner, reason);
   }
 
-  scatter.supportsLinkedSummaryAxisTransform = function(payload){
+  scatter.supportsLinkedSummaryAxisTransform = function(payload, { preserveObservationRows = false } = {}){
     const c = payload?.config;
     return payload?.type === 'scatter' && ['xy', 'xy-labelled'].includes(c?.inputData?.layout)
       && c.graphType === 'scatter' && !Object.keys(c.labelPositions?.pointLabels || {}).length
-      && !Object.keys(c.labelStyles || {}).some(key => key.includes('|source-row:'))
-      && Shared.linkedDatasets.supportsXYOwnerColumns(payload);
+      && (!Object.keys(c.labelStyles || {}).some(key => key.includes('|source-row:'))
+        || (preserveObservationRows && hasBoundScatterObservationStyles(payload)))
+      && Shared.linkedDatasets.supportsXYOwnerColumns(payload, { preserveObservationRows });
   };
 
-  scatter.planLinkedColumnTransform = function(payload, _permutation, _nextData, _nextExclusions, projected = null){
-    if(!scatter.supportsLinkedSummaryAxisTransform(payload)) return null;
-    const metadata = Shared.linkedDatasets.planXYOwnerSeriesMetadata(payload, projected);
+  function hasBoundScatterObservationStyles(payload){
+    const styles=payload?.config?.labelStyles || {};
+    const rowKeys=Object.keys(styles).filter(key=>key.includes('|source-row:'));
+    if(!rowKeys.length) return true;
+    const records=normalizeScatterPrismDatasetPresentation(payload.config.prismDatasetPresentation);
+    if(!records?.length) return false;
+    const owners=new Set(records.flatMap(record=>(record.observations||[])
+      .filter(observation=>record.plotObjectId!=null&&observation?.sourceRowId!=null)
+      .map(observation=>`${record.plotObjectId}|${observation.sourceRowId}`)));
+    return rowKeys.every(key=>{
+      const match=/^plot:([^|]+)\|source-row:(\d+)$/.exec(key);
+      return !!match&&owners.has(`${match[1]}|${match[2]}`);
+    });
+  }
+
+  function scatterRawColumnRoles(payload){
+    const c = payload?.config;
+    if(payload?.type !== 'scatter' || !c || c.inputData || c.viewMode === '3d'
+      || c.graphType !== 'scatter' || c.tableFormat !== 'grouped'
+      || Object.keys(c.labelPositions?.pointLabels || {}).length
+      || !hasBoundScatterObservationStyles(payload)) return null;
+    const span = Number(c.replicates);
+    if(!Number.isSafeInteger(span) || span < 1) return null;
+    const xReplicateCount = getScatterGroupedXReplicateCount(span, { xReplicatesEnabled: c.xReplicates === true });
+    const prefix = 1 + xReplicateCount;
+    return { span, prefix, describeLabels: (header, seriesCount, groupLabels) =>
+      planRawXYGroupedHeaders(header, { component:'scatter', replicates:span, seriesCount,
+        xReplicateCount, groupLabels }).labels };
+  }
+
+  scatter.prepareLinkedColumnSplice = function(payload, record, plan){
+    if(!plan.structure.insert) return plan;
+    const roles = scatterRawColumnRoles(payload);
+    if(!roles) return null;
+    const { span, prefix, describeLabels } = roles;
+    const count = (record.columnIds.length - prefix) / span;
+    if(!Number.isSafeInteger(count) || count < 1) return null;
+    const labels = describeLabels(record.cells[0], count, payload.config.groupLabels);
+    const prepared = Shared.linkedDatasets.initializeInsertedBlockHeaders(plan, { span, prefix, labels });
+    if(!prepared) return null;
+    const { index, insert } = prepared.structure;
+    for(let col = index; col < index + insert; col += span){
+      prepared.data[0][col] = formatScatterGroupHeaderTitle(prepared.data[0][col], (col - prefix) / span);
+    }
+    return prepared;
+  };
+
+  scatter.planLinkedColumnTransform = function(payload, permutation, nextData, _nextExclusions, projected = null){
+    payload = migrateScatterPayloadSeriesStyles(payload);
+    if(!payload) return null;
+    let metadata;
+    if(payload?.config?.inputData){
+      if(!scatter.supportsLinkedSummaryAxisTransform(payload,
+        { preserveObservationRows: projected?.preservesObservationRows === true })) return null;
+      metadata = Shared.linkedDatasets.planXYOwnerSeriesMetadata(payload, projected);
+    }else{
+      const roles = scatterRawColumnRoles(payload);
+      if(!roles || (projected && projected.rawXYColumnReorder !== true)) return null;
+      metadata = Shared.linkedDatasets.planRawXYOwnerSeriesMetadata(payload, permutation, nextData, roles);
+    }
     if(!metadata) return null;
     const c = payload.config, patch = {};
     for(const field of ['labelColors', 'labelShapes', 'labelStyles']){
@@ -8765,6 +8916,141 @@
     return { ...payload, config: { ...metadata.config, ...patch, groupLabels: metadata.groupLabels,
       regression: { ...c.regression, summary: null },
       stats: { ...c.stats, ...stats, resultsModel: null, reportModel: null } } };
+  };
+
+  function captureScatterSourceStructureState(owner){
+    if(!owner?.state) return null;
+    const grouped=normalizeScatterOwnedGroupedState(owner.state.grouped);
+    const styles=normalizeScatterOwnedStyleState(owner.state.styles);
+    return {tabId:owner.tabId,labels:cloneSimple(grouped.seriesGroupLabels)||[],
+      colors:cloneSimple(styles.labelColors)||{},shapes:cloneSimple(styles.labelShapes)||{},
+      series:cloneSimple(styles.labelStyles)||{}};
+  }
+
+  function restoreScatterSourceStructureState(owner,snapshot){
+    if(!owner?.state||!snapshot||owner.tabId!==snapshot.tabId) return false;
+    setScatterSessionGroupedState(owner,{...normalizeScatterOwnedGroupedState(owner.state.grouped),
+      seriesGroupLabels:snapshot.labels},{reason:'scatter-source-structure-restore'});
+    const styles=patchScatterSessionStyleState(owner,{labelColors:snapshot.colors,labelShapes:snapshot.shapes,
+      labelStyles:snapshot.series},{reason:'scatter-source-structure-restore'});
+    if(isScatterSessionActiveForModuleState(owner)){
+      scatterLabelColors=cloneSimple(styles.labelColors)||{};
+      scatterLabelShapes=cloneSimple(styles.labelShapes)||{};
+      scatterLabelStyles=cloneSimple(styles.labelStyles)||{};
+      scatterOverlayStyles=sanitizeScatterOverlayStylesMap(styles.overlayStyles);
+    }
+    return true;
+  }
+
+  function scatterGroupStructure(hot){
+    const owner=getScatterSessionForHot(hot,{reason:'scatter-group-structure'},{create:false,fallbackActive:false});
+    if(!owner) return null;
+    const grouped=normalizeScatterOwnedGroupedState(owner.state.grouped);
+    if(grouped.graphType!=='scatter'||grouped.tableFormat!==SCATTER_TABLE_FORMAT_GROUPED) return null;
+    return {owner,grouped,prefix:getScatterGroupedBaseCols(grouped.replicates,{
+      xReplicatesEnabled:grouped.groupedXReplicates}),span:grouped.replicates};
+  }
+
+  function remapScatterGroupPresentation(owner,transform,reason){
+    const styles=normalizeScatterOwnedStyleState(owner?.state?.styles);
+    const remap=(values,field)=>transform.indexed(values,field,{prefix:'group:'});
+    const labelColors=remap(styles.labelColors,'scatter.labelColors');
+    const labelShapes=remap(styles.labelShapes,'scatter.labelShapes');
+    const labelStyles=remap(styles.labelStyles,'scatter.labelStyles');
+    patchScatterSessionStyleState(owner,{labelColors,labelShapes,labelStyles},{reason});
+    if(isScatterSessionActiveForModuleState(owner)){
+      scatterLabelColors=cloneSimple(labelColors)||{};
+      scatterLabelShapes=cloneSimple(labelShapes)||{};
+      scatterLabelStyles=cloneSimple(labelStyles)||{};
+      Shared.workspaceToolbar.refreshXYUncertaintyControls();
+    }
+  }
+
+  function remapScatterSeriesStructureForColumnSplice(hot,index,deleteCount,insertCount,reason){
+    const structure=scatterGroupStructure(hot);
+    if(!structure) return false;
+    const {owner,prefix,span}=structure;
+    if(index<prefix||(index-prefix)%span||deleteCount%span||insertCount%span) return false;
+    const grouped=normalizeScatterOwnedGroupedState(owner.state.grouped);
+    const storedCount=Array.isArray(grouped.seriesGroupLabels)?grouped.seriesGroupLabels.length:0;
+    const nextCount=Math.max(0,Math.ceil(((Number(hot.countCols?.())||0)-prefix)/span));
+    const remove=deleteCount/span,insert=insertCount/span;
+    const fallbackCount=Math.max(0,nextCount+remove-insert);
+    const previousCount=storedCount||fallbackCount;
+    const start=Math.max(0,Math.min(previousCount,(index-prefix)/span));
+    const before=Array.from({length:Math.max(previousCount,fallbackCount)},(_unused,slot)=>slot);
+    const after=before.slice();
+    let nextIdentity=before.length;
+    after.splice(start,remove,...Array.from({length:insert},()=>nextIdentity++));
+    after.length=Math.min(after.length,nextCount);
+    while(after.length<nextCount) after.push(nextIdentity++);
+    const transform=Shared.linkedDatasets.columnIdentityTransform(before,after);
+    if(!transform) return false;
+    remapScatterGroupPresentation(owner,transform,reason||'scatter-column-structure');
+    return true;
+  }
+
+  function remapScatterSeriesStructureForColumnPermutation(hot,permutation,reason){
+    const structure=scatterGroupStructure(hot);
+    if(!structure) return false;
+    const transform=Shared.linkedDatasets.columnPermutation(Array.isArray(permutation)
+      ? permutation.map(Number):[])?.blocks(structure.span,structure.prefix);
+    if(!transform) return false;
+    remapScatterGroupPresentation(structure.owner,transform,reason||'scatter-column-reorder');
+    return true;
+  }
+
+  scatter.applyXYSourceTransfer = function(tab,payload,{predictionTransfer=false,fontTransfer=false}={}){
+    const owner=getScatterSession(tab.id,{reason:'xy-source-transfer'},{create:false});
+    if(!owner) return false;
+    const model=Shared.datasetPresentation.legendOccurrences;
+    owner.state.legendMembership=model.normalize(payload.config?.legendMembership);
+    owner.state.legendText=model.normalizeText(payload.config?.legendText);
+    if(fontTransfer) Shared.workspaceTabs.projectAcceptedFontStyles(tab,payload.config?.fontStyles || null);
+    if(payload.config?.prismDatasetPresentation?.some(record=>record.sourceDatasetId)){
+      writeScatterPrismPresentationState(owner.state,payload.config.prismDatasetPresentation);
+    }
+    owner.updatedAt=Date.now();
+    if(predictionTransfer) Shared.statsInference.applyXYPredictionSourceTransfer({owner,componentKey:'scatter',payload,
+      write:(session,prefs)=>setScatterAnalysisSettings(session,prefs),
+      project:session=>{if(isScatterSessionActiveForModuleState(session)) projectScatterPredictionControls(session);}});
+    if(isScatterSessionActiveForModuleState(owner)) Shared.graphPresentationToolbar?.refresh?.();
+    return true;
+  };
+
+  scatter.describeLinkedSourceLabels = function(payload,evidence){
+    const c=payload.config;
+    if(c.viewMode === '3d' || c.graphType !== 'scatter' || c.tableFormat !== 'grouped') return null;
+    const grouped=normalizeScatterOwnedGroupedState({...c,groupedXReplicates:c.xReplicates,seriesGroupLabels:c.groupLabels});
+    const data=payload.data;
+    const layout=buildScatterColumnLayout(data,grouped);
+    const {labels}=planRawXYGroupedHeaders(data[0],{component:'scatter',replicates:layout.replicates,
+      seriesCount:layout.seriesCount,xReplicateCount:layout.xReplicateCount,groupLabels:c.groupLabels});
+    const physical=cols=>cols.filter(col=>col<(data[0]?.length || 0));
+    return {labels,datasets:Shared.summaryData.bindXYSourceDatasets(evidence,{kind:'raw',
+      xColumns:physical(layout.xCols),responseBlocks:layout.groups.map(group=>physical(
+        Array.from({length:group.endCol-group.startCol+1},(_,i)=>group.startCol+i)))})};
+  };
+
+  function projectScatterSourceSeriesMetadata(owner,c,reason){
+    setScatterSessionGroupedState(owner, { ...owner.state.grouped, seriesGroupLabels: c.groupLabels },
+      { reason });
+    const styles = patchScatterSessionStyleState(owner, { labelColors: c.labelColors,
+      labelShapes: c.labelShapes, labelStyles: c.labelStyles, overlayStyles: c.overlayStyles }, { reason });
+    if(isScatterSessionActiveForModuleState(owner)){
+      scatterLabelColors = cloneSimple(styles.labelColors) || {};
+      scatterLabelShapes = cloneSimple(styles.labelShapes) || {};
+      scatterLabelStyles = cloneSimple(styles.labelStyles) || {};
+      scatterOverlayStyles = sanitizeScatterOverlayStylesMap(styles.overlayStyles);    }
+  }
+
+  scatter.applyLinkedSourceLabels = function(tab, payload){
+    const reason='linked-source-labels';
+    const owner = getScatterSession(tab.id, { reason }, { create: false });
+    if(!owner) return;
+    projectScatterSourceSeriesMetadata(owner,payload.config,reason);
+    rememberScatterOwnedRuntimeRecord(tab.id, { reason });
+    Shared.workspaceTabs?.captureRuntimeState?.(tab, 'scatter', null, { reason });
   };
 
   scatter.applyLinkedColumnTransform = function(tab, payload){
@@ -8778,16 +9064,7 @@
       owner.state.prismXYPresentation = Array.isArray(c.prismXYPresentation) ? c.prismXYPresentation.slice() : null;
       owner.state.prismXYUncertaintyVisible = Array.isArray(c.prismXYUncertaintyVisible) ? c.prismXYUncertaintyVisible.slice() : null;
     }
-    setScatterSessionGroupedState(owner, { ...owner.state.grouped, seriesGroupLabels: c.groupLabels },
-      { reason: 'linked-column-transform' });
-    const styles = patchScatterSessionStyleState(owner, { labelColors: c.labelColors,
-      labelShapes: c.labelShapes, labelStyles: c.labelStyles }, { reason: 'linked-column-transform' });
-    if(isScatterSessionActiveForModuleState(owner)){
-      scatterLabelColors = cloneSimple(styles.labelColors) || {};
-      scatterLabelShapes = cloneSimple(styles.labelShapes) || {};
-      scatterLabelStyles = cloneSimple(styles.labelStyles) || {};
-      invalidateScatterLabelStyleCache();
-    }
+    projectScatterSourceSeriesMetadata(owner,c,'linked-column-transform');
     applyScatterStructuralStats(owner, c.stats, 'linked-column-transform');
     rememberScatterOwnedRuntimeRecord(tab.id, { reason: 'linked-column-transform' });
     Shared.workspaceTabs?.captureRuntimeState?.(tab, 'scatter', null, { reason: 'linked-column-transform' });
@@ -11052,133 +11329,66 @@
     }catch(e){}
   }
 
-  function showScatterOverlayFormatControls(options){
-    const opts = options || {};
-    const doc = global.document;
-    if(!doc){
+  function scatterRegressionOverlayOptions(owner){
+    if(owner.state.grouped.graphType!=='scatter'||!getScatterNodeById('scatterShowLine',owner.tabId)?.checked) return [];
+    return [{value:'global',label:'Global'},{value:'trend',label:'Trend line'},
+      {value:'confidence',label:'Confidence interval'},{value:'prediction',label:'Prediction interval'}];
+  }
+
+  function showScatterOverlayFormatControls(options={}){
+    const owner=options.owner||getScatterProjectionSession({reason:'scatter-regression-overlay-panel'},{create:false});
+    if(!owner||!isScatterSessionActiveForModuleState(owner)) return null;
+    const host=options.host||resolveScatterToolbarHost(global.document);
+    if(!host) return null;
+    if(!scatterRegressionOverlayOptions(owner).length){
+      host.querySelector(':scope > [data-xy-regression-overlay-panel]')?.remove();
+      if(!options.appendToHost) resetScatterDualHostLayout(host);
       return null;
     }
-    if(scatterCurrentGraphType !== 'scatter'){
-      return null;
-    }
-    if(!additionalLineControls || typeof additionalLineControls.show !== 'function'){
-      return null;
-    }
-    const appendToHost = opts.appendToHost === true;
-    const host = opts.host || resolveScatterToolbarHost(doc);
-    if(!isScatterTrendLineEnabled()){
-      try{
-        if(typeof additionalLineControls.close === 'function'){
-          additionalLineControls.close('scatter-trend-disabled');
-        }
-      }catch(e){}
-      if(host && !appendToHost){
-        resetScatterDualHostLayout(host);
-      }
-      return null;
-    }
-    if(host && !appendToHost){
-      clearScatterSymbolPanel(host);
+    const api=Shared.workspaceToolbar;
+    if(!options.appendToHost){
+      if(options.skipHideAll!==true) Shared.hideAllFormatControls?.({force:true});
       resetScatterDualHostLayout(host);
+      api.mountPanels(host,[]);
     }
-    const clickedScopeRaw = opts.target?.dataset?.scatterOverlay;
-    const hasClickedScope = typeof clickedScopeRaw === 'string' && clickedScopeRaw.trim() !== '';
-    const requestedScope = hasClickedScope
-      ? normalizeScatterOverlayToolbarScope(clickedScopeRaw)
-      : normalizeScatterOverlayToolbarScope(opts.scope || scatterOverlayToolbarScope);
-    scatterOverlayToolbarScope = requestedScope;
-    const resolveScope = ctx => normalizeScatterOverlayToolbarScope(ctx?.scope || scatterOverlayToolbarScope);
-    const applyOverlayPatch = (scopeValue, patch) => {
-      const keys = getScatterOverlayScopeKeys(scopeValue);
-      keys.forEach(key => {
-        updateScatterOverlayStyle(key, patch);
-      });
-    };
-    const applyOverlayControlLabels = config => {
-      if(!config || typeof config !== 'object'){
-        return;
-      }
-      const labels = getScatterOverlayToolbarLabels(config?.scope?.value || scatterOverlayToolbarScope);
-      config.panelTitle = 'Overlay';
-      config.controls = Object.assign({}, config.controls || {}, {
-        colorLabel: labels.colorLabel,
-        thicknessLabel: labels.thicknessLabel,
-        patternLabel: labels.patternLabel || 'Pattern',
-        transparencyLabel: labels.transparencyLabel
-      });
-    };
-    const overlayConfig = {
-      scopeId: 'scatter',
-      target: opts.target || null,
-      panelTitle: 'Overlay',
-      host: host || undefined,
-      appendToHost,
-      clearHost: appendToHost ? opts.clearHost : true,
-      skipHideAll: opts.skipHideAll === true,
-      keepOpenWithinHost: opts.keepOpenWithinHost === true,
-      keepHostVisible: opts.keepHostVisible === true,
-      hostClass: opts.hostClass || undefined,
-      hostDisplay: opts.hostDisplay || undefined,
-      controls: {
-        showSummary: false,
-        showScope: true,
-        showPattern: true,
+    const initialScope=options.target?.dataset?.scatterOverlay||options.scope;
+    const visible=api.syncXYRegressionOverlayPanel(host,{
+      owner,key:'scatter',initialScope,
+      isLive:()=>isScatterSessionActiveForModuleState(owner)&&getScatterSession(owner.tabId,{}, {create:false})===owner,
+      options:()=>scatterRegressionOverlayOptions(owner),
+      scope:()=>owner.state.styles.overlayToolbarScope,
+      setScope(value){
+        const overlayToolbarScope=normalizeScatterOverlayToolbarScope(value);
+        patchScatterSessionStyleState(owner,{overlayToolbarScope},{reason:'scatter-overlay-scope'});
+        scatterOverlayToolbarScope=overlayToolbarScope;
+      },
+      labels:getScatterOverlayToolbarLabels,
+      readStyle:scope=>getScatterOverlayStyle(getScatterOverlayScopeKeys(scope)[0],owner.state.styles.overlayStyles),
+      canEditDisplaySupport:()=>owner.state.analysisSettings.regressionMode==='linear'&&owner.state.analysisSettings.fitMethod==='ols',
+      readDisplaySupport:()=>owner.state.styles.overlayStyles.displaySupport,
+      commitDisplaySupport:preference=>Shared.styleUndo.commitXYRegressionDisplaySupport(preference,{
+        tabId:owner.tabId,scope:'scatterGraphPanel',label:'Regression curve range',
+        isActive:()=>isScatterSessionActiveForModuleState(owner),
+        isLive:()=>getScatterSession(owner.tabId,{}, {create:false})===owner,
+        readOverlayStyles:()=>owner.state.styles.overlayStyles,
+        writeOverlayStyles:overlays=>writeScatterRegressionOverlayStyles(owner,overlays,'geometry')
+      }),
+      commit:(scope,patch)=>commitScatterRegressionOverlay(owner,scope,patch)
+    });
+    if(!visible) return null;
+    api.showHost(host,{ownerTabId:owner.tabId,hostClass:options.hostClass||'font-toolbar-host--additional-line'});
+    if(options.hostDisplay) host.style.display=options.hostDisplay;
+    return true;
+  }
 
-
-
-
-
-        thicknessMin: 0,
-        thicknessStep: 0.5,
-        thicknessMax: 20
-      },
-      scope: {
-        label: 'Scope',
-        options: [
-          { value: 'global', label: 'Global', disabled: false },
-          { value: 'trend', label: 'Trend line', disabled: false },
-          { value: 'confidence', label: 'Confidence interval', disabled: false },
-          { value: 'prediction', label: 'Prediction interval', disabled: false }
-        ],
-        value: requestedScope,
-        onChange(nextScope){
-          scatterOverlayToolbarScope = normalizeScatterOverlayToolbarScope(nextScope);
-          overlayConfig.scope.value = scatterOverlayToolbarScope;
-          applyOverlayControlLabels(overlayConfig);
-        }
-      },
-      getSummary: ctx => getScatterOverlaySummary(resolveScope(ctx)),
-      getColor: ctx => getScatterOverlayPreviewStyle(resolveScope(ctx))?.color,
-      getThickness: ctx => getScatterOverlayPreviewStyle(resolveScope(ctx))?.thickness,
-      getPattern: ctx => getScatterOverlayPreviewStyle(resolveScope(ctx))?.pattern || 'solid',
-      getTransparency: ctx => getScatterOverlayPreviewStyle(resolveScope(ctx))?.transparency,
-      onColorInput: (value, ctx) => {
-        applyOverlayPatch(resolveScope(ctx), { color: value });
-        scheduleScatterViewRefresh('overlay-color-input', { renderImpact: 'paint' });
-      },
-      onColorChange: (value, ctx) => {
-        applyOverlayPatch(resolveScope(ctx), { color: value });
-        scheduleScatterViewRefresh('overlay-color-change', { renderImpact: 'paint' });
-      },
-      onThicknessChange: (value, ctx) => {
-        const numeric = Number(value);
-        applyOverlayPatch(resolveScope(ctx), { thickness: Number.isFinite(numeric) ? Math.max(0, numeric) : 0 });
-        scheduleScatterViewRefresh('overlay-thickness-change', { renderImpact: 'paint' });
-      },
-      onPatternChange: (value, ctx) => {
-        applyOverlayPatch(resolveScope(ctx), { pattern: value });
-        scheduleScatterViewRefresh('overlay-pattern-change', { renderImpact: 'paint' });
-      },
-      onTransparencyChange: (value, ctx) => {
-        const numeric = Number(value);
-        const bounded = Number.isFinite(numeric) ? Math.min(100, Math.max(0, numeric)) : 0;
-        applyOverlayPatch(resolveScope(ctx), { transparency: bounded });
-        scheduleScatterViewRefresh('overlay-transparency-change', { renderImpact: 'paint' });
-      }
-    };
-    applyOverlayControlLabels(overlayConfig);
-    additionalLineControls.show(overlayConfig);
-    return overlayConfig;
+  function openScatterDefaultFormatToolbar(tabId,section){
+    const owner=getScatterSession(tabId,{}, {create:false});
+    if(!owner||!isScatterSessionActiveForModuleState(owner)||!scatterRegressionOverlayOptions(owner).length) return false;
+    const host=Shared.workspaceToolbar.resolveHost('scatter');
+    if(!host||!section.contains(host)) return false;
+    const existing=host.dataset.workspaceTabId===tabId&&host.classList.contains('font-toolbar-host--visible');
+    return !!showScatterOverlayFormatControls({owner,host,appendToHost:existing,skipHideAll:true,
+      hostClass:existing&&host.classList.contains('font-toolbar-host--scatter-dual')?'font-toolbar-host--scatter-dual':undefined});
   }
 
   function showScatterFormatControls(target){
@@ -11194,7 +11404,7 @@
       const scatterAlphaInput = getScatterNodeById('scatterAlpha');
       let scatterLabelKey = target?.__scatterPointData?.label || null;
       let scatterPlotObjectId = target?.__scatterPointData?.plotObjectId ?? null;
-      const getPointScopeKey = point => point?.observationIdentity || getScatterSeriesStyleKey(point || {});
+      const getPointScopeKey = point => point?.observationIdentity || getScatterSeriesStyleKey(point || {}) || String(point?.label ?? '').trim();
       let scatterStyleScopeKey = getPointScopeKey(target?.__scatterPointData);
       const getScopedStyleKey = () => scatterStyleScopeKey || scatterLabelKey;
       const resolveAlpha = value => {
@@ -11233,6 +11443,7 @@
         const style = ensureLabelStyle();
         if(!style){ return; }
         Object.assign(style, patch);
+        if(Object.hasOwn(patch,'size')&&patch.size===null) delete style.size;
         persistScatterStyleMutation(
           getScatterProjectionSession({ reason: 'scatter-projection-mutation' }),
           { labelStyles: scatterLabelStyles },
@@ -11243,6 +11454,7 @@
       const applyGlobalStylePatch = (key, value) => {
         Object.keys(scatterLabelStyles).forEach(k => {
           scatterLabelStyles[k] = Object.assign({}, scatterLabelStyles[k], { [key]: value });
+          if(key==='size'&&value===null) delete scatterLabelStyles[k].size;
         });
         const patch = { labelStyles: scatterLabelStyles };
         if(['fill', 'border', 'borderWidth', 'alpha', 'markerFillAlpha', 'markerOutlineAlpha'].includes(key)){
@@ -11282,14 +11494,15 @@
         const addScope = (label, plotObjectId, fallbackKey = null, seriesId = null, observationIdentity = null) => {
           const normalizedLabel = String(label == null ? '' : label).trim();
           const normalizedPlotObjectId = plotObjectId == null ? null : String(plotObjectId).trim() || null;
-          const scopeKey = observationIdentity || getScatterSeriesStyleKey({ plotObjectId: normalizedPlotObjectId, seriesId })
-            || fallbackKey || normalizedLabel;
+          const scopeKey = getPointScopeKey({
+            observationIdentity,styleKey:fallbackKey,plotObjectId:normalizedPlotObjectId,seriesId,label:normalizedLabel
+          });
           if(!scopeKey || seen.has(scopeKey)){ return; }
           seen.add(scopeKey);
           scopes.push({
             label: normalizedLabel || scopeKey,
             plotObjectId: normalizedPlotObjectId,
-            scopeKey
+            scopeKey, parentStyleKey:observationIdentity?getScatterSeriesStyleKey({styleKey:fallbackKey,plotObjectId:normalizedPlotObjectId,seriesId,label:normalizedLabel}):null
           });
         };
         addScope(scatterLabelKey, scatterPlotObjectId, scatterStyleScopeKey,
@@ -11298,7 +11511,7 @@
         const pointNodes = scatterSvg?.querySelectorAll?.('[data-scatter-point-interaction]') || [];
         pointNodes.forEach(node => {
           const point = node.__scatterPointData || {};
-          addScope(point.label, point.plotObjectId, null, point.seriesId, point.observationIdentity);
+          addScope(point.label, point.plotObjectId, point.styleKey, point.seriesId, point.observationIdentity);
         });
         Object.keys(scatterLabelStyles || {}).forEach(key => {
           const normalized = String(key || '').trim();
@@ -11342,6 +11555,12 @@
         }
         return options;
       })();
+      const scatterMarkerSizePolicyAvailable = () => {
+        const state = toolbarOwner?.session?.state;
+        return !!state && state.view?.viewMode === '2d' && state.grouped?.graphType === 'scatter';
+      };
+      const scatterMarkerSizeFixed = () => scatterMarkerSizePolicyAvailable()
+        && toolbarOwner.session.state.markerSizePolicy === 'fixed';
       const symbolToolbarState = Shared.symbolToolbar.show({
         document: doc,
         target,
@@ -11350,23 +11569,48 @@
         ownerTabId: toolbarOwner?.tabId,
         markerPaintTransaction: {
           isActive: () => isScatterCallbackOwnerActive(toolbarOwner),
-          capture: () => {
+          isLive: () => !!toolbarOwner?.session && getScatterSession(toolbarOwner.tabId,{}, {create:false}) === toolbarOwner.session,
+          capture: field => {
             const styles = toolbarOwner.session.state.styles;
-            return cloneSimple({markerFillAlpha:styles.markerFillAlpha,markerOutlineAlpha:styles.markerOutlineAlpha,labelStyles:styles.labelStyles});
+            if(field === 'size'){
+              const {dotSizeOverrideEnabled,dotSizeOverrideRaw} = toolbarOwner.session.state.view;
+              return cloneSimple({labelStyles:styles.labelStyles,size:{
+                dotSize:getScatterTabPayloadConfig(toolbarOwner.tabId)?.dotSize,
+                dotSizeOverrideEnabled,dotSizeOverrideRaw
+              }});
+            }
+            return cloneSimple(field === 'fill-shape'
+              ? {globalShape:styles.globalShape,labelShapes:styles.labelShapes,labelStyles:styles.labelStyles}
+              : {markerFillAlpha:styles.markerFillAlpha,markerOutlineAlpha:styles.markerOutlineAlpha,labelStyles:styles.labelStyles});
           },
-          restore(snapshot){
+          restore(snapshot,_phase,field){
             const owner = toolbarOwner.session;
             if(!owner || getScatterSession(owner.tabId,{}, {create:false}) !== owner) return false;
-            const styles = patchScatterSessionStyleState(owner,snapshot,{reason:'scatter-marker-paint-history'});
+            const sizeHistory = field === 'size';
+            const reason = 'scatter-marker-paint-history';
+            const styles = patchScatterSessionStyleState(owner,sizeHistory ? {labelStyles:snapshot.labelStyles} : snapshot,{reason});
+            const shapeHistory = field === 'fill-shape';
+            let sizeConfig;
+            if(sizeHistory){
+              const {dotSize,dotSizeOverrideEnabled,dotSizeOverrideRaw} = snapshot.size;
+              const view = setScatterSessionViewState(owner,{...owner.state.view,dotSizeOverrideEnabled,dotSizeOverrideRaw},{reason});
+              sizeConfig = {dotSize,dotSizeOverrideEnabled:view.dotSizeOverrideEnabled,
+                dotSizeOverrideRaw:view.dotSizeOverrideRaw == null ? null : Number(view.dotSizeOverrideRaw)};
+              if(isScatterSessionActiveForModuleState(owner) && scatterDotSizeInput && dotSize != null) scatterDotSizeInput.value = dotSize;
+            }
             if(isScatterSessionActiveForModuleState(owner)){
               scatterLabelStyles = cloneSimple(styles.labelStyles) || {};
-              invalidateScatterLabelStyleCache();
-            }
+              if(shapeHistory){
+                scatterGlobalShape = styles.globalShape;
+                scatterLabelShapes = cloneSimple(styles.labelShapes) || {};
+              }            }
             Shared.componentLifecycle.persistOwnedUserState('scatter',owner,{
               reason:'scatter-marker-paint-history',
-              payloadPatch:{config:{markerFillAlpha:styles.markerFillAlpha ?? null,
-                markerOutlineAlpha:styles.markerOutlineAlpha ?? null,labelStyles:styles.labelStyles || {}}},
-              replaceConfigFields:['labelStyles']
+              payloadPatch:{config:shapeHistory
+                ? {globalShape:styles.globalShape,labelShapes:styles.labelShapes,labelStyles:styles.labelStyles}
+                : sizeHistory ? {...sizeConfig,labelStyles:styles.labelStyles || {}}
+                  : {markerFillAlpha:styles.markerFillAlpha ?? null,markerOutlineAlpha:styles.markerOutlineAlpha ?? null,labelStyles:styles.labelStyles || {}}},
+              replaceConfigFields:shapeHistory ? ['labelShapes','labelStyles'] : ['labelStyles']
             });
             scheduleScatterViewRefresh('scatter-marker-paint-history',{tabId:owner.tabId,renderImpact:'paint'});
             return true;
@@ -11423,7 +11667,7 @@
                 || resolveScatterLabelVisualStyle(scatterLabelKey, {
                   fill: scatterFillInput?.value,
                   plotObjectId: scatterPlotObjectId,
-                  seriesId: scatterStyleScopeKey
+                  styleKey: scatterStyleScopeKey
                 }).fill;
             }
             return (targetFill && targetFill !== 'none' ? targetFill : null)
@@ -11459,7 +11703,8 @@
             if(scatterFillInput){
               applyAndDispatch(scatterFillInput, nextColor);
             }
-            Object.keys(scatterLabelColors).forEach(k => { scatterLabelColors[k] = nextColor; });
+            const keys = new Set([...Object.keys(scatterLabelColors), ...(getScatterRenderRuntime(getScatterProjectionSession({reason: 'scatter-global-fill'})).cachedCollect?.labelsUsed || [])]);
+            keys.forEach(k => { if(k) scatterLabelColors[k] = nextColor; });
             persistScatterStyleMutation(null, {
               fill: nextColor,
               labelColors: scatterLabelColors
@@ -11474,7 +11719,8 @@
             if(scatterFillInput){
               applyAndDispatch(scatterFillInput, nextColor);
             }
-            Object.keys(scatterLabelColors).forEach(k => { scatterLabelColors[k] = nextColor; });
+            const keys = new Set([...Object.keys(scatterLabelColors), ...(getScatterRenderRuntime(getScatterProjectionSession({reason: 'scatter-global-fill'})).cachedCollect?.labelsUsed || [])]);
+            keys.forEach(k => { if(k) scatterLabelColors[k] = nextColor; });
             persistScatterStyleMutation(null, {
               fill: nextColor,
               labelColors: scatterLabelColors
@@ -11492,6 +11738,18 @@
             applyScatterGlobalShape(nextShape);
           }
         },
+        // Fixed marker dimensions modify how the marker size is interpreted,
+        // so the toggle lives beside fill/shape, border, and transparency in
+        // the Symbol panel instead of in a separate Markers toolbar.
+        markerSizePolicy: scatterMarkerSizePolicyAvailable() ? {
+          get: () => toolbarOwner.session.state.markerSizePolicy === 'fixed',
+          canEdit: () => isScatterCallbackOwnerActive(toolbarOwner)
+            && getScatterSession(toolbarOwner.tabId, {}, {create: false}) === toolbarOwner.session,
+          onChange(checked){
+            if(!isScatterCallbackOwnerActive(toolbarOwner)) return;
+            commitScatterMarkerSizePolicy(toolbarOwner.session, checked ? 'fixed' : null);
+          }
+        } : null,
         border: {
           label: 'Border',
           getColor(ctx){
@@ -11557,26 +11815,36 @@
           }
         },
         size: {
-          get(ctx){
-            const labelStyle = getLabelStyle();
-            if(ctx.scope === 'label' && scatterLabelKey && Number.isFinite(Number(labelStyle?.size))){
-              return Number(labelStyle.size);
+          label: () => scatterMarkerSizeFixed() ? 'Half-size (px)' : 'Size',
+          unit: () => scatterMarkerSizeFixed() ? 'px' : 'markerScale',
+          help: () => scatterMarkerSizeFixed() ? 'Physical half-dimension, excluding the outline'
+            : 'Editing sets a manual size for the selected scope',
+          dimension(ctx){
+            const read=chartStyle.dimensionField.optionalValue;
+            const owner=toolbarOwner.session;
+            const view=owner.state.view;
+            const fixed=owner.state.markerSizePolicy==='fixed'&&view.viewMode==='2d'&&owner.state.grouped?.graphType==='scatter';
+            const increment=fixed?0.01:0.5;
+            const svg=getScatterNodeById('scatterPlot')?.querySelector('#scatterSvg');
+            const globalSize=view.dotSizeOverrideEnabled?read(view.dotSizeOverrideRaw):null;
+            const globalEffective=globalSize??read(svg?.dataset.markerGlobalNominal);
+            if(ctx.scope==='label'&&scatterLabelKey){
+              const authored=read(getLabelStyle()?.size);
+              const parentKey=scatterStyleScopeByKey.get(getScopedStyleKey())?.parentStyleKey;
+              const inherited=read(parentKey?owner.state.styles.labelStyles?.[parentKey]?.size:null)
+                ??(fixed?globalEffective:read(svg?.dataset.markerGlobalRadius));
+              return {authored,effective:authored??inherited,mode:'Inherited',unit:'px',allowBlank:true,blank:'Inherit parent marker size',increment};
             }
-            if(Number.isFinite(Number(scatterDotSizeInput?.value))){
-              return Number(scatterDotSizeInput.value);
-            }
-            const fromTarget = Number(target.getAttribute('r'));
-            return Number.isFinite(fromTarget) ? fromTarget : 0;
+            return {authored:globalSize,effective:globalEffective,mode:'Automatic',unit:fixed?'px':'markerScale',allowBlank:true,blank:'Use adaptive marker size',increment};
           },
           onChange(nextValue, ctx){
-            const next = Math.max(0, Number(nextValue) || 0);
             if(ctx.scope === 'label' && scatterLabelKey){
-              applyLabelStylePatch({ size: next });
+              applyLabelStylePatch({ size: nextValue });
             }else{
               if(scatterDotSizeInput){
-                applyAndDispatch(scatterDotSizeInput, String(next));
+                applyAndDispatch(scatterDotSizeInput, nextValue==null?'':String(nextValue));
               }
-              applyGlobalStylePatch('size', next);
+              applyGlobalStylePatch('size', null);
             }
           }
         },
@@ -11624,6 +11892,10 @@
           toolbarHost.classList.add('font-toolbar-host--scatter-dual');
         }else{
           resetScatterDualHostLayout(toolbarHost);
+        }
+        const owner=toolbarOwner?.session;
+        if(owner&&isScatterSessionActiveForModuleState(owner)){
+          Shared.workspaceToolbar.syncXYUncertaintyAppearancePanel(toolbarHost,owner.tabId,'scatter');
         }
       }
       return;
@@ -11815,8 +12087,8 @@
       scatterAxisSettings.y.brokenAxis.segments = [];
     }
     scatterAxisSettings.x.labelAngle = chartStyle.normalizeOptionalXAxisLabelAngle(scatterAxisSettings.x.labelAngle);
-    scatterAxisSettings.x.minorTickSubdivisions = clampMinorTickSubdivisions(scatterAxisSettings.x.minorTickSubdivisions);
-    scatterAxisSettings.y.minorTickSubdivisions = clampMinorTickSubdivisions(scatterAxisSettings.y.minorTickSubdivisions);
+    scatterAxisSettings.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(scatterAxisSettings.x.minorTickSubdivisions);
+    scatterAxisSettings.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(scatterAxisSettings.y.minorTickSubdivisions);
     for(const axis of ['x','y']) scatterAxisSettings[axis].minorTickSpacing=chartStyle.normalizeMinorTickSpacing(scatterAxisSettings[axis].minorTickSpacing);
     const strokeNumeric = Number(scatterAxisSettings.strokeWidth);
     scatterAxisSettings.strokeWidth = Number.isFinite(strokeNumeric) && strokeNumeric > 0 ? strokeNumeric : 1;
@@ -11877,17 +12149,38 @@
     return normalizeScatterAxisTickStart(ensureScatterAxisSettings()[axis]?.tickStart);
   }
 
-  function updateScatterAxisTickInterval(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureScatterAxisSettings();
-    if(value === null || value === undefined || value === ''){
-      settings[axis].tickInterval = null;
-    } else {
-      const numeric = Number(value);
-      settings[axis].tickInterval = Number.isFinite(numeric) && numeric > 0 ? numeric : null;
-    }
-    console.debug('Debug: scatter axis tick interval updated',{ axis, tickInterval: settings[axis].tickInterval });
-    scheduleScatterViewRefresh(`axis-ticks-${axis}`, { renderImpact: 'layout' });
+  function updateScatterAxisTickSetting(axis, value, owner, setting = 'interval'){
+    if(!['x','y'].includes(axis) || !owner?.state?.axisSettings?.[axis]) return false;
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner.tabId);
+    const reason = 'scatter-axis-tick-' + setting;
+    const read = () => {
+      const current = owner.state.axisSettings[axis];
+      return setting === 'interval' || setting === 'origin'
+        ? { interval: current.tickInterval ?? null, origin: current.tickStart ?? null, hint: current.autoRangeHint ?? null }
+        : { [setting]: current[setting] ?? null };
+    };
+    return Shared.styleUndo.commitAxisTickSetting({
+      tab, axis, value, read, setting,
+      isLive: () => scatterSessionsByTabId.get(owner.tabId) === owner
+        && (setting.startsWith('minor') || setting === 'tickLengthReference' || setting === 'majorTickLength' || !owner.state.axisSettings[axis].logEnabled),
+      captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: owner.tabId }),
+      project(snapshot){
+        const settings = owner.state.axisSettings;
+        owner.state.axisSettings = { ...settings, [axis]: {
+          ...settings[axis], ...(setting === 'interval' || setting === 'origin'
+            ? { tickInterval: snapshot.interval, tickStart: snapshot.origin, autoRangeHint: snapshot.hint }
+            : { [setting]: snapshot[setting] })
+        } };
+        owner.updatedAt = Date.now();
+        if(isScatterSessionActiveForModuleState(owner)) scatterAxisSettings = owner.state.axisSettings;
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: owner.tabId, reason });
+        if(isScatterSessionActiveForModuleState(owner)){
+          scheduleScatterDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+        }
+      }
+    });
   }
 
   function getScatterAxisMajorTickLength(axis){
@@ -11897,19 +12190,6 @@
     if(storedValue === null || storedValue === undefined || storedValue === ''){ return null; }
     const numeric = Number(storedValue);
     return Number.isFinite(numeric) && numeric >= 0 && numeric <= 100 ? numeric : null;
-  }
-
-  function updateScatterAxisMajorTickLength(axis, value){
-    if(axis !== 'x' && axis !== 'y'){ return; }
-    const settings = ensureScatterAxisSettings();
-    const numeric = Number(value);
-    const nextValue = value === null || value === undefined || value === ''
-      ? null
-      : (Number.isFinite(numeric) && numeric >= 0 && numeric <= 100 ? numeric : null);
-    if(settings[axis].majorTickLength === nextValue){ return; }
-    settings[axis].majorTickLength = nextValue;
-    console.debug('Debug: scatter major tick length updated',{ axis, majorTickLength: nextValue });
-    scheduleScatterViewRefresh(`axis-major-tick-length-${axis}`, { renderImpact: 'layout' });
   }
 
   function getScatterXAxisTickLabelAngle(ownerSession = null){
@@ -11940,26 +12220,6 @@
 
   function getOwnedMinorTickSettings(axis,owner){
     return owner?.state?.axisSettings?.[axis]||null;
-  }
-
-  function updateOwnedMinorTickSetting(axis,field,value,owner){
-    const previous=getOwnedMinorTickSettings(axis,owner);
-    if(!previous||getScatterSession(owner.tabId,{},{create:false})!==owner) return false;
-    const next=field==='minorTicks'?value===true:field==='minorTickSubdivisions'
-      ?clampMinorTickSubdivisions(value):chartStyle.normalizeMinorTickSpacing(value);
-    if(Object.is(previous[field]??null,next)) return false;
-    const reason='scatter-axis-minor-ticks';
-    const settings=owner.state.axisSettings;
-    const nextSettings={...settings,[axis]:{...previous,[field]:next}};
-    owner.state.axisSettings=nextSettings;
-    if(isScatterSessionActiveForModuleState(owner)) scatterAxisSettings=nextSettings;
-    owner.updatedAt=Date.now();
-    rememberScatterOwnedRuntimeRecord(owner.tabId,{reason});
-    Shared.componentLifecycle.persistOwnedUserState('scatter',owner,{
-      reason,payloadPatch:{config:{axis:{[field+'X']:nextSettings.x[field],[field+'Y']:nextSettings.y[field]}}}
-    });
-    scheduleScatterViewRefresh(reason,{tabId:owner.tabId,renderImpact:'layout'});
-    return true;
   }
 
   function getScatterAxisAdditionalTicks(axis, session = getActiveScatterSessionForState()){
@@ -12028,21 +12288,30 @@
     return updateScatterAxisAdditionalTicks(axis,settings[axis].additionalTicks,owner);
   }
 
-  function getScatterAxisStrokeWidth(){
-    const settings = ensureScatterAxisSettings();
-    return settings.strokeWidth;
+  function getScatterAxisStrokeWidth(owner = null){
+    return (owner ? owner.state.axisSettings : ensureScatterAxisSettings()).strokeWidth;
   }
 
-  function updateScatterAxisStrokeWidth(value){
-    const settings = ensureScatterAxisSettings();
-    if(value === null || value === undefined || value === ''){
-      settings.strokeWidth = 1;
-    } else {
-      const numeric = Number(value);
-      settings.strokeWidth = Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
+  function updateScatterAxisStrokeWidth(value, owner){
+    if(!owner?.state?.axisSettings || getScatterSession(owner.tabId, {}, {create:false}) !== owner) return false;
+    const numeric = Number(value);
+    const strokeWidth = Number.isFinite(numeric) && numeric > 0 ? numeric : 1;
+    if(owner.state.axisSettings.strokeWidth === strokeWidth) return false;
+    const reason = 'scatter-axis-stroke-width';
+    owner.state.axisSettings = {...owner.state.axisSettings, strokeWidth};
+    owner.updatedAt = Date.now();
+    const active = isScatterSessionActiveForModuleState(owner);
+    if(active) scatterAxisSettings = owner.state.axisSettings;
+    rememberScatterOwnedRuntimeRecord(owner.tabId, {reason});
+    Shared.componentLifecycle.persistOwnedUserState('scatter', owner, {
+      reason, payloadPatch: {config: {axis: {strokeWidth}}}
+    });
+    if(active){
+      scheduleScatterViewRefresh('axis-stroke-width', {
+        tabId: owner.tabId, renderImpact: 'layout'
+      });
     }
-    console.debug('Debug: scatter axis stroke width updated',{ strokeWidth: settings.strokeWidth });
-    scheduleScatterViewRefresh('axis-stroke-width', { renderImpact: 'paint' });
+    return true;
   }
 
   function getScatterAxisColor(){
@@ -12059,6 +12328,7 @@
 
   function buildScatterAxisControlConfig(axis, ownerSession = null, axisMeta = {}){
     const owner = (ownerSession || getActiveScatterSessionForState());
+    const setThickness = value => updateScatterAxisStrokeWidth(value, owner);
     const logX = Object.prototype.hasOwnProperty.call(axisMeta || {}, 'logX') ? !!axisMeta.logX : !!scatterLogX?.checked;
     const logY = Object.prototype.hasOwnProperty.call(axisMeta || {}, 'logY') ? !!axisMeta.logY : !!scatterLogY?.checked;
     return {
@@ -12067,31 +12337,45 @@
       tabId: owner?.tabId || null,
       additionalTickDefaults: DEFAULT_AXIS_ADDITIONAL_TICK,
       getAxisBounds: () => axisMeta?.bounds || null,
-      getTickInterval: () => getScatterAxisTickInterval(axis),
+      getTickInterval: () => owner?.state?.axisSettings?.[axis]?.tickInterval ?? null,
       getEffectiveTickInterval: () => axisMeta?.effectiveTickInterval ?? null,
-      getMajorTickLength: () => getScatterAxisMajorTickLength(axis),
-      onMajorTickLengthChange: value => updateScatterAxisMajorTickLength(axis, value),
+      getTickLengthReference: () => chartStyle.normalizeTickLengthReference(owner?.state?.axisSettings?.[axis]?.tickLengthReference),
+      onTickLengthReferenceChange: value => updateScatterAxisTickSetting(axis, value, owner, 'tickLengthReference'),
+      getMajorTickLength: () => chartStyle.normalizeOptionalMajorTickLength(owner?.state?.axisSettings?.[axis]?.majorTickLength),
+      onMajorTickLengthChange: value => updateScatterAxisTickSetting(axis, value, owner, 'majorTickLength'),
+      majorTickLengthPrepared: true,
       getTickLabelAngle: () => axis === 'x' ? getScatterXAxisTickLabelAngle(owner) : null,
       onTickLabelAngleChange: value => { if(axis === 'x'){ updateScatterXAxisTickLabelAngle(value, owner); } },
       isTickLabelAngleSupported: () => axis === 'x',
       isMajorTickLengthSupported: () => true,
       majorTickLengthPlaceholder: 'Auto',
-      getThickness: () => getScatterAxisStrokeWidth(),
+      getThickness: () => getScatterAxisStrokeWidth(owner),
       getColor: () => getScatterAxisColor(),
       isTickIntervalEnabled: () => axis === 'x' ? !logX : !logY,
       getTickIntervalDisabledMessage: () => axis === 'x'
         ? 'Tick interval is disabled while the X axis uses a logarithmic scale.'
         : 'Tick interval is disabled while the Y axis uses a logarithmic scale.',
       tickPlaceholder: 'Auto',
-      onTickIntervalChange: value => updateScatterAxisTickInterval(axis, value),
+      onTickIntervalChange: value => updateScatterAxisTickSetting(axis, value, owner),
+      getTickOrigin: () => owner?.state?.axisSettings?.[axis]?.tickStart ?? null,
+      onTickOriginChange: value => updateScatterAxisTickSetting(axis, value, owner, 'origin'),
+      getTickOriginPolicy: () => chartStyle.normalizeTickOriginPolicy(owner?.state?.axisSettings?.[axis]?.tickOriginPolicy),
+      onTickOriginPolicyChange: value => updateScatterAxisTickSetting(axis, value, owner, 'tickOriginPolicy'),
       getMinorTicksEnabled: () => getOwnedMinorTickSettings(axis,owner)?.minorTicks===true,
-      onMinorTicksChange: value => updateOwnedMinorTickSetting(axis,'minorTicks',value,owner),
+      onMinorTicksChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTicks'),
       isMinorTicksSupported: () => true,
-      getMinorTickSubdivisions: () => clampMinorTickSubdivisions(getOwnedMinorTickSettings(axis,owner)?.minorTickSubdivisions),
-      onMinorTickSubdivisionsChange: value => updateOwnedMinorTickSetting(axis,'minorTickSubdivisions',value,owner),
+      getMinorTickSubdivisions: () => chartStyle.normalizeMinorTickCount(getOwnedMinorTickSettings(axis,owner)?.minorTickSubdivisions),
+      onMinorTickSubdivisionsChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTickSubdivisions'),
+      getMinorTickLengthPercent: () => chartStyle.normalizeMinorTickLengthPercent(getOwnedMinorTickSettings(axis,owner)?.minorTickLengthPercent),
+      onMinorTickLengthPercentChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTickLengthPercent'),
+      getMinorTickStroke: () => chartStyle.normalizeMinorTickStroke(getOwnedMinorTickSettings(axis,owner)?.minorTickStroke),
+      onMinorTickStrokeChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTickStroke'),
+      getMinorTickExtent: () => chartStyle.normalizeMinorTickExtent(getOwnedMinorTickSettings(axis,owner)?.minorTickExtent),
+      onMinorTickExtentChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTickExtent'),
       getMinorTickSpacing: () => chartStyle.normalizeMinorTickSpacing(getOwnedMinorTickSettings(axis,owner)?.minorTickSpacing),
-      onMinorTickSpacingChange: value => updateOwnedMinorTickSetting(axis,'minorTickSpacing',value,owner),
-      onThicknessChange: value => updateScatterAxisStrokeWidth(value),
+      onMinorTickSpacingChange: value => updateScatterAxisTickSetting(axis, value, owner, 'minorTickSpacing'),
+      onThicknessChange: setThickness,
+      applyThicknessSnapshot: setThickness,
       onColorChange: value => updateScatterAxisColor(value),
       getNotationMode: () => getScatterAxisNotation(axis),
       onNotationChange: value => updateScatterAxisNotation(axis, value),
@@ -12237,8 +12521,13 @@
       base.y.minorTicks = !!(settings.minorTicksY ?? settings.y?.minorTicks ?? false);
       const xMinorSubdiv = settings.minorTickSubdivisionsX ?? settings.minorSubdivisionsX ?? settings.x?.minorTickSubdivisions ?? settings.x?.minorSubdivisions ?? null;
       const yMinorSubdiv = settings.minorTickSubdivisionsY ?? settings.minorSubdivisionsY ?? settings.y?.minorTickSubdivisions ?? settings.y?.minorSubdivisions ?? null;
-      base.x.minorTickSubdivisions = clampMinorTickSubdivisions(xMinorSubdiv);
-      base.y.minorTickSubdivisions = clampMinorTickSubdivisions(yMinorSubdiv);
+      base.x.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(xMinorSubdiv);
+      base.y.minorTickSubdivisions = chartStyle.normalizeMinorTickCount(yMinorSubdiv);
+      for(const axis of ['x','y']) {
+        base[axis].minorTickExtent = chartStyle.readMinorTickExtent(settings,axis);
+        Object.assign(base[axis], chartStyle.readAxisTickAppearance(settings, axis));
+      }
+      for(const axis of ['x','y']) base[axis].tickOriginPolicy=chartStyle.readTickOriginPolicy(settings,axis);
       base.x.minorTickSpacing=chartStyle.normalizeMinorTickSpacing(Object.hasOwn(settings,'minorTickSpacingX')?settings.minorTickSpacingX:settings.x?.minorTickSpacing);
       base.y.minorTickSpacing=chartStyle.normalizeMinorTickSpacing(Object.hasOwn(settings,'minorTickSpacingY')?settings.minorTickSpacingY:settings.y?.minorTickSpacing);
       const xNotation = settings.axisNotationX ?? settings.notationX ?? settings?.x?.notation ?? 'auto';
@@ -12303,6 +12592,76 @@
   function getScatterAxisPresentationHost(tabId = null){
     return getScatterNodeById('scatterShowFrame', tabId)?.closest('fieldset')?.querySelector('[data-cartesian-axis-presentation-host="scatter"]') || null;
   }
+  function commitScatterLegendLayout(session, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session?.tabId);
+    if(!tab) return;
+    const reason = 'scatter-legend-layout';
+    const read = () => session.state.legendLayout;
+    Shared.styleUndo.commitLegendLayout({ tab, value, read,
+      isLive: () => scatterSessionsByTabId.get(session.tabId) === session,
+      captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: session.tabId }),
+      project(next){
+        session.state.legendLayout = next;
+        session.updatedAt = Date.now();
+        if(isScatterSessionActiveForModuleState(session)) projectScatterAxisPresentation(session);
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: session.tabId, reason });
+        if(isScatterSessionActiveForModuleState(session)) scheduleScatterDrawForSession(session, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
+  function scatterLegendEntriesOptions(tabId){
+    const owner = scatterSessionsByTabId.get(tabId);
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === tabId);
+    if(!owner?.state || !tab) return null;
+    return {
+      tab,
+      isActive: () => isScatterSessionActiveForModuleState(owner),
+      isLive: () => scatterSessionsByTabId.get(owner.tabId) === owner,
+      getSvgBox: () => getScatterNodeById('scatterGraphPanel', owner.tabId)?.querySelector('.svgbox'),
+      read: () => owner.state.legendMembership,
+      readText: () => owner.state.legendText,
+      candidates: () => resolveScatterLegendCandidates(owner, tab),
+      captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: owner.tabId }),
+      project(membership){
+        owner.state.legendMembership = membership;
+        owner.updatedAt = Date.now();
+      },
+      projectText(text){
+        owner.state.legendText = text;
+        owner.updatedAt = Date.now();
+      },
+      afterCommit(){
+        const reason = 'scatter-legend-membership';
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: owner.tabId, reason });
+        if(isScatterSessionActiveForModuleState(owner)) scheduleScatterDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    };
+  }
+  function commitScatterMarkerSizePolicy(session, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session?.tabId);
+    if(!tab) return;
+    const reason = 'scatter-marker-size-policy';
+    const read = () => session.state.markerSizePolicy;
+    Shared.styleUndo.commitMarkerSizePolicy({
+      tab, value, read,
+      isLive: () => scatterSessionsByTabId.get(session.tabId) === session,
+      captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: session.tabId }),
+      project(next){
+        session.state.markerSizePolicy = next;
+        session.updatedAt = Date.now();
+        if(isScatterSessionActiveForModuleState(session)){
+          projectScatterAxisPresentation(session);
+          Shared.symbolToolbar?.refreshActive?.('scatter');
+        }
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: session.tabId, reason });
+        if(isScatterSessionActiveForModuleState(session)) scheduleScatterDrawForSession(session, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
   function projectScatterAxisPresentation(ownerSession = null){
     const owner = ownerSession || getActiveScatterSessionForState();
     if(!owner?.state || !isScatterSessionActiveForModuleState(owner)) return;
@@ -12312,6 +12671,7 @@
     if(oldLabel) oldLabel.hidden = !is3d;
     Shared.cartesianAxisPresentationControls.project(getScatterAxisPresentationHost(owner.tabId), owner.state.axisPresentation2d,
       { showFrame: frameCheckbox?.checked, visible: !is3d });
+    Shared.graphPresentationToolbar?.refresh?.();
   }
   function projectScatterAxisControls(ownerSession = null){
     const session = ownerSession || getActiveScatterSessionForState();
@@ -12341,36 +12701,34 @@
     return true;
   }
 
-  function clearScatterAutoRangeHints(session, axes = ['x', 'y'], reason = 'scatter-axis-auto-range-invalidated'){
-    if(!session?.state){ return false; }
-    const next = cloneSimple(session.state.axisSettings) || createScatterAxisSettings();
-    let changed = false;
-    axes.forEach(axis => {
-      if((axis === 'x' || axis === 'y') && next[axis]?.autoRangeHint){
-        next[axis].autoRangeHint = null;
-        changed = true;
-      }
-    });
-    if(changed){
-      applyScatterAxisSettings(next, session);
-      session.updatedAt = Date.now();
-    }
-    return changed;
-  }
+  scatter.resolveTableSourceDefaults = (payload,{previousData}) => chartStyle.axisTicks.planXYSourceRangeDefaults(
+    payload,previousData,payload.config?.graphType === 'scatter' && payload.config?.viewMode !== '3d'
+      && ['single','grouped'].includes(payload.config?.tableFormat) && !payload.config?.xReplicates);
+  scatter.matchesTableSourceDefaults = chartStyle.axisTicks.matchesXYSourceRangeDefaults;
+  scatter.installTableSourceDefaults = tab => {
+    const owner = getScatterSession(tab.id,{reason:'scatter-source-range-committed'},{create:false});
+    if(!owner?.state) return;
+    owner.state.axisSettings = chartStyle.axisTicks.projectXYSourceRangeDefaults(owner.state.axisSettings,tab.payload.config);
+    owner.updatedAt = Date.now();
+    if(isScatterSessionActiveForModuleState(owner)) scatterAxisSettings = owner.state.axisSettings;
+  };
 
-  function consumeScatterPrismAxisLengthTarget(plan, session, frame, svgBox){
+  function consumeScatterPrismAxisLengthTarget(plan, session, frame, svgBox, publishedSvg = null){
     const settings = session?.state?.axisSettings || null;
     const target = settings?.prismAxisTargetPx;
     if(!session?.tabId || !isScatterSessionActiveForModuleState(session)
       || !target || !plan?.axisFrameModel){
       return false;
     }
-    const outcome = Shared.cartesianLayout.applyAxisLengthTarget({
-      plan, target, frame, svgBox, reason: 'scatter-prism-axis-length-import',
-      owner: { tabId: session.tabId, component: 'scatter' }
-    });
-    if(outcome === 'pending') return false;
-    applyScatterAxisSettings({ ...settings, prismAxisTargetPx: null }, session);
+    const owner = { tabId: session.tabId, component: 'scatter', generation: plan.owner.generation };
+    const outcome = publishedSvg
+      ? (Shared.cartesianLayout.confirmPublishedAxisLengthTarget({ svgBox, svg: publishedSvg, owner, target }) ? 'settled' : 'pending')
+      : Shared.cartesianLayout.applyAxisLengthTarget({
+          plan, target, frame, svgBox, reason: 'scatter-prism-axis-length-import', owner
+        });
+    if(outcome === 'invalid' || (publishedSvg && outcome === 'settled')){
+      applyScatterAxisSettings({ ...settings, prismAxisTargetPx: null }, session);
+    }
     if(outcome !== 'applied') return false;
     scheduleActiveScatterDraw({
       tabId: session.tabId, force: true, reason: 'scatter-prism-axis-length-followup',
@@ -12416,17 +12774,29 @@
   function buildScatterSummaryPoints(snapshot, options = {}){
     const { schema, matrix } = snapshot;
     if(!['xy', 'xy-labelled'].includes(schema.layout)) throw new RangeError('Scatter requires an XY summary source.');
+    const datasets = Shared.summaryData.bindXYSummarySourceDatasets(snapshot.sourceEvidence,Shared.summaryData.createSourceReader(schema));
+    const uncertaintyByDatasetId = new Map((options.uncertaintySeries||[]).map(entry=>[entry.key,entry]));
     const projected = Shared.summaryData.projectDisplay(schema, matrix, {
       ...snapshot, display: options.display || 'entered',
-      confidenceLevel: options.confidenceLevel
+      confidenceLevel: options.confidenceLevel,
+      displayForDataset:index=>{
+        const settings=uncertaintyByDatasetId.get(datasets[index]?.datasetId);
+        return settings ? (settings.displayEffective==='bars'?settings.metricEffective:'none') : options.display||'entered';
+      },
+      confidenceLevelForDataset:index=>uncertaintyByDatasetId.get(datasets[index]?.datasetId)?.confidenceLevel
+        ?? options.confidenceLevel
     });
     const points = projected.series.flatMap((series, index) => {
       const label = series.name.trim() || `Series ${index + 1}`;
+      const occurrenceId = Shared.datasetPresentation.legendOccurrences.forDataset(datasets[index],options.prismDatasetPresentation);
+      const uncertainty=uncertaintyByDatasetId.get(datasets[index]?.datasetId);
       return series.points.filter(Boolean).map(point => ({ ...point, label, series: label,
         pointName: String(point.label ?? '').trim() || label, rowIndex: point.sourceRow,
-        seriesId: `group:${index}`, datasetIndex: index,
+        seriesId: `group:${index}`, styleKey: Shared.datasetPresentation.groupKey(index), datasetIndex: index,
         plotObjectId: options.plotObjectIdAt?.(index) ?? null,
         nativeDatasetId: options.nativeDatasetIdAt?.(index) ?? null,
+        occurrenceId,
+        ...(uncertainty?{prismErrorBars:uncertainty.displayEffective==='bars'}:{}),
         isManualLabel: options.selectedRows?.has(point.sourceRow) === true,
         isGroupedReplicatePoint: false
       }));
@@ -12605,11 +12975,53 @@
     };
   }
 
-  function syncScatterLegendPolicyRuntime(policy, reason = 'scatter-legend-policy'){
+  function syncScatterLegendPolicyRuntime(policy, reason, session){
     return updateScatterControlsRuntime(runtime => {
       runtime.legendAutoHidden = !!policy?.autoHidden;
-    }, { reason });
+    }, { reason, session });
   }
+
+  function persistScatterLegendPolicy(tabId, policy){
+    const tab = resolveScatterTab(tabId);
+    const config = tab?.payload?.config;
+    if(!tab || !config || !policy){
+      return false;
+    }
+    const legendUserOverride = policy.userOverride === true;
+    const legendAutoHidden = policy.autoHidden === true;
+    const showLegend = policy.controlChecked === true;
+    const nextConfig = { ...config };
+    let changed = false;
+    if(Object.hasOwn(config, 'showLegend') || !showLegend){
+      if(!Object.hasOwn(config, 'showLegend') || config.showLegend !== showLegend){
+        nextConfig.showLegend = showLegend;
+        changed = true;
+      }
+    }
+    if(Object.hasOwn(config, 'legendUserOverride') || legendUserOverride || legendAutoHidden){
+      if(!Object.hasOwn(config, 'legendUserOverride') || config.legendUserOverride !== legendUserOverride){
+        nextConfig.legendUserOverride = legendUserOverride;
+        changed = true;
+      }
+    }
+    if(Object.hasOwn(config, 'legendAutoHidden') || legendAutoHidden){
+      if(!Object.hasOwn(config, 'legendAutoHidden') || config.legendAutoHidden !== legendAutoHidden){
+        nextConfig.legendAutoHidden = legendAutoHidden;
+        changed = true;
+      }
+    }
+    if(!changed){
+      return false;
+    }
+    const nextPayload = { ...tab.payload, config: nextConfig };
+    const commit = global.Main?.session?.commitTabPayload;
+    if(typeof commit !== 'function') return false;
+    return commit(tab, nextPayload, {
+      reason: 'scatter-rendered-legend-policy',
+      origin: 'lifecycle'
+    });
+  }
+
 
   function syncScatterLayoutRuntimeMirror(runtime, session = null){
     const normalized = normalizeScatterLayoutRuntime(runtime);
@@ -12887,10 +13299,10 @@
       includeComparisons: false,
       method: 'none',
       source: 'scatter-stats-inference',
-      onChange: ({ key, tabId }) => {
+      commit: ({ next, tabId }) => {
         const owner = getActiveScatterSessionForState();
-        if(owner?.tabId !== tabId || !isScatterSessionActiveForModuleState(owner)) return;
-        requestScatterStatsContextRefresh(`stats-inference-${key}-change`, owner);
+        if(owner?.tabId !== tabId || !isScatterSessionActiveForModuleState(owner)) return false;
+        return commitScatterScientificSetting(owner,{},undefined,next);
       }
     });
   }
@@ -13074,7 +13486,6 @@
   let scatterInitialValuesJsonError = null;
   let scatterLoadExampleBtn = null;
   let scatterLog2FCThreshold = null;
-  let scatterLogWarningEl = null;
   let scatterLogX = null;
   let scatterLogY = null;
   let scatterLogBaseX = null;
@@ -13253,7 +13664,6 @@
     scatterEqualAxesInput = scatterSvgBox?.querySelector?.('.resizer-axeslength-checkbox--equal-length') || null;
     scatterEqualScaleAxesInput = scatterSvgBox?.querySelector?.('.resizer-axeslength-checkbox--equal-scale') || null;
     scatterVarianceAxisScaleInput = scatterSvgBox?.querySelector?.('.resizer-axeslength-checkbox--variance') || null;
-    scatterLogWarningEl = activeRoot.querySelector?.('.scatter-log-warning') || null;
 
     scatterAxisInputs = [
       { el: scatterXMin, axis: 'x', context: 'axis-min-input', logLabel: 'scatterXMin changed' },
@@ -14348,64 +14758,49 @@
     return NaN;
   };
 
-  const resolveScatterResidualDataViewManager = () => {
-    const hot = resolveScatterHotForTab(
-      getScatterProjectionTabId(),
-      scatter.__ensureHotForActiveTab?.(),
-      scatterHot,
-      scatterRefs.hot
-    );
-    if(!hot || typeof hot.getData !== 'function'){
-      return null;
+  // Diagnostic matrices belong to the completed ordinary fit, not the
+  // mounted report. In particular a worker completing for an inactive
+  // owner must produce exactly the same outputs.
+  function planScatterResidualOutputs(context, stats){
+    if(context.inputKind === 'entered-summary-moments-v1') return [[],[]];
+    const grouped = stats?.groupedSeriesStats;
+    if(Array.isArray(grouped) && grouped.length){
+      const byId = new Map((context.groupedSeries || []).map(entry=>[entry.id,entry]));
+      const series = grouped.map(entry=>({
+        ...entry,points:byId.get(entry.id)?.points || entry.points || []
+      }));
+      return [
+        regressionTools.buildGroupedResidualsMatrix(context.points,series),
+        regressionTools.buildGroupedResidualQqMatrix(series)
+      ];
     }
-    const manager = ensureScatterDataViewsForHot(hot, {
-      wrapper: scatterHotWrapper,
-      container: hot.__scatterHostContainer || scatterHotContainer
-    });
-    if(!manager || typeof manager.createDerivedView !== 'function'){
-      return null;
+    return [
+      regressionTools.buildResidualsMatrix(context.points,stats?.regression),
+      regressionTools.buildResidualQqMatrix(context.points,stats?.regression)
+    ];
+  }
+
+  function scatterFitOutputOperations(source, matrices){
+    const manager = source?.manager;
+    if(!manager || !matrices || manager.getView(source.sourceViewId)?.revision !== source.expectedSourceRevision) return null;
+    const outputs = [];
+    for(const [index,type,title,computationKey] of [
+      [0,'residuals','Residuals','scatter:residuals'],
+      [1,'qq-residuals','Residual QQ','scatter:residual-qq']
+    ]){
+      const data = matrices[index];
+      const identity = {computationKey,sourceViewId:source.sourceViewId,expectedSourceRevision:source.expectedSourceRevision};
+      if(data.length > 1){
+        outputs.push({...identity,title,data,
+          transformSpec:{type,runtimeOnly:true,numericalVersion:Shared.dataViewPersistence.REGRESSION_RESIDUAL_VERSION},
+          summary:{transform:type,runtimeOnly:true,rows:data.length-1,cols:data[0].length},
+          activate:false,userMutation:false});
+      }else{
+        outputs.push({...identity,retire:true,transformType:type});
+      }
     }
-    return manager;
-  };
-
-  const publishScatterResidualView=(source,rows,options,type)=>{
-    const manager=source?.manager;
-    if(!manager) return false;
-    const qq=type==='qq-residuals';
-    const computationKey=qq?'scatter:residual-qq':'scatter:residuals';
-    const identity={computationKey,sourceViewId:source.sourceViewId,expectedSourceRevision:source.expectedSourceRevision};
-    if(!Array.isArray(rows)||rows.length<=1){
-      return manager.retireComputedView({...identity,transformType:type,reason:'scatter-residuals-unavailable'});
-    }
-    const published=manager.publishComputedView({...identity,title:options.title||(qq?'Residual QQ':'Residuals'),
-      data:rows,transformSpec:{type,runtimeOnly:true,numericalVersion:Shared.dataViewPersistence.REGRESSION_RESIDUAL_VERSION},
-      summary:{transform:type,runtimeOnly:true,rows:rows.length-1,cols:rows[0].length},
-      activate:options.activate===true,reason:options.reason||computationKey});
-    if(published) manager.refresh?.();
-    return !!published;
-  };
-  const createScatterResidualDataView=(source,rows,options={})=>publishScatterResidualView(source,rows,options,'residuals');
-  const createScatterResidualQqDataView=(source,rows,options={})=>publishScatterResidualView(source,rows,options,'qq-residuals');
-
-  const upsertScatterResidualsDataView = (context, regressionModel, options = {}) => {
-    const source = context?.__computedViewSource;
-    return source ? createScatterResidualDataView(source, regressionTools.buildResidualsMatrix(context?.points, regressionModel), options) : false;
-  };
-
-  const upsertScatterGroupedResidualsDataView = (context, groupedSeriesStats, options = {}) => {
-    const source = context?.__computedViewSource;
-    return source ? createScatterResidualDataView(source, regressionTools.buildGroupedResidualsMatrix(context?.points, groupedSeriesStats), options) : false;
-  };
-
-  const upsertScatterResidualQqDataView = (context, regressionModel, options = {}) => {
-    const source = context?.__computedViewSource;
-    return source ? createScatterResidualQqDataView(source, regressionTools.buildResidualQqMatrix(context?.points, regressionModel), options) : false;
-  };
-
-  const upsertScatterGroupedResidualQqDataView = (context, groupedSeriesStats, options = {}) => {
-    const source = context?.__computedViewSource;
-    return source ? createScatterResidualQqDataView(source, regressionTools.buildGroupedResidualQqMatrix(groupedSeriesStats), options) : false;
-  };
+    return outputs;
+  }
 
   const markFontEditable = (node, role, key, options = {}) => {
     if (!node) { return; }
@@ -14468,7 +14863,7 @@
     };
 
     const ensureScatterDataViewsForHot = (hotInstance, options = {}) => {
-      if(!hotInstance || hotInstance.getSummarySourceSchema?.() || typeof hotInstance.getData !== 'function'){
+      if(!hotInstance || typeof hotInstance.getData !== 'function'){
         return null;
       }
       if(typeof Shared.dataViews?.createManager !== 'function'){
@@ -14479,8 +14874,14 @@
           ownerTable: hotInstance,
           componentKey: 'scatter',
           maxViews: SCATTER_DATA_VIEW_MAX,
-          initialData: normalizeScatterDataViewMatrix(hotInstance.getData() || []),
+          presentationTable: true,
+          predictionPresentation:Shared.statsInference.createXYPredictionPresentation({componentKey:'scatter',adapter:scatterPredictionAdapter,
+            resolveOwner:()=>getScatterSessionForHot(hotInstance,{reason:'prediction-presentation'},{create:false,fallbackActive:false})}),
+          terminalSource: !!hotInstance.getSummarySourceSchema?.(),
+          initialData: Shared.hot.readDataViewsInputMatrix(hotInstance,normalizeScatterDataViewMatrix),
           onActiveViewChanged(view, meta){
+            // A typed source never switches scientific matrices.
+            if(hotInstance.getSummarySourceSchema?.()) return;
             if(!view || !hotInstance || typeof hotInstance.loadData !== 'function'){
               return;
             }
@@ -14535,32 +14936,6 @@
       return manager;
     };
 
-    const normalizeScatterDataViewsPayload = (payload) => {
-      if(!payload || typeof payload !== 'object' || !Array.isArray(payload.views)){
-        return payload || null;
-      }
-      // Computed result tables are durable scientific outputs. Their physical
-      // matrices must survive a .graph reopen; the existing archive compactor
-      // retains non-replayable results without trusting them as new analyses.
-      const views = payload.views.map(view => {
-          if(!view || typeof view !== 'object'){
-            return view;
-          }
-          return {
-            ...view,
-            data: Array.isArray(view.data) ? normalizeScatterDataViewMatrix(view.data) : view.data
-          };
-        });
-      const activeViewId = views.some(view => view && view.id === payload.activeViewId)
-        ? payload.activeViewId
-        : (views.find(view => view?.kind === 'raw')?.id || views[0]?.id || null);
-      return {
-        ...payload,
-        views,
-        activeViewId
-      };
-    };
-
     const syncScatterActiveDataViewFromHot = (hotInstance, reason) => {
       const hot = resolveScatterHotForTab(
         getScatterProjectionTabId(),
@@ -14568,7 +14943,7 @@
         scatterHot,
         scatterRefs.hot
       );
-      if(!hot || hot.getSummarySourceSchema?.() || typeof hot.getData !== 'function'){
+      if(!hot || typeof hot.getData !== 'function'){
         return;
       }
       if(Shared.dataViews?.isTableProjectionActive?.(hot)){
@@ -14578,7 +14953,7 @@
       if(!manager){
         return;
       }
-      manager.updateActiveData(normalizeScatterDataViewMatrix(hot.getData() || []));
+      manager.updateActiveData(Shared.hot.readDataViewsInputMatrix(hot,normalizeScatterDataViewMatrix));
       manager.updateActiveExclusions(hot?.exportExclusions?.() || null);
       manager.updateActiveFilters?.(hot?.exportFilters?.() || null);
       if(reason === 'afterLoadData'){
@@ -15093,6 +15468,14 @@
           afterSelectionEnd(){ activateScatterDataToolbar('table-selection'); }
         } : {
           colHeaders: true,
+          captureSourceStructureState(){
+            return captureScatterSourceStructureState(getScatterSessionForHot(hotInstance,
+              {reason:'scatter-source-structure-capture'},{create:false,fallbackActive:false}));
+          },
+          restoreSourceStructureState(snapshot){
+            return restoreScatterSourceStructureState(getScatterSessionForHot(hotInstance,
+              {reason:'scatter-source-structure-restore'},{create:false,fallbackActive:false}),snapshot);
+          },
           afterChange(changes,source){
             if(!changes||source==='loadData') return;
             const affectsAnalysis = hotInstance?.changesAffectAnalysis?.(changes) !== false;
@@ -15110,7 +15493,6 @@
             if(affectsAnalysis && source !== 'scatter-grouped-header-normalize'){
               revalidateActiveScatterLogAxis('x','data-edit');
               revalidateActiveScatterLogAxis('y','data-edit');
-              clearScatterAutoRangeHints(getScatterSessionForHot(hotInstance, { reason: 'scatter-data-edit-range-invalidation' }, { fallbackActive: false }));
             }
             syncScatterActiveDataViewFromHot(hotInstance, 'afterChange');
             const graphType = scatterGraphTypeSelect?.value || scatterCurrentGraphType || 'scatter';
@@ -15140,6 +15522,29 @@
           },
           afterSelectionEnd(){
             activateScatterDataToolbar('table-selection');
+          },
+          afterCreateCol(index,amount,source){
+            remapScatterSeriesStructureForColumnSplice(hotInstance,index,0,amount,source);
+            if(isGroupedScatterModeActive()){
+              normalizeScatterGroupedHeaderRow(hotInstance,{source:'scatter-grouped-header-normalize'});
+              updateScatterNestedHeaders(hotInstance);
+            }
+            syncScatterActiveDataViewFromHot(hotInstance,'afterChange');
+          },
+          afterRemoveCol(index,amount,_removedCols,source){
+            remapScatterSeriesStructureForColumnSplice(hotInstance,index,amount,0,source);
+            if(isGroupedScatterModeActive()){
+              normalizeScatterGroupedHeaderRow(hotInstance,{source:'scatter-grouped-header-normalize'});
+              updateScatterNestedHeaders(hotInstance);
+            }
+            syncScatterActiveDataViewFromHot(hotInstance,'afterChange');
+          },
+          afterColumnMove(_moved,_finalIndex,_dropIndex,_possible,orderChanged,permutationOldByNew,source){
+            if(orderChanged&&Array.isArray(permutationOldByNew)){
+              remapScatterSeriesStructureForColumnPermutation(hotInstance,permutationOldByNew,source||'scatter-column-reorder');
+              updateScatterNestedHeaders(hotInstance);
+              syncScatterActiveDataViewFromHot(hotInstance,'afterChange');
+            }
           },
           afterUndo(){
             scatterLog('scatter undo');
@@ -15978,6 +16383,9 @@
       const showDiagnostics = !enteredSummary && isScatterDiagnosticsEnabled();
       const controlSignature = getScatterStatsControlSignature(owner);
       return {
+        tabId:owner?.tabId || null,
+        xLabel:owner?.state?.labels?.x || 'X',
+        yLabel:owner?.state?.labels?.y || 'Y',
         regressionModeValue,
         fitMethodValue,
         fitSpec,
@@ -16001,11 +16409,10 @@
         if(!context.precomputedStats){
           return false;
         }
-        const settings = {
-          ...buildScatterStatsRenderSettings(),
-          createResidualView: false
-        };
-        applyScatterStatsResults(context, context.precomputedStats, settings);
+        const owner=getActiveScatterSessionForState();
+        const settings=buildScatterStatsRenderSettings(owner);
+        const result=buildScatterStatsResults(context,context.precomputedStats,settings);
+        restoreScatterStatsPanelModel(result.panelModel,owner);
         const statsState = normalizeScatterOwnedStatsState(getActiveScatterSessionForState()?.state?.stats || null);
         scatterDebug('Debug: scatter stats panel restored from context', {
           reason: reason || 'context-restore',
@@ -16022,14 +16429,17 @@
       return true;
     }
 
+    function scatterAllowedFitMethods(owner, mode){
+      const policy = resolveScatterRegressionPolicy(mode);
+      return owner?.managers?.hot?.getSummarySourceSchema?.() ? ['ols']
+        : (policy?.fitMethods?.length ? policy.fitMethods : ['ols']).map(normalizeScatterFitMethod);
+    }
+
     function syncScatterRegressionOptions(){
       const regressionModeValue = scatterRegressionMode?.value || 'linear';
       const policy = resolveScatterRegressionPolicy(regressionModeValue);
-      const enteredSummary = !!getActiveScatterSessionForState()?.managers?.hot?.getSummarySourceSchema?.();
-      const allowedFitMethods = enteredSummary ? ['ols'] : Array.isArray(policy?.fitMethods) && policy.fitMethods.length
-        ? policy.fitMethods.slice()
-        : ['ols'];
-      const allowedFitSet = new Set(allowedFitMethods.map(normalizeScatterFitMethod));
+      const allowedFitMethods = scatterAllowedFitMethods(getActiveScatterSessionForState(), regressionModeValue);
+      const allowedFitSet = new Set(allowedFitMethods);
       let fitValueChanged = false;
       if(scatterFitMethod){
         const currentValue = normalizeScatterFitMethod(scatterFitMethod.value || 'ols');
@@ -16093,7 +16503,7 @@
     }
 
     function collectScatterStatPairs(points){
-      return collectScatterStatPairsCore(points, { preservePointFields: true });
+      return collectScatterStatPairsCore(points);
     }
 
 
@@ -16103,11 +16513,14 @@
       const regressionMode = analysis.regressionMode;
       const scale = regressionMode === 'doseResponse4pl' ? analysis.doseResponseXScale : null;
       const alpha = String(getScatterStatsAlpha(owner));
-      if(owner?.managers?.hot?.getSummarySourceSchema?.()){
+      const entered=!!owner?.managers?.hot?.getSummarySourceSchema?.();
+      const curveSpec=regressionTools.curveConfidenceFitSpec(regressionMode,entered?'ols':analysis.fitMethod,analysis.curveConfidenceLevel);
+      const curveSignature=curveSpec.curveConfidenceLevel==null?[]:[['curve-confidence',curveSpec.curveConfidenceLevel]];
+      if(entered){
         return JSON.stringify(['entered-summary-moments-v1', regressionMode, 'ols',
           ...[regressionTools.resultContractVersion(regressionMode)].filter(Boolean),
           analysis.fitRangeMinX, analysis.fitRangeMaxX, String(analysis.confidenceLevel), alpha,
-          analysis.summaryObservationUnit, regressionTools.summarySeriesContractVersion,
+          analysis.summaryObservationUnit, regressionTools.summarySeriesContractVersion,...curveSignature,
           ...(scale ? [scale, scatterParameterConfidencePlan(analysis,true).effectiveMethod, analysis.initialValuesJson, analysis.parameterConstraintsJson]
             : scatterParameterConfidencePlan(analysis,true).effectiveMethod==='profile-likelihood'?['profile-likelihood']:[])]);
       }
@@ -16119,7 +16532,7 @@
         associationOnly ? null : analysis.fitMethod,
         associationOnly ? null : analysis.fitRangeMinX,
         associationOnly ? null : analysis.fitRangeMaxX,
-        String(analysis.confidenceLevel), String(analysis.associationConfidenceLevel ?? ''),
+        String(analysis.confidenceLevel), String(analysis.associationConfidenceLevel ?? ''),...curveSignature,
         associationOnly ? null : (scatterParameterConfidencePlan(analysis,false).effectiveMethod||'wald'), alpha,
         associationOnly ? null : analysis.initialValuesJson,
         associationOnly ? null : analysis.parameterConstraintsJson,
@@ -16213,15 +16626,21 @@
       }
     }
 
-    function validateScatterFitSpecControls(){
-      if(getActiveScatterSessionForState()?.managers?.hot?.getSummarySourceSchema?.()){
-        const minX = parseScatterOptionalNumberInput(scatterFitRangeMinX?.value);
-        const maxX = parseScatterOptionalNumberInput(scatterFitRangeMaxX?.value);
-        const confidence = parseScatterOptionalNumberInput(scatterConfidenceLevel?.value);
-        const owner=getActiveScatterSessionForState();
-        const analysis=normalizeScatterAnalysisSettings({...owner?.state?.analysisSettings,
-          initialValuesJson:scatterInitialValuesJson?.value,parameterConstraintsJson:scatterParameterConstraintsJson?.value});
-        const mode=scatterRegressionMode?.value||'linear';
+    function validateScatterFitSettings(owner,analysis,{report=false}={}){
+      const message=(target,value,status)=>{if(report) setScatterFitSpecMessage(target,value,status);};
+      const badge=valid=>{
+        if(report && scatterFitSpecBadge){
+          scatterFitSpecBadge.textContent=valid?'Valid':'Invalid';
+          scatterFitSpecBadge.dataset.state=valid?'valid':'invalid';
+        }
+        return valid;
+      };
+      const mode=analysis.regressionMode || 'linear';
+      const minX=parseScatterOptionalNumberInput(analysis.fitRangeMinX);
+      const maxX=parseScatterOptionalNumberInput(analysis.fitRangeMaxX);
+      const confidence=parseScatterOptionalNumberInput(analysis.confidenceLevel);
+      const associationConfidence=parseScatterOptionalNumberInput(analysis.associationConfidenceLevel);
+      if(owner?.managers?.hot?.getSummarySourceSchema?.()){
         const initial=resolveScatterInitialValues(analysis,owner);
         const parameters=parseScatterJsonWithError(analysis.parameterConstraintsJson);
         const checked=mode==='doseResponse4pl'
@@ -16232,49 +16651,32 @@
         const valid = checked.ok && regressionTools.supportsSummaryRegression(mode)
           && !(Number.isFinite(minX) && Number.isFinite(maxX) && minX > maxX)
           && (!Number.isFinite(confidence) || (confidence >= 1 && confidence < 100));
-        setScatterFitSpecMessage(scatterParameterConstraintsJsonError,checked.ok?'':checked.message,checked.ok?null:'invalid');
-        const logConcentration = regressionTools.summaryRegressionUsesLogConcentration(scatterRegressionMode?.value, analysis?.doseResponseXScale);
+        message(scatterParameterConstraintsJsonError,checked.ok?'':checked.message,checked.ok?null:'invalid');
+        const logConcentration = regressionTools.summaryRegressionUsesLogConcentration(mode, analysis.doseResponseXScale);
         const profile = scatterParameterConfidencePlan(analysis,true).effectiveMethod==='profile-likelihood';
-        setScatterFitSpecMessage(scatterFitSpecStatus, valid
+        message(scatterFitSpecStatus, valid
           ? `Independent mean ordinary least squares; ${profile ? 'parameter limits use profile likelihood; curve bands use covariance estimates.' : 'intervals use covariance estimates.'}${logConcentration ? ' Enter log10 concentrations as X.' : ''}`
           : checked.message || 'Select a supported regression, valid X range and confidence level.', valid ? 'valid' : 'invalid');
-        if(scatterFitSpecBadge){
-          scatterFitSpecBadge.textContent = valid ? 'Valid' : 'Invalid';
-          scatterFitSpecBadge.dataset.state = valid ? 'valid' : 'invalid';
-        }
-        return valid;
+        return badge(valid);
       }
       // Fit-only inputs cannot invalidate a pure association analysis. Its
       // confidence level remains an active inferential parameter.
-      if(scatterRegressionMode?.value === 'none'){
-        const confidence = parseScatterOptionalNumberInput(scatterConfidenceLevel?.value);
-        const associationConfidence = parseScatterOptionalNumberInput(scatterAssociationConfidenceLevel?.value);
+      if(mode === 'none'){
         const invalid = (Number.isFinite(confidence) && (confidence < 1 || confidence >= 100))
           || (Number.isFinite(associationConfidence) && (associationConfidence < 1 || associationConfidence >= 100));
-        setScatterFitSpecMessage(scatterFitSpecStatus,
+        message(scatterFitSpecStatus,
           invalid ? 'Confidence level must be between 1 and 99.9.'
             : 'Association-only analysis: no regression fit.', invalid ? 'invalid' : 'valid');
-        if(scatterFitSpecBadge){
-          scatterFitSpecBadge.textContent = invalid ? 'Invalid' : 'Valid';
-          scatterFitSpecBadge.dataset.state = invalid ? 'invalid' : 'valid';
-        }
-        return !invalid;
+        return badge(!invalid);
       }
-      const minX = parseScatterOptionalNumberInput(scatterFitRangeMinX?.value);
-      const maxX = parseScatterOptionalNumberInput(scatterFitRangeMaxX?.value);
       const hasMin = Number.isFinite(minX);
       const hasMax = Number.isFinite(maxX);
-      const confidence = parseScatterOptionalNumberInput(scatterConfidenceLevel?.value);
-      const associationConfidence = parseScatterOptionalNumberInput(scatterAssociationConfidenceLevel?.value);
-      const owner = getActiveScatterSessionForState();
-      const analysis = normalizeScatterAnalysisSettings({...owner?.state?.analysisSettings, initialValuesJson:scatterInitialValuesJson?.value});
       const initialParse = resolveScatterInitialValues(analysis, owner);
-      const constraintParse = parseScatterJsonWithError(scatterParameterConstraintsJson?.value);
-      const globalParse = parseScatterJsonWithError(scatterGlobalFitJson?.value);
+      const constraintParse = parseScatterJsonWithError(analysis.parameterConstraintsJson);
+      const globalParse = parseScatterJsonWithError(analysis.globalFitJson);
       const normalizedGlobal = normalizeScatterGlobalFitSpec(globalParse.error ? null : globalParse.value, constraintParse.error ? null : constraintParse.value);
       const issues = [];
       if(!initialParse.error && !constraintParse.error && !globalParse.error && !normalizedGlobal.error){
-        const mode = scatterRegressionMode?.value || 'linear';
         const seeds = initialParse.bySourceId ? Object.values(initialParse.bySourceId) : [initialParse.initialValues];
         for(const initialValues of seeds){
           const checked = regressionTools.validateFitSpec(mode, {
@@ -16308,49 +16710,46 @@
         issues.push(`Grouped global-fit JSON: ${normalizedGlobal.error}`);
       }
       if(initialParse.error){
-        setScatterFitSpecMessage(scatterInitialValuesJsonError, `Invalid JSON: ${initialParse.error}`, 'invalid');
+        message(scatterInitialValuesJsonError, `Invalid JSON: ${initialParse.error}`, 'invalid');
       }else if(!initialParse.empty){
-        setScatterFitSpecMessage(scatterInitialValuesJsonError, 'Initial values JSON is valid.', 'valid');
+        message(scatterInitialValuesJsonError, 'Initial values JSON is valid.', 'valid');
       }else{
-        setScatterFitSpecMessage(scatterInitialValuesJsonError, '', null);
+        message(scatterInitialValuesJsonError, '', null);
       }
       if(constraintParse.error){
-        setScatterFitSpecMessage(scatterParameterConstraintsJsonError, `Invalid JSON: ${constraintParse.error}`, 'invalid');
+        message(scatterParameterConstraintsJsonError, `Invalid JSON: ${constraintParse.error}`, 'invalid');
       }else if(!constraintParse.empty){
-        setScatterFitSpecMessage(scatterParameterConstraintsJsonError, 'Parameter constraints JSON is valid.', 'valid');
+        message(scatterParameterConstraintsJsonError, 'Parameter constraints JSON is valid.', 'valid');
       }else{
-        setScatterFitSpecMessage(scatterParameterConstraintsJsonError, '', null);
+        message(scatterParameterConstraintsJsonError, '', null);
       }
       if(globalParse.error || normalizedGlobal.error){
-        setScatterFitSpecMessage(scatterGlobalFitJsonError, `Invalid JSON: ${globalParse.error || normalizedGlobal.error}`, 'invalid');
+        message(scatterGlobalFitJsonError, `Invalid JSON: ${globalParse.error || normalizedGlobal.error}`, 'invalid');
       }else if(!globalParse.empty || Array.isArray(normalizedGlobal.value?.sharedParameters) && normalizedGlobal.value.sharedParameters.length){
-        setScatterFitSpecMessage(scatterGlobalFitJsonError, 'Grouped global-fit JSON is valid.', 'valid');
+        message(scatterGlobalFitJsonError, 'Grouped global-fit JSON is valid.', 'valid');
       }else{
-        setScatterFitSpecMessage(scatterGlobalFitJsonError, '', null);
+        message(scatterGlobalFitJsonError, '', null);
       }
       if(issues.length){
-        setScatterFitSpecMessage(scatterFitSpecStatus, issues[0], 'invalid');
-        if(scatterFitSpecBadge){
-          scatterFitSpecBadge.textContent = 'Invalid';
-          scatterFitSpecBadge.dataset.state = 'invalid';
-        }
-        return false;
+        message(scatterFitSpecStatus, issues[0], 'invalid');
+        return badge(false);
       }
       const hasGlobal = !globalParse.empty || Array.isArray(normalizedGlobal.value?.sharedParameters) && normalizedGlobal.value.sharedParameters.length;
       const hint = (!initialParse.empty || !constraintParse.empty || hasMin || hasMax || hasGlobal)
         ? 'Fit specification is valid.'
         : 'Using default fit specification.';
-      setScatterFitSpecMessage(scatterFitSpecStatus, scatterRegressionMode?.value === 'doseResponse5pl'
+      message(scatterFitSpecStatus, mode === 'doseResponse5pl'
         ? `${hint} 5PL uses log10 X; LogLocation is fitted, IC50 is derived.` : hint, 'valid');
-      if(scatterFitSpecBadge){
-        scatterFitSpecBadge.textContent = 'Valid';
-        scatterFitSpecBadge.dataset.state = 'valid';
-      }
-      return true;
+      return badge(true);
     }
 
-    function buildScatterFitSpec(owner = getActiveScatterSessionForState()){
-      const analysis = owner?.state?.analysisSettings || normalizeScatterAnalysisSettings();
+    function validateScatterFitSpecControls(){
+      const owner=getActiveScatterSessionForState();
+      if(!owner) return true;
+      return validateScatterFitSettings(owner,{...owner.state.analysisSettings,...readScatterAnalysisControls(owner)},{report:true});
+    }
+
+    function buildScatterFitSpec(owner = getActiveScatterSessionForState(), analysis = owner?.state?.analysisSettings || normalizeScatterAnalysisSettings()){
       const minX = parseScatterOptionalNumberInput(analysis.fitRangeMinX);
       const maxX = parseScatterOptionalNumberInput(analysis.fitRangeMaxX);
       const confidenceLevel = parseScatterOptionalNumberInput(analysis.confidenceLevel);
@@ -16380,6 +16779,8 @@
         fitSpec.confidenceLevel = Math.max(1, Math.min(99.9, confidenceLevel));
       }
       if(analysis.regressionMode === 'doseResponse4pl') fitSpec.xScale = analysis.doseResponseXScale;
+      Object.assign(fitSpec,regressionTools.curveConfidenceFitSpec(analysis.regressionMode,
+        owner?.managers?.hot?.getSummarySourceSchema?.()?'ols':analysis.fitMethod,analysis.curveConfidenceLevel));
       if(owner?.managers?.hot?.getSummarySourceSchema?.()){
         // Only settings admitted by the typed kernel are part of its model.
         delete fitSpec.correlationInference;
@@ -16414,6 +16815,135 @@
       return fitSpec;
     }
 
+    // The payload and scientific command use the same settings projection.
+    // In particular, the fit specification is derived from the candidate
+    // controls, not from a temporarily mutated owner or the visible DOM.
+    function scatterScientificConfig(owner, analysis){
+      const fitSpec = buildScatterFitSpec(owner,analysis);
+      return {
+        regression:{
+          mode:analysis.regressionMode,method:analysis.fitMethod,fitSpec,
+          ...(analysis.curveConfidenceLevel==null?{}:{curveConfidenceLevel:analysis.curveConfidenceLevel}),
+          fitInputs:Object.fromEntries(['fitRangeMinX','fitRangeMaxX','initialValuesJson','parameterConstraintsJson','globalFitJson']
+            .map(key=>[key,analysis[key]]))
+        },
+        stats:{
+          statType:analysis.statType,correlationInference:analysis.correlationInference,
+          regressionMode:analysis.regressionMode,observationUnit:analysis.observationUnit,
+          summaryObservationUnit:analysis.summaryObservationUnit,comparisonIntent:analysis.comparisonIntent,
+          fitMethod:analysis.fitMethod,fitSpec,doseResponseXScale:analysis.doseResponseXScale,
+          parameterConfidenceMethod:analysis.parameterConfidenceMethod,
+          confidenceLevel:analysis.confidenceLevel,associationConfidenceLevel:analysis.associationConfidenceLevel
+        }
+      };
+    }
+
+    function invalidateScatterScientificPayload(payload){
+      const config=payload.config,stats={...config.stats,lastRunVersion:0,recomputeRequested:false,
+        contextSignature:null,resultsModel:null,reportModel:null,precomputedStats:null,precomputedSignature:null};
+      delete stats.ordinaryFitArchive;
+      return {...payload,config:{...config,regression:{...config.regression,summary:null},stats}};
+    }
+
+    function commitScatterScientificSetting(owner, patch, recommendation, inference){
+      const applyingAdvice=recommendation!==undefined;
+      const changingInference=inference!==undefined;
+      const keys=['statType','regressionMode','fitMethod','observationUnit','summaryObservationUnit',
+        'comparisonIntent','correlationInference','parameterConfidenceMethod','doseResponseXScale',
+        'confidenceLevel','associationConfidenceLevel','curveConfidenceLevel','fitRangeMinX','fitRangeMaxX',
+        'initialValuesJson','parameterConstraintsJson','globalFitJson'];
+      if(applyingAdvice) keys.push(...SCATTER_ANALYSIS_PRESENTATION_KEYS);
+      const snapshot=settings=>changingInference?{}:Object.fromEntries(keys.map(key=>[key,settings[key]]));
+      const read=()=>({...snapshot(owner.state.analysisSettings),
+        ...(applyingAdvice?{lastApplied:getScatterAdvisorState(owner).lastApplied}:{}),
+        ...(changingInference?{inference:Shared.statsInference.captureTabState(owner.tabId)}:{})});
+      const state={};
+      if(!changingInference){
+        const next=normalizeScatterAnalysisSettings({...owner.state.analysisSettings,...patch});
+        const allowed=scatterAllowedFitMethods(owner,next.regressionMode);
+        next.fitMethod=allowed.includes(normalizeScatterFitMethod(next.fitMethod))
+          ? normalizeScatterFitMethod(next.fitMethod) : allowed[0];
+        Object.assign(state,snapshot(next));
+      }
+      if(changingInference) state.inference=inference;
+      // The visible draft is not the scientific owner. Validate the candidate
+      // before constructing its payload or invalidating existing results.
+      if(!changingInference&&!validateScatterFitSettings(owner,state)) return null;
+      const configChange=changingInference?{}:scatterScientificConfig(owner,state);
+      if(applyingAdvice){
+        state.lastApplied=recommendation;
+        Object.assign(configChange,Object.fromEntries(SCATTER_ANALYSIS_PRESENTATION_KEYS.map(key=>[key,state[key]])));
+        Object.assign(configChange.stats,{showCI:state.showCI,showPI:state.showPI,advisor:{lastApplied:recommendation}});
+      }
+      const selectConfig=config=>({
+        ...Object.fromEntries([
+          ['regression',[...Object.keys(configChange.regression),'curveConfidenceLevel']],
+          ['stats',Object.keys(configChange.stats).filter(key=>key!=='advisor')]
+        ].map(([section,fields])=>[section,Object.fromEntries([...new Set(fields)]
+          .filter(key=>Object.hasOwn(config[section] || {},key)).map(key=>[key,config[section][key]]))])),
+        ...(applyingAdvice?Object.fromEntries(SCATTER_ANALYSIS_PRESENTATION_KEYS.map(key=>[key,config[key]])):{})
+      });
+      const selectOwnerConfig=config=>{
+        const selected=selectConfig(config);
+        if(applyingAdvice) selected.stats.advisor={lastApplied:config.stats?.advisor?.lastApplied??null};
+        return selected;
+      };
+      const reason=applyingAdvice?'stats-advisor-apply':'scatter-analysis-setting';
+      return Shared.componentLifecycle.statsCalculation.commitSettings('scatter',owner,{
+        read,next:state,selectConfig:changingInference?()=>({}):selectOwnerConfig,configChange:changingInference?{}:configChange,
+        ...(changingInference?Shared.statsInference.ownedFields(inference):{}),
+        isLive:()=>getScatterSession(owner.tabId,{reason},{create:false})===owner,
+        label:'scatter:analysis-setting',scope:'scatterStatsPanel',reason,
+        outputKeys:['scatter:predictions','scatter:residuals','scatter:residual-qq'],
+        preparePayload:invalidateScatterScientificPayload,
+        project(value){
+          const {lastApplied,inference:_inference,...settings}=value;
+          if(!changingInference) setScatterAnalysisSettings(owner,settings);
+          if(applyingAdvice) setScatterAdvisorState({...getScatterAdvisorState(owner),lastApplied},owner);
+          const previous=owner.state.stats;
+          clearScatterStatsComputationRuntime(owner,null,{},{force:true});
+          setScatterSessionStatsState(owner,{...previous,restorePending:null,recomputeRequested:false},{reason});
+          if(isScatterSessionActiveForModuleState(owner)){
+            if(!changingInference){
+              projectScatterAnalysisSettings(owner);
+              syncScatterRegressionOptions();
+              validateScatterFitSpecControls();
+            }
+            requestScatterStatsContextRefresh(reason,owner,{settingsPrepared:true});
+          }else{
+            setScatterSessionStatsState(owner,{...createDefaultScatterOwnedStatsState(),contextVersion:previous.contextVersion},{reason});
+            updateScatterStatsRuntime(owner,runtime=>{runtime.context=null;});
+          }
+        },
+        afterCommit(){
+          if(isScatterSessionActiveForModuleState(owner) && (applyingAdvice || !Object.hasOwn(patch,'statType'))){
+            scheduleScatterDrawForSession(owner,{reason,renderImpact:'analysis'});
+          }
+          if(applyingAdvice && isScatterSessionActiveForModuleState(owner)) renderScatterStatsAdvisor(owner);
+        }
+      });
+    }
+
+    function bindScatterScientificControl(element,key,readPatch){
+      if(!element) return;
+      element.dataset.undoIgnore='1';
+      element.dataset.sessionIgnoreDirty='1';
+      bindScatterControlListener(element,'change',key,(event,boundOwner)=>{
+        const owner=boundOwner.session;
+        const patch=readPatch(event.currentTarget,owner);
+        const admitted=patch ? commitScatterScientificSetting(owner,patch) : false;
+        if(admitted===null){
+          // Keep the invalid draft and its diagnostic visible, but do not
+          // publish it, consume history, or invalidate the accepted fit.
+          validateScatterFitSpecControls();
+        }else if(!admitted){
+          projectScatterAnalysisSettings(owner);
+          syncScatterRegressionOptions();
+          validateScatterFitSpecControls();
+        }
+      },undefined);
+    }
+
     // Imported starts are ordinary editable initialization inputs. Scope records
     // describe the equation and source view, not the file format.
     function scatterFitInputsFromRecipe(recipe){
@@ -16443,8 +16973,8 @@
         return {...parsed,error:'Expected a source-ID map of parameter objects.'};
       }
       if(scope){
-        const view = owner?.managers?.dataViews?.getActiveView?.()
-          || owner?.managers?.hot?.__scatterDataViewsManager?.getActiveView?.();
+        const view = owner?.managers?.dataViews?.getAnalysisView?.()
+          || owner?.managers?.hot?.__scatterDataViewsManager?.getAnalysisView?.();
         const tab = global.Main?.session?.workspaceState?.tabs?.find(entry => String(entry.id) === String(owner?.tabId || ''));
         const matchingSource = scope.computedSourceId
           ? view?.computationKey === scope.computationKey || (view?.id === 'raw' && view.readOnly === true
@@ -16482,6 +17012,7 @@
           datasetIndex: series.datasetIndex,
           plotObjectId: series.plotObjectId,
           nativeDatasetId: series.nativeDatasetId,
+          ...(series.sourceDataset?{sourceDataset:series.sourceDataset}:{}),
           points: seriesPoints,
           stats: computed
         };
@@ -16710,6 +17241,7 @@
       let sampleCount = 0;
       let trendSampleCount = 0;
       let intervalSampleCount = 0;
+      let explicitDisplayVisible=false;
       const isSampleXVisible = sample => {
         const xRaw = Number(sample?.x);
         if(!Number.isFinite(xRaw)){
@@ -16746,10 +17278,14 @@
       entries.forEach(entry => {
         const model = entry.model;
         let contributed = false;
+        const displaySamples=chartStyle.resolveXYRegressionDisplaySamples(model,options.displaySupport,{minX,maxX});
+        if(!explicitDisplayVisible&&displaySamples){
+          explicitDisplayVisible=chartStyle.hasXYRegressionDisplayInView(displaySamples,options);
+        }
         if(includeTrend){
-          const visibleCurve = Number.isFinite(minX) && Number.isFinite(maxX) && minX < maxX
-            ? buildScatterCurveSamples(model, { minX, maxX, sampleCount: 120 }) : [];
-          const curveSamples = visibleCurve.length
+          const visibleCurve = displaySamples || (Number.isFinite(minX) && Number.isFinite(maxX) && minX < maxX
+            ? buildScatterCurveSamples(model, { minX, maxX, sampleCount: 120 }) : []);
+          const curveSamples = displaySamples || (visibleCurve.length
             ? visibleCurve
             : (Array.isArray(entry.stats?.curveSamples) && entry.stats.curveSamples.length
               ? entry.stats.curveSamples
@@ -16757,7 +17293,7 @@
                 ? model.curveSamples
                 : (Array.isArray(model?.intervals?.samples)
                   ? model.intervals.samples.map(sample => ({ x: sample?.x, y: sample?.y }))
-                  : [])));
+                  : []))));
           curveSamples.forEach(sample => {
             if(!isSampleXVisible(sample)){
               return;
@@ -16766,7 +17302,7 @@
           });
         }
         if(includeConfidence || includePrediction){
-          const intervalSamples = Array.isArray(model?.intervals?.samples) ? model.intervals.samples : [];
+          const intervalSamples = displaySamples || (Array.isArray(model?.intervals?.samples) ? model.intervals.samples : []);
           intervalSamples.forEach(sample => {
             if(!isSampleXVisible(sample)){
               return;
@@ -16788,7 +17324,8 @@
       if(!Number.isFinite(minY) || !Number.isFinite(maxY)){
         return null;
       }
-      return { minY, maxY, modelCount, sampleCount, trendSampleCount, intervalSampleCount };
+      return { minY, maxY, modelCount, sampleCount, trendSampleCount, intervalSampleCount,
+        ...(options.displaySupport?{explicitDisplayVisible}:{}) };
     }
 
     function collectScatterNativeCurveOverlayYBounds(overlays, options = {}){
@@ -16902,7 +17439,7 @@
 
     function primeScatterStatsContext(context,options={}){
       const statsSession = getActiveScatterSessionForState();
-      projectScatterComparison(statsSession,context);
+      projectScatterAnalysisPlan(statsSession,context);
       if(context?.inputKind === 'entered-summary-moments-v1' && !context.groupedSeries.length){
         resetScatterStatsRuntimeState({ placeholder: context.observationError || 'Enter independent mean, SD/SEM and N values to calculate regression.' });
         return;
@@ -16939,7 +17476,7 @@
       }
       // Draw contexts describe the current data. The completed model belongs to
       // the session and must survive rebuilding that transient context.
-      if(context.graphType === 'scatter'
+      if(!options.settingsChanged && context.graphType === 'scatter'
         && signature === statsState.contextSignature
         && statsState.lastRunVersion === statsState.contextVersion
         && statsState.precomputedStats
@@ -17019,7 +17556,7 @@
           });
         }
       }
-      if(!pendingRestore
+      if(!options.settingsChanged && !pendingRestore
         && context.graphType === 'scatter'
         && statsState.contextSignature === signature
         && statsState.contextVersion > 0
@@ -17031,7 +17568,7 @@
         panelOnlyRestore = context.inputKind !== 'entered-summary-moments-v1' || !!context.precomputedStats;
       }
 
-      const changed = signature !== (statsState.contextSignature || null)
+      const changed = options.settingsChanged === true || signature !== (statsState.contextSignature || null)
         || (!!pendingRestore && !restoreMatchesCurrent);
       let contextVersion = Number(statsState.contextVersion) || 0;
       let lastRunVersion = Number(statsState.lastRunVersion) || 0;
@@ -17124,6 +17661,18 @@
       updateScatterStatsRuntime(statsSession, runtime => {
         runtime.context = nextContext;
       });
+      if(resultsCurrent&&nextContext.graphType==='scatter'&&!options.explicitCompute){
+        if(nextContext.precomputedStats){
+          Shared.statsInference.restoreOrdinaryXYFitArchive(scatterOrdinaryFitArchiveInput(
+            statsSession,nextContext,nextContext.precomputedStats,signature));
+        }
+        const plan=scatterPredictionPlan(statsSession);
+        if(Shared.statsInference.restoreXYPredictionArchiveOutput({owner:statsSession,componentKey:'scatter',
+          context:nextContext,settings:plan.settings,fitSignature:signature,fitOptions:plan.fitOptions})){
+          setScatterStatsStatus('Statistics up to date.');
+          updateScatterStatsButtonState({disabled:false,phase:'current'});
+        }
+      }
 
       syncScatterRegressionOptions();
       const refreshedStatsRuntime = getScatterStatsRuntime(statsSession, { syncFallbackFromState: !statsSession });
@@ -17206,14 +17755,25 @@
       const statsSession = getActiveScatterSessionForState();
       const statsState = normalizeScatterOwnedStatsState(statsSession?.state?.stats || null);
       const runtimeContext = getScatterStatsRuntime(statsSession, { syncFallbackFromState: false })?.context;
-      // A restored report alone cannot authorize skipping context hydration.
+      // Regression currentness does not imply prediction-context or archive
+      // authority. The ordinary draw and cache-activation paths must admit
+      // the same complete physical input before skipping context hydration.
+      const evidence=context?.sourceEvidence,previousEvidence=runtimeContext?.sourceEvidence;
+      const hasPredictionInput=!!evidence&&!!context.predictionSeries?.length;
+      const predictionContextChanged=hasPredictionInput&&(!runtimeContext?.predictionSeries?.length
+        ||evidence.sourceIdentity!==previousEvidence?.sourceIdentity
+        ||evidence.sourceRevision!==previousEvidence?.sourceRevision);
+      const pendingPredictionAdmission=hasPredictionInput&&Shared.statsInference.needsXYPredictionArchiveAdmission({
+        owner:statsSession,componentKey:'scatter',settings:scatterPredictionPlan(statsSession).settings,
+        fitSignature:statsState.contextSignature});
       const currentComputedOwner = context?.graphType === 'scatter'
         && isScatterStatsContextCurrent(statsSession, runtimeContext)
         && scatterHasComputedStats(statsSession)
         && !statsState.restorePending
+        && !predictionContextChanged && !pendingPredictionAdmission
         && buildScatterStatsSignature(context) === statsState.contextSignature;
       if(currentComputedOwner){
-        projectScatterComparison(statsSession, context);
+        projectScatterAnalysisPlan(statsSession, context);
         const relabeled = projectScatterGroupedStatsLabels(statsState.precomputedStats, context.groupedSeries);
         if(relabeled){
           const relabeledContext = {
@@ -17243,10 +17803,10 @@
       primeScatterStatsContext(context);
     }
 
-    function requestScatterStatsContextRefresh(reason, session = null){
+    function requestScatterStatsContextRefresh(reason, session = null, {settingsPrepared=false}={}){
       const statsSession = (session || getActiveScatterSessionForState());
       if(statsSession && !isScatterSessionActiveForModuleState(statsSession)){ return false; }
-      if(reason !== 'fit-range-cleared-import'){
+      if(!settingsPrepared && reason !== 'fit-range-cleared-import'){
         Shared.componentLifecycle?.statsCalculation?.settingsChanged('scatter', statsSession);
       }
       const statsRuntime = getScatterStatsRuntime(statsSession, { syncFallbackFromState: !statsSession });
@@ -17269,8 +17829,8 @@
         ...nextContext,
         precomputedStats:null,
         precomputedSignature:null
-      });
-      if(controlsChanged || nextContext !== context){
+      }, {settingsChanged:settingsPrepared});
+      if(!settingsPrepared && (controlsChanged || nextContext !== context)){
         const ownedStats = statsSession?.state?.stats;
         if(!ownedStats?.lastRunVersion){
           statsSession?.managers?.dataViews?.invalidateComputedViews?.(['scatter:residuals', 'scatter:residual-qq']);
@@ -17279,21 +17839,59 @@
       return true;
     }
 
-    function buildScatterStatsContextFromOwnerData(session){
-      if(!session || !isScatterSessionActiveForModuleState(session)) return null;
+    function scatterOrdinaryFitArchiveInput(owner,context,stats,signature){
+      const plan=scatterPredictionPlan(owner);
+      const series=context.groupedSeries?.length?context.groupedSeries
+        :[{sourceDataset:context.sourceDataset,points:context.points}];
+      const projectSummary=model=>cloneScatterStatsForPayload(regressionTools.createSummary(model));
+      return {owner,componentKey:'scatter',series,
+        summaries:scatterPredictionFitOutcomes(context,stats).map(entry=>projectSummary(entry.model)),
+        fitContextSignature:signature,inputKind:context.inputKind||'raw',
+        observationUnit:context.inputKind==='entered-summary-moments-v1'
+          ?owner.state.analysisSettings.summaryObservationUnit:context.observationUnit,
+        fitOptions:plan.fitOptions,projectSummary};
+    }
+
+    function scatterPredictionPlan(session,analysis=session.state.analysisSettings){
+      const schema=session.managers?.hot?.getSummarySourceSchema?.();
+      const fitOptions={mode:analysis.regressionMode,method:schema?'ols':analysis.fitMethod,
+        fitSpec:buildScatterFitSpec(session),alpha:getScatterStatsAlpha(session)};
+      const eligibility={...fitOptions,
+        rawSource:session.managers?.dataViews?.getAnalysisViewId()==='raw',
+        eligible:session.state.grouped?.graphType==='scatter'&&session.state.view?.viewMode!=='3d'
+          &&(!schema||Shared.summaryData.supportsXYMeanRegression('scatter',schema))};
+      return {fitOptions,eligible:regressionTools.isLiveXYPredictionEligible(eligibility),
+        settings:regressionTools.resolveLiveXYPredictionSettings({...eligibility,settings:analysis.predictionSettings})};
+    }
+
+    function scatterSummaryStatsOptions(session,snapshot){
+      if(!session||!snapshot) return {};
+      return {
+        summaryObservationUnit:session.state.analysisSettings.summaryObservationUnit,
+        predictionSettings:snapshot.sourceEvidence?scatterPredictionPlan(session).settings:undefined
+      };
+    }
+
+    function buildScatterStatsContextFromOwnerData(session,options={}){
+      if(!session) return null;
+      const active=isScatterSessionActiveForModuleState(session);
       const grouped = normalizeScatterOwnedGroupedState(session.state.grouped);
       if(grouped.graphType !== 'scatter') return null;
       const hot = resolveScatterHotForTab(session.tabId,
-        scatter.__ensureHotForActiveTab?.({ tabId: session.tabId }),
+        active?scatter.__ensureHotForActiveTab?.({ tabId: session.tabId }):null,
         session.managers?.hot, session.refs?.hot);
       if(!isScatterHotUsable(hot)) return null;
+      const settings={...session.state.analysisSettings,...options.predictionPreferences};
+      const prediction=scatterPredictionPlan(session,settings).settings;
       const summarySnapshot = hot.getSummarySourceSnapshot?.() || null;
       if(summarySnapshot){
-        return buildScatterStatsContextPayload({ summarySnapshot, tabId: session.tabId });
+        return buildScatterStatsContextPayload({ summarySnapshot, tabId: session.tabId,
+          summaryObservationUnit:settings.summaryObservationUnit,predictionSettings:summarySnapshot.sourceEvidence?prediction:undefined });
       }
       const analysis = hot.getAnalysisData?.() || Shared.hot.getAnalysisData(hot);
       return projectScatterRawStatsContext(analysis, grouped, session.state,
-        session.state.analysisSettings?.observationUnit, session.tabId);
+        settings.observationUnit, session.tabId,
+        analysis.sourceEvidence?prediction:undefined);
     }
 
     // A published cached graph does not build a statistical context through
@@ -17304,9 +17902,13 @@
       if(!session || !isScatterSessionActiveForModuleState(session)) return;
       const stats = session.state.stats;
       const runtime = getScatterStatsRuntime(session, { syncFallbackFromState: false });
-      if(runtime?.computationPending || stats?.recomputeRequested ||
-        (!stats?.restorePending && (!scatterOwnedStatsStateHasResults(stats) ||
-          isScatterStatsContextCurrent(session,runtime?.context)))) return;
+      const predictionSettings=session.state.analysisSettings?.predictionSettings?.enabled
+        ?scatterPredictionPlan(session).settings:null;
+      const pendingPredictionAdmission=Shared.statsInference.needsXYPredictionArchiveAdmission({
+        owner:session,componentKey:'scatter',settings:predictionSettings,fitSignature:stats?.contextSignature});
+      const acceptedContext = Shared.componentLifecycle.readSavedStatisticsContext(stats?.contextSignature,stats?.contextVersion);
+      if(runtime?.computationPending || stats?.recomputeRequested || !acceptedContext ||
+        (!stats?.restorePending && isScatterStatsContextCurrent(session,runtime?.context)&&!pendingPredictionAdmission)) return;
       const plot = resolveScatterRoot(session.tabId)?.querySelector('#scatterPlot');
       if(!isScatterRestoredRenderCacheVisuallyReady(plot)) return;
       const context = buildScatterStatsContextFromOwnerData(session);
@@ -17314,24 +17916,59 @@
       const pending = stats.restorePending;
       const result = pending || stats;
       const matches = Shared.componentLifecycle.matchesComputedResultSignature;
+      if(!pending && !scatterOwnedStatsStateHasResults(stats)){
+        // Rebuild the ordinary calculation-ready context, with its saved revision
+        // preserved only when the actual source and settings match.
+        primeScatterStatsContext(context);
+        return;
+      }
       if(!result.precomputedStats ||
         !matches(result.contextSignature,buildScatterStatsSignature(context)) ||
         !matches(result.precomputedSignature,getScatterStatsControlSignature())) return;
       primeScatterStatsContext(context);
     }
 
-    function projectScatterRawStatsContext(analysis, grouped, state, observationUnit, tabId){
-      const layout = buildScatterColumnLayout(analysis.data, grouped);
+    // The draw collector and explicit Calculate action read the same physical
+    // roles. Capture unknown targets before visual row rejection; the latter
+    // only determines whether a row can supply a plotted standard.
+    function createScatterRawStatsCollector(analysis,layout,columns,series,settings,observationUnit){
+      const prediction=regressionTools.normalizeXYPredictionSettings(settings);
+      const sourceEvidence=prediction.enabled?analysis.sourceEvidence:null;
+      const targets=[];
+      const rowOptions=sourceEvidence&&prediction.includeUnknowns
+        ? {includeUnknowns:true,observationUnit:observationUnit==='mean'?'mean':'individual'} : {};
+      return {
+        readRow(row){
+          const record=regressionTools.readXYObservationRow(analysis,layout,columns,series,row,rowOptions);
+          if(record.predictionTargets) targets.push(...record.predictionTargets);
+          return record;
+        },
+        predictionInput(observations){
+          if(!sourceEvidence||!observations.every(record=>record.sourceDataset&&record.sourceBinding)
+            ||!targets.every(record=>record.sourceDataset&&record.sourceBinding)) return null;
+          return {predictionTargets:targets,sourceEvidence,
+            predictionDatasets:(columns.sourceDatasets||[]).map((sourceDataset,index)=>({
+              sourceDataset,label:layout.groups?.[index]?.label||getScatterHeaderValue(analysis.data,layout.yCol)||'Dataset '+(index+1)
+            }))};
+        }
+      };
+    }
+
+    function projectScatterRawStatsContext(analysis, grouped, state, observationUnit, tabId, predictionSettings){
+      const layout = buildScatterColumnLayout(analysis.data, grouped,analysis.sourceRoleColumns);
       const columns = resolveScatterSourceColumns(analysis, layout);
-      if(!columns.x.length || !columns.y.length) return null;
-      const series = resolveScatterSourceSeries(state);
-      const statisticalObservations = [];
-      for(let row=1; row<analysis.rowCount; row+=1){
-        statisticalObservations.push(...regressionTools.readXYObservationRow(analysis, layout, columns, series, row).observations);
+      const prediction=regressionTools.normalizeXYPredictionSettings(predictionSettings);
+      if((!columns.x.length||!columns.y.length)&&!prediction.enabled) return null;
+      const collector=createScatterRawStatsCollector(analysis,layout,columns,resolveScatterSourceSeries(state),
+        prediction,observationUnit);
+      const statisticalObservations=[];
+      for(let row=1;row<analysis.rowCount;row+=1){
+        statisticalObservations.push(...collector.readRow(row).observations);
       }
+      const predictionInput=collector.predictionInput(statisticalObservations);
       return buildScatterStatsContextPayload({
-        statisticalObservations, groupedScatterActive: layout.grouped,
-        observationUnit, tabId
+        statisticalObservations,groupedScatterActive:layout.grouped,observationUnit,tabId,
+        ...(predictionInput?{...predictionInput,predictionSettings:prediction}:{})
       });
     }
 
@@ -17351,6 +17988,7 @@
       const format = Shared.columnFormats?.normalizeDurationFormat(config.xColumnFormat);
       const columnCount = data.reduce((count, row) => Array.isArray(row) ? Math.max(count, row.length) : count, 0);
       const analysis = Shared.hot.projectSavedAnalysisData(data, {
+        ownerPayload: payload,
         visualToPhysicalRow: data.map((_row, row) => row),
         visualToPhysicalCol: Array.from({ length: columnCount }, (_column, index) => index),
         pinnedRowCount: 1, durationColumns: format ? { 1: format } : null,
@@ -17476,7 +18114,7 @@
       return true;
     }
 
-    function commitScatterComputedStats(session, context, meta = {}){
+    function prepareScatterComputedStats(session, context, completed, meta = {}){
       const ownerSession = session;
       if(!ownerSession || !context){
         return null;
@@ -17494,11 +18132,11 @@
         return null;
       }
       const existing = normalizeScatterOwnedStatsState(ownerSession.state?.stats || null);
-      const panelModel = meta.useLivePanel === false
+      const panelModel = context.graphType==='scatter' ? completed.panelModel : meta.useLivePanel === false
         ? normalizeScatterStatsPanelModel(existing.panelModel || null)
         : captureScatterStatsPanelModel(existing.panelModel || null, ownerSession);
       const precomputedStats = context.graphType === 'scatter'
-        ? cloneScatterStatsForPayload(context.precomputedStats)
+        ? completed.precomputedStats
         : null;
       if(context.graphType === 'scatter' && !precomputedStats){
         scatterDebug('Debug: scatter stats commit skipped', {
@@ -17508,40 +18146,37 @@
         });
         return null;
       }
-      const next = setScatterSessionStatsState(ownerSession, {
+      return normalizeScatterOwnedStatsState({
         // The worker result carries the controls that produced it. Use those
         // controls when the owner is inactive; the visible controls may belong
         // to another tab when this callback finishes.
         contextSignature: buildScatterStatsSignature(context, {
-          controlSignature: context.precomputedSignature || null
+          controlSignature: completed.precomputedSignature || null
         }),
         contextVersion,
         lastRunVersion: contextVersion,
         restorePending: null,
-        lastRegressionSummary: cloneSimple(context.lastRegressionSummary)
-          || (isScatterSessionActiveForModuleState(ownerSession) ? cloneSimple(scatterLastRegressionSummary) : null)
-          || existing.lastRegressionSummary
-          || null,
+        lastRegressionSummary: cloneSimple(completed.lastRegressionSummary) || null,
         panelModel,
         precomputedStats,
-        precomputedSignature: precomputedStats ? (context.precomputedSignature || null) : null
-      }, { reason: meta?.reason || 'scatter-stats-computed' });
-      updateScatterStatsRuntime(ownerSession, nextRuntime => {
-        nextRuntime.context = context;
+        precomputedSignature: precomputedStats ? (completed.precomputedSignature || null) : null
       });
-      scatterDebug('Debug: scatter stats committed to owner session', {
-        reason: meta?.reason || 'scatter-stats-computed',
-        tabId: ownerSession.tabId || null,
-        contextVersion,
-        hasPrecomputedStats: !!next.precomputedStats,
-        hasPanelModel: scatterStatsPanelModelHasContent(next.panelModel)
-      });
-      return next;
     }
 
-    function persistScatterDerivedStatsToOwnerPayload(owner, receipt, reason, options = {}){
+    // Project exact ordinary estimator outcomes. The shared planner checks
+    // both the physical dataset and the numerical admission proof.
+    function scatterPredictionFitOutcomes(context,stats){
+      if(Array.isArray(stats?.groupedSeriesStats)&&stats.groupedSeriesStats.length){
+        return stats.groupedSeriesStats.map(entry=>({
+          sourceDataset:entry.sourceDataset,model:entry.stats?.regression??null
+        }));
+      }
+      return [{sourceDataset:context.sourceDataset||context.groupedSeries?.[0]?.sourceDataset,
+        model:stats?.regression??null}];
+    }
+
+    function persistScatterDerivedStatsToOwnerPayload(owner, receipt, statsState, reason, options = {}){
       if(!owner || !receipt || receipt.tab.id !== owner.tabId) return false;
-      const statsState = normalizeScatterOwnedStatsState(owner.state?.stats || null);
       const panel = normalizeScatterStatsPanelModel(statsState.panelModel || null);
       return global.Main.session.publishDerivedTabPayload(receipt, {
         'config.stats.resultsModel': panel.resultsModel,
@@ -17552,12 +18187,28 @@
         'config.stats.contextVersion': Number(statsState.contextVersion) || 0,
         'config.stats.precomputedStats': cloneScatterStatsForPayload(statsState.precomputedStats),
         'config.stats.precomputedSignature': statsState.precomputedSignature || null,
+        'config.stats.ordinaryFitArchive': options.ordinaryFitArchive || null,
         'config.regression.summary': cloneSimple(statsState.lastRegressionSummary) || null
-      }, { reason, renderEquivalent: options.renderEquivalent === true });
+      }, { reason, renderEquivalent: options.renderEquivalent === true,
+        computedPublication:options.computedPublication,resultReceipt:options.resultReceipt,
+        installAcceptedOwner:options.installAcceptedOwner,projectAcceptedOwner:options.projectAcceptedOwner,
+        acceptUnchanged:true });
     }
 
     Shared.componentLifecycle?.statsCalculation?.register('scatter', {
       buttonId: 'scatterComputeStats',
+      outputsCurrent(tabId){
+        const owner=getScatterSession(tabId,{reason:'prediction-output-currentness'},{create:false});
+        if(!owner) return false;
+        return Shared.statsInference.isXYPredictionOutputCurrent({owner,componentKey:'scatter',
+          settings:scatterPredictionPlan(owner).settings,fitSignature:owner.state.stats.contextSignature});
+      },
+      invalidateOutputs(tabId, reason, {deferNotification,outputsPrepared} = {}){
+        const owner=getScatterSession(tabId,{reason:'prediction-output-invalidation'},{create:false});
+        if(owner) Shared.statsInference.invalidateXYPredictionOutput({owner,componentKey:'scatter',
+          retire:reason === 'settings' && !owner.state.analysisSettings.predictionSettings.enabled,
+          deferNotification,outputsPrepared});
+      },
       run(tabId){
         const owner = getActiveScatterSessionForState();
         if(owner?.tabId !== tabId) return false;
@@ -17572,17 +18223,39 @@
       if(statsRuntime?.computationPending){
         return;
       }
+      if(!Shared.componentLifecycle.statsCalculation.prepareCommittedSource('scatter',statsSession)) return false;
       let context = statsRuntime?.context || null;
+      let predictionContext=null,predictionFitOptions=null;
       if(statsSession?.state?.grouped?.graphType === 'scatter'){
         // As in Line, resolve the owner table at the execution boundary. A
         // committed edit may precede the next graph draw.
+        const predictionPlan=scatterPredictionPlan(statsSession);
         const sourceContext = buildScatterStatsContextFromOwnerData(statsSession);
+        if(predictionPlan.settings&&sourceContext?.sourceEvidence&&sourceContext.predictionSeries?.length
+          &&sourceContext.predictionSeries.every(entry=>entry.sourceDataset)){
+          predictionContext=sourceContext;
+          predictionFitOptions=predictionPlan.fitOptions;
+          const currentFit=owner=>isScatterStatsContextCurrent(owner,context)
+            &&scatterHasComputedStats(owner)
+            &&Shared.componentLifecycle.matchesComputedResultSignature(
+              owner.state.stats.contextSignature,buildScatterStatsSignature(sourceContext));
+          if(Shared.statsInference.confirmCachedXYPredictions({
+            owner:statsSession,componentKey:'scatter',context:predictionContext,
+            readSettings:owner=>scatterPredictionPlan(owner).settings,
+            readFitSignature:owner=>owner.state.stats.contextSignature,
+            isFitCurrent:currentFit,fitOptions:predictionFitOptions
+          })){
+            setScatterStatsStatus('Statistics up to date.');
+            updateScatterStatsButtonState({disabled:false,phase:'current'});
+            return true;
+          }
+        }
         if(!sourceContext?.points.length){
           primeScatterStatsContext(sourceContext, { explicitCompute: true });
           setScatterStatsStatus(sourceContext?.observationError || 'Statistics unavailable until data is loaded.');
           return false;
         }
-        if(!isScatterStatsContextCurrent(statsSession, context)
+        if(predictionContext||!isScatterStatsContextCurrent(statsSession, context)
           || !Shared.componentLifecycle.matchesComputedResultSignature(
             statsSession.state.stats.contextSignature, buildScatterStatsSignature(sourceContext))){
           primeScatterStatsContext(sourceContext, { explicitCompute: true });
@@ -17599,7 +18272,13 @@
         requirePayloadSignature: false
       });
       const publicationApi = global.Main?.session;
-      const publicationOwner = publicationApi?.captureDerivedPublicationOwner?.(statsSession.tabId);
+      const publicationOwner = publicationApi?.captureDerivedPublicationOwner?.(statsSession.tabId,
+        {scope:context.graphType==='scatter'?'xy-fit':'all'});
+      if(!publicationOwner) return false;
+      const ordinary=context.graphType==='scatter';
+      if(ordinary&&!validateScatterFitSpecControls()) return false;
+      const fitPublication=ordinary?regressionTools.prepareOwnerXYFitPublication(statsSession):null;
+      if(ordinary&&!fitPublication) return false;
       const isStatsOwnerCurrent = () => {
         const tabId = String(statsSession?.tabId || sessionMeta?.tabId || '').trim();
         const ownerSession = tabId
@@ -17609,8 +18288,18 @@
         return !!ownerSession
           && (!!ownerTab || !tabId)
           && isScatterStatsContextCurrent(ownerSession, context)
-          && (!publicationOwner || publicationApi.isDerivedPublicationCurrent(publicationOwner));
+          && publicationApi.isDerivedPublicationCurrent(publicationOwner);
       };
+      const predictionPublication=predictionContext&&Shared.statsInference.captureXYPredictionPublication({
+        owner:statsSession,componentKey:'scatter',sourceEvidence:predictionContext.sourceEvidence,
+        readSettings:owner=>scatterPredictionPlan(owner).settings,
+        readFitSignature:owner=>owner.state.stats.contextSignature,
+        isFitCurrent:isStatsOwnerCurrent
+      });
+      const predictionReceipt=predictionPublication?.receipt;
+      // Until archived fit admission is separately qualified, report
+      // execution uses live ordinary outcomes. The exact owner fit cache
+      // still reuses admitted standards and avoids a second estimator.
       let statsAsyncScope = null;
       let statsAsyncMeta = null;
       if(sessionMeta?.tabId && Shared.componentLifecycle?.createAsyncScope){
@@ -17633,8 +18322,8 @@
           });
         }
       }
-      const sourceManager = resolveScatterResidualDataViewManager();
-      const sourceViewId = sourceManager?.getActiveViewId?.() || 'raw';
+      const sourceManager = statsSession.managers?.dataViews;
+      const sourceViewId = sourceManager?.getAnalysisViewId?.();
       const sourceRevision = sourceManager?.getView?.(sourceViewId)?.revision;
       context.__computedViewSource = sourceManager && Number.isSafeInteger(sourceRevision)
         ? { manager: sourceManager, sourceViewId, expectedSourceRevision: sourceRevision }
@@ -17647,7 +18336,7 @@
       context.__statsSessionMeta = sessionMeta;
       context.__statsAsyncScope = statsAsyncScope;
       context.__statsAsyncMeta = statsAsyncMeta;
-      const statsRequiresGraphRedraw = shouldRedrawScatterAfterStatsCompute();
+      const statsRequiresGraphRedraw = shouldRedrawScatterAfterStatsCompute(statsSession);
       const nonVisualStatsSuppressionToken = statsRequiresGraphRedraw
         ? null
         : beginScatterNonVisualStatsDrawSuppression({
@@ -17663,8 +18352,11 @@
       setScatterStatsStatus('Calculating statistics…');
       let statsCommitted = false;
       return Promise.resolve()
-        .then(() => runScatterStatsComputation(context))
-        .then(computed => {
+        .then(() => runScatterStatsComputation(context, {fitPublication, requireLivePredictionFit:!!predictionPublication,
+          isPublicationCurrent:isStatsOwnerCurrent,
+          settlePublication:()=>publicationApi.settleDerivedPublicationOwner(publicationOwner)}))
+        .then(async computed => {
+          await publicationApi.settleDerivedPublicationOwner(publicationOwner);
           const asyncCurrent = !statsAsyncScope || (statsAsyncMeta && statsAsyncScope.isCurrent(statsAsyncMeta));
           const stillCurrent = asyncCurrent && isStatsOwnerCurrent();
           if(!stillCurrent){
@@ -17673,14 +18365,14 @@
             return false;
           }
           const ownerActive = isScatterSessionActiveForModuleState(statsSession);
-          if(computed !== true){
+          if(!computed){
             if(ownerActive){
               setScatterStatsStatus('Statistics not calculated.');
               updateScatterStatsButtonState({ disabled:false, phase: 'ready' });
             }
             return false;
           }
-          const committedStats = commitScatterComputedStats(statsSession, context, {
+          const committedStats = prepareScatterComputedStats(statsSession, context, computed, {
             reason: 'scatter-stats-compute-finished',
             useLivePanel: ownerActive
           });
@@ -17696,21 +18388,59 @@
             }
             return false;
           }
-          statsCommitted = true;
-          // Publish a completed result only after the owner's transient pending flag is
-          // cleared. Otherwise activation can observe the durable result while runtime
-          // still says "computing", skip materialization, and leave an empty panel.
-          clearScatterStatsComputationRuntime(statsSession, context, sessionMeta, { force: true });
-          const published = persistScatterDerivedStatsToOwnerPayload(statsSession, publicationOwner, 'scatter-stats-compute-finished', {
-            renderEquivalent: ownerActive
+          const fitOperations = context.graphType === 'scatter'
+            ? scatterFitOutputOperations(context.__computedViewSource,computed.residualOutputRows) : null;
+          if(context.graphType === 'scatter' && !fitOperations) return false;
+          const prediction=predictionPublication?.prepare({
+            series:predictionContext.predictionSeries,outcomes:scatterPredictionFitOutcomes(context,computed.acceptedStats),
+            inputKind:predictionContext.inputKind||'raw',observationUnit:predictionContext.observationUnit,
+            fitOptions:predictionFitOptions,fitPublication
           });
-          if(published && !ownerActive){
+          // A report-only edit may supersede the requested predictions while
+          // leaving the independently signed ordinary fit valid.
+          if(predictionPublication&&!prediction&&publicationApi.isDerivedPublicationCurrent(predictionReceipt)) return false;
+          const operations=fitOperations||[];
+          if(prediction) operations.push(prediction.operation);
+          const computedPublication=operations.length?sourceManager.prepareComputedPublication(operations):null;
+          if(operations.length&&!computedPublication) return false;
+          if(!isStatsOwnerCurrent()||(fitPublication&&!fitPublication.isCurrent())
+            ||(prediction&&!prediction.isCurrent())) return false;
+          const ordinaryFitArchive=ordinary?Shared.statsInference.captureOrdinaryXYFitArchive({
+            ...scatterOrdinaryFitArchiveInput(statsSession,context,committedStats.precomputedStats,committedStats.contextSignature),
+            fitPublication
+          }):null;
+          const redraw=shouldRedrawScatterAfterStatsCompute(statsSession);
+          const published = persistScatterDerivedStatsToOwnerPayload(statsSession, publicationOwner, committedStats, 'scatter-stats-compute-finished', {
+            renderEquivalent: !redraw, computedPublication,resultReceipt:predictionReceipt,ordinaryFitArchive,
+            installAcceptedOwner(){
+              if(fitPublication) fitPublication.install();
+              if(ordinary){
+                context.precomputedStats=computed.precomputedStats;
+                context.precomputedSignature=computed.precomputedSignature;
+                context.lastRegressionSummary=computed.lastRegressionSummary;
+              }
+              setScatterSessionStatsState(statsSession,committedStats,{reason:'scatter-stats-compute-finished'});
+              updateScatterStatsRuntime(statsSession,runtime=>{runtime.context=context;});
+              if(context.precomputedStats) writeScatterStatsCache(committedStats.contextSignature,
+                context.precomputedStats,context.precomputedSignature,context);
+              clearScatterStatsComputationRuntime(statsSession,context,sessionMeta,{force:true});
+              if(prediction) prediction.stamp(computedPublication.getResult('scatter:predictions'));
+              statsCommitted=true;
+            },
+            projectAcceptedOwner(){
+              if(ownerActive&&context.graphType==='scatter'){
+                restoreScatterStatsPanelModel(committedStats.panelModel,statsSession);
+              }
+            }
+          });
+          if(!published) return false;
+          if(!ordinary && !ownerActive){
             Shared.componentLifecycle?.statsCalculation?.succeeded('scatter', statsSession);
           }
           if(ownerActive){
             setScatterStatsStatus('Statistics up to date.');
             updateScatterStatsButtonState({ disabled:false, phase: 'current' });
-            if(typeof scheduleDrawScatter === 'function' && statsRequiresGraphRedraw){
+            if(typeof scheduleDrawScatter === 'function' && redraw){
               scheduleScatterViewRefresh('scatter-stats-updated', { userInitiated: true, tabId: statsSession?.tabId || null, renderImpact: 'analysis' });
             }else{
               clearScatterScheduledDraw('scatter-stats-computed-no-redraw');
@@ -17825,19 +18555,6 @@
       });
     }
 
-    function cacheScatterStats(context, stats, controlSignature){
-      if(!context){
-        return;
-      }
-      const storedStats = cloneScatterStatsForPayload(stats);
-      context.precomputedStats = storedStats || null;
-      context.precomputedSignature = controlSignature || null;
-      const signature = buildScatterStatsSignature(context, { controlSignature });
-      if(signature && storedStats){
-        writeScatterStatsCache(signature, storedStats, controlSignature, context);
-      }
-    }
-
     function formatScatterEquationFallback(regressionModel, stats){
       const summary = regressionModel?.summary && typeof regressionModel.summary === 'object'
         ? regressionModel.summary
@@ -17880,6 +18597,7 @@
           regressionModel = fitScatterRegressionModel(context.points,{
             mode: regressionModeValue,
             method: fitMethodValue,
+            observationUnit:context.observationUnit,
             fitSpec,
             domain: context?.domain || null,
             preferDoseResponse: regressionModeValue === 'logistic'
@@ -18052,7 +18770,10 @@
       const associationConfidenceLabel = `${formatScatterSummaryNumber(associationConfidenceLevel,
         associationConfidenceLevel % 1 === 0 ? 0 : 2)}%`;
       if(Number.isFinite(Number(fitSpecValue?.confidenceLevel))){
-        rows.push({ metric:'[Analysis] Confidence level', value:fitConfidenceLabel });
+        rows.push({ metric:fitSpecValue?.curveConfidenceLevel==null?'[Analysis] Confidence level':'[Analysis] Parameter confidence level', value:fitConfidenceLabel });
+      }
+      if(fitSpecValue?.curveConfidenceLevel!=null){
+        rows.push({metric:'[Analysis] Curve confidence level',value:`${fitSpecValue.curveConfidenceLevel}%`});
       }
       if(regressionModel?.profileLikelihood){
         const profile = regressionModel.profileLikelihood;
@@ -18568,7 +19289,8 @@
       if(regressionModeValue !== 'none'){
         analysisRows.push({
           label:'Regression inference',
-          value:`${confidenceLevel}% coefficient/prediction intervals; α = ${alphaLabel}`,
+          value:fitSpec?.curveConfidenceLevel==null?`${confidenceLevel}% coefficient/prediction intervals; α = ${alphaLabel}`
+            :`${confidenceLevel}% coefficient intervals; ${fitSpec.curveConfidenceLevel}% curve confidence/prediction intervals; α = ${alphaLabel}`,
           figureRole:'inference', figurePriority:70
         });
       }
@@ -18712,8 +19434,8 @@
         schemaVersion: 'scatter-stats-spec-v1',
         component: 'scatter',
         ...(context?.inputKind ? { inputKind: context.inputKind } : {}),
-        xLabel: scatterState.xLabelText || 'X',
-        yLabel: scatterState.yLabelText || 'Y',
+        xLabel: settings?.xLabel || 'X',
+        yLabel: settings?.yLabel || 'Y',
         ...(context?.inputKind === 'entered-summary-moments-v1'
           ? { summaryPointCount: stats.groupedSeriesStats.reduce((sum, entry) => sum + (entry.stats.regression?.metrics.summaryPointCount || 0), 0),
             totalObservationCount: stats.groupedSeriesStats.reduce((sum, entry) => sum + (entry.stats.regression?.metrics.sampleSize || 0), 0) }
@@ -18722,12 +19444,13 @@
         groupLabels: Array.isArray(stats?.groupedSeriesStats)
           ? stats.groupedSeriesStats.map((entry, idx) => entry?.label || `Series ${idx + 1}`)
           : null,
-        associationSelection: stats?.associationSelection || (scatterStatType?.value || 'auto'),
+        associationSelection: stats?.associationSelection || settings?.associationSelection || 'auto',
         associationMethod: stats?.associationMethod || null,
         regressionMode: regressionModeValue,
         fitMethod: fitMethodValue,
         fitRange: range,
         confidenceLevel: fitSpec?.confidenceLevel || null,
+        ...(fitSpec?.curveConfidenceLevel==null?{}:{curveConfidenceLevel:fitSpec.curveConfidenceLevel}),
         associationConfidenceLevel: context?.inputKind === 'entered-summary-moments-v1' ? null : (fitSpec?.associationConfidenceLevel ?? fitSpec?.confidenceLevel ?? null),
         fitSpec: {
           initialValues: fitSpec?.initialValues || null,
@@ -18767,7 +19490,7 @@
         const unitDescription=meanUnit
           ? 'Each row mean contributed one equally weighted response; SD/SEM and N were not used for fitting or residual variance.'
           : 'Each mean was weighted by its sample count; within-X variation was included in residual sum of squares and total N was used for residual degrees of freedom.';
-        const methodsText = `${getScatterRegressionModeLabel(settings.regressionModeValue)} ordinary least squares was fitted independently to entered arithmetic means, SD or SEM and sample sizes on the original Y scale. ${unitDescription} ${confidence}% confidence intervals were requested and are reported where estimable.${regressionTools.isSummaryNonlinearRegression(settings.regressionModeValue) ? (settings.fitSpec?.parameterConfidenceMethod === 'profile-likelihood' ? ' Parameter intervals use extra sum-of-squares profiling; curve bands use local Jacobian covariance.' : ' Parameter uncertainty uses local Jacobian-based Wald intervals.') : ''}${regressionTools.summaryRegressionUsesLogConcentration(settings.regressionModeValue, settings.fitSpec?.xScale) ? ' Entered X values are log10 concentrations.' : settings.regressionModeValue === 'doseResponse4pl' ? ' Entered X values are untransformed concentrations.' : ''}${settings.regressionModeValue === 'doseResponse5pl' ? ` ${regressionTools.describeParameterSemantics(settings.regressionModeValue)}` : ''} No artificial observations were generated. Individual correlation, MAE, residual plots and between-dataset curve comparisons are not reported.`;
+        const methodsText = `${getScatterRegressionModeLabel(settings.regressionModeValue)} ordinary least squares was fitted independently to entered arithmetic means, SD or SEM and sample sizes on the original Y scale. ${unitDescription} ${settings.fitSpec?.curveConfidenceLevel==null?`${confidence}% confidence intervals`:`${confidence}% parameter confidence intervals and ${settings.fitSpec.curveConfidenceLevel}% curve intervals`} were requested and are reported where estimable.${regressionTools.isSummaryNonlinearRegression(settings.regressionModeValue) ? (settings.fitSpec?.parameterConfidenceMethod === 'profile-likelihood' ? ' Parameter intervals use extra sum-of-squares profiling; curve bands use local Jacobian covariance.' : ' Parameter uncertainty uses local Jacobian-based Wald intervals.') : ''}${regressionTools.summaryRegressionUsesLogConcentration(settings.regressionModeValue, settings.fitSpec?.xScale) ? ' Entered X values are log10 concentrations.' : settings.regressionModeValue === 'doseResponse4pl' ? ' Entered X values are untransformed concentrations.' : ''}${settings.regressionModeValue === 'doseResponse5pl' ? ` ${regressionTools.describeParameterSemantics(settings.regressionModeValue)}` : ''} No artificial observations were generated. Individual correlation, MAE, residual plots and between-dataset curve comparisons are not reported.`;
         const resultsText = (stats.groupedSeriesStats || []).map(entry => {
           const model = entry.stats.regression;
           const status=regressionTools.describeFitOutcome(entry.stats.fitResult||model);
@@ -18776,8 +19499,8 @@
         }).join(' ');
         return { methodsText, resultsText };
       }
-      const xLabel = scatterState.xLabelText || 'X';
-      const yLabel = scatterState.yLabelText || 'Y';
+      const xLabel = settings?.xLabel || 'X';
+      const yLabel = settings?.yLabel || 'Y';
       const regressionModeValue = settings?.regressionModeValue || scatterRegressionMode?.value || 'linear';
       const fitMethodValue = settings?.fitMethodValue || scatterFitMethod?.value || 'ols';
       const fitSpec = settings?.fitSpec && typeof settings.fitSpec === 'object' ? settings.fitSpec : buildScatterFitSpec();
@@ -18856,7 +19579,8 @@
           const maxX = Number.isFinite(Number(fitSpec.range.maxX)) ? Number(fitSpec.range.maxX) : null;
           methodsParts.push(`Fits were restricted to ${minX != null ? `X ≥ ${formatMetricValue(minX, 4)}` : ''}${minX != null && maxX != null ? ' and ' : ''}${maxX != null ? `X ≤ ${formatMetricValue(maxX, 4)}` : ''}.`);
         }
-        methodsParts.push(`${confidence}% confidence intervals were used for coefficient and prediction summaries when available.`);
+        methodsParts.push(fitSpec?.curveConfidenceLevel==null?`${confidence}% confidence intervals were used for coefficient and prediction summaries when available.`
+          :`${confidence}% coefficient intervals and ${fitSpec.curveConfidenceLevel}% curve confidence/prediction intervals were used when available.`);
       }
 
       if(stats?.groupedGlobalFit){
@@ -18952,9 +19676,7 @@
       };
     }
 
-    function appendScatterReportPanel(target, report, analysisSpec, options = {}){
-      const reporting = Shared.statsReporting;
-      if(reporting && typeof reporting.appendReportPanel === 'function'){
+    function scatterReportModel(report, analysisSpec, options = {}){
         const reportModel = {
           methodsText: report?.methodsText || '',
           resultsText: report?.resultsText || '',
@@ -18967,41 +19689,27 @@
         if(Array.isArray(report?.resultsParts) && report.resultsParts.length){
           reportModel.resultsParts = report.resultsParts;
         }
-        reporting.appendReportPanel(target, reportModel, {
-          title: 'Reporting and reproducibility'
-        });
-        return;
-      }
-      // Fallback if shared reporting helper is missing.
-      if(!target || !document || !document.createElement){
-        return;
-      }
-      const panel = document.createElement('details');
-      panel.className = 'stats-report-panel';
-      const summary = document.createElement('summary');
-      summary.textContent = 'Reporting and reproducibility';
-      panel.appendChild(summary);
-      const pre = document.createElement('pre');
-      pre.textContent = (report?.methodsText || '') + (report?.resultsText ? `
-
-  ${report.resultsText}` : '');
-      panel.appendChild(pre);
-      target.appendChild(panel);
+        return reportModel;
     }
 
-    function applyScatterStatsResults(context, stats, settings){
-      const scatterStatsResults = resolveScatterStatsPanelContext(getActiveScatterSessionForState()).target;
-      if(!scatterStatsResults){
-        return;
-      }
+    function buildScatterStatsResults(context, stats, settings){
+      const scatterStatsResults = [];
+      const textNode=text=>({type:'text',text:String(text)});
+      const element=(tag,className,children=[],statsSection)=>({type:'element',tag,
+        ...(className?{className}:{}),...(statsSection?{statsSection}:{}),children});
+      const textElement=(tag,className,text)=>element(tag,className,[textNode(text)]);
+      const scientific=Shared.statsReporting.getPValueFormatScientific({tabId:settings.tabId});
+      const addTable=(target,config)=>{
+        if(!config) return;
+        if(!config.append) target.length=0;
+        target.push(Shared.statsTable.buildPanelNode({...config,pValueScientific:scientific}));
+      };
       const regressionModeValue = settings?.regressionModeValue || 'linear';
       const showLineMaster = !!settings?.showLineMaster;
       const showCI = !!settings?.showCI;
       const showPI = !!settings?.showPI;
       const showDiagnostics = isScatterDiagnosticsEnabled();
       const controlSignature = settings?.controlSignature || null;
-      stats = ensureScatterRegressionForStats(context, stats, settings);
-      cacheScatterStats(context, stats, controlSignature);
       const enteredSummary = context?.inputKind === 'entered-summary-moments-v1';
       const groupedSeriesStats = Array.isArray(stats?.groupedSeriesStats)
         ? stats.groupedSeriesStats
@@ -19067,7 +19775,7 @@
           });
           return row;
         });
-        renderStatsCard(scatterStatsResults,{
+        addTable(scatterStatsResults,{
           caption:`Overall test summary by group (${reportRegressionLabel})` ,
           section:'summary',
           columns:[{ key:'metric', label:'Metric', align:'left' }, ...groupedColumns],
@@ -19125,7 +19833,7 @@
               coefficientRows.push(row);
             });
           });
-          renderStatsCard(scatterStatsResults,{
+          addTable(scatterStatsResults,{
             caption:'Coefficient estimates',
             section:'estimates',
             columns:[{ key:'metric', label:'Metric', align:'left' }, ...groupedColumns],
@@ -19163,48 +19871,27 @@
           });
         });
         if(groupedWarnings.length){
-          const warning = document.createElement('div');
-          warning.className = 'scatter-stat-warning';
-          const warningTitle = document.createElement('strong');
-          warningTitle.textContent = 'Model warnings';
-          warning.appendChild(warningTitle);
-          const warningList = document.createElement('ul');
-          groupedWarnings.forEach(text => {
-            const item = document.createElement('li');
-            item.textContent = text;
-            warningList.appendChild(item);
-          });
-          warning.appendChild(warningList);
-          scatterStatsResults.appendChild(warning);
+          scatterStatsResults.push(element('div','scatter-stat-warning',[
+            textElement('strong',null,'Model warnings'),
+            element('ul',null,groupedWarnings.map(text=>textElement('li',null,text)))
+          ]));
         }
         if(groupedAdvancedSections.size){
-          const advancedDetails = document.createElement('details');
-          advancedDetails.className = 'scatter-model-details';
-          advancedDetails.dataset.statsSection = 'supplementary';
-          const advancedSummary = document.createElement('summary');
-          advancedSummary.textContent = `Additional model details by group (${groupedAdvancedSections.size} sections)`;
-          advancedDetails.appendChild(advancedSummary);
-          const advancedBody = document.createElement('div');
-          advancedBody.className = 'scatter-model-details__body';
-          advancedDetails.appendChild(advancedBody);
-          scatterStatsResults.appendChild(advancedDetails);
+          const advancedBody = [];
+          scatterStatsResults.push(element('details','scatter-model-details',[
+            textElement('summary',null,`Additional model details by group (${groupedAdvancedSections.size} sections)`),
+            element('div','scatter-model-details__body',advancedBody)
+          ],'supplementary'));
           const groupedFitGuidance = [...new Set(groupedReports.map(entry => entry?.detail?.fitGuidance).filter(Boolean))];
           groupedFitGuidance.forEach(text => {
-            const guidance = document.createElement('p');
-            guidance.className = 'scatter-stat-detail-note';
-            guidance.textContent = text;
-            advancedBody.appendChild(guidance);
+            advancedBody.push(textElement('p','scatter-stat-detail-note',text));
           });
           groupedAdvancedSections.forEach(section => {
-            const sectionDetails = document.createElement('details');
-            sectionDetails.className = 'scatter-model-details__section';
-            const sectionSummary = document.createElement('summary');
-            sectionSummary.textContent = `${section.title} (${section.metrics.length} items)`;
-            sectionDetails.appendChild(sectionSummary);
-            const sectionBody = document.createElement('div');
-            sectionBody.className = 'scatter-model-details__body';
-            sectionDetails.appendChild(sectionBody);
-            advancedBody.appendChild(sectionDetails);
+            const sectionBody = [];
+            advancedBody.push(element('details','scatter-model-details__section',[
+              textElement('summary',null,`${section.title} (${section.metrics.length} items)`),
+              element('div','scatter-model-details__body',sectionBody)
+            ]));
             const rows = section.metrics.map(metric => {
               const row = { metric:metric.label };
               groupedColumns.forEach(col => {
@@ -19212,7 +19899,7 @@
               });
               return row;
             });
-            renderStatsCard(sectionBody,{
+            addTable(sectionBody,{
               caption:section.title,
               section:'supplementary',
               columns:[{ key:'metric', label:'Metric', align:'left' }, ...groupedColumns],
@@ -19227,17 +19914,14 @@
                 (entry?.detail?.notes || []).filter(note => note.section === 'diagnostics').map(note => note.text)
               )).filter(Boolean))];
               notes.forEach(note => {
-                const noteEl = document.createElement('p');
-                noteEl.className = 'scatter-stat-detail-note';
-                noteEl.textContent = note;
-                sectionBody.appendChild(noteEl);
+                sectionBody.push(textElement('p','scatter-stat-detail-note',note));
               });
             }
           });
         }
         const groupedGlobalFitRows = buildScatterGroupedCurveComparisonRows(stats?.groupedGlobalFit || null);
         if(Array.isArray(groupedGlobalFitRows) && groupedGlobalFitRows.length){
-          renderStatsCard(scatterStatsResults,{
+          addTable(scatterStatsResults,{
             caption:'Comparison of fitted curves',
             section:'comparisons',
             columns:[
@@ -19252,11 +19936,11 @@
             append:true
           });
         }
-        Shared.statsTable.renderXYComparison(scatterStatsResults,stats.xyComparison,{tabId:getActiveScatterSessionForState()?.tabId,component:'scatter'});
+        addTable(scatterStatsResults,Shared.statsTable.buildXYComparisonConfig(stats.xyComparison,{tabId:settings.tabId,component:'scatter'}));
         const groupedComparisonReport = enteredSummary ? null : stats?.groupedLinearComparison || null;
         const groupedComparisonRows = Array.isArray(groupedComparisonReport?.rows) ? groupedComparisonReport.rows : [];
         if(groupedComparisonRows.length){
-          renderStatsCard(scatterStatsResults,{
+          addTable(scatterStatsResults,{
             caption:'Compare linear regressions (legacy sequential procedure)',
             section:'comparisons',
             columns:[
@@ -19273,7 +19957,7 @@
         }
         const pairwiseComparisonRows = Array.isArray(groupedComparisonReport?.pairwiseRows) ? groupedComparisonReport.pairwiseRows : [];
         if(pairwiseComparisonRows.length){
-          renderStatsCard(scatterStatsResults,{
+          addTable(scatterStatsResults,{
             caption:'Legacy pairwise line comparisons',
             section:'comparisons',
             columns:[
@@ -19292,7 +19976,7 @@
             },
             append:true
           });
-          renderStatsCard(scatterStatsResults,{
+          addTable(scatterStatsResults,{
             caption:'Pairwise comparison notes',
             section:'supplementary',
             columns:[
@@ -19311,7 +19995,7 @@
             append:true
           });
         }
-        scatterLastRegressionSummary = {
+        const lastRegressionSummary = {
           grouped: true,
           series: groupedReports.map(entry => {
             const regression = entry?.detail?.regressionModel || null;
@@ -19321,31 +20005,14 @@
             };
           })
         };
-        if(!enteredSummary && settings?.createResidualView === true){
-          try{
-            upsertScatterGroupedResidualsDataView(context, groupedSeriesStats, {
-              title: 'Residuals',
-              activate: false,
-              reason: 'scatter-grouped-residuals'
-            });
-            upsertScatterGroupedResidualQqDataView(context, groupedSeriesStats, {
-              title: 'Residual QQ',
-              activate: false,
-              reason: 'scatter-grouped-residual-qq'
-            });
-          }catch(err){
-            console.error('scatter grouped residual data view update failed', err);
-          }
-        }
         const groupedReportText = buildScatterReportingText(context, { ...stats, grouped: true }, settings);
         const groupedAnalysisSpec = buildScatterAnalysisSpec(context, { ...stats, grouped: true }, settings, { controlSignature });
-        appendScatterReportPanel(scatterStatsResults, groupedReportText, groupedAnalysisSpec, {
+        const report = scatterReportModel(groupedReportText, groupedAnalysisSpec, {
           figureSummary: buildScatterFigureSummary(context, { ...stats, grouped:true }, settings, {
             groupedReports,
             groupedLinearComparison: groupedComparisonReport
           })
         });
-        Shared.statsReporting?.markPanelCurrent?.(scatterStatsResults);
 
         scatterDebug('Debug: scatter grouped stats computed', {
           groupCount: groupedSeriesStats.length,
@@ -19355,14 +20022,15 @@
           showDiagnostics,
           showLineMaster
         });
-        return;
+        return {lastRegressionSummary,panelModel:Shared.statsReporting.buildPanelModel(
+          scatterStatsResults,{...report,open:settings.reportOpen},{tabId:settings.tabId})};
       }
       const detail = buildScatterStatsDetailReport(context, stats, settings);
       const regressionModel = detail?.regressionModel || null;
-      scatterLastRegressionSummary = typeof regressionTools.createSummary==='function'
+      const lastRegressionSummary = typeof regressionTools.createSummary==='function'
         ? regressionTools.createSummary(regressionModel)
         : null;
-      renderStatsCard(scatterStatsResults,{
+      addTable(scatterStatsResults,{
       caption:regressionModeValue === 'none'
         ? 'Association summary'
         : `Model and association summary (${detail?.regressionLabel || getScatterRegressionModeLabel(regressionModeValue)})`,
@@ -19378,7 +20046,7 @@
         }
       });
       if(Array.isArray(detail?.coefficientRows) && detail.coefficientRows.length){
-        renderStatsCard(scatterStatsResults,{
+        addTable(scatterStatsResults,{
           caption:'Coefficient estimates',
           section:'estimates',
           columns:[
@@ -19400,56 +20068,32 @@
         });
       }
       if(Array.isArray(detail?.warningRows) && detail.warningRows.length){
-        const warning = document.createElement('div');
-        warning.className = 'scatter-stat-warning';
-        const warningTitle = document.createElement('strong');
-        warningTitle.textContent = 'Model warning';
-        warning.appendChild(warningTitle);
-        const warningList = document.createElement('ul');
-        detail.warningRows.forEach(row => {
-          const item = document.createElement('li');
-          item.textContent = String(row.value ?? '');
-          warningList.appendChild(item);
-        });
-        warning.appendChild(warningList);
-        scatterStatsResults.appendChild(warning);
+        scatterStatsResults.push(element('div','scatter-stat-warning',[
+          textElement('strong',null,'Model warning'),
+          element('ul',null,detail.warningRows.map(row=>textElement('li',null,row.value??'')))
+        ]));
       }
       if(Array.isArray(detail?.advancedSections) && detail.advancedSections.length){
-        const advancedDetails = document.createElement('details');
-        advancedDetails.className = 'scatter-model-details';
-        advancedDetails.dataset.statsSection = 'supplementary';
-        const summary = document.createElement('summary');
-        summary.textContent = `Additional model details (${detail.advancedSections.length} sections)`;
-        advancedDetails.appendChild(summary);
-        const body = document.createElement('div');
-        body.className = 'scatter-model-details__body';
-        advancedDetails.appendChild(body);
-        scatterStatsResults.appendChild(advancedDetails);
+        const body = [];
+        scatterStatsResults.push(element('details','scatter-model-details',[
+          textElement('summary',null,`Additional model details (${detail.advancedSections.length} sections)`),
+          element('div','scatter-model-details__body',body)
+        ],'supplementary'));
         detail.advancedSections.forEach(section => {
-          const sectionDetails = document.createElement('details');
-          sectionDetails.className = 'scatter-model-details__section';
-          const sectionSummary = document.createElement('summary');
-          sectionSummary.textContent = `${section.title} (${section.rows.length} items)`;
-          sectionDetails.appendChild(sectionSummary);
-          const sectionBody = document.createElement('div');
-          sectionBody.className = 'scatter-model-details__body';
-          sectionDetails.appendChild(sectionBody);
-          body.appendChild(sectionDetails);
+          const sectionBody = [];
+          body.push(element('details','scatter-model-details__section',[
+            textElement('summary',null,`${section.title} (${section.rows.length} items)`),
+            element('div','scatter-model-details__body',sectionBody)
+          ]));
           if(section.id === 'analysis' && detail.fitGuidance){
-            const guidance = document.createElement('p');
-            guidance.className = 'scatter-stat-detail-note';
-            guidance.textContent = detail.fitGuidance;
-            sectionBody.appendChild(guidance);
+            sectionBody.push(textElement('p','scatter-stat-detail-note',detail.fitGuidance));
           }
           if(section.id === 'diagnostics'){
             (detail.notes || []).filter(note => note.section === 'diagnostics').forEach(note => {
-              const noteEl = document.createElement('p');
-              noteEl.className = 'scatter-stat-detail-note';
-              noteEl.textContent = note.text;
-              sectionBody.appendChild(noteEl);
+              sectionBody.push(textElement('p','scatter-stat-detail-note',note.text));
             });
           }
-          renderStatsCard(sectionBody,{
+          addTable(sectionBody,{
             caption:section.title,
             section:'supplementary',
             columns:[
@@ -19464,33 +20108,17 @@
           });
         });
       }
-      if(!enteredSummary && settings?.createResidualView === true){
-        try{
-          upsertScatterResidualsDataView(context, regressionModel, {
-            title: 'Residuals',
-            activate: false,
-            reason: 'scatter-stats-residuals'
-          });
-          upsertScatterResidualQqDataView(context, regressionModel, {
-            title: 'Residual QQ',
-            activate: false,
-            reason: 'scatter-stats-residual-qq'
-          });
-        }catch(err){
-          console.error('scatter residual data view update failed', err);
-        }
-      }
       const reportText = buildScatterReportingText(context, stats, settings);
       const analysisSpec = buildScatterAnalysisSpec(context, stats, settings, { controlSignature });
-      appendScatterReportPanel(scatterStatsResults, reportText, analysisSpec, {
+      const report = scatterReportModel(reportText, analysisSpec, {
         figureSummary: buildScatterFigureSummary(context, stats, settings, { detail })
       });
 
-      Shared.statsReporting?.markPanelCurrent?.(scatterStatsResults);
-      scatterDebug('Debug: scatter manual stats computed',{ stats, regressionSummary: scatterLastRegressionSummary });
+      return {lastRegressionSummary,panelModel:Shared.statsReporting.buildPanelModel(
+        scatterStatsResults,{...report,open:settings.reportOpen},{tabId:settings.tabId})};
     }
 
-    function runScatterStatsComputation(context){
+    function runScatterStatsComputation(context,{fitPublication,requireLivePredictionFit,isPublicationCurrent,settlePublication}){
       const perfApi = Shared.Performance;
       const statsPerf = perfApi && typeof perfApi.start === 'function'
         ? perfApi.start('scatter.stats', { component: 'scatter', graphType: context?.graphType || null })
@@ -19517,7 +20145,7 @@
         const ownerTabId = String(statsOwnerSession?.tabId || statsSessionMeta?.tabId || '').trim();
         const ownerStillExists = !!statsOwnerSession && (!ownerTabId || !!resolveScatterTab(ownerTabId));
         const contextCurrent = ownerStillExists && isScatterStatsContextCurrent(statsOwnerSession, context);
-        const current = asyncCurrent && ownerStillExists && contextCurrent;
+        const current = asyncCurrent && ownerStillExists && contextCurrent && isPublicationCurrent();
         if(!current && typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
           const currentStatsState = normalizeScatterOwnedStatsState(statsOwnerSession?.state?.stats || null);
           scatterDebug('Debug: scatter stats async result rejected by owner/context guard', {
@@ -19530,25 +20158,14 @@
         }
         return current;
       };
-      if(!scatterStatsResults){
+      if(context.graphType!=='scatter'&&!scatterStatsResults){
         finishStatsPerf({ outcome: 'no-target' });
         return Promise.resolve(false);
       }
       if(context.graphType==='scatter'){
-        if(!validateScatterFitSpecControls()){
-          if(scatterStatsPanelHasRenderedResults()){
-            finishStatsPerf({ outcome: 'fit-spec-invalid-preserved', pointCount: context.points?.length || 0 });
-            return Promise.resolve(false);
-          }
-          clearScatterStatsReportHost();
-          scatterStatsResults.innerHTML='';
-          scatterStatsResults.textContent='Fix fit specification errors before computing statistics.';
-          finishStatsPerf({ outcome: 'fit-spec-invalid', pointCount: context.points?.length || 0 });
-          return Promise.resolve(false);
-        }
         if(context.inputKind==='entered-summary-moments-v1'
           ? !context.groupedSeries?.length : (!Array.isArray(context.points)||context.points.length<3)){
-          if(scatterStatsPanelHasRenderedResults()){
+          if(!isScatterSessionActiveForModuleState(statsOwnerSession)||scatterStatsPanelHasRenderedResults()){
             finishStatsPerf({ outcome: 'insufficient-points-preserved', pointCount: context.points?.length || 0 });
             return Promise.resolve(false);
           }
@@ -19561,11 +20178,19 @@
         const settings = buildScatterStatsRenderSettings(statsOwnerSession);
         const { regressionModeValue, fitMethodValue, fitSpec, controlSignature,
           associationSelection: methodSelection, associationMethod: resolvedAssociationMethod } = settings;
-        settings.createResidualView = settings.showDiagnostics;
+        const completeFit = stats => {
+          const accepted = ensureScatterRegressionForStats(context,
+            stats===context.precomputedStats?cloneScatterStatsForPayload(stats):stats,settings);
+          const result=buildScatterStatsResults(context,accepted,settings);
+          return {...result,acceptedStats:accepted,
+            residualOutputRows:planScatterResidualOutputs(context,accepted),
+            precomputedStats:cloneScatterStatsForPayload(accepted),precomputedSignature:controlSignature};
+        };
+        const xyFitCache=fitPublication.cache;
         if(context.inputKind === 'entered-summary-moments-v1'){
           const series = context.groupedSeries.map(entry => ({ ...entry, sourceIndex: entry.datasetIndex, name: entry.label }));
           const fitted = regressionTools.fitSummarySeries(series, { mode: regressionModeValue, method: fitMethodValue,
-            fitSpec, alpha: getScatterStatsAlpha() });
+            fitSpec, alpha: getScatterStatsAlpha(statsOwnerSession),xyFitCache });
           if(!fitted.ok){
             clearScatterStatsOutputs(fitted.message);
             finishStatsPerf({ outcome: 'summary-fit-rejected' });
@@ -19578,22 +20203,23 @@
               pointCount: entry.points.length, r2: regression?.metrics.r2, regression,
               ...(!result.ok?{fitResult:result}:{}) } };
           });
-          applyScatterStatsResults(context, { inputKind: context.inputKind, associationMethod: 'none', associationSelection: 'none',
-            grouped: true, groupedSeriesStats, pointCount: context.points.length, regression: null }, settings);
+          const completed=completeFit({ inputKind: context.inputKind, associationMethod: 'none', associationSelection: 'none',
+            grouped: true, groupedSeriesStats, pointCount: context.points.length, regression: null });
           finishStatsPerf({ outcome: 'sync-summary', groupCount: groupedSeriesStats.length });
-          return Promise.resolve(true);
+          return Promise.resolve(completed);
         }
         const groupedSeries = Array.isArray(context.groupedSeries) ? context.groupedSeries : [];
         const groupedRegressionMode = groupedSeries.length > 1;
         if(groupedRegressionMode){
           let groupedStats = context.precomputedStats;
-          const canReuseGroupedStats = !!groupedStats
+          const canReuseGroupedStats = !requireLivePredictionFit&&!!groupedStats
             && context.precomputedSignature === controlSignature
             && Array.isArray(groupedStats?.groupedSeriesStats);
           if(!canReuseGroupedStats){
             const groupedSeriesStatsSeparate = fitScatterSeparateSeries(groupedSeries,
               statsOwnerSession, fitSpec, (points, options) => computeScatterStats(points, resolvedAssociationMethod, {
                 ...options, associationSelection: methodSelection,
+                observationUnit:context.observationUnit,xyFitCache,
                 regressionMode: regressionModeValue, fitMethod: fitMethodValue
               }));
             const groupedGlobalFit = settings.comparisonIntent!=='legacy' || isScatterGroupedLinearComparisonEligible(regressionModeValue,fitMethodValue,fitSpec)
@@ -19611,7 +20237,7 @@
               : groupedSeriesStatsSeparate;
             const groupedLinearComparison = settings.comparisonIntent==='legacy' && isScatterGroupedLinearComparisonEligible(regressionModeValue, fitMethodValue, fitSpec)
               ? buildScatterGroupedComparisonReport(groupedSeriesStatsSeparate, {
-                  alpha: getScatterStatsAlpha()
+                  alpha: getScatterStatsAlpha(statsOwnerSession)
                 })
               : null;
             const methodLabel = groupedSeriesStats
@@ -19631,29 +20257,35 @@
               regression: null
             };
           }
-          applyScatterStatsResults(context, groupedStats, settings);
+          const completed=completeFit(groupedStats);
           finishStatsPerf({ outcome: canReuseGroupedStats ? 'sync-grouped-cached' : 'sync-grouped', pointCount: context.points.length, groupCount: groupedSeries.length });
-          return Promise.resolve(true);
+          return Promise.resolve(completed);
         }
         let stats=context.precomputedStats;
-        if(!stats || context.precomputedSignature!==controlSignature){
+        if(requireLivePredictionFit||!stats || context.precomputedSignature!==controlSignature){
           const canUseWorkerForAssociation = resolvedAssociationMethod === 'pearson' || resolvedAssociationMethod === 'spearman';
           const useWorker = canUseWorkerForAssociation && shouldUseScatterStatsWorker(context.points, regressionModeValue, fitMethodValue);
           if(useWorker){
             const contextVersion = context.version;
+            const fitAdmission=regressionTools.planRawXYFit(context.points,{
+              mode:regressionModeValue,method:fitMethodValue,fitSpec,observationUnit:context.observationUnit});
             const payload = {
               points: context.points,
               method: resolvedAssociationMethod,
               regressionMode: regressionModeValue,
               fitMethod: fitMethodValue,
+              observationUnit:context.observationUnit,
               fitSpec,
               domain: context.domain || null,
               sampleCount: regressionModeValue === 'linear' ? 60 : 160,
+              requestXYFitTransfer:!!fitAdmission,
+              xyFitTransfer:xyFitCache?.exportLiveTransfer(fitAdmission)||null,
               debug: (typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled())
             };
             scatterDebug('Debug: scatter stats worker scheduled',{ pointCount: context.points.length, regressionMode: regressionModeValue });
             return runScatterStatsWorker(payload, statsOwnerSession)
-              .then(result => {
+              .then(async result => {
+                await settlePublication();
                 if(!isCurrentStatsApplyContext()){
                   const currentStatsState = normalizeScatterOwnedStatsState(statsOwnerSession?.state?.stats || null);
                   scatterDebug('Debug: scatter stats worker result ignored',{ reason:'stale-context', contextVersion, current: currentStatsState.contextVersion });
@@ -19662,24 +20294,26 @@
                 if(!result || typeof result !== 'object'){
                   throw new Error('Scatter stats worker returned empty result');
                 }
+                // The live job's owner/context guard has passed. Admit only
+                // the worker's exact numerical proof; never persist transport.
+                const {xyFitTransfer,xyFitCacheStats:_transferStats,...workerStats}=result;
+                if(xyFitTransfer) xyFitCache?.acceptLiveTransfer(fitAdmission,xyFitTransfer);
+                result=workerStats;
                 result.associationSelection = methodSelection;
                 result.associationMethod = resolvedAssociationMethod;
                 stats = result;
-                context.precomputedStats = cloneScatterStatsForPayload(stats);
-                context.precomputedSignature = controlSignature;
-                context.lastRegressionSummary = regressionTools.createSummary(stats?.regression || null);
+                const completed=completeFit(stats);
                 if(isScatterSessionActiveForModuleState(statsOwnerSession)){
-                  applyScatterStatsResults(context, stats, settings);
                   scatterDebug('Debug: scatter stats worker applied',{ pointCount: context.points.length, regressionMode: regressionModeValue, tabId: statsOwnerSession?.tabId || null });
                 }else{
                   scatterDebug('Debug: scatter stats worker stored for inactive owner',{ pointCount: context.points.length, regressionMode: regressionModeValue, tabId: statsOwnerSession?.tabId || null });
                 }
-                return true;
-              })
-              .catch(err => {
+                return completed;
+              }, async err => {
                 if(Shared.Workers?.isCancellationError?.(err)){
                   return false;
                 }
+                await settlePublication();
                 if(!isCurrentStatsApplyContext()){
                   scatterDebug('Debug: scatter stats worker failure ignored',{ reason:'stale-session', message: err?.message || String(err) });
                   return false;
@@ -19689,16 +20323,11 @@
                   associationSelection: methodSelection,
                   regressionMode: regressionModeValue,
                   fitMethod: fitMethodValue,
+                  observationUnit:context.observationUnit,xyFitCache,
                   fitSpec,
                   domain: context.domain || null
                 });
-                context.precomputedStats = cloneScatterStatsForPayload(stats);
-                context.precomputedSignature = controlSignature;
-                context.lastRegressionSummary = regressionTools.createSummary(stats?.regression || null);
-                if(isScatterSessionActiveForModuleState(statsOwnerSession)){
-                  applyScatterStatsResults(context, stats, settings);
-                }
-                return true;
+                return completeFit(stats);
               })
               .finally(() => {
                 finishStatsPerf({ outcome: 'worker', pointCount: context.points.length });
@@ -19708,15 +20337,17 @@
             associationSelection: methodSelection,
             regressionMode: regressionModeValue,
             fitMethod: fitMethodValue,
+            observationUnit:context.observationUnit,xyFitCache,
             fitSpec,
             domain: context.domain || null
           });
         }
-        applyScatterStatsResults(context, stats, settings);
+        const completed=completeFit(stats);
         finishStatsPerf({ outcome: 'sync', pointCount: context.points.length });
+        return Promise.resolve(completed);
       }else{
         renderScatterSignificanceSummary(context);
-        scatterLastRegressionSummary=null;
+        context.lastRegressionSummary=scatterLastRegressionSummary=null;
         finishStatsPerf({ outcome: 'summary-only' });
       }
       return Promise.resolve(true);
@@ -19836,53 +20467,12 @@
 
     const scatterDebugEnabled=()=>typeof Shared.isDebugEnabled==='function'&&Shared.isDebugEnabled();
 
-    function ensureScatterLogWarningElement(){
-      if(scatterLogWarningEl&&scatterLogWarningEl.isConnected){
-        return scatterLogWarningEl;
-      }
-      const host=(scatterLogY?.closest('.config-panel__fieldset'))||(scatterLogX?.closest('fieldset'));
-      if(!host){
-        if(scatterDebugEnabled()){
-          console.debug('Debug: scatter log warning host unavailable');
-        }
-        return null;
-      }
-      const existing = host.querySelector('[data-log-domain-warning]');
-      if(existing){ scatterLogWarningEl = existing; return existing; }
-      const el=global.document.createElement('div');
-      el.className='config-panel__warning scatter-log-warning';
-      el.setAttribute('role','alert');
-      el.setAttribute('aria-live','polite');
-      el.hidden=true;
-      host.appendChild(el);
-      scatterLogWarningEl=el;
-      if(scatterDebugEnabled()){
-        console.debug('Debug: scatter log warning element created');
-      }
-      return scatterLogWarningEl;
-    }
-
     function showScatterLogWarning(message){
-      const el=ensureScatterLogWarningElement();
-      if(!el){
-        return;
-      }
-      el.textContent=message;
-      el.hidden=false;
-      if(scatterDebugEnabled()){
-        console.debug('Debug: scatter log warning shown',{ message });
-      }
+      chartStyle.setLogValidationWarning(scatterLogY?.closest('fieldset') || scatterLogX?.closest('fieldset'), message);
     }
 
     function clearScatterLogWarning(){
-      if(!scatterLogWarningEl){
-        return;
-      }
-      scatterLogWarningEl.textContent='';
-      scatterLogWarningEl.hidden=true;
-      if(scatterDebugEnabled()){
-        console.debug('Debug: scatter log warning cleared');
-      }
+      showScatterLogWarning('');
     }
 
     function applyScatterLogValidationFailure(axis, validation, context){
@@ -20758,7 +21348,11 @@
                 if(!isAdvisorOwnerCurrent()){
                   return;
                 }
-                advisorState.modelOptionsOpen = modelOptions.open === true;
+                const open = modelOptions.open === true;
+                // Native details dispatches toggle after projection as well as
+                // after a gesture. An unchanged projection is not a user edit.
+                if(open === advisorState.modelOptionsOpen) return;
+                advisorState.modelOptionsOpen = open;
                 setScatterAdvisorState(advisorState, advisorSession);
                 persistTabState('stats-advisor-model-options-toggle', advisorSession);
               });
@@ -20794,29 +21388,19 @@
           actions.className='stats-advisor__actions';
           const applyBtn=document.createElement('button');
           applyBtn.type='button';
+          applyBtn.dataset.undoIgnore='1';
+          applyBtn.dataset.sessionIgnoreDirty='1';
           applyBtn.textContent='Apply recommendation';
           applyBtn.disabled=!recommendation.ready;
           applyBtn.addEventListener('click', () => {
             view.apply({
               readContext:readCurrentContext, decide:computeScatterAdvisorRecommendation,
               refresh:() => renderScatterStatsAdvisor(advisorSession),
-              commit:(recommendation) => {
-                setScatterAnalysisSettings(advisorSession,{
+              commit:(recommendation) => commitScatterScientificSetting(advisorSession,{
                   statType:recommendation.statsMethod, regressionMode:recommendation.regression,
                   fitMethod:recommendation.fitMethod, showLine:!!recommendation.showLine,
                   showPlotStats:!!recommendation.showLineStats, showCI:!!recommendation.showIntervals, showPI:!!recommendation.showIntervals
-                });
-                projectScatterAnalysisSettings(advisorSession);
-                syncScatterRegressionOptions();
-                updateCIEnabled();
-                advisorState.lastApplied={ ...recommendation };
-
-                setScatterAdvisorState(advisorState, advisorSession);
-                persistTabState('stats-advisor-apply', advisorSession);
-                scheduleScatterViewRefresh('stats-advisor-apply', { tabId: advisorSession?.tabId || null, renderImpact: 'analysis' });
-                renderScatterStatsAdvisor(advisorSession);
-                requestScatterStatsContextRefresh('stats-advisor-apply', advisorSession);
-              }
+                },recommendation)
             });
           });
           actions.appendChild(applyBtn);
@@ -20903,165 +21487,12 @@
     };
 
 
-    function areScatterLabelSetsEqual(nextSet, prevSet){
-      if(!prevSet || !nextSet || prevSet.size !== nextSet.size){
-        return false;
-      }
-      for(const label of nextSet){
-        if(!prevSet.has(label)){
-          return false;
-        }
-      }
-      return true;
-    }
-
-    function ensureScatterLabelColors(labels, meta){
-      if(scatterCurrentGraphType!=='scatter'){
-        return;
-      }
-      const labelSet = meta?.labelSet || new Set(labels);
-      const perfApi = Shared.Performance;
-      const perfSpan = perfApi?.start('scatter.labels.colors', {
-        component: 'scatter',
-        labels: Array.isArray(labels) ? labels.length : 0
-      });
-      const debugEnabled = typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();
-      const isSameSet = scatterLabelCache.colorsValid && areScatterLabelSetsEqual(labelSet, scatterLabelCache.colorsSet);
-      if(isSameSet){
-        if(perfApi && perfSpan){
-          perfApi.end(perfSpan, {
-            component: 'scatter',
-            labels: Array.isArray(labels) ? labels.length : 0,
-            created: 0,
-            pruned: 0,
-            total: labelSet.size,
-            skipped: true
-          });
-        }
-        scatterLabelCache.colorsSet = labelSet;
-        if(debugEnabled){
-          scatterDebug('Debug: ensureScatterLabelColors skipped (unchanged)', { count: labelSet.size });
-        }
-        return;
-      }
-      let createdCount = 0;
-      let prunedCount = 0;
-      const sampleLimit = 5;
-      const createdSamples = debugEnabled ? [] : null;
-      const prunedSamples = debugEnabled ? [] : null;
-      const labelPalette = getActiveScatterPalette({
-        tabId: getScatterProjectionTabId() || null
-      });
-      const labelPaletteCount = Math.max(1, labelPalette.length);
-      labels.forEach((lab,i)=>{
-        if(!scatterLabelColors[lab]){
-          scatterLabelColors[lab]=labelPalette[i % labelPaletteCount] || '#0000ff';
-          createdCount += 1;
-          if(createdSamples && createdSamples.length < sampleLimit){
-            createdSamples.push({ label: lab, color: scatterLabelColors[lab] });
-          }
-        }
-      });
-      Object.keys(scatterLabelColors).forEach(existing=>{
-        if(!labelSet.has(existing)){
-          delete scatterLabelColors[existing];
-          prunedCount += 1;
-          if(prunedSamples && prunedSamples.length < sampleLimit){
-            prunedSamples.push(existing);
-          }
-        }
-      });
-      const totalCount = Object.keys(scatterLabelColors).length;
-      scatterLabelCache.colorsSet = labelSet;
-      scatterLabelCache.colorsValid = true;
-      if(debugEnabled){
-        if(createdSamples && createdSamples.length){
-          createdSamples.forEach(entry => scatterDebug('Debug: scatter default label color applied', entry));
-        }
-        if(prunedSamples && prunedSamples.length){
-          prunedSamples.forEach(label => scatterDebug('Debug: scatter label color pruned', { label }));
-        }
-      }
-      if(perfApi && perfSpan){
-        perfApi.end(perfSpan, {
-          component: 'scatter',
-          labels: Array.isArray(labels) ? labels.length : 0,
-          created: createdCount,
-          pruned: prunedCount,
-          total: totalCount
-        });
-      }
-      scatterDebug('Debug: ensureScatterLabelColors sync complete',{count: totalCount, created: createdCount, pruned: prunedCount});
-    }
-
     function sanitizeScatterLabelShape(value, index){
       if(SCATTER_SHAPE_VALUES.has(value)){
         return value;
       }
       const safeIndex = Number.isInteger(index) ? index : 0;
       return SCATTER_SHAPE_DEFAULTS[safeIndex % SCATTER_SHAPE_DEFAULTS.length];
-    }
-
-    function compactScatterLabelMapForPayload(mapValue, defaults, mapName){
-      if(!mapValue || typeof mapValue !== 'object' || Array.isArray(mapValue)){
-        return {};
-      }
-      const keys = Object.keys(mapValue);
-      if(!keys.length){
-        return {};
-      }
-      if(keys.length < 1000 || !Array.isArray(defaults) || !defaults.length){
-        return { ...mapValue };
-      }
-      const compact = {};
-      let pruned = 0;
-      for(let i = 0; i < keys.length; i += 1){
-        const key = keys[i];
-        const value = mapValue[key];
-        const defaultValue = defaults[i % defaults.length];
-        if(value === defaultValue){
-          pruned += 1;
-          continue;
-        }
-        compact[key] = value;
-      }
-      scatterDebug('Debug: scatter payload label map compacted', {
-        map: mapName || 'labels',
-        total: keys.length,
-        pruned,
-        kept: keys.length - pruned
-      });
-      return compact;
-    }
-
-    function ensureScatterLabelShapes(labels, meta){
-      if(scatterCurrentGraphType!=='scatter'){
-        scatterLabelShapes = {};
-        scatterLabelCache.shapesSet = null;
-        scatterLabelCache.shapesValid = false;
-        return;
-      }
-      const labelSet = meta?.labelSet || new Set(labels);
-      const isSameSet = scatterLabelCache.shapesValid && areScatterLabelSetsEqual(labelSet, scatterLabelCache.shapesSet);
-      if(isSameSet){
-        scatterLabelCache.shapesSet = labelSet;
-        scatterDebug('Debug: ensureScatterLabelShapes skipped (unchanged)', { count: labelSet.size });
-        return;
-      }
-      labels.forEach((lab, idx)=>{
-        if(!lab){ return; }
-        const sanitized = sanitizeScatterLabelShape(scatterLabelShapes[lab], idx);
-        scatterLabelShapes[lab] = sanitized;
-      });
-      Object.keys(scatterLabelShapes).forEach(existing=>{
-        if(!labelSet.has(existing)){
-          delete scatterLabelShapes[existing];
-        }
-      });
-      const totalCount = Object.keys(scatterLabelShapes).length;
-      scatterLabelCache.shapesSet = labelSet;
-      scatterLabelCache.shapesValid = true;
-      scatterDebug('Debug: ensureScatterLabelShapes sync complete',{count: totalCount});
     }
 
     function computeScatterLabelDistribution(points){
@@ -21106,100 +21537,9 @@
       return scatterPointCanvasSupported;
     }
 
-    function appendScatterPointCanvasShapePath(ctx, shape, x, y, radius){
-      const safeRadius = Math.max(0.2, Number(radius) || 0.2);
+    function appendScatterPointCanvasShapePath(ctx, shape, x, y, radius, fixedSize){
       const normalized = SCATTER_SHAPE_VALUES.has(shape) ? shape : 'circle';
-      if(normalized === 'square'){
-        ctx.rect(x - safeRadius, y - safeRadius, safeRadius * 2, safeRadius * 2);
-        return;
-      }
-      if(normalized === 'triangle' || normalized === 'triangle-down'){
-        const top = normalized === 'triangle-down' ? y + safeRadius : y - safeRadius;
-        const bottom = normalized === 'triangle-down' ? y - safeRadius : y + safeRadius;
-        ctx.moveTo(x, top);
-        ctx.lineTo(x + safeRadius, bottom);
-        ctx.lineTo(x - safeRadius, bottom);
-        ctx.closePath();
-        return;
-      }
-      if(normalized === 'diamond'){
-        const halfExtent = symbolGeometry.resolveEqualAreaHalfExtent(normalized, safeRadius);
-        ctx.moveTo(x, y - halfExtent);
-        ctx.lineTo(x + halfExtent, y);
-        ctx.lineTo(x, y + halfExtent);
-        ctx.lineTo(x - halfExtent, y);
-        ctx.closePath();
-        return;
-      }
-      if(normalized === 'cross'){
-        const size = Math.max(safeRadius * 2, 2);
-        const half = size / 2;
-        const bar = Math.max(size / 3, 2);
-        const hb = bar / 2;
-        const top = y - half;
-        const bottom = y + half;
-        const left = x - half;
-        const right = x + half;
-        ctx.moveTo(left, top + hb);
-        ctx.lineTo(left + hb, top);
-        ctx.lineTo(x, y - hb);
-        ctx.lineTo(right - hb, top);
-        ctx.lineTo(right, top + hb);
-        ctx.lineTo(x + hb, y);
-        ctx.lineTo(right, bottom - hb);
-        ctx.lineTo(right - hb, bottom);
-        ctx.lineTo(x, y + hb);
-        ctx.lineTo(left + hb, bottom);
-        ctx.lineTo(left, bottom - hb);
-        ctx.lineTo(x - hb, y);
-        ctx.closePath();
-        return;
-      }
-      if(normalized === 'plus'){
-        const size = Math.max(safeRadius * 2, 2);
-        const half = size / 2;
-        const bar = Math.max(size / 3, 2);
-        const hb = bar / 2;
-        ctx.moveTo(x - hb, y - half);
-        ctx.lineTo(x + hb, y - half);
-        ctx.lineTo(x + hb, y - hb);
-        ctx.lineTo(x + half, y - hb);
-        ctx.lineTo(x + half, y + hb);
-        ctx.lineTo(x + hb, y + hb);
-        ctx.lineTo(x + hb, y + half);
-        ctx.lineTo(x - hb, y + half);
-        ctx.lineTo(x - hb, y + hb);
-        ctx.lineTo(x - half, y + hb);
-        ctx.lineTo(x - half, y - hb);
-        ctx.lineTo(x - hb, y - hb);
-        ctx.closePath();
-        return;
-      }
-      if(normalized === 'asterisk'){
-        symbolGeometry.appendAsteriskPath(ctx,x,y,safeRadius);
-        return;
-      }
-      if(normalized === 'star'){
-        const innerRadius = Math.max(safeRadius * 0.45, 1);
-        for(let k = 0; k < 5; k += 1){
-          const a = (Math.PI * 2 * k) / 5 - Math.PI / 2;
-          const outerX = x + Math.cos(a) * safeRadius;
-          const outerY = y + Math.sin(a) * safeRadius;
-          const b = a + Math.PI / 5;
-          const innerX = x + Math.cos(b) * innerRadius;
-          const innerY = y + Math.sin(b) * innerRadius;
-          if(k === 0){
-            ctx.moveTo(outerX, outerY);
-          }else{
-            ctx.lineTo(outerX, outerY);
-          }
-          ctx.lineTo(innerX, innerY);
-        }
-        ctx.closePath();
-        return;
-      }
-      ctx.moveTo(x + safeRadius, y);
-      ctx.arc(x, y, safeRadius, 0, Math.PI * 2);
+      symbolGeometry.appendXYMarkerPath(ctx,normalized,x,y,radius,{fixed:fixedSize===true,profile:'canvas'});
     }
 
     function expandScatterPointCanvasBounds(bounds, padding){
@@ -21316,7 +21656,8 @@
           bucket.shape,
           point.x - bounds.minX,
           point.y - bounds.minY,
-          point.r
+          point.r,
+          bucket.fixedSize
         );
       }
       if(bucket.fill && bucket.fill !== 'none'){
@@ -21336,10 +21677,13 @@
     function createScatterPointCanvasMarkerSprite(bucket, dpr){
       const doc = global.document;
       const shape = bucket?.shape || 'circle';
-      const radius = Math.max(0.2, Number(bucket?.radius) || 0.2);
+      const radius = bucket?.fixedSize === true ? Math.max(0,Number(bucket.radius)||0)
+        : Math.max(0.2, Number(bucket?.radius) || 0.2);
       const strokeWidth = Math.max(0, Number(bucket?.strokeWidth) || 0);
       const edgePadding = 2;
-      const halfSize = radius + (strokeWidth * 0.5) + edgePadding;
+      const halfExtent = bucket?.fixedSize === true
+        ? symbolGeometry.fixedMarkerHalfExtent(shape,radius) : radius;
+      const halfSize = halfExtent + (strokeWidth * 0.5) + edgePadding;
       const cssSize = Math.max(1, Math.ceil(halfSize * 2));
       const canvas = doc && typeof doc.createElement === 'function'
         ? doc.createElement('canvas')
@@ -21357,7 +21701,7 @@
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
       const center = cssSize / 2;
       ctx.beginPath();
-      appendScatterPointCanvasShapePath(ctx, shape, center, center, radius);
+      appendScatterPointCanvasShapePath(ctx, shape, center, center, radius,bucket.fixedSize);
       if(bucket.fill && bucket.fill !== 'none'){
         ctx.fillStyle = bucket.fill;
         ctx.globalAlpha = Math.max(0, Math.min(1, Number(bucket.fillOpacity)));
@@ -21462,7 +21806,7 @@
           const segments = [];
           for(let position = 0; position < indices.length; position += 1){
             const pointIndex = indices[position];
-            const segment = buildScatterVectorMarkerSegment(bucket.shape,cxValues[pointIndex],cyValues[pointIndex],bucket.radius);
+            const segment = buildScatterVectorMarkerSegment(bucket.shape,cxValues[pointIndex],cyValues[pointIndex],bucket.radius,bucket.fixedSize);
             if(segment){
               segments.push(segment);
             }
@@ -21486,6 +21830,7 @@
             cx: point.x,
             cy: point.y,
             radius: point.r,
+            fixedSize: bucket.fixedSize,
             fill: bucket.fill,
             stroke: bucket.stroke,
             strokeWidth: bucket.strokeWidth,
@@ -21643,6 +21988,14 @@
       if(shouldCancel?.()){
         return false;
       }
+      const vectorGeometry = indexed
+        ? {mode:'indexed',buckets,
+          cxValues:options.cxValues instanceof Float64Array ? options.cxValues : Float64Array.from(options.cxValues),
+          cyValues:options.cyValues instanceof Float64Array ? options.cyValues : Float64Array.from(options.cyValues),
+          appearance:options.appearance || null}
+        : {mode:'buckets',buckets,appearance:options.appearance || null};
+      // Validate the complete publication before attaching the bitmap.
+      if(!Shared.renderCacheSchema.attachSceneCapability(group,'scatter-points','marker-vector-geometry',vectorGeometry)) return false;
       foreignObject.appendChild(canvas);
       group.appendChild(foreignObject);
       group.setAttribute('data-render-mode', 'canvas');
@@ -21653,15 +22006,6 @@
       if(indexed){
         group.setAttribute('data-canvas-indexed-points', String(spritePointCount));
       }
-      group.__scatterCanvasVectorExportState = indexed
-        ? {
-            mode: 'indexed',
-            buckets,
-            cxValues: options.cxValues,
-            cyValues: options.cyValues,
-            appearance: options.appearance || null
-          }
-        : { mode: 'buckets', buckets, appearance: options.appearance || null };
       return true;
     }
 
@@ -21681,72 +22025,17 @@
       });
     }
 
-    function copyScatterCanvasPixels(sourceRoot, targetRoot){
-      const sourceCanvases = Array.from(sourceRoot?.querySelectorAll?.('canvas') || []);
-      const targetCanvases = Array.from(targetRoot?.querySelectorAll?.('canvas') || []);
-      if(!sourceCanvases.length || sourceCanvases.length !== targetCanvases.length){
-        return false;
-      }
-      let copied = false;
-      for(let i = 0; i < sourceCanvases.length; i += 1){
-        const source = sourceCanvases[i];
-        const target = targetCanvases[i];
-        const width = Number(source?.width) || 0;
-        const height = Number(source?.height) || 0;
-        if(!source || !target || !(width > 0) || !(height > 0)){
-          return false;
-        }
-        target.width = width;
-        target.height = height;
-        target.style.width = source.style.width || target.style.width;
-        target.style.height = source.style.height || target.style.height;
-        const ctx = target.getContext?.('2d');
-        if(!ctx){
-          return false;
-        }
-        ctx.clearRect(0, 0, width, height);
-        ctx.drawImage(source, 0, 0);
-        copied = true;
-      }
-      return copied;
-    }
-
     function reuseScatterCanvasPointLayerDuringLiveResize(previousSvg, targetLayer, nextMargin, nextPlotW, nextPlotH){
-      if(!previousSvg || !targetLayer || !nextMargin){
-        return false;
-      }
-      const previousLayer = previousSvg.querySelector?.('g[data-layer="points"][data-render-mode="canvas"], g[data-layer="points"][data-render-mode="canvas-resize-reused"]') || null;
-      if(!previousLayer){
-        return false;
-      }
-      const prevLeft = Number(previousSvg.dataset.scatterPlotLeft);
-      const prevTop = Number(previousSvg.dataset.scatterPlotTop);
-      const prevW = Number(previousSvg.dataset.scatterPlotW);
-      const prevH = Number(previousSvg.dataset.scatterPlotH);
-      if(!Number.isFinite(prevLeft) || !Number.isFinite(prevTop) || !(prevW > 0) || !(prevH > 0) || !(nextPlotW > 0) || !(nextPlotH > 0)){
-        return false;
-      }
-      const clone = previousLayer.cloneNode(true);
-      if(!clone || !copyScatterCanvasPixels(previousLayer, clone)){
-        return false;
-      }
-      const scaleX = nextPlotW / prevW;
-      const scaleY = nextPlotH / prevH;
-      const translateX = (Number(nextMargin.left) || 0) - prevLeft * scaleX;
-      const translateY = (Number(nextMargin.top) || 0) - prevTop * scaleY;
-      clone.setAttribute('data-render-mode', 'canvas-resize-reused');
-      clone.setAttribute('data-resize-reused', 'true');
-      clone.setAttribute('transform', `translate(${translateX} ${translateY}) scale(${scaleX} ${scaleY})`);
-      targetLayer.appendChild(clone);
-      targetLayer.setAttribute('data-render-mode', 'canvas-resize-reused');
-      targetLayer.setAttribute('data-resize-reused', 'true');
-      scatterDebug('Debug: scatter canvas point layer reused during live resize', {
-        prevW,
-        prevH,
-        nextPlotW,
-        nextPlotH
+      return Shared.resizer.reuseCanvasLayerDuringLiveResize({
+        previousSvg,
+        targetGroup: targetLayer,
+        sourceSelector: 'g[data-layer="points"][data-render-mode="canvas"], g[data-layer="points"][data-render-mode="canvas-resize-reused"]',
+        metricKeys: {
+          left: 'scatterPlotLeft', top: 'scatterPlotTop',
+          width: 'scatterPlotW', height: 'scatterPlotH'
+        },
+        nextMargin, nextPlotW, nextPlotH
       });
-      return true;
     }
 
     function createBubbleRadiusScaler(points, baseRadius){
@@ -21805,6 +22094,7 @@
             datasetIndex: point?.datasetIndex ?? null,
             plotObjectId: point?.plotObjectId ?? null,
             nativeDatasetId: point?.nativeDatasetId ?? null,
+            ...(point?.sourceDataset ? {sourceDataset:point.sourceDataset} : {}),
             points: []
           });
         }
@@ -21838,13 +22128,19 @@
         if(!Shared.summaryData.supportsXYMeanRegression('scatter', snapshot.schema)){
           return { ...base, observationError: 'Regression requires entered means, SD or SEM, and N.' };
         }
-        const input = Shared.summaryData.xyMeanInput(snapshot, 'scatter');
+        const prediction=regressionTools.normalizeXYPredictionSettings(options.predictionSettings);
+        const input = Shared.summaryData.xyMeanInput(snapshot, 'scatter',{
+          includeUnknowns:prediction.enabled&&prediction.includeUnknowns,
+          observationUnit:options.summaryObservationUnit==='mean'?'mean':'individual'});
         const groupedSeries = input.series.filter(entry=>entry.points.length||entry.invalidRows.length).map(entry => ({
           id: `group:${entry.datasetIndex}`, label: entry.name, datasetIndex: entry.datasetIndex,
-          points: entry.points, invalidRows:entry.invalidRows
+          points: entry.points, invalidRows:entry.invalidRows,
+          ...(entry.sourceDataset ? {sourceDataset:entry.sourceDataset} : {})
         }));
         const points = groupedSeries.flatMap(entry => entry.points);
         return { ...base, groupedSeries, points, domain: scatterObservedDomain(points),
+          ...(prediction.enabled?{predictionSeries:input.series.map(entry=>({...entry,label:entry.name})),
+            sourceEvidence:snapshot.sourceEvidence,observationUnit:options.summaryObservationUnit==='mean'?'mean':'individual'}:{}),
           pointSummary: summarizeScatterPoints(points) };
       }
       const visiblePoints = Array.isArray(options.points) ? options.points : [];
@@ -21886,6 +22182,8 @@
           pointName: point?.pointName || point?.label || '',
           sourceRow: point?.sourceRow ?? point?.rowIndex ?? null,
           sourceColumn: point?.sourceColumn ?? null,
+          ...(point?.sourceDataset ? {sourceDataset:point.sourceDataset} : {}),
+          ...(point?.sourceBinding ? {sourceBinding:point.sourceBinding} : {}),
           replicateIndex: point?.replicateIndex ?? null,
           ...(Array.isArray(point.replicates) ? { replicates: point.replicates,
             replicateIndices: point.replicateIndices, sourceColumns: point.sourceColumns } : {}),
@@ -21897,11 +22195,17 @@
       const groupedSeries = options.groupedScatterActive
         ? buildScatterGroupedStatsSeries(points)
         : [];
+      const prediction=regressionTools.normalizeXYPredictionSettings(options.predictionSettings);
+      const predictionSeries=prediction.enabled
+        ? regressionTools.collectRawXYPredictionSeries({datasets:options.predictionDatasets,
+          points,targets:options.predictionTargets}) : null;
       return {
         graphType: 'scatter',
         tabId: options.tabId || null,
         points,
         sourceRows,
+        ...(prediction.enabled?{predictionSeries,sourceEvidence:options.sourceEvidence}:{}),
+        ...(!options.groupedScatterActive && points[0]?.sourceDataset ? {sourceDataset:points[0].sourceDataset} : {}),
         groupedScatterActive: !!options.groupedScatterActive,
         observationUnit,
         pointSummary: summarizeScatterPoints(points),
@@ -21987,17 +22291,13 @@
         yMajorTickLength,
         tickGap,
         yTitleSeparation,
+        axisStrokeWidth,
         plotTranslation,
         info
       } = context;
       const positions = scatterLabelsState?.positions || {};
       const titleShiftX = Number(plotTranslation?.x) || 0;
       const titleShiftY = Number(plotTranslation?.y) || 0;
-      const updatePosition = (key, position, reason) => {
-        const nextPositions = cloneSimple(getScatterLabelsState(drawSession).positions) || {};
-        nextPositions[key] = position;
-        updateScatterDrawLabels({ positions: nextPositions }, reason);
-      };
       const bindEditableLabel = ({
         node,
         stateKey,
@@ -22006,6 +22306,7 @@
         refreshReason,
         axis = null
       }) => {
+        if(stateKey==='title') return bindScatterInlineTextInteraction(node,drawSession,stateKey);
         let editInitialValue = stateKey === 'title'
           ? String(scatterLabelsState?.[stateKey] ?? '')
           : (scatterLabelsState?.[stateKey] != null ? String(scatterLabelsState[stateKey]) : '');
@@ -22151,9 +22452,11 @@
         'text-anchor': 'middle',
         'font-size': fs,
         fill: scatterThemeTextColor
-      }, axisRoles.x);
+      }, axisRoles.xTitle);
       xText.textContent = scatterLabelsState?.x || '';
       markFontEditable(xText, 'xTitle', 'xTitle');
+      const titlePlotRect = { x: margin.left, y: margin.top, width: plotW, height: plotH };
+      Shared.cartesianAxisPresentation.positionTitle(xText, 'xLabel', positions.xLabel, titlePlotRect, axisStrokeWidth);
       bindEditableLabel({
         node: xText,
         stateKey: 'x',
@@ -22165,22 +22468,14 @@
       if(typeof Shared.enableLabelDrag === 'function'){
         Shared.enableLabelDrag(xText, svg, {
           positionKey: 'xLabel',
+          owner: drawSession,
           positionMetrics: {
             xOrigin: margin.left,
             xScale: Math.max(plotW, 1),
             yOrigin: xAxisBase,
             yScale: Math.max(plotH + margin.top - titleShiftY, 1)
           },
-          onDragEnd(position){
-            const next = {
-              x: position.x,
-              y: position.y,
-              relX: (position.x - margin.left) / plotW,
-              relY: (position.y - xAxisBase) / (plotH + margin.top - titleShiftY)
-            };
-            updatePosition('xLabel', next, 'scatter-x-label-position');
-            scatterDebug('Debug: scatter x-label position saved', next);
-          }
+          commitPosition: position => commitScatterLabelPosition(drawSession, 'xLabel', position)
         });
       }
 
@@ -22201,9 +22496,10 @@
         'text-anchor': 'middle',
         'font-size': fs,
         fill: scatterThemeTextColor
-      }, axisRoles.y);
+      }, axisRoles.yTitle);
       yText.textContent = scatterLabelsState?.y || '';
       markFontEditable(yText, 'yTitle', 'yTitle');
+      Shared.cartesianAxisPresentation.positionTitle(yText, 'yLabel', positions.yLabel, titlePlotRect, axisStrokeWidth);
       bindEditableLabel({
         node: yText,
         stateKey: 'y',
@@ -22215,22 +22511,14 @@
       if(typeof Shared.enableLabelDrag === 'function'){
         Shared.enableLabelDrag(yText, svg, {
           positionKey: 'yLabel',
+          owner: drawSession,
           positionMetrics: {
             xOrigin: margin.left - titleShiftX,
             xScale: Math.max(yLabelOffsetSpan, 1),
             yOrigin: margin.top,
             yScale: Math.max(plotH, 1)
           },
-          onDragEnd(position){
-            const next = {
-              x: position.x,
-              y: position.y,
-              relX: (position.x - margin.left + titleShiftX) / yLabelOffsetSpan,
-              relY: (position.y - margin.top) / plotH
-            };
-            updatePosition('yLabel', next, 'scatter-y-label-position');
-            scatterDebug('Debug: scatter y-label position saved', next);
-          }
+          commitPosition: position => commitScatterLabelPosition(drawSession, 'yLabel', position)
         });
       }
 
@@ -22251,6 +22539,7 @@
       });
       titleText.textContent = scatterLabelsState?.title || '';
       markFontEditable(titleText, 'graphTitle', 'graphTitle');
+      Shared.cartesianAxisPresentation.positionTitle(titleText, 'title', positions.title, titlePlotRect, axisStrokeWidth);
       bindEditableLabel({
         node: titleText,
         stateKey: 'title',
@@ -22260,83 +22549,96 @@
       });
       if(typeof Shared.enableLabelDrag === 'function'){
         Shared.enableLabelDrag(titleText, svg, {
+          owner: drawSession,
           positionMetrics: {
             xOrigin: margin.left,
             xScale: plotW,
             yOrigin: margin.top - titleShiftY,
             yScale: plotH
           },
-          onDragEnd(position){
-            const next = {
-              x: position.x,
-              y: position.y,
-              relX: (position.x - margin.left) / plotW,
-              relY: (position.y - margin.top + titleShiftY) / plotH
-            };
-            updatePosition('title', next, 'scatter-title-position');
-            scatterDebug('Debug: scatter title position saved', next);
-          }
+          commitPosition: position => commitScatterLabelPosition(drawSession, 'title', position)
         });
       }
     }
 
-    function projectScatterCurveSamplesToView(samples, minX, maxX){
-      const ordered = (Array.isArray(samples) ? samples : [])
-        .filter(sample => Number.isFinite(sample?.x))
-        .slice().sort((a, b) => a.x - b.x);
-      if(!Number.isFinite(minX) || !Number.isFinite(maxX) || !(minX < maxX)){
-        return ordered;
-      }
-      const interpolate = (left, right, x) => {
-        if(x === left.x){ return left; }
-        if(x === right.x){ return right; }
-        const weight = (x - left.x) / (right.x - left.x);
-        const sample = { x };
-        for(const key of ['y', 'ciLow', 'ciHigh', 'piLow', 'piHigh']){
-          if(Number.isFinite(left[key]) && Number.isFinite(right[key])){
-            sample[key] = left[key] + (right[key] - left[key]) * weight;
-          }
-        }
-        return sample;
-      };
-      const visible = [];
-      const push = sample => {
-        if(visible.length && visible[visible.length - 1].x === sample.x){
-          visible[visible.length - 1] = sample;
-        }else{
-          visible.push(sample);
-        }
-      };
-      for(let i = 1; i < ordered.length; i += 1){
-        const left = ordered[i - 1];
-        const right = ordered[i];
-        if(right.x <= left.x){ continue; }
-        const start = Math.max(left.x, minX);
-        const end = Math.min(right.x, maxX);
-        if(start > end){ continue; }
-        push(interpolate(left, right, start));
-        push(interpolate(left, right, end));
-      }
-      return visible;
-    }
-
-    function resolveScatterGroupedTrendColor(entry, visualGroup, fallbackColor){
+    function resolveScatterGroupedTrendColor(entry, visualGroup, fallbackColor, labelStyles = scatterLabelStyles){
       const style = getScatterLabelStyle(entry.label || '', {
+        styleKey:entry.styleKey || visualGroup?.styleKey,
         plotObjectId: entry.plotObjectId,
         seriesId: entry.id,
-        datasetIndex: entry.datasetIndex
+        datasetIndex: entry.datasetIndex,
+        labelStyles
       });
       // Native Prism line colors can differ from symbol fills. All other
       // graphs retain their existing marker-linked trend color behavior.
       return style?.nativeFitLineColor || style?.lineColor
         || resolveScatterLabelVisualStyle(entry.label || '', {
+          styleKey:entry.styleKey || visualGroup?.styleKey,
           plotObjectId: entry.plotObjectId,
           seriesId: entry.id,
           datasetIndex: entry.datasetIndex,
           duplicateGroupLabel: visualGroup?.duplicateLabel,
           groupColorFallback: fallbackColor,
-          fill: fallbackColor
+          fill: fallbackColor,
+          labelStyles,
+          styleOverride: style
         }).fill;
+    }
+
+    function buildScatterRegressionVisualEntries(visualStats, options = {}){
+      const ownerSession = options.ownerSession || null;
+      const labelStyles = ownerSession?.state?.styles?.labelStyles || {};
+      const groupedVisualSeriesStats = Array.isArray(visualStats?.groupedSeriesStats)
+        ? visualStats.groupedSeriesStats : [];
+      const groupedVisualSeriesById = options.groupedVisualSeriesById;
+      const activeScatterPalette = Array.isArray(options.activeScatterPalette)
+        ? options.activeScatterPalette : [];
+      const onlyGroupedEntry = options.groupedScatterActive === true && groupedVisualSeriesById?.size === 1
+        ? Array.from(groupedVisualSeriesById.values())[0]
+        : null;
+      if(groupedVisualSeriesStats.length){
+        return groupedVisualSeriesStats.map((entry, index) => {
+          const label = String(entry?.label || '').trim() || `Series ${index + 1}`;
+          const visualGroup = groupedVisualSeriesById?.get(entry?.id);
+          const fallbackColor = visualGroup?.fallbackColor
+            || activeScatterPalette[(entry?.datasetIndex ?? index) % Math.max(1, activeScatterPalette.length)]
+            || '#d00';
+          return {
+            id: entry?.id ?? null,
+            label,
+            plotObjectId: entry?.plotObjectId ?? null,
+            styleKey: scatterFitSeriesKey(entry),
+            color: resolveScatterGroupedTrendColor({ ...entry, label }, visualGroup, fallbackColor, labelStyles),
+            stats: entry?.stats || null,
+            regressionModel: entry?.stats?.regression || null
+          };
+        });
+      }
+      return visualStats?.regression ? [{
+        id: onlyGroupedEntry?.id ?? null,
+        styleKey: scatterFitSeriesKey(onlyGroupedEntry),
+        label: onlyGroupedEntry?.label || '',
+        color: onlyGroupedEntry
+          ? resolveScatterGroupedTrendColor(onlyGroupedEntry, onlyGroupedEntry, onlyGroupedEntry.fallbackColor || '#d00', labelStyles)
+          : (getScatterOverlayStyle('trend', ownerSession?.state?.styles?.overlayStyles)?.color || '#d00'),
+        stats: visualStats,
+        regressionModel: visualStats.regression
+      }] : [];
+    }
+
+    function readScatterResizePreviewAnalysis(owner, sourceUnchanged){
+      const context = owner?.cache?.statsRuntime?.context;
+      const stats = owner?.state?.stats;
+      if(!sourceUnchanged || !context || !stats || context.graphType !== 'scatter'
+        || !(stats.contextVersion > 0) || context.version !== stats.contextVersion
+        || context.controlSignature !== getScatterStatsControlSignature(owner)){
+        return null;
+      }
+      const completed = stats.lastRunVersion === stats.contextVersion && !stats.restorePending
+        && !owner.cache.statsRuntime.computationPending
+        && Shared.componentLifecycle.matchesComputedResultSignature(stats.precomputedSignature, context.controlSignature);
+      return { context, result: { signature: stats.contextSignature,
+        stats: completed ? stats.precomputedStats : null, controlSignature: stats.precomputedSignature } };
     }
 
     function renderScatter2dStatsLayer(context){
@@ -22344,6 +22646,7 @@
         points,
         statisticalObservations,
         summarySnapshot,
+        predictionSourceOptions,
         groupedScatterActive,
         groupedVisualSeriesById,
         xMin,
@@ -22389,25 +22692,40 @@
       let visualRegressionSummary = context.visualRegressionSummary || null;
       let statsContextPayload = null;
       if(scatterCurrentGraphType==='scatter'){
-        const statsPayloadBase = buildScatterStatsContextPayload({
+        // A geometry preview only projects an already admitted analysis.
+        // It must not build new scientific input, hydrate results or update
+        // controls/owner state on every pointer movement.
+        const preview = context.isResizePreview === true;
+        if(preview && !showLine && !showLineStats && !context.showIntervals && !nativeTrendRequested){
+          return { statsContextPayload, visualRegressionSummary };
+        }
+        const previewAnalysis = context.resizePreviewAnalysis;
+        const statsPayloadBase = preview
+          ? { ...(previewAnalysis?.context || {}), viewDomain: { minX: xMin, maxX: xMax } }
+          : buildScatterStatsContextPayload({
           points,
           summarySnapshot,
+          ...predictionSourceOptions,
           statisticalObservations,
           groupedScatterActive,
           observationUnit: drawSession?.state?.analysisSettings?.observationUnit,
           tabId: resolveScatterTabId(scatterHot),
           domain: { minX: xMin, maxX: xMax }
         });
-        const nextStatsSignature=buildScatterStatsSignature(statsPayloadBase);
+        const nextStatsSignature = preview ? previewAnalysis?.result.signature : buildScatterStatsSignature(statsPayloadBase);
         // Adopt any pending stats restore (e.g. after reopening a saved file) BEFORE evaluating
         // the regression-overlay gate below. Otherwise the first live redraw runs while the
         // restored stats are still pending, drops the trend line, and only a later follow-up
         // redraw can bring it back — making the trend flash and disappear on reopen. Priming
         // here writes the visual-stats cache and marks stats current within this same draw,
         // mirroring line.js, which treats restored stats as current at draw time.
-        primeScatterStatsContextFromDraw(statsPayloadBase);
-        syncScatterOverlayControlAvailability();
-        const cachedStatsResult = resolveScatterCachedVisualStatsForContext(statsPayloadBase);
+        if(!preview){
+          primeScatterStatsContextFromDraw(statsPayloadBase);
+          syncScatterOverlayControlAvailability();
+        }
+        const cachedStatsResult = preview
+          ? (previewAnalysis?.result || { stats: null })
+          : resolveScatterCachedVisualStatsForContext(statsPayloadBase);
         let visualStats=cachedStatsResult.stats;
         const scatterOverlayStatsReady = !!visualStats;
         if(!scatterOverlayStatsReady && (showLine || showLineStats || showIntervals)){
@@ -22441,41 +22759,13 @@
         }else{
           visualRegressionSummary = null;
         }
-        const groupedVisualSeriesStats = Array.isArray(visualStats?.groupedSeriesStats)
-          ? visualStats.groupedSeriesStats
-          : [];
         const activeScatterPalette = getActiveScatterPalette({
-          tabId: getScatterProjectionTabId() || null
+          tabId: drawSession?.tabId || null
         });
-        const onlyGroupedEntry = groupedScatterActive && groupedVisualSeriesById?.size === 1
-          ? Array.from(groupedVisualSeriesById.values())[0]
-          : null;
-        const regressionVisualEntries = groupedVisualSeriesStats.length
-          ? groupedVisualSeriesStats.map((entry, index) => {
-              const label = String(entry?.label || '').trim() || `Series ${index + 1}`;
-              const visualGroup = groupedVisualSeriesById.get(entry?.id);
-              const fallbackColor = visualGroup?.fallbackColor
-                || activeScatterPalette[(entry?.datasetIndex ?? index) % Math.max(1, activeScatterPalette.length)] || '#d00';
-              return {
-                id: entry?.id ?? null,
-                label,
-                plotObjectId: entry?.plotObjectId ?? null,
-                styleKey: scatterFitSeriesKey(entry),
-                color: resolveScatterGroupedTrendColor({ ...entry, label }, visualGroup, fallbackColor),
-                stats: entry?.stats || null,
-                regressionModel: entry?.stats?.regression || null
-              };
-            })
-          : (visualStats?.regression ? [{
-              id: onlyGroupedEntry?.id ?? null,
-              styleKey: scatterFitSeriesKey(onlyGroupedEntry),
-              label: onlyGroupedEntry?.label || '',
-              color: onlyGroupedEntry
-                ? resolveScatterGroupedTrendColor(onlyGroupedEntry, onlyGroupedEntry, onlyGroupedEntry.fallbackColor || '#d00')
-                : (getScatterOverlayStyle('trend')?.color || '#d00'),
-              stats: visualStats,
-              regressionModel: visualStats.regression
-            }] : []);
+        const regressionVisualEntries = buildScatterRegressionVisualEntries(visualStats, {
+          ownerSession: drawSession,
+          groupedScatterActive, groupedVisualSeriesById, activeScatterPalette
+        });
         const nativeVisualEntries = nativeTrendRequested
           ? nativeCurveOverlays.map((overlay, index) => ({
               overlay,
@@ -22499,10 +22789,13 @@
               debug('Debug: scatter regression trend omitted',{ showLine, label: entry?.label || null, hasModel: false });
               return;
             }
-            const trendStyle = getScatterOverlayStyle('trend');
-            const trendColor = entry?.color || trendStyle?.color || '#d00';
-            const intervalSamplesRaw = Array.isArray(regressionModel.intervals?.samples) ? regressionModel.intervals.samples.slice() : [];
-            const intervalSamples = projectScatterCurveSamplesToView(intervalSamplesRaw, xMin, xMax);
+            const trendStyle = getScatterOverlayStyle('trend',drawSession?.state?.styles?.overlayStyles);
+            const trendColor = chartStyle.resolveXYRegressionTrendColor(trendStyle,
+              entry?.color || trendStyle?.color || '#d00');
+            const displaySamples=chartStyle.resolveXYRegressionDisplaySamples(regressionModel,
+              drawSession?.state?.styles?.overlayStyles?.displaySupport,{minX:xMin,maxX:xMax});
+            const intervalSamplesRaw = displaySamples || (Array.isArray(regressionModel.intervals?.samples) ? regressionModel.intervals.samples.slice() : []);
+            const intervalSamples = chartStyle.projectXYRegressionSamplesToView(intervalSamplesRaw, xMin, xMax);
             const intervalLayer = ((drawCI || drawPI) && intervalSamples.length >= 2) ? document.createElementNS(NS,'g') : null;
             if(intervalLayer){
               intervalLayer.setAttribute('data-layer','interval-bands');
@@ -22510,95 +22803,34 @@
                 intervalLayer.setAttribute('data-series', entry.label);
               }
               svg.appendChild(intervalLayer);
-              const buildIntervalPath = (lowerKey, upperKey) => {
-                const upperPoints=[];
-                const lowerPoints=[];
-                intervalSamples.forEach(sample => {
-                  const xRaw = sample?.x;
-                  const upperRaw = sample?.[upperKey];
-                  const lowerRaw = sample?.[lowerKey];
-                  if(!Number.isFinite(xRaw) || !Number.isFinite(upperRaw) || !Number.isFinite(lowerRaw)){
-                    return;
-                  }
-                  const xVal = logX ? chartStyle.projectLogCoordinate(xRaw, logBaseX, context.logPlusOneX ? 'offset' : 'hide') : xRaw;
-                  const upperVal = logY ? chartStyle.projectLogCoordinate(upperRaw, logBaseY, context.logPlusOneY ? 'offset' : 'hide') : upperRaw;
-                  const lowerVal = logY ? chartStyle.projectLogCoordinate(lowerRaw, logBaseY, context.logPlusOneY ? 'offset' : 'hide') : lowerRaw;
-                  if(!Number.isFinite(xVal) || !Number.isFinite(upperVal) || !Number.isFinite(lowerVal)){
-                    return;
-                  }
-                  upperPoints.push({ x: x2px(xVal), y: y2px(upperVal) });
-                  lowerPoints.push({ x: x2px(xVal), y: y2px(lowerVal) });
+              const buildIntervalPath = (lowerKey, upperKey) =>
+                chartStyle.buildXYRegressionIntervalPaths(intervalSamples, {
+                  lowerKey,upperKey,minX:xMin,maxX:xMax,logX,logY,logBaseX,logBaseY,
+                  logPlusOneX:context.logPlusOneX,logPlusOneY:context.logPlusOneY,
+                  brokenXScale,
+                  projectX:x2px,projectY:y2px
                 });
-                if(upperPoints.length < 2 || lowerPoints.length < 2){
-                  return null;
-                }
-                const commands=[];
-                upperPoints.forEach((pt, idx)=>{
-                  commands.push(`${idx?'L':'M'}${pt.x},${pt.y}`);
-                });
-                lowerPoints.slice().reverse().forEach(pt=>{
-                  commands.push(`L${pt.x},${pt.y}`);
-                });
-                commands.push('Z');
-                return commands.join(' ');
-              };
               const confidencePath = drawCI ? buildIntervalPath('ciLow','ciHigh') : null;
               const predictionPath = drawPI ? buildIntervalPath('piLow','piHigh') : null;
-              const confidenceStyle = getScatterOverlayStyle('confidence');
-              const predictionStyle = getScatterOverlayStyle('prediction');
+              const confidenceStyle = getScatterOverlayStyle('confidence',drawSession?.state?.styles?.overlayStyles);
+              const predictionStyle = getScatterOverlayStyle('prediction',drawSession?.state?.styles?.overlayStyles);
               const confidenceColor = (confidenceStyle?.linkColorToTrend === true)
                 ? trendColor
                 : (confidenceStyle?.color || trendColor || '#d62728');
               const predictionColor = (predictionStyle?.linkColorToTrend === true)
                 ? trendColor
                 : (predictionStyle?.color || trendColor || '#d62728');
-              if(confidencePath){
-                const confEl=document.createElementNS(NS,'path');
-                confEl.setAttribute('d',confidencePath);
-                confEl.setAttribute('fill',confidenceColor);
-                confEl.setAttribute('fill-opacity',String(1 - ((confidenceStyle?.transparency ?? 85) / 100)));
-                const confidenceThickness = Number(confidenceStyle?.thickness);
-                if(Number.isFinite(confidenceThickness) && confidenceThickness > 0){
-                  confEl.setAttribute('stroke',confidenceColor);
-                  confEl.setAttribute('stroke-width',String(confidenceThickness));
-                  confEl.setAttribute('stroke-opacity',String(1 - ((confidenceStyle?.transparency ?? 85) / 100)));
-                  const confidenceDash = scatterOverlayPatternToDasharray(confidenceStyle?.pattern, confidenceThickness);
-                  if(confidenceDash){
-                    confEl.setAttribute('stroke-dasharray', confidenceDash);
-                  }else{
-                    confEl.removeAttribute('stroke-dasharray');
+              for(const [key,geometry,style,color,defaultTransparency] of [
+                ['confidence',confidencePath,confidenceStyle,confidenceColor,85],
+                ['prediction',predictionPath,predictionStyle,predictionColor,92]
+              ]){
+                chartStyle.appendXYRegressionIntervalPaths(intervalLayer,geometry,style,{
+                  color, defaultTransparency,
+                  register(el,part){
+                    if(part==='ribbon') el.dataset.band=key;
+                    registerScatterOverlayControlElement(el,key);
                   }
-                }else{
-                  confEl.setAttribute('stroke','none');
-                }
-                confEl.dataset.band='confidence';
-                confEl.dataset.scatterOverlay='confidence';
-                intervalLayer.appendChild(confEl);
-                registerScatterOverlayControlElement(confEl, 'confidence');
-              }
-              if(predictionPath){
-                const predEl=document.createElementNS(NS,'path');
-                predEl.setAttribute('d',predictionPath);
-                predEl.setAttribute('fill',predictionColor);
-                predEl.setAttribute('fill-opacity',String(1 - ((predictionStyle?.transparency ?? 92) / 100)));
-                const predictionThickness = Number(predictionStyle?.thickness);
-                if(Number.isFinite(predictionThickness) && predictionThickness > 0){
-                  predEl.setAttribute('stroke',predictionColor);
-                  predEl.setAttribute('stroke-width',String(predictionThickness));
-                  predEl.setAttribute('stroke-opacity',String(1 - ((predictionStyle?.transparency ?? 92) / 100)));
-                  const predictionDash = scatterOverlayPatternToDasharray(predictionStyle?.pattern, predictionThickness);
-                  if(predictionDash){
-                    predEl.setAttribute('stroke-dasharray', predictionDash);
-                  }else{
-                    predEl.removeAttribute('stroke-dasharray');
-                  }
-                }else{
-                  predEl.setAttribute('stroke','none');
-                }
-                predEl.dataset.band='prediction';
-                predEl.dataset.scatterOverlay='prediction';
-                intervalLayer.appendChild(predEl);
-                registerScatterOverlayControlElement(predEl, 'prediction');
+                });
               }
               debug('Debug: scatter interval shading rendered', {
                 sampleCount: intervalSamples.length,
@@ -22614,10 +22846,10 @@
             // Entered-summary fits use the same fitted-domain curve contract as
             // Line. Keep the trend and its intervals on the fitted support;
             // do not extrapolate only the polynomial models across the view.
-            const viewSamples = regressionModel.inputKind === 'entered-summary-moments-v1' ? []
+            const viewSamples = displaySamples || regressionModel.inputKind === 'entered-summary-moments-v1' ? []
               : buildScatterCurveSamples(regressionModel, { minX: xMin, maxX: xMax, sampleCount });
-            const samples = viewSamples.length >= 2 ? viewSamples
-              : projectScatterCurveSamplesToView(precomputedSamples || regressionModel?.intervals?.samples || [], xMin, xMax);
+            const samples = displaySamples || (viewSamples.length >= 2 ? viewSamples
+              : chartStyle.projectXYRegressionSamplesToView(precomputedSamples || regressionModel?.intervals?.samples || [], xMin, xMax));
             const trendPath = buildScatterRegressionTrendPath(samples, {
               logX,
               logY,
@@ -22629,8 +22861,7 @@
               xMax: xScale?.max,
               yMin: yScale?.min,
               yMax: yScale?.max,
-              isXVisible: value => !brokenXScale?.isBroken || brokenXScale.segments.some(segment => value >= segment.start && value <= segment.end),
-              isYVisible: value => !brokenYScale?.isBroken || brokenYScale.segments.some(segment => value >= segment.start && value <= segment.end),
+              brokenXScale, brokenYScale,
               projectX: x2px,
               projectY: y2px
             });
@@ -22646,7 +22877,7 @@
                 'stroke-width': strokeWidth,
                 'stroke-opacity': String(Math.min(1, Math.max(0, trendOpacity)))
               });
-              const trendDash = scatterOverlayPatternToDasharray(trendStyle?.pattern, strokeWidth);
+              const trendDash = chartStyle.xyRegressionPatternToDasharray(trendStyle?.pattern, strokeWidth);
               if(trendDash){
                 path.setAttribute('stroke-dasharray', trendDash);
               }else{
@@ -22671,8 +22902,9 @@
           }
         }
         nativeVisualEntries.forEach((entry, entryIndex) => {
-          const trendStyle = getScatterOverlayStyle('trend');
-          const trendColor = entry.color || trendStyle?.color || '#d00';
+          const trendStyle = getScatterOverlayStyle('trend',drawSession?.state?.styles?.overlayStyles);
+          const trendColor = chartStyle.resolveXYRegressionTrendColor(trendStyle,
+            entry.color || trendStyle?.color || '#d00');
           const trendPath = buildScatterRegressionTrendPath(entry.overlay.samples, {
             logX,
             logY,
@@ -22684,8 +22916,7 @@
             xMax: xScale?.max,
             yMin: yScale?.min,
             yMax: yScale?.max,
-            isXVisible: value => !brokenXScale?.isBroken || brokenXScale.segments.some(segment => value >= segment.start && value <= segment.end),
-            isYVisible: value => !brokenYScale?.isBroken || brokenYScale.segments.some(segment => value >= segment.start && value <= segment.end),
+            brokenXScale, brokenYScale,
             projectX: x2px,
             projectY: y2px
           });
@@ -22701,7 +22932,7 @@
             'stroke-width': strokeWidth,
             'stroke-opacity': String(Math.min(1, Math.max(0, trendOpacity)))
           });
-          const trendDash = scatterOverlayPatternToDasharray(trendStyle?.pattern, strokeWidth);
+          const trendDash = chartStyle.xyRegressionPatternToDasharray(trendStyle?.pattern, strokeWidth);
           if(trendDash) path.setAttribute('stroke-dasharray', trendDash);
           path.setAttribute('vector-effect', 'non-scaling-stroke');
           path.dataset.scatterOverlay = 'trend';
@@ -22795,7 +23026,7 @@
         }else if(showLineStats && !visualStats){
           debug('Debug: scatter stats overlay omitted',{ reason:'stats-not-computed' });
         }
-        statsContextPayload=statsPayloadBase;
+        if(!preview) statsContextPayload=statsPayloadBase;
       }else{
         const totalPoints = points.length;
         const negLabel = scatterCurrentGraphType === 'ma'
@@ -22842,6 +23073,8 @@
         gridDash,
         gridOpacity,
         gridStrokeStyle,
+        labelColorLookup,
+
         labelShapeLookup,
         legendGapPx,
         legendLayout,
@@ -22901,7 +23134,7 @@
       plotEl.style.boxSizing = 'border-box';
       const svg3 = reuse3dSvg ? existingScatterSvg : document.createElementNS(NS,'svg');
       if(!svg3){
-        return;
+        return false;
       }
       if(!reuse3dSvg){
         svg3.setAttribute('id','scatterSvg');
@@ -23240,6 +23473,7 @@
           styleOverride: getScatterPointStyle(pt),
           useUniformLabelStyle,
           fill,
+          paletteColor: labelColorLookup[pt.label],
           fallbackShape: labelShapeLookup.get(pt.label) || 'circle',
           plotObjectId: pt.plotObjectId,
           labelIndex: idx
@@ -23415,6 +23649,7 @@
           });
         }
         attachScatterPointTooltip(marker, {
+          styleKey:getScatterSeriesStyleKey(entry.data),
           plotObjectId: entry.data.plotObjectId,
           observationPresentation: entry.data.observationPresentation,
           observationIdentity: entry.data.observationIdentity,
@@ -23567,20 +23802,22 @@
         if(legendGroup && typeof legendGroup.querySelectorAll === 'function'){
           const textNodes = legendGroup.querySelectorAll('text');
           Array.from(textNodes).forEach((node, idx) => {
-            try{ markFontEditable(node, 'legend', `legend-${idx}`); }catch(e){}
+            try{ markFontEditable(node, 'legend', node.dataset.legendFontKey); }catch(e){}
           });
         }
       }
+      const titleBaselineTop3d = margin3.top - scatter3dTitleExtensions.graphTitle;
       const defaultTitle = typeof plot3d.resolveDefaultTitlePosition === 'function'
         ? plot3d.resolveDefaultTitlePosition({
-            margin: { ...margin3, top: margin3.top - scatter3dTitleExtensions.graphTitle },
+            margin: { ...margin3, top: titleBaselineTop3d },
             plotWidth: plotW3,
             fontSize: fs
           })
-        : { x: margin3.left + plotW3 / 2, y: Math.max((margin3.top - scatter3dTitleExtensions.graphTitle) * 0.4, fs * 1.6) };
+        : { x: margin3.left + plotW3 / 2, y: Math.max(titleBaselineTop3d * 0.4, fs * 1.6) };
       const defaultTitleX = defaultTitle.x;
       const defaultTitleY = defaultTitle.y;
       const titlePos = scatterLabelsState?.positions?.title;
+      const titleIsDistance = Shared.cartesianAxisPresentation?.isTitleDistance?.(titlePos) === true;
 
       // Convert relative positions to absolute if needed for 3D
       let absoluteTitleX = defaultTitleX;
@@ -23589,7 +23826,7 @@
         if (titlePos.relX !== undefined && titlePos.relY !== undefined) {
           // Use relative positioning
           absoluteTitleX = margin3.left + titlePos.relX * plotW3;
-          absoluteTitleY = (margin3.top - scatter3dTitleExtensions.graphTitle) + titlePos.relY * plotH3;
+          absoluteTitleY = titleBaselineTop3d + titlePos.relY * plotH3;
         } else if (titlePos.x !== undefined && titlePos.y !== undefined) {
           // Use absolute positioning (backward compatibility)
           absoluteTitleX = titlePos.x;
@@ -23607,6 +23844,9 @@
       title3d.setAttribute('data-layer', 'scatter-3d-title');
       markFontEditable(title3d,'graphTitle','graphTitle');
       plot3d.applyLegendPointerGuards(title3d, { label: 'scatter-title-3d' });
+      if(titleIsDistance){
+        Shared.cartesianAxisPresentation?.positionTitle?.(title3d, 'title', titlePos, { x: margin3.left, y: titleBaselineTop3d, width: plotW3, height: plotH3 }, 0);
+      }
       const applyScatterTitle3d = value => {
         const nextValue = value != null ? String(value) : '';
         scatterTitleText = nextValue;
@@ -23633,13 +23873,13 @@
           positionMetrics: {
             xOrigin: margin3.left,
             xScale: Math.max(plotW3, 1),
-            yOrigin: margin3.top - scatter3dTitleExtensions.graphTitle,
+            yOrigin: titleBaselineTop3d,
             yScale: Math.max(plotH3, 1)
           },
           onDragEnd: pos => {
             // Store both absolute and relative positions for 3D
             const relX = (pos.x - margin3.left) / plotW3;
-            const relY = (pos.y - margin3.top + scatter3dTitleExtensions.graphTitle) / plotH3;
+            const relY = (pos.y - titleBaselineTop3d) / plotH3;
             const nextPositions = cloneSimple(getScatterLabelsState(drawSession).positions) || {};
             nextPositions.title = {
               x: pos.x,
@@ -23660,6 +23900,7 @@
           styleOverride,
           useUniformLabelStyle,
           fill,
+          paletteColor: labelColorLookup[sourcePoint.label],
           fallbackShape: labelShapeLookup.get(sourcePoint.label) || 'circle',
           plotObjectId: sourcePoint.plotObjectId,
           labelIndex: index
@@ -23683,6 +23924,7 @@
           manualLabel,
           sourceIndex: index,
           tooltip: {
+            styleKey:getScatterSeriesStyleKey(sourcePoint),
             plotObjectId: sourcePoint.plotObjectId,
             observationPresentation: sourcePoint.observationPresentation,
             observationIdentity: sourcePoint.observationIdentity,
@@ -23791,7 +24033,7 @@
       // from the content aspect, on initial render, rotation, and resize.
       ensureGraphViewport(svg3,{ padding: Math.max(fs, 18), debugLabel: 'scatter-3d-graph', baseViewport: scatter3dViewport, preserveAspectRatio: 'xMidYMid meet', fitContent: false });
       legendProjection?.commit?.();
-      return;
+      return true;
 
     }
 
@@ -24004,11 +24246,23 @@ const isXValueVisible = value => {
       const shouldHideYAxisTickMark = pixel => xAxisCrossesYTickZone && Number.isFinite(pixel) && Math.abs(pixel - xAxisY) <= axisCrossTickTolerance;
       const shouldHideXAxisTickLabel = pixel => yAxisCrossesXLabelZone && Number.isFinite(pixel) && Math.abs(pixel - yAxisX) <= axisCrossLabelTolerance;
       const shouldHideYAxisTickLabel = pixel => xAxisCrossesYLabelZone && Number.isFinite(pixel) && Math.abs(pixel - xAxisY) <= axisCrossLabelTolerance;
-      const minorTickStyle = chartStyle.resolveMinorTickStyle({ tickLength: tickLen, strokeWidth: axisStrokeWidth });
-      const minorSettingsX=getOwnedMinorTickSettings('x',ownerSession);
-      const minorSettingsY=getOwnedMinorTickSettings('y',ownerSession);
+      const minorSettingsX = getOwnedMinorTickSettings('x', ownerSession);
+      const minorSettingsY = getOwnedMinorTickSettings('y', ownerSession);
+      const resolveMinorStyle = settings => chartStyle.resolveMinorTickStyle({
+        tickLength: tickLen, strokeWidth: axisStrokeWidth, majorTickLength: settings?.majorTickLength ?? tickLen,
+        minorTickLengthPercent: settings?.minorTickLengthPercent, minorTickStroke: settings?.minorTickStroke,
+        tickLengthReference: settings?.tickLengthReference
+      });
+      const minorTickStyleX = resolveMinorStyle(minorSettingsX);
+      const minorTickStyleY = resolveMinorStyle(minorSettingsY);
+      const hasExplicitMinorAppearance = settings => settings?.minorTickLengthPercent != null
+        || settings?.minorTickStroke != null || settings?.tickLengthReference === 'edge';
+      // Square caps supply the outer half-stroke. Keep the resolved reach for label layout.
+      const xTickSpan = minorSettingsX?.majorTickLength ?? tickLen;
+      const yTickSpan = minorSettingsY?.majorTickLength ?? tickLen;
       const minorTicksX = minorSettingsX?.minorTicks===true
         ? chartStyle.computeBrokenAxisMinorTicks({
+            axisLengthPx: plotW,
             majorTicks: xScale.ticks,
             min: Number.isFinite(xScale.min) ? xScale.min : xMinT,
             max: Number.isFinite(xScale.max) ? xScale.max : xMaxT,
@@ -24016,13 +24270,17 @@ const isXValueVisible = value => {
             domainMin: logX ? xMin : null,
             domainMax: logX ? xMax : null,
             logBase: logBaseX,
-            subdivisions: clampMinorTickSubdivisions(minorSettingsX.minorTickSubdivisions),
+            majorStep: xScale.step,
+            majorOrigin: chartStyle.axisTicks.resolveMajorTickOrigin(xScale,minorSettingsX,logX) ?? (brokenXScale?.isBroken ? minorSettingsX?.tickStart : xScale.ticks[0] ?? minorSettingsX?.tickStart),
+            extent: minorSettingsX?.minorTickExtent,
+            subdivisions: chartStyle.normalizeMinorTickCount(minorSettingsX.minorTickSubdivisions),
             spacing:minorSettingsX.minorTickSpacing,
             notation:minorSettingsX.notation
           },brokenXScale)
         : [];
       const minorTicksY = minorSettingsY?.minorTicks===true
         ? chartStyle.computeBrokenAxisMinorTicks({
+            axisLengthPx: plotH,
             majorTicks: yScale.ticks,
             min: Number.isFinite(yScale.min) ? yScale.min : yMinT,
             max: Number.isFinite(yScale.max) ? yScale.max : yMaxT,
@@ -24030,7 +24288,10 @@ const isXValueVisible = value => {
             domainMin: logY ? yMin : null,
             domainMax: logY ? yMax : null,
             logBase: logBaseY,
-            subdivisions: clampMinorTickSubdivisions(minorSettingsY.minorTickSubdivisions),
+            majorStep: yScale.step,
+            majorOrigin: chartStyle.axisTicks.resolveMajorTickOrigin(yScale,minorSettingsY,logY) ?? (brokenYScale?.isBroken ? minorSettingsY?.tickStart : yScale.ticks[0] ?? minorSettingsY?.tickStart),
+            extent: minorSettingsY?.minorTickExtent,
+            subdivisions: chartStyle.normalizeMinorTickCount(minorSettingsY.minorTickSubdivisions),
             spacing:minorSettingsY.minorTickSpacing,
             notation:minorSettingsY.notation
           },brokenYScale)
@@ -24090,16 +24351,27 @@ const isXValueVisible = value => {
         showFrame, axisPresentation2d: ownerSession?.state?.axisPresentation2d
       });
       const axisPlan = Shared.cartesianAxisPresentation.plan(axisPresentation, {
+        insetGapPx: context.axisInsetGapPx,
         plotRect: { x: margin.left, y: margin.top, width: plotW, height: plotH },
+        xIntervalPx: !logX && !brokenXScale?.isBroken ? Shared.cartesianAxisPresentation.linearIntervalPixels(xScale, plotW) : null,
+        yIntervalPx: !logY && !brokenYScale?.isBroken ? Shared.cartesianAxisPresentation.linearIntervalPixels(yScale, plotH) : null,
+        xUnitPx: !logX && !brokenXScale?.isBroken ? Shared.cartesianAxisPresentation.linearUnitPixels(xScale, plotW) : null,
+        yUnitPx: !logY && !brokenYScale?.isBroken ? Shared.cartesianAxisPresentation.linearUnitPixels(yScale, plotH) : null,
         xTicks: xScale.ticks.filter(isXValueVisible).map(x2px),
         yTicks: yScale.ticks.filter(isYValueVisible).map(y2px),
         xMinorTicks: minorTicksX.filter(isFinite).map(x2px),
         yMinorTicks: minorTicksY.filter(isFinite).map(y2px),
-        xMinorTickLength: minorTickStyle.length, yMinorTickLength: minorTickStyle.length,
-        xTickLength: xMajorTickLength, yTickLength: yMajorTickLength
+        xMinorTickLength: minorTickStyleX.length, yMinorTickLength: minorTickStyleY.length,
+        xTickLength: xTickSpan, yTickLength: yTickSpan
       });
       axisRoles = Shared.cartesianAxisPresentation.createRoleGroups(svg, axisPresentation, { gap: axisPlan?.offsets.x });
-      Shared.cartesianAxisPresentation.paint(axisPlan, { parent: svg, stroke: axisStroke, strokeWidth: axisStrokeWidth });
+      Shared.cartesianAxisPresentation.paint(axisPlan, {
+        parent: svg, stroke: axisStroke, strokeWidth: axisStrokeWidth,
+        minorTickStyles: {
+          x: hasExplicitMinorAppearance(minorSettingsX) ? minorTickStyleX : null,
+          y: hasExplicitMinorAppearance(minorSettingsY) ? minorTickStyleY : null
+        }
+      });
       axisDrawingRole = 'x';
       if(brokenXScale && brokenXScale.isBroken){
         let combinedLeft = Infinity;
@@ -24244,12 +24516,12 @@ const isXValueVisible = value => {
             x1: x,
             y1: xAxisY,
             x2: x,
-            y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -minorTickStyle.length : minorTickStyle.length),
+            y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -minorTickStyleX.length : minorTickStyleX.length),
             stroke: axisStroke,
-            'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': minorTickStyle.strokeLinecap,
+            'stroke-width': minorTickStyleX.strokeWidth,
+            'stroke-linecap': minorTickStyleX.strokeLinecap,
             'data-axis-minor-tick':'x',
-            opacity: minorTickStyle.opacity
+            opacity: minorTickStyleX.opacity
           });
         });
       }
@@ -24262,14 +24534,14 @@ const isXValueVisible = value => {
           debug('Debug: scatter x-axis tick mark hidden at axis crossing',{ value: t, pixel: x, crossingPixel: yAxisX });
           return;
         }
-        add('line',{x1:x,y1:xAxisY,x2:x,y2:xAxisY+(axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),stroke:axisStroke,'stroke-width':axisStrokeWidth});
+        add('line',{x1:x,y1:xAxisY,x2:x,y2:xAxisY+(axisPresentation.frameStyle === 'inward' ? -xTickSpan : xTickSpan),stroke:axisStroke,'stroke-width':axisStrokeWidth});
         if(shouldHideXAxisTickLabel(x)){
           debug('Debug: scatter x-axis tick label hidden at axis crossing',{ value: t, pixel: x, crossingPixel: yAxisX });
           return;
         }
         const extra = Shared.computeAxisLabelYOffset ? Shared.computeAxisLabelYOffset(fs, xMajorTickLength, tickGap) : 0;
         const txt = add('text',{x, y: xAxisY + xMajorTickLength + tickGap + extra, 'font-size': fs, 'text-anchor':'middle', fill: scatterThemeTextColor});
-        txt.textContent = logX ? formatLogTickX(t) : formatTickX(t);
+        chartStyle.setSvgMathText(txt, logX ? formatLogTickX(t) : formatTickX(t));
         Shared.applyTextBaseline && Shared.applyTextBaseline(txt,'hanging',fs);
         markFontEditable(txt,'xTick');
         xTickFontCount += 1;
@@ -24332,7 +24604,7 @@ const isXValueVisible = value => {
                 x1: pixel,
                 y1: xAxisY,
                 x2: pixel,
-                y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -xMajorTickLength : xMajorTickLength),
+                y2: xAxisY + (axisPresentation.frameStyle === 'inward' ? -xTickSpan : xTickSpan),
                 stroke: axisStroke,
                 'stroke-width': axisStrokeWidth
               });
@@ -24353,7 +24625,7 @@ const isXValueVisible = value => {
                 'text-anchor': 'middle',
                 fill: scatterThemeTextColor
               });
-              txt.textContent = label;
+              chartStyle.setSvgMathText(txt, label);
               Shared.applyTextBaseline && Shared.applyTextBaseline(txt,'hanging',fs);
               markFontEditable(txt,'xTick');
               xTickFontCount += 1;
@@ -24373,15 +24645,15 @@ const isXValueVisible = value => {
           const y = y2px(value);
           if(shouldHideYAxisTickMark(y)){ return; }
           add('line',{
-            x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? minorTickStyle.length : -minorTickStyle.length),
+            x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? minorTickStyleY.length : -minorTickStyleY.length),
             y1: y,
             x2: yAxisX,
             y2: y,
             stroke: axisStroke,
-            'stroke-width': minorTickStyle.strokeWidth,
-            'stroke-linecap': minorTickStyle.strokeLinecap,
+            'stroke-width': minorTickStyleY.strokeWidth,
+            'stroke-linecap': minorTickStyleY.strokeLinecap,
             'data-axis-minor-tick':'y',
-            opacity: minorTickStyle.opacity
+            opacity: minorTickStyleY.opacity
           });
         });
       }
@@ -24394,13 +24666,13 @@ const isXValueVisible = value => {
           debug('Debug: scatter y-axis tick mark hidden at axis crossing',{ value: t, pixel: y, crossingPixel: xAxisY });
           return;
         }
-        add('line',{x1:yAxisX + (axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),y1:y,x2:yAxisX,y2:y,stroke:axisStroke,'stroke-width':axisStrokeWidth});
+        add('line',{x1:yAxisX + (axisPresentation.frameStyle === 'inward' ? yTickSpan : -yTickSpan),y1:y,x2:yAxisX,y2:y,stroke:axisStroke,'stroke-width':axisStrokeWidth});
         if(shouldHideYAxisTickLabel(y)){
           debug('Debug: scatter y-axis tick label hidden at axis crossing',{ value: t, pixel: y, crossingPixel: xAxisY });
           return;
         }
         const txt=add('text',{x:yAxisX-(yMajorTickLength+tickGap),y,'font-size':fs,'text-anchor':'end','dominant-baseline':'middle',fill:scatterThemeTextColor});
-        txt.textContent=logY ? formatLogTickY(t) : formatTickY(t);
+        chartStyle.setSvgMathText(txt, logY ? formatLogTickY(t) : formatTickY(t));
         markFontEditable(txt,'yTick');
         yTickFontCount+=1;
         yTickNodes.push(txt);
@@ -24459,7 +24731,7 @@ const isXValueVisible = value => {
                 return;
               }
               add('line',{
-                x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? yMajorTickLength : -yMajorTickLength),
+                x1: yAxisX + (axisPresentation.frameStyle === 'inward' ? yTickSpan : -yTickSpan),
                 y1: pixel,
                 x2: yAxisX,
                 y2: pixel,
@@ -24483,7 +24755,7 @@ const isXValueVisible = value => {
                 'dominant-baseline': 'middle',
                 fill: scatterThemeTextColor
               });
-              txt.textContent = label;
+              chartStyle.setSvgMathText(txt, label);
               markFontEditable(txt,'yTick');
               yTickFontCount += 1;
               yTickNodes.push(txt);
@@ -24527,11 +24799,14 @@ const isXValueVisible = value => {
         debugEnabled,
         densityColorFor,
         dotSizePx,
+        dotSizeRaw,
+        fixedMarkerSize,
         drawJob,
         drawOptions,
         drawSession,
         drawTabId,
         errorBarWidthPx,
+        errorBarWidthRaw,
         showGroupedErrorBars,
         logAxes,
         fill,
@@ -24540,6 +24815,8 @@ const isXValueVisible = value => {
         groupedVisualSeriesById,
         info,
         isResizeLivePhase,
+        labelColorLookup,
+
         labelShapeLookup,
         logX,
         logY,
@@ -24587,25 +24864,70 @@ time(`scatterSvgDraw_${token}`);
       let densityInfo = null;
       const densityEnabled = scatterColorModeApplied === 'density';
       const geometryCache = renderRuntime.cachedGeometry;
-      const canReuseGeometryCache = !!(viewOnly
+      const matchesGeometryInput = candidate => !!(viewOnly
         && !renderRuntime.dataDirty
-        && geometryCache
-        && geometryCache.dataRevision === renderRuntime.dataRevision
-        && geometryCache.points === points
-        && geometryCache.logX === !!logX
-        && geometryCache.logY === !!logY
-        && geometryCache.logBaseX === logBaseX
-        && geometryCache.logBaseY === logBaseY
-        && geometryCache.logPolicyX === logAxes[0].policy
-        && geometryCache.logPolicyY === logAxes[1].policy
-        && geometryCache.xMin === xScale.min
-        && geometryCache.xMax === xScale.max
-        && geometryCache.yMin === yScale.min
-        && geometryCache.yMax === yScale.max
+        && candidate
+        && candidate.dataRevision === renderRuntime.dataRevision
+        && candidate.points === points
+        && candidate.logX === !!logX
+        && candidate.logY === !!logY
+        && candidate.logBaseX === logBaseX
+        && candidate.logBaseY === logBaseY
+        && candidate.logPolicyX === logAxes[0].policy
+        && candidate.logPolicyY === logAxes[1].policy
+        && candidate.xMin === xScale.min
+        && candidate.xMax === xScale.max
+        && candidate.yMin === yScale.min
+        && candidate.yMax === yScale.max);
+      const canReuseGeometryCache = !!(matchesGeometryInput(geometryCache)
         && geometryCache.marginLeft === margin.left
         && geometryCache.marginTop === margin.top
         && geometryCache.plotW === plotW
         && geometryCache.plotH === plotH);
+      const shouldCollectManualLabels = useSelectionFallback || (thresholdLabelEnabled && (graphType === 'volcano' || graphType === 'ma'));
+      const isBubbleView = scatterCurrentGraphType==='scatter' && scatterState.viewMode === 'bubble';
+      const largePointMode = renderLargeDatasetPolicy.useLargePointMode;
+      const useCanvasPointRender = largePointMode && !isBubbleView && !showGroupedErrorBars && canUseScatterPointCanvas();
+      const paintSignature = useCanvasPointRender ? JSON.stringify([
+        graphType, scatterColorModeApplied, fill, borderColor, alpha, fixedMarkerSize,
+        dotSizeRaw, drawSession?.state?.styles, themeSnapshot.schemeId,
+        scatterGlobalShape, useUniformLabelStyle
+      ]) : null;
+      const priorInput = previousScatterSvg2d?.__scatterPointLayerInput;
+      const canReuseCanvasOnLiveResize = !!(useCanvasPointRender && isResizeLivePhase
+        && resizePhase !== 'end' && !drawOptions?.forceCanvasRecompute
+        && !brokenXScale?.isBroken && !brokenYScale?.isBroken
+        && matchesGeometryInput(priorInput?.geometry) && priorInput.paintSignature === paintSignature);
+      const publishLayerMetadata = (layer, input) => {
+        if(drawSession?.timers){
+          updateScatterDrawRuntime(drawSession, runtime => {
+            if(runtime.lastLargeDatasetRenderSummary){
+              runtime.lastLargeDatasetRenderSummary.renderMode = layer.getAttribute('data-render-mode') || null;
+            }
+          });
+        }
+        svg.dataset.scatterPlotLeft = String(margin.left);
+        svg.dataset.scatterPlotTop = String(margin.top);
+        svg.dataset.scatterPlotW = String(plotW);
+        svg.dataset.scatterPlotH = String(plotH);
+        svg.__scatterPointLayerInput = input;
+      };
+      // The canvas preview already contains every rendered observation. Do
+      // not prepare a new worker geometry/density buffer or paint buckets that
+      // would be discarded, when there are no separate labels to lay out.
+      if(canReuseCanvasOnLiveResize && !annotationRequests.length && !shouldCollectManualLabels
+        && !previousScatterSvg2d.querySelector('[data-layer="point-labels"]')){
+        const layer = add('g', {'data-export-layer':'scatter-points','data-layer':'points','pointer-events':'none'});
+        if(reuseScatterCanvasPointLayerDuringLiveResize(previousScatterSvg2d, layer, margin, plotW, plotH)){
+          publishLayerMetadata(layer, priorInput);
+          if(perfApi && renderPerf) perfApi.end(renderPerf, {
+            component: 'scatter', token, points: points.length, reusedCanvas: true
+          });
+          timeEnd(`scatterSvgDraw_${token}`);
+          return { cancelled: false, nextPointProgress };
+        }
+        layer.remove();
+      }
       let pointXv = canReuseGeometryCache ? geometryCache.xv : null;
       let pointYv = canReuseGeometryCache ? geometryCache.yv : null;
       let pointCx = canReuseGeometryCache ? geometryCache.cx : null;
@@ -24773,20 +25095,9 @@ time(`scatterSvgDraw_${token}`);
       const frag=document.createDocumentFragment();
       const errorBarFrag=document.createDocumentFragment();
       const manualLabelEntries = [];
-      const shouldCollectManualLabels = useSelectionFallback || (thresholdLabelEnabled && (graphType === 'volcano' || graphType === 'ma'));
       let pointBounds = shouldCollectManualLabels ? [] : null;
       let pointIndex=0;
-      const isBubbleView = scatterCurrentGraphType==='scatter' && scatterState.viewMode === 'bubble';
       const resolveBubbleRadius = isBubbleView ? createBubbleRadiusScaler(points, dotSizePx) : null;
-      const largePointMode = renderLargeDatasetPolicy.useLargePointMode;
-      const useCanvasPointRender = largePointMode && !isBubbleView && !showGroupedErrorBars && canUseScatterPointCanvas();
-      const canReuseCanvasOnLiveResize = !!(
-        useCanvasPointRender
-        && isResizeLivePhase
-        && resizePhase !== 'end'
-        && !drawOptions?.forceCanvasRecompute
-        && previousScatterSvg2d
-      );
       const useBatchedCircleRender = largePointMode && !useCanvasPointRender && !isBubbleView && !showGroupedErrorBars;
       const densityColorSteps = (largePointMode && scatterColorModeApplied === 'density')
         ? SCATTER_DENSITY_LARGE_COLOR_STEPS
@@ -24829,7 +25140,9 @@ time(`scatterSvgDraw_${token}`);
         const strokeWidthValue = borderWidthPx > 0 ? borderWidthPx : 0;
         const styleCache = new Map();
         const uniformShape = scatterGlobalShape || 'circle';
-        const uniformHalfExtent = symbolGeometry.resolveEqualAreaHalfExtent(uniformShape,dotSizePx);
+        const uniformHalfExtent = fixedMarkerSize
+          ? symbolGeometry.fixedMarkerHalfExtent(uniformShape,dotSizePx)
+          : symbolGeometry.resolveEqualAreaHalfExtent(uniformShape,dotSizePx);
         const resolveIndexedStyle = binKey => {
           const key = String(binKey);
           let style = styleCache.get(key);
@@ -24880,6 +25193,7 @@ time(`scatterSvgDraw_${token}`);
           if(!bucket){
             bucket = {
               shape: style.shape,
+              fixedSize: fixedMarkerSize,
               fill: style.fill,
               fillOpacity: style.fillOpacity,
               stroke: style.stroke,
@@ -24913,6 +25227,7 @@ time(`scatterSvgDraw_${token}`);
               styleOverride: getScatterPointStyle(p),
               useUniformLabelStyle,
               fill,
+              paletteColor: labelColorLookup[p.label],
               fallbackShape: labelShapeLookup.get(p.label) || 'circle',
               plotObjectId: p.plotObjectId,
               seriesId: p.seriesId,
@@ -24936,7 +25251,9 @@ time(`scatterSvgDraw_${token}`);
         const markerRadius = isBubbleView && resolveBubbleRadius
           ? resolveBubbleRadius(p)
           : (radiusOverride != null ? radiusOverride : dotSizePx);
-        const markerHalfExtent = symbolGeometry.resolveEqualAreaHalfExtent(markerShape, markerRadius);
+        const markerHalfExtent = fixedMarkerSize
+          ? symbolGeometry.fixedMarkerHalfExtent(markerShape,markerRadius)
+          : symbolGeometry.resolveEqualAreaHalfExtent(markerShape, markerRadius);
         const markerBorderColor = styleOverride && styleOverride.borderColor ? styleOverride.borderColor : borderColor;
         const {fillOpacity:markerOpacity,strokeOpacity:markerOutlineOpacity} = symbolGeometry.resolvePaint(styleOverride,drawSession?.state?.styles,alpha);
         const canBatchCirclePoint = !!batchedCircleBuckets
@@ -24949,7 +25266,12 @@ time(`scatterSvgDraw_${token}`);
         if(showGroupedErrorBars){
           const intervals = projectScatterErrorIntervals(p, logAxes, showGroupedErrorBars);
           const capHalf = Math.max(4, markerRadius * 1.2);
-          const opacity = 1 - (symbolGeometry.normalizeAlpha(styleOverride?.alpha) ?? alpha);
+          // Observation marker overrides are not uncertainty style owners.
+          const paint=chartStyle.resolveXYUncertaintyPaint(getScatterLabelStyle(p.label,p),'bars',{
+            color,opacity:1-(symbolGeometry.normalizeAlpha(styleOverride?.alpha) ?? alpha),width:errorBarWidthRaw
+          });
+          const width=paint.width===errorBarWidthRaw?errorBarWidthPx:
+            chartStyle.scaleStrokeWidth(paint.width,styleScaleInfo,{context:'scatter-error-bar',min:0});
           const errorSegments = [];
           if(intervals.y){
             errorSegments.push(...svgGeometry.buildOrthogonalCappedLineSegments({
@@ -24974,16 +25296,17 @@ time(`scatterSvgDraw_${token}`);
             }));
           }
           const errorPathData = svgGeometry.buildCompoundLinePath?.(errorSegments) || '';
-          if(errorPathData){
+          if(errorPathData && width > 0){
             const errorPath = document.createElementNS(NS, 'path');
             errorPath.setAttribute('d', errorPathData);
             errorPath.setAttribute('fill', 'none');
-            errorPath.setAttribute('stroke', color);
-            errorPath.setAttribute('stroke-width', String(errorBarWidthPx));
+            errorPath.setAttribute('stroke', paint.color);
+            errorPath.setAttribute('stroke-width', String(width));
             errorPath.setAttribute('stroke-linecap', 'square');
-            errorPath.setAttribute('stroke-opacity', String(opacity));
+            errorPath.setAttribute('stroke-opacity', String(paint.opacity));
             errorPath.setAttribute('data-scatter-error-bar', '1');
             errorPath.setAttribute('data-series', p.series || p.label || '');
+            errorPath.setAttribute('data-xy-series-style-key',getScatterSeriesStyleKey(p)||'');
             errorPath.setAttribute('data-scatter-error-segment-count', String(errorSegments.length));
             if(Number.isInteger(p?.rowIndex)){
               errorPath.setAttribute('data-row-index', String(p.rowIndex));
@@ -25029,6 +25352,7 @@ time(`scatterSvgDraw_${token}`);
           if(!bucket){
             bucket = {
               shape: markerShape,
+              fixedSize: fixedMarkerSize,
               fill: color,
               fillOpacity: markerOpacity,
               stroke: strokeValue,
@@ -25075,6 +25399,7 @@ time(`scatterSvgDraw_${token}`);
             cx: cxVal,
             cy: cyVal,
             radius: markerRadius,
+            fixedSize: fixedMarkerSize,
             fill: color,
             stroke: markerBorderWidth>0 ? markerBorderColor : null,
             strokeWidth: markerBorderWidth>0 ? markerBorderWidth : 0,
@@ -25085,6 +25410,7 @@ time(`scatterSvgDraw_${token}`);
             if(enablePointInteractivity){
               marker.setAttribute('data-plot-point', '1');
               attachScatterPointTooltip(marker, {
+                styleKey:getScatterSeriesStyleKey(p),
                 plotObjectId: p.plotObjectId,
                 observationPresentation: p.observationPresentation,
                 observationIdentity: p.observationIdentity,
@@ -25213,17 +25539,8 @@ time(`scatterSvgDraw_${token}`);
       if(perfApi && pointAttachPerf){
         perfApi.end(pointAttachPerf, { component: 'scatter', token, points: points.length, canvas: canvasPointLayerRendered || reusedCanvasPointLayerOnLiveResize });
       }
-      if(drawSession?.timers){
-        updateScatterDrawRuntime(drawSession, runtime => {
-          if(runtime.lastLargeDatasetRenderSummary){
-            runtime.lastLargeDatasetRenderSummary.renderMode = pointLayer.getAttribute('data-render-mode') || null;
-          }
-        });
-      }
-      svg.dataset.scatterPlotLeft = String(margin.left);
-      svg.dataset.scatterPlotTop = String(margin.top);
-      svg.dataset.scatterPlotW = String(plotW);
-      svg.dataset.scatterPlotH = String(plotH);
+      publishLayerMetadata(pointLayer, reusedCanvasPointLayerOnLiveResize
+        ? priorInput : { geometry: nextScatterGeometryCache, paintSignature });
       const annotationPerf = annotationRequests.length
         ? perfApi?.start('scatter.annotations.layout', {
             component: 'scatter',
@@ -25419,7 +25736,7 @@ if(legendVisible){
         const importedLegendPosition = Shared.cartesianLayout?.resolveImportedLegendPosition?.(
           importedFrameLayout,
           { x: margin.left, y: margin.top, width: plotW, height: plotH },
-          null
+          null, legendRenderer
         );
         const legendPosition = chartStyle.resolveLegendPosition(legendPos, {
           defaultX: importedLegendPosition?.x ?? (W + legendGapPx),
@@ -25450,8 +25767,8 @@ if(legendVisible){
         // Mark legend text nodes editable so graph-scope font styles apply
         if(legendGroup && typeof legendGroup.querySelectorAll === 'function'){
           const textNodes = legendGroup.querySelectorAll('text');
-          Array.from(textNodes).forEach((node, idx) => {
-            try{ markFontEditable(node, 'legend', `legend-${idx}`); }catch(e){}
+          Array.from(textNodes).forEach(node => {
+            try{ markFontEditable(node, 'legend', node.dataset.legendFontKey); }catch(e){}
           });
         }
         debug('Debug: scatter legend rendered shared helper',{
@@ -25487,6 +25804,12 @@ async function drawScatter(drawOptions = {}){
       const drawSession = resolveScatterInvocationSession(drawOptions || {}, { reason: drawOptions?.reason || 'scatter-draw-session' });
       const token = bumpScatterDrawToken(drawSession);
       const drawTabId = drawOptions?.tabId || drawSession?.tabId || getScatterProjectionTabId() || null;
+      const scatterGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('scatter', {
+        tabId: drawTabId
+      }) === true;
+      const resizePhase = drawOptions?.reason === 'resize' ? String(drawOptions?.resizePhase || '') : '';
+      const isResizePreview = Shared.componentLifecycle.isResizePreviewDraw(drawOptions) && viewOnly;
+      const isResizeLivePhase = isResizePreview || resizePhase === 'end';
       // Match line.js ownership: every draw resolves DOM/control refs from the
       // draw tab instead of using the setup-tab closure. Without this, a
       // same-component tab switch can redraw workspace-A with workspace-B's
@@ -25494,7 +25817,7 @@ async function drawScatter(drawOptions = {}){
       const scatterPlotDiv = getScatterNodeById('scatterPlot', drawTabId) || getScatterNodeById('scatterPlot') || null;
       configureScatterChartPointKeyboard(scatterPlotDiv, drawTabId);
       const clearScatterPlot = () => {
-        if(!scatterPlotDiv){
+        if(!scatterPlotDiv || scatterGraphHidden){
           return;
         }
         while(scatterPlotDiv.firstChild){
@@ -25509,9 +25832,11 @@ async function drawScatter(drawOptions = {}){
           Shared.renderPlotNotice(scatterPlotDiv, message, { resetAspect: true, show: true });
           return;
         }
-        scatterPlotDiv.style.aspectRatio = '';
-        scatterPlotDiv.style.padding = '';
-        clearScatterPlot();
+        if(!scatterGraphHidden){
+          scatterPlotDiv.style.aspectRatio = '';
+          scatterPlotDiv.style.padding = '';
+          clearScatterPlot();
+        }
         const notice = document.createElement('i');
         notice.textContent = message;
         scatterPlotDiv.appendChild(notice);
@@ -25520,14 +25845,17 @@ async function drawScatter(drawOptions = {}){
         || queryScatterRoot('#scatterGraphPanel .svgbox', drawTabId)
         || scatterSvgBoxRef
         || null;
-      const scatterHot = resolveScatterHotForTab(
+      const ownedHot = resolveScatterHotForTab(
         drawTabId,
-        scatter.__ensureHotForActiveTab?.({ tabId: drawTabId }),
         drawSession?.managers?.hot,
         drawSession?.refs?.hot,
         scatterRefs.hot,
         getScatterModuleHotFallback()
       );
+      // Geometry-only projection must not remount the table or republish its
+      // data views. Use its already admitted, exact-owner source.
+      const scatterHot = isResizePreview && isScatterHotUsable(ownedHot) ? ownedHot
+        : resolveScatterHotForTab(drawTabId, scatter.__ensureHotForActiveTab?.({ tabId: drawTabId }), ownedHot);
       const summarySnapshot = scatterHot?.getSummarySourceSnapshot?.() || null;
       const scatterFill = getScatterNodeById('scatterFill', drawTabId) || getScatterNodeById('scatterFill') || null;
       const scatterAlpha = getScatterNodeById('scatterAlpha', drawTabId) || getScatterNodeById('scatterAlpha') || null;
@@ -25551,9 +25879,8 @@ async function drawScatter(drawOptions = {}){
       const scatterXMax = getScatterNodeById('scatterXMax', drawTabId) || getScatterNodeById('scatterXMax') || null;
       const scatterYMin = getScatterNodeById('scatterYMin', drawTabId) || getScatterNodeById('scatterYMin') || null;
       const scatterYMax = getScatterNodeById('scatterYMax', drawTabId) || getScatterNodeById('scatterYMax') || null;
-      const resizePhase = drawOptions?.reason === 'resize' ? String(drawOptions?.resizePhase || '') : '';
-      const isResizeLivePhase = resizePhase === 'start' || resizePhase === 'move' || resizePhase === 'end';
       let drawOutcome = DRAW_OUTCOME.SKIPPED;
+      let resolvedScatterLegendPolicy = null;
       const drawJob = Shared.jobs?.getActiveFor?.({ component: 'scatter', tabId: drawTabId, kind: 'graph' }) || null;
       const drawYield = isResizeLivePhase
         ? null
@@ -25621,7 +25948,7 @@ async function drawScatter(drawOptions = {}){
           xReplicatesEnabled: scatterGroupedXReplicates
         });
       }
-      projectScatterAnalysisSettings(drawSession);
+      if(!isResizePreview) projectScatterAnalysisSettings(drawSession);
       const themeSnapshot = syncScatterThemeSingletonsFromActive({
         tabId: drawTabId
       });
@@ -25663,7 +25990,7 @@ async function drawScatter(drawOptions = {}){
       const borderWidthRaw=Number(borderWidthControl?.value);
       const borderColor=(borderControl?.value)||'#000000';
       const drawableFrame = resolveScatterDrawableFrame(scatterPlotDiv);
-      const fontInfo=chartStyle.resolveScaledFontSize({
+      const fontInfo = chartStyle.prepareScaledFontSize({
         rawSize: fontSizeControl?.value,
         width: drawableFrame.width,
         height: drawableFrame.height,
@@ -25673,7 +26000,7 @@ async function drawScatter(drawOptions = {}){
       });
       const fs=fontInfo.scaledPx;
       const styleScaleInfo=fontInfo.scaleInfo;
-      const axisStrokeWidthBase = getScatterAxisStrokeWidth();
+      const axisStrokeWidthBase = getScatterAxisStrokeWidth(drawSession);
       const axisStrokeWidth=chartStyle.scaleStrokeWidth(axisStrokeWidthBase, styleScaleInfo, { context: 'scatter-axis', min: 0, exact: true });
       const axisStroke = getScatterAxisColor();
       const scatterThemeDark = themeSnapshot.isDark === true;
@@ -25681,10 +26008,13 @@ async function drawScatter(drawOptions = {}){
         themeSnapshot.textColor,
         scatterThemeDark ? '#f2f2f2' : (chartStyle.TEXT_COLOR || '#000000')
       );
-      const dotSizeInputRaw=Number(dotSizeControl?.value)||3;
+      const fixedMarkerSize = drawSession?.state?.markerSizePolicy === 'fixed'
+        && scatterCurrentGraphType === 'scatter'
+        && (scatterState.requestedViewMode || scatterState.viewMode || '2d') === '2d';
+      const dotSizeInputRaw=fixedMarkerSize ? symbolGeometry.resolveXYRadius(dotSizeControl?.value,3) : Number(dotSizeControl?.value)||3;
       // Initial dotSizePx uses user input; will be recalculated with adaptive sizing after points are collected
       let dotSizeRaw=dotSizeInputRaw;
-      let dotSizePx=chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
+      let dotSizePx=fixedMarkerSize ? dotSizeRaw : chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
       const borderWidthPx=chartStyle.scaleStrokeWidth(borderWidthRaw, styleScaleInfo, { context: 'scatter-border', min: 0 });
       const baseAnnotationFontPx = Math.max(fs * 0.65, 7);
       let annotationFontPx = baseAnnotationFontPx;
@@ -25701,7 +26031,6 @@ async function drawScatter(drawOptions = {}){
         axisStroke,
         styleScale: styleScaleInfo?.styleScale
       }); // Debug: scatter style scaling summary
-      chartStyle.renderFontSizeLabel({ element: scatterFontSizeVal, fontInfo, input: fontSizeControl });
       debug('Debug: scatter font scaling applied',{
         input: fontSizeControl?.value,
         fontSizePt: fontInfo.pt,
@@ -25711,7 +26040,7 @@ async function drawScatter(drawOptions = {}){
         containerWidth: drawableFrame.width,
         containerHeight: drawableFrame.height
       }); // Debug: scatter font scaling summary
-      const axisMetrics=chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo);
+      const axisMetrics=chartStyle.createAxisMetrics(fontInfo.px, styleScaleInfo, axisStrokeWidth);
       debug('Debug: scatter axis metrics',axisMetrics);
       const showGrid=!!showGridControl?.checked;
       const gridStyleBase = getScatterGridStyle(axisStrokeWidthBase);
@@ -25822,7 +26151,18 @@ async function drawScatter(drawOptions = {}){
       const selectedRowSet = new Set(readScatterSelectedRowsForTab(drawSession.tabId));
       const tableFormatMode = getScatterReplicateMode();
       const uncertaintySettings = getScatterUncertaintySettings(drawSession);
+      const sourceOwner = global.Main?.session?.workspaceState?.tabs?.find(tab=>tab.id===drawTabId);
+      const linkedSource = sourceOwner?.datasetId ? global.Main.session.linkedDatasetStore?.get(sourceOwner.datasetId) : null;
+      const sourceAxes = sourceOwner?.payload?.sourceAxes;
+      const rawPredictionSettings=!summarySnapshot&&graphType==='scatter'
+        &&drawSession.state.analysisSettings?.predictionSettings?.enabled
+        ?scatterPredictionPlan(drawSession).settings:undefined;
+      const predictionRole=rawPredictionSettings
+        ?[rawPredictionSettings.includeUnknowns,drawSession.state.analysisSettings.observationUnit]:null;
       const collectCacheSignature = buildScatterCollectCacheSignature({
+        predictionRole,
+        sourceWitness: linkedSource ? [linkedSource.id,linkedSource.revision]
+          : sourceAxes?.sourceId ? [sourceAxes.sourceId,sourceAxes.revision] : null,
         uncertainty: {...uncertaintySettings, records: getScatterPrismPresentationRecords(drawSession.state)},
         dataRevision: renderRuntime.dataRevision,
         graphType,
@@ -25832,7 +26172,8 @@ async function drawScatter(drawOptions = {}){
         summarySource: summarySnapshot?.schema
       });
       const cachedCollect = renderRuntime.cachedCollect;
-      const canReuseScatterCollect = !summarySnapshot && renderImpact !== 'structural' && !renderRuntime.dataDirty;
+      const canReuseScatterCollect = !summarySnapshot && renderImpact !== 'structural' && !renderRuntime.dataDirty
+        && (!rawPredictionSettings || !!cachedCollect?.rawPredictionInput);
       let analysis = null;
       let rowCount = 0;
       let colCount = 0;
@@ -25858,14 +26199,16 @@ async function drawScatter(drawOptions = {}){
       };
       let layout = null;
       let sourceColumns = null;
+      let rawUncertaintyBySeries = [];
       const groupedReplicatePointsRequested = graphType === 'scatter'
         && uncertaintySettings.uncertaintyDisplay === 'individual';
+      const sourceSeries = resolveScatterSourceSeries(drawSession.state);
       if(canReuseScatterCollect
         && cachedCollect
         && cachedCollect.signature === collectCacheSignature
         && cachedCollect.graphType === graphType
         && cachedCollect.tableFormat === tableFormatMode
-        && cachedCollect.observationContract === 'original-xy-v2'
+        && cachedCollect.observationContract === 'original-xy-v3'
         && (
           !cachedCollect.groupedScatterActive
           || cachedCollect.showGroupedReplicatePoints === (
@@ -25888,7 +26231,7 @@ async function drawScatter(drawOptions = {}){
         rowCount = analysis.rowCount || 0;
         colCount = analysis.colCount || 0;
         const ownerGrouped = normalizeScatterOwnedGroupedState(drawSession.state.grouped);
-        layout = buildScatterColumnLayout(analysis.data, ownerGrouped);
+        layout = buildScatterColumnLayout(analysis.data, ownerGrouped,analysis.sourceRoleColumns);
         if(layout.grouped){
           const labels = layout.groups.map(group => group.label);
           if(JSON.stringify(labels) !== JSON.stringify(ownerGrouped.seriesGroupLabels)){
@@ -25911,6 +26254,15 @@ async function drawScatter(drawOptions = {}){
             }, [])
           : [layout.yCol];
         sourceColumns = resolveScatterSourceColumns(analysis, layout);
+        if(groupedScatterActive){
+          rawUncertaintyBySeries=layout.groups.map((group,index)=>{
+            const identity=sourceColumns.sourceDatasets?.[index]||null;
+            const record=identity?resolveScatterXYPresentationRecord(drawSession.state,identity,index)
+              :sourceSeries.recordAt(index);
+            const style=drawSession.state.styles?.labelStyles?.[Shared.datasetPresentation.groupKey(index)];
+            return resolveScatterXYUncertaintySettings(drawSession,record,null,style);
+          });
+        }
         includedXCols = sourceColumns.x;
         includedYCols = sourceColumns.y;
         const xExcluded = !includedXCols.length;
@@ -25965,6 +26317,7 @@ async function drawScatter(drawOptions = {}){
             ? 'Statistics unavailable until X and at least one grouped Y column are included.'
             : 'Statistics unavailable until both axes are included.';
           primeScatterStatsContext(null,{ placeholder });
+          chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
           drawOutcome = DRAW_OUTCOME.COMPLETE;
           return drawOutcome;
         }
@@ -25978,7 +26331,7 @@ async function drawScatter(drawOptions = {}){
           && cachedCollect.graphType === graphType
           && cachedCollect.tableFormat === tableFormatMode
           && cachedCollect.groupedScatterActive === groupedScatterActive
-          && cachedCollect.observationContract === 'original-xy-v2'
+          && cachedCollect.observationContract === 'original-xy-v3'
           && Array.isArray(cachedCollect.statisticalObservations)
           && cachedCollect.showGroupedReplicatePoints === showGroupedReplicatePoints
           && cachedCollect.hasZColumn === hasZColumn;
@@ -25999,13 +26352,10 @@ async function drawScatter(drawOptions = {}){
         significantLabelsUserModified: scatterState.significantLabelsUserModified
       });
       const shouldCollectLabelSet = collectLargeDatasetPolicy.collectLabelSet;
-      const sourceSeries = resolveScatterSourceSeries(drawSession.state);
       const prismPlotObjectIdForData = sourceSeries.plotObjectIdAt;
-      const prismPresentationAt = index => sourceSeries.recordAt(index)?.xyPresentation ||
-        Shared.datasetPresentation.xySummaryMode(uncertaintySettings.uncertaintyDisplay,uncertaintySettings.uncertaintyMetric);
-      const prismUncertaintyVisibleAt = index => sourceSeries.recordAt(index)?.uncertaintyVisible ?? null;
       let points=[];
       let statisticalObservations=[];
+      let rawPredictionInput=null;
       let labelSet=shouldCollectLabelSet ? new Set() : null;
       let labelsUsed = [];
       let annotationRequests = [];
@@ -26068,6 +26418,7 @@ async function drawScatter(drawOptions = {}){
         points = Array.isArray(cachedCollect.points) ? cachedCollect.points : [];
         statisticalObservations = Array.isArray(cachedCollect.statisticalObservations)
           ? cachedCollect.statisticalObservations : [];
+        rawPredictionInput=cachedCollect.rawPredictionInput||null;
         labelsUsed = Array.isArray(cachedCollect.labelsUsed) ? cachedCollect.labelsUsed.slice() : [];
         if(!shouldCollectLabelSet && labelsUsed.length){
           labelsUsed = [];
@@ -26120,8 +26471,10 @@ async function drawScatter(drawOptions = {}){
         const settings = Shared.summaryData.normalizeDisplaySettings(drawSession.state.summaryDisplay, summarySnapshot.schema.format);
         const model = buildScatterSummaryPoints(summarySnapshot, {
           display: uncertaintySettings.uncertaintyDisplay === 'none' ? 'none' : settings.metric, confidenceLevel: settings.confidenceLevel,
+          uncertaintySeries:getScatterXYUncertaintySeries(drawSession,summarySnapshot.schema),
           plotObjectIdAt: prismPlotObjectIdForData,
           nativeDatasetIdAt: sourceSeries.nativeDatasetIdAt,
+          prismDatasetPresentation: sourceSeries.records,
           selectedRows: selectedRowSet
         });
         points = model.points;
@@ -26216,6 +26569,9 @@ async function drawScatter(drawOptions = {}){
         scatterXLabelText = scatterState.xLabelText;
         scatterYLabelText = scatterState.yLabelText;
         scatterZLabelText = scatterState.zLabelText;
+        const statsCollector=graphType==='scatter'
+          ?createScatterRawStatsCollector(analysis,layout,sourceColumns,sourceSeries,rawPredictionSettings,
+            drawSession.state.analysisSettings.observationUnit):null;
         time(`scatterCollectPoints_${token}`);
         for(let r=1;r<maxLen;r++){
         const labelValue = labelCol[r];
@@ -26226,7 +26582,7 @@ async function drawScatter(drawOptions = {}){
         const rawX=xCol[r];
         const rawY=yCol[r];
         if(graphType==='scatter'){
-          const row = regressionTools.readXYObservationRow(analysis, layout, sourceColumns, sourceSeries, r);
+          const row = statsCollector.readRow(r);
           if(row.reason){
             skippedRows++;
             recordRowSkip(row.reason);
@@ -26245,19 +26601,23 @@ async function drawScatter(drawOptions = {}){
             for(const observation of row.observations){
               const { replicates: repValues, label: groupLabel, pointName, datasetIndex,
                 seriesId, plotObjectId, nativeDatasetId } = observation;
-              const sourceIdentity = { seriesId, datasetIndex, plotObjectId, nativeDatasetId };
+              const occurrenceId = Shared.datasetPresentation.legendOccurrences.forDataset(sourceColumns.sourceDatasets?.[datasetIndex],sourceSeries.records);
+              const sourceIdentity = { seriesId, datasetIndex, plotObjectId, nativeDatasetId, occurrenceId };
               const replicateCount = repValues.length;
-              const presentation = prismPresentationAt(datasetIndex);
-              const uncertaintyVisible = prismUncertaintyVisibleAt(datasetIndex);
-              const metric = presentation && Shared.datasetPresentation.xyModeHasUncertainty(presentation)
-                ? presentation.slice(5) : presentation ? 'none' : uncertaintySettings.uncertaintyMetric;
-              const interval = Shared.summaryData.resolveRawUncertainty(repValues,metric);
+              const identity=sourceColumns.sourceDatasets?.[datasetIndex]||null;
+              const presentationRecord=identity?resolveScatterXYPresentationRecord(drawSession.state,identity,datasetIndex)
+                :sourceSeries.recordAt(datasetIndex);
+              const uncertainty=rawUncertaintyBySeries[datasetIndex]
+                ||resolveScatterXYUncertaintySettings(drawSession,presentationRecord,null,
+                  drawSession.state.styles?.labelStyles?.[Shared.datasetPresentation.groupKey(datasetIndex)]);
+              const metric = uncertainty.metric;
+              const interval = Shared.summaryData.resolveRawUncertainty(repValues,metric,uncertainty.confidenceLevel);
               const {center:mean,stdev,min:repMin,max:repMax} = interval;
               const hasSpread = replicateCount > 1 && Number.isFinite(stdev) && stdev > 0;
               const lower = hasSpread ? interval.lower : null;
               const upper = hasSpread ? interval.upper : null;
-              const showIndividual = !scatterGroupedXReplicates && (presentation ? presentation === 'individual' : showGroupedReplicatePoints);
-              const showSpread = uncertaintyVisible !== false && Shared.datasetPresentation.xyModeHasUncertainty(presentation) && hasSpread;
+              const showIndividual = !scatterGroupedXReplicates && uncertainty.display === 'individual';
+              const showSpread = uncertainty.display === 'bars' && hasSpread;
               const yMinCandidate = showIndividual
                 ? (Number.isFinite(repMin) ? repMin : mean)
                 : (showSpread && Number.isFinite(lower) ? lower : mean);
@@ -26284,10 +26644,7 @@ async function drawScatter(drawOptions = {}){
                 xLower,
                 xUpper,
                 isGroupedReplicatePoint: false,
-                prismErrorBars: presentation
-                  ? (Shared.datasetPresentation.xyModeHasUncertainty(presentation)
-                    && uncertaintyVisible !== false)
-                  : undefined
+                prismErrorBars:uncertainty.display==='bars'
               });
               if(showIndividual){
                 for(let repIdx = 0; repIdx < replicateCount; repIdx += 1){
@@ -26428,6 +26785,7 @@ async function drawScatter(drawOptions = {}){
           nextCollectProgressRow += collectProgressInterval;
         }
       }
+      rawPredictionInput=statsCollector?.predictionInput(statisticalObservations)||null;
       timeEnd(`scatterCollectPoints_${token}`);
       if(collectPerf && perfApi){
         perfApi.end(collectPerf, { component: 'scatter', points: points.length, skippedRows });
@@ -26484,7 +26842,7 @@ async function drawScatter(drawOptions = {}){
           dataRevision: renderRuntime.dataRevision,
           graphType,
           tableFormat: tableFormatMode,
-          observationContract: 'original-xy-v2',
+          observationContract: 'original-xy-v3',
           groupedScatterActive,
           showGroupedReplicatePoints,
           hasZColumn,
@@ -26493,6 +26851,7 @@ async function drawScatter(drawOptions = {}){
           zLabelText: scatterState.zLabelText || '',
           points,
           statisticalObservations,
+          rawPredictionInput,
           labelsUsed: labelsUsed.slice(),
           xMinRaw,
           xMaxRaw,
@@ -26524,11 +26883,15 @@ async function drawScatter(drawOptions = {}){
       if(renderRuntime.cachedCollect){
         renderRuntime.cachedCollect.manualLabelSignature = manualLabelSignature;
       }
+      const predictionSourceOptions=summarySnapshot
+        ?scatterSummaryStatsOptions(drawSession,summarySnapshot)
+        :rawPredictionInput&&rawPredictionSettings?{...rawPredictionInput,predictionSettings:rawPredictionSettings}:{};
       debug('Debug: scatter label summary',{graphType:scatterCurrentGraphType,labelCount:labelsUsed.length,tracked:shouldCollectLabelSet}); // Debug: label usage summary
       if(scatterCurrentGraphType!=='scatter'){
         renderScatterStatsAdvisor();
       }
       let labelShapeLookup=new Map();
+      let labelColorLookup={};
       info('scatter points collected',points.length,{xMinRaw,xMaxRaw,yMinRaw,yMaxRaw,graphType});
       const significanceLegendNeeded=scatterCurrentGraphType!=='scatter';
       const shouldRenderSignificantLabels = false;
@@ -26545,33 +26908,37 @@ async function drawScatter(drawOptions = {}){
         });
         return drawOutcome;
       }
-      plotEl.style.display='block';
+      if(!scatterGraphHidden){
+        plotEl.style.display='block';
+      }
       if(!points.length){
         const emptyPlotNotice = Shared.getEmptyPlotNoticeMessage
           ? Shared.getEmptyPlotNoticeMessage()
           : 'Add data to the input table to generate a plot.';
         renderScatterNotice(emptyPlotNotice);
         debug('Debug: scatter plot aborted due to empty dataset',{graphType});
-        primeScatterStatsContext(summarySnapshot ? buildScatterStatsContextPayload({ summarySnapshot, tabId: drawTabId }) : null,
+        primeScatterStatsContext(summarySnapshot ? buildScatterStatsContextPayload({ summarySnapshot, tabId: drawTabId,
+          ...scatterSummaryStatsOptions(drawSession,summarySnapshot) }) : null,
           { placeholder:'Add data to enable statistics.' });
+        chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
         drawOutcome = DRAW_OUTCOME.COMPLETE;
         return drawOutcome;
       }
-      const errorBarWidthRaw = Number(getScatterNodeById('scatterErrorBarWidth', drawTabId)?.value);
+      const errorBarWidthRaw = Number(normalizeScatterErrorBarWidth(drawSession?.state?.styles?.errorBarWidth));
       const errorBarWidthPx = chartStyle.scaleStrokeWidth(
-        Number.isFinite(errorBarWidthRaw) ? Math.max(0, errorBarWidthRaw) : 1,
+        errorBarWidthRaw,
         styleScaleInfo,
         { context: 'scatter-error-bar', min: 0 }
       );
-      const importedErrorPresentation = sourceSeries.records.some((_record, index) => (
-        Shared.datasetPresentation.xyModeHasUncertainty(prismPresentationAt(index))
-        && prismUncertaintyVisibleAt(index) !== false
-      ));
+      const hasDisplayedErrorIntervals=points.some(point=>point.prismErrorBars!==false
+        && Shared.summaryData.hasDisplayInterval(point));
       const showGroupedErrorBars = groupedScatterActive
         && graphType === 'scatter'
-        && (summarySnapshot ? points.some(Shared.summaryData.hasDisplayInterval)
-          : (uncertaintySettings.uncertaintyDisplay === 'bars' || importedErrorPresentation))
-        && errorBarWidthPx > 0;
+        && hasDisplayedErrorIntervals
+        && (errorBarWidthPx > 0 || points.some(point => {
+          const width=getScatterLabelStyle(point.label,point)?.errorBarWidth;
+          return Number.isFinite(width) && width > 0;
+        }));
       const sourcePointsForDisplay = points;
       chartStyle.updateLogDomainWarning(scatterLogY?.closest('fieldset'), sourcePointsForDisplay, logAxes);
       logAxes.forEach((axis, index) => chartStyle.syncLogDisplayControl(index ? scatterLogDisplayPolicyY : scatterLogDisplayPolicyX,
@@ -26739,23 +27106,36 @@ async function drawScatter(drawOptions = {}){
       let removedForRange = 0;
       let cachedVisualStats = null;
       let cachedVisualStatsSignature = null;
+      let explicitRegressionVisible=false;
       const regressionOverlayRequested = graphType === 'scatter' && (showLine || showIntervals || nativeTrendRequested);
+      const resizePreviewAnalysis = isResizePreview && graphType === 'scatter'
+        && (regressionOverlayRequested || showLineStats)
+        ? readScatterResizePreviewAnalysis(drawSession, !renderRuntime.dataDirty && (canReuseCollectCache || !!summarySnapshot))
+        : null;
       if(regressionOverlayRequested){
-        const statsPayloadBase = buildScatterStatsContextPayload({
+        const statsPayloadBase = isResizePreview
+          ? (resizePreviewAnalysis?.context || {})
+          : buildScatterStatsContextPayload({
           points,
           summarySnapshot,
+          ...predictionSourceOptions,
           statisticalObservations,
           groupedScatterActive,
           observationUnit: drawSession?.state?.analysisSettings?.observationUnit,
           tabId: resolveScatterTabId(scatterHot),
           domain: { minX: xMin, maxX: xMax }
         });
-        primeScatterStatsContextFromDraw(statsPayloadBase);
-        const cachedStatsResult = resolveScatterCachedVisualStatsForContext(statsPayloadBase);
+        if(!isResizePreview) primeScatterStatsContextFromDraw(statsPayloadBase);
+        const cachedStatsResult = isResizePreview
+          ? (resizePreviewAnalysis?.result || { stats: null })
+          : resolveScatterCachedVisualStatsForContext(statsPayloadBase);
         cachedVisualStats = cachedStatsResult.stats;
         cachedVisualStatsSignature = cachedStatsResult.signature;
         const overlayBounds = collectScatterRegressionOverlayYBounds(cachedVisualStats, {
           seriesStyles: drawSession?.state?.styles?.labelStyles,
+          displaySupport: drawSession?.state?.styles?.overlayStyles?.displaySupport,
+          yMin:yMinManual,yMax:yMaxManual,
+          logBaseX,logBaseY,
           groupedSeries: statsPayloadBase.groupedSeries,
           includeTrend: !!showLine,
           includeConfidence: !!(scatterShowCI && scatterShowCI.checked),
@@ -26767,6 +27147,7 @@ async function drawScatter(drawOptions = {}){
           logPlusOneX: scatterState.logPlusOneX,
           logPlusOneY: scatterState.logPlusOneY
         });
+        explicitRegressionVisible=overlayBounds?.explicitDisplayVisible===true;
         const nativeOverlayBounds = collectScatterNativeCurveOverlayYBounds(nativeCurveOverlays, {
           includeTrend: nativeTrendRequested,
           minX: xMin,
@@ -26837,7 +27218,7 @@ async function drawScatter(drawOptions = {}){
       if(removedForRange>0){
         debug('Debug: scatter filtered points outside axis',{removed:removedForRange,xMin,xMax,yMin,yMax});
       }
-      if(!pointsInRange.length && !allLogValuesHidden){
+      if(!pointsInRange.length && !allLogValuesHidden && !explicitRegressionVisible){
         if(scatterCurrentGraphType==='scatter'){
           renderScatterStatsAdvisor();
         }
@@ -26845,13 +27226,15 @@ async function drawScatter(drawOptions = {}){
         debug('Debug: scatter plot aborted due to range filter',{range:{xMin,xMax,yMin,yMax}});
         if(scatterCurrentGraphType === 'scatter'){
           primeScatterStatsContextFromDraw(buildScatterStatsContextPayload({
-            summarySnapshot, statisticalObservations, groupedScatterActive, tabId: drawTabId,
+            summarySnapshot, ...predictionSourceOptions,
+            statisticalObservations, groupedScatterActive, tabId: drawTabId,
             observationUnit: drawSession?.state?.analysisSettings?.observationUnit,
             domain: { minX: xMin, maxX: xMax }
           }));
         }else{
           primeScatterStatsContext(null, { placeholder: 'No points fall within the specified axis range.' });
         }
+        chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
         drawOutcome = DRAW_OUTCOME.COMPLETE;
         return drawOutcome;
       }
@@ -26894,7 +27277,7 @@ async function drawScatter(drawOptions = {}){
       const dotSizeOverrideValue = Number(scatterState.dotSizeOverrideRaw);
       if(scatterState.dotSizeOverrideEnabled && Number.isFinite(dotSizeOverrideValue)){
         dotSizeRaw = dotSizeOverrideValue;
-        dotSizePx = chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
+        dotSizePx = fixedMarkerSize ? dotSizeRaw : chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
         debug('Debug: scatter dot size override applied',{
           pointCount: pointsInRange.length,
           overrideSize: dotSizeRaw,
@@ -26902,7 +27285,7 @@ async function drawScatter(drawOptions = {}){
         });
       }else{
         dotSizeRaw = computeAdaptivePointSize(pointsInRange.length);
-        dotSizePx = chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
+        dotSizePx = fixedMarkerSize ? dotSizeRaw : chartStyle.scaleRadius(dotSizeRaw, styleScaleInfo, { context: 'scatter-point', min: 0 });
         debug('Debug: scatter adaptive point size applied',{
           pointCount: pointsInRange.length,
           adaptiveSize: dotSizeRaw,
@@ -26979,17 +27362,18 @@ async function drawScatter(drawOptions = {}){
           };
         });
       }
-      if(scatterCurrentGraphType==='scatter' && !useUniformLabelStyle){
-        const labelsUsedSet = labelSet || new Set(labelsUsed);
-        ensureScatterLabelColors(labelsUsed, { labelSet: labelsUsedSet });
-        ensureScatterLabelShapes(labelsUsed, { labelSet: labelsUsedSet });
+      // Grouped XY appearance follows the physical series style address,
+      // like Line. Palette defaults are a projection, not authored label
+      // metadata. Retain legacy explicit label fallbacks without seeding
+      // or pruning them on grouped draws.
+      if(scatterCurrentGraphType==='scatter' && !useUniformLabelStyle && !groupedScatterActive){
+        labelColorLookup = Shared.colorSchemes.projectCategoryColors(labelsUsed,getActiveScatterPalette({tabId:drawTabId}),scatterLabelColors);
       }
       labelShapeLookup = new Map();
       if(scatterCurrentGraphType === 'scatter' && !useUniformLabelStyle){
         labelsUsed.forEach((lab, idx)=>{
           if(!lab){ return; }
           const sanitized = sanitizeScatterLabelShape(scatterLabelShapes[lab], idx);
-          scatterLabelShapes[lab] = sanitized;
           labelShapeLookup.set(lab, sanitized);
         });
       }
@@ -27002,11 +27386,18 @@ async function drawScatter(drawOptions = {}){
         entry.fallbackColor = scatterGroupPalette[(entry.datasetIndex ?? index) % Math.max(1, scatterGroupPalette.length)] || fill;
       });
       const groupedVisualSeriesById = new Map(groupedVisualSeries.map(entry => [entry.id, entry]));
+      const scatterRegressionVisualEntries = buildScatterRegressionVisualEntries(cachedVisualStats, {
+        ownerSession: drawSession,
+        groupedScatterActive,
+        groupedVisualSeriesById,
+        activeScatterPalette: getActiveScatterPalette({ tabId: drawTabId })
+      });
       const scatterLegendEntryCount = scatterCurrentGraphType === 'scatter'
         ? (densityColoringActive ? 3 : (useUniformLabelStyle ? 1 : (groupedScatterActive ? groupedVisualSeries.length : visibleLabels.length)))
         : 0;
       const scatterLegendPolicy = resolveScatterLegendVisibilityPolicy({
         requestedVisible: showLegend,
+        session: drawSession,
         graphType: scatterCurrentGraphType,
         tableFormat: tableFormatMode,
         densityColoringActive,
@@ -27022,7 +27413,8 @@ async function drawScatter(drawOptions = {}){
         }
       }
       showLegend = scatterLegendPolicy.visible;
-      syncScatterLegendPolicyRuntime(scatterLegendPolicy, 'scatter-legend-policy-draw');
+      resolvedScatterLegendPolicy = scatterLegendPolicy;
+      syncScatterLegendPolicyRuntime(scatterLegendPolicy, 'scatter-legend-policy-draw', drawSession);
       if(scatterLegendPolicy.autoHidden){
         debug('Debug: scatter legend auto-hidden for many single-replicate legend entries', {
           entryCount: scatterLegendPolicy.entryCount,
@@ -27031,9 +27423,11 @@ async function drawScatter(drawOptions = {}){
           userOverride: scatterLegendPolicy.userOverride
         });
       }
+      const scatterFontStyles = exportFontStyles('scatter', { tabId: drawTabId });
       legendLayout = null;
       if(showLegend){
         const legendEntries=[];
+        const physicalLegendLayout = drawSession?.state?.legendLayout || null;
         if(scatterCurrentGraphType==='scatter'){
           if(densityColoringActive){
             const low = densityColorFor ? densityColorFor(0.1) : fill;
@@ -27047,6 +27441,7 @@ async function drawScatter(drawOptions = {}){
               label:drawSession?.state?.styles?.legendLabel || 'All points',
               fill,
               key:'__scatter_uniform__',
+              occurrenceId:groupedScatterActive && groupedVisualSeries.length === 1 ? groupedVisualSeries[0].occurrenceId : null,
               editable:false,
               shape:scatterGlobalShape || 'circle',
               labelIndex:0
@@ -27056,7 +27451,7 @@ async function drawScatter(drawOptions = {}){
               const shapeValue = sanitizeScatterLabelShape(scatterLabelShapes[entry.label], labelIndex);
               const visualStyle = resolveScatterLabelVisualStyle(entry.label, {
                 fill, fallbackShape: shapeValue,
-                seriesId: entry.id, datasetIndex: entry.datasetIndex,
+                styleKey:entry.styleKey,seriesId: entry.id,datasetIndex: entry.datasetIndex,
                 plotObjectId: entry.plotObjectId,
                 duplicateGroupLabel: entry.duplicateLabel,
                 groupColorFallback: entry.fallbackColor,
@@ -27068,8 +27463,11 @@ async function drawScatter(drawOptions = {}){
                 key: entry.styleKey,
                 seriesId: entry.id,
                 datasetIndex: entry.datasetIndex,
+                occurrenceId: entry.occurrenceId,
                 editable: true,
                 shape: visualStyle.shape,
+                markerRadius: clampScatterSize(getScatterLabelStyle(entry.label, { styleKey: entry.styleKey,
+                  seriesId: entry.id, datasetIndex: entry.datasetIndex, plotObjectId: entry.plotObjectId })?.size ?? dotSizePx) ?? dotSizePx,
                 labelIndex
               };
             });
@@ -27083,10 +27481,10 @@ async function drawScatter(drawOptions = {}){
             });
           }else{
             visibleLabels.forEach((labelName, labelIndex)=>{
-              const shapeValue = sanitizeScatterLabelShape(scatterLabelShapes[labelName], labelIndex);
-              scatterLabelShapes[labelName] = shapeValue;
+              const shapeValue = labelShapeLookup.get(labelName) || sanitizeScatterLabelShape(scatterLabelShapes[labelName], labelIndex);
               const visualStyle = resolveScatterLabelVisualStyle(labelName, {
                 fill,
+                paletteColor: labelColorLookup[labelName],
                 fallbackShape: shapeValue,
                 labelIndex
               });
@@ -27096,6 +27494,7 @@ async function drawScatter(drawOptions = {}){
                 key:labelName,
                 editable:true,
                 shape:visualStyle.shape,
+                markerRadius: clampScatterSize(getScatterLabelStyle(labelName)?.size ?? dotSizePx) ?? dotSizePx,
                 labelIndex
               });
             });
@@ -27110,9 +27509,60 @@ async function drawScatter(drawOptions = {}){
             legendEntries.push({label:'Not significant',fill});
           }
         }
+        if(scatterCurrentGraphType === 'scatter' && scatterState.viewMode === '2d'
+          && showLine && !densityColoringActive && scatterRegressionVisualEntries.length){
+          const fitsByStyleKey = new Map();
+          for(const fit of scatterRegressionVisualEntries){
+            if(typeof fit.styleKey !== 'string' || !fit.styleKey) continue;
+            const matches = fitsByStyleKey.get(fit.styleKey) || [];
+            matches.push(fit);
+            fitsByStyleKey.set(fit.styleKey, matches);
+          }
+          const trendStyle = getScatterOverlayStyle('trend', drawSession?.state?.styles?.overlayStyles);
+          const rawTrendThickness = Number(trendStyle?.thickness);
+          const trendThickness = Number.isFinite(rawTrendThickness) ? Math.max(0, rawTrendThickness) : 1.5;
+          const strokeWidth = chartStyle.scaleStrokeWidth(trendThickness, styleScaleInfo, { context: 'scatter-trend', min: 0 });
+          const trendOpacity = 1 - ((trendStyle?.transparency ?? 0) / 100);
+          const dasharray = chartStyle.xyRegressionPatternToDasharray(trendStyle?.pattern, strokeWidth);
+          for(const entry of legendEntries){
+            let fit = null;
+            if(groupedScatterActive){
+              const matches = fitsByStyleKey.get(entry.key) || [];
+              if(matches.length === 1){
+                fit = matches[0];
+              }else if(groupedVisualSeries.length === 1 && legendEntries.length === 1
+                && scatterRegressionVisualEntries.length === 1){
+                fit = scatterRegressionVisualEntries[0];
+              }
+            }else if(legendEntries.length === 1 && scatterRegressionVisualEntries.length === 1){
+              fit = scatterRegressionVisualEntries[0];
+            }
+            if(!fit?.regressionModel
+              || !Shared.datasetPresentation.isFitCurveVisible(drawSession?.state?.styles?.labelStyles, fit.styleKey)){
+              continue;
+            }
+            entry.swatch = {
+              type: 'line-marker',
+              line: {
+                visible: true,
+                stroke: chartStyle.resolveXYRegressionTrendColor(trendStyle, fit.color || trendStyle?.color || '#d00'),
+                strokeWidth,
+                opacity: Math.min(1, Math.max(0, trendOpacity)),
+                ...(dasharray ? { dasharray } : {})
+              }
+            };
+          }
+        }
         for(const entry of legendEntries){
           const style = entry.key ? scatterLabelStyles[entry.key] : null;
           const defaults = drawSession?.state?.styles;
+          if(entry.key === '__scatter_uniform__') entry.markerRadius = dotSizePx;
+          entry.fixedSize = fixedMarkerSize;
+          if(physicalLegendLayout?.matchMarkers && Number.isFinite(entry.markerRadius)){
+            entry.stroke = style?.borderColor || borderColor;
+            entry.strokeWidth = style?.borderWidth ?? borderWidthPx;
+            Object.assign(entry, symbolGeometry.resolvePaint(style, defaults, alpha));
+          }
           if(style?.markerFillAlpha != null || style?.markerOutlineAlpha != null
             || defaults?.markerFillAlpha != null || defaults?.markerOutlineAlpha != null){
             Object.assign(entry,symbolGeometry.resolvePaint(style,defaults,alpha));
@@ -27121,9 +27571,15 @@ async function drawScatter(drawOptions = {}){
           }
         }
         legendLayout = chartStyle.computeLegendLayout({
-          entries:legendEntries,
+          entries:groupedScatterActive && !densityColoringActive && scatterCurrentGraphType === 'scatter' && scatterState.viewMode === '2d'
+            ? Shared.datasetPresentation.legendOccurrences.project(legendEntries,resolveScatterLegendCandidates(drawSession,sourceOwner),drawSession.state.legendMembership,drawSession.state.legendText)
+            : legendEntries,
+          legendLayout: physicalLegendLayout,
+          fontStyles: scatterFontStyles,
+          svgBox: scatterSvgBox,
           fontSize:fs,
           viewportHeight: drawableFrame.height,
+          orderedScale: densityColoringActive,
           scaleInfo: styleScaleInfo,
           strokeWidth:borderWidthPx,
           textColor: scatterThemeTextColor,
@@ -27141,114 +27597,45 @@ async function drawScatter(drawOptions = {}){
               });
               return;
             }
-            const ownerStyles = normalizeScatterOwnedStyleState(legendOwner.state?.styles || {});
-            const datasetScoped = entry?.seriesId != null;
-            const currentColor = datasetScoped
-              ? (ownerStyles.labelStyles?.[labelKey]?.fill || entry.fill)
-              : (ownerStyles.labelColors?.[labelKey] || entry.fill);
-            const labelIndex = Number.isInteger(entry?.labelIndex) ? entry.labelIndex : (Number.isInteger(index) ? index : visibleLabels.indexOf(labelKey));
-            const currentShape = sanitizeScatterLabelShape(datasetScoped
-              ? ownerStyles.labelStyles?.[labelKey]?.shape || entry.shape
-              : ownerStyles.labelShapes?.[labelKey], labelIndex);
-            const applyLegendColor=value=>{
-              if(!isScatterSessionActiveForModuleState(legendOwner)){
-                return false;
-              }
-              const nextValue=value!=null?String(value):'';
-              const currentStyles = normalizeScatterOwnedStyleState(legendOwner.state?.styles || {});
-              const nextColors = cloneSimple(datasetScoped ? currentStyles.labelStyles : currentStyles.labelColors) || {};
-              const previousValue = datasetScoped ? (nextColors[labelKey]?.fill || '') : (nextColors[labelKey] || '');
-              if(nextValue){
-                if(previousValue===nextValue){
-                  return true;
-                }
-                if(datasetScoped){ nextColors[labelKey] = { ...(nextColors[labelKey] || {}), fill: nextValue }; }
-                else{ nextColors[labelKey] = nextValue; }
-              }else if(previousValue){
-                if(datasetScoped){ delete nextColors[labelKey].fill; }
-                else{ delete nextColors[labelKey]; }
-              }else{
-                return true;
-              }
-              patchScatterSessionStyleState(legendOwner,
-                datasetScoped ? { labelStyles: nextColors } : { labelColors: nextColors },
-                { reason: 'legend-color-change' });
-              if(datasetScoped){ scatterLabelStyles = cloneSimple(nextColors) || {}; }
-              else{ scatterLabelColors = cloneSimple(nextColors) || {}; }
-              Shared.componentLifecycle?.persistOwnedUserState?.('scatter', legendOwner, {
-                tabId: legendOwner.tabId,
-                reason: 'legend-color-change'
-              });
-              scheduleScatterDrawForSession(legendOwner, {
-                tabId: legendOwner.tabId,
-                viewOnly: true,
-                userInitiated: true,
-                reason: 'legend-color-change'
-              });
-              return true;
-            };
-            const applyLegendShape=value=>{
-              if(!isScatterSessionActiveForModuleState(legendOwner)){
-                return false;
-              }
-              const sanitizedValue=sanitizeScatterLabelShape(value, labelIndex);
-              const currentStyles = normalizeScatterOwnedStyleState(legendOwner.state?.styles || {});
-              const nextShapes = cloneSimple(datasetScoped ? currentStyles.labelStyles : currentStyles.labelShapes) || {};
-              const existingShape = datasetScoped ? nextShapes[labelKey]?.shape : nextShapes[labelKey];
-              if(sanitizeScatterLabelShape(existingShape, labelIndex) === sanitizedValue){
-                return true;
-              }
-              if(datasetScoped){ nextShapes[labelKey] = { ...(nextShapes[labelKey] || {}), shape: sanitizedValue }; }
-              else{ nextShapes[labelKey] = sanitizedValue; }
-              patchScatterSessionStyleState(legendOwner,
-                datasetScoped ? { labelStyles: nextShapes } : { labelShapes: nextShapes },
-                { reason: 'legend-shape-change' });
-              if(datasetScoped){ scatterLabelStyles = cloneSimple(nextShapes) || {}; }
-              else{ scatterLabelShapes = cloneSimple(nextShapes) || {}; }
-              Shared.componentLifecycle?.persistOwnedUserState?.('scatter', legendOwner, {
-                tabId: legendOwner.tabId,
-                reason: 'legend-shape-change'
-              });
-              scheduleScatterDrawForSession(legendOwner, {
-                tabId: legendOwner.tabId,
-                viewOnly: true,
-                userInitiated: true,
-                reason: 'legend-shape-change'
-              });
-              return true;
-            };
-            let previousColor=currentColor;
-            let previousShape=currentShape;
-            Shared.openColorPicker({
-              anchor:swatch,
-              color:currentColor,
-              shapePicker: scatterCurrentGraphType==='scatter' && scatterState.viewMode !== 'bubble' ? {
-                value: currentShape,
-                options: SCATTER_SHAPE_OPTIONS,
-                onChange(nextShape){
-                  const sanitized = sanitizeScatterLabelShape(nextShape, labelIndex);
-                  if(sanitized===previousShape){
-                    return;
+            const datasetScoped = entry.raw?.seriesId != null;
+            const labelIndex = Number.isInteger(entry.raw?.labelIndex) ? entry.raw.labelIndex : index;
+            const tab=global.Main.session.workspaceState.tabs.find(item=>item.id===legendOwner.tabId);
+            if(!tab) return;
+            const commit=(property,value)=>{
+              const style=legendOwner.state.styles.labelStyles?.[labelKey];
+              const scoped=datasetScoped || Object.hasOwn(style||{},property)
+                || (property==='fill' && Object.hasOwn(style||{},'color'))
+                || (property==='shape' && !!legendOwner.state.styles.globalShape);
+              const field=scoped?'labelStyles':property==='fill'?'labelColors':'labelShapes';
+              const reason=property==='fill'?'legend-color':'legend-shape';
+              return Shared.styleUndo.commitStyleMapValue({
+                tab,field,key:labelKey,property:scoped?property:null,value,physical:datasetScoped,reason,
+                read:()=>legendOwner.state.styles[field],
+                isLive:()=>scatterSessionsByTabId.get(legendOwner.tabId)===legendOwner,
+                captureInitialPayload:()=>getScatterGraphPayload({tab,tabId:legendOwner.tabId}),
+                project(map){
+                  patchScatterSessionStyleState(legendOwner,{[field]:map},{reason});
+                  if(isScatterSessionActiveForModuleState(legendOwner)){
+                    if(field==='labelStyles') scatterLabelStyles=cloneSimple(map);
+                    else if(field==='labelColors') scatterLabelColors=cloneSimple(map);
+                    else scatterLabelShapes=cloneSimple(map);
                   }
-                  applyLegendShape(sanitized);
-                  recordScatterChange(`scatter:legend-shape:${labelKey}`,previousShape,sanitized,applyLegendShape);
-                  previousShape=sanitized;
-                  debug('Debug: scatter legend shape change',{ label: labelKey, shape: sanitized, index: labelIndex });
+                },
+                afterCommit(){
+                  Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter',{tabId:legendOwner.tabId,reason});
+                  if(isScatterSessionActiveForModuleState(legendOwner)) scheduleScatterDrawForSession(legendOwner,{
+                    reason,renderImpact:'paint',viewOnly:true,userInitiated:true
+                  });
                 }
-              } : null,
-              onInput(value){
-                applyLegendColor(value);
-                debug('Debug: scatter legend color input',{label:labelKey,color:value});
-              },
-              onChange(value){
-                const nextValue=value!=null?String(value):'';
-                if(nextValue===previousColor){
-                  return;
-                }
-                applyLegendColor(nextValue);
-                recordScatterChange(`scatter:legend-color:${labelKey}`,previousColor,nextValue,applyLegendColor);
-                previousColor=nextValue;
-              }
+              });
+            };
+            Shared.openColorPicker({
+              anchor:swatch,ownerTabId:legendOwner.tabId,color:entry.fill,
+              commitColor:value=>commit('fill',value),
+              shapePicker: scatterCurrentGraphType==='scatter' && scatterState.viewMode !== 'bubble' ? {
+                value:sanitizeScatterLabelShape(entry.raw?.shape,labelIndex),options:SCATTER_SHAPE_OPTIONS,
+                commit:value=>commit('shape',sanitizeScatterLabelShape(value,labelIndex))
+              } : null
             });
           }
         });
@@ -27262,7 +27649,7 @@ async function drawScatter(drawOptions = {}){
         legendWidth=0;
         debug('Debug: scatter legend hidden via toggle',{graphType:scatterCurrentGraphType});
       }
-      const legendVisible = showLegend && legendRenderer.entries.length > 0;
+      const legendVisible = showLegend && (legendRenderer.visibleEntryCount ?? legendRenderer.entries.length) > 0;
       debug('Debug: scatter legend metrics',{legendWidth,legendGapPx,entryCount:legendRenderer.entries.length,graphType:scatterCurrentGraphType,showLegend,legendVisible});
       points = pointsInRange;
       if(xMin===xMax) xMax=xMin+1;
@@ -27341,12 +27728,14 @@ async function drawScatter(drawOptions = {}){
         }
         supportsBubble = bubbleValidInRange > 0 && bubbleMissingInRange === 0;
       }
-      scatterState.supports3d = supports3d;
-      scatterState.supportsBubble = supportsBubble;
-      updateScatterViewModeOptionVisibility();
+      if(!isResizePreview){
+        scatterState.supports3d = supports3d;
+        scatterState.supportsBubble = supportsBubble;
+        updateScatterViewModeOptionVisibility();
+      }
       const desiredViewMode = scatterState.requestedViewMode || scatterState.viewMode || '2d';
       const allowAdvanced = scatterCurrentGraphType === 'scatter';
-      const effectiveViewMode = applyScatterViewMode(desiredViewMode, {
+      const effectiveViewMode = isResizePreview ? scatterState.viewMode : applyScatterViewMode(desiredViewMode, {
         allow3d: allowAdvanced,
         allowBubble: allowAdvanced,
         skipSchedule: true,
@@ -27365,12 +27754,14 @@ async function drawScatter(drawOptions = {}){
       if(effectiveViewMode === '3d' && !supports3d){
         renderScatterNotice('3D scatter view requires numeric X, Y, and Z values (with at least three complete rows). Add a Z column to continue.');
         debug('Debug: scatter 3d view pending dataset',{ supports3d, candidateCount: scatter3dCandidates.length, pointsInRange: points3dInRange.length });
+        chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
         drawOutcome = DRAW_OUTCOME.COMPLETE;
         return drawOutcome;
       }
       if(effectiveViewMode === 'bubble' && !supportsBubble){
         renderScatterNotice('Bubble view requires numeric X, Y, and bubble columns with non-missing values for every visible row.');
         debug('Debug: scatter bubble view pending dataset',{ supportsBubble, bubbleEligible, bubbleCandidates: pointsInRange.length });
+        chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
         drawOutcome = DRAW_OUTCOME.COMPLETE;
         return drawOutcome;
       }
@@ -27388,7 +27779,11 @@ async function drawScatter(drawOptions = {}){
         clearScatterPlot();
       }
       if(supports3d && effectiveViewMode === '3d'){
-        renderScatter3dFrame({
+        if(scatterGraphHidden){
+          drawOutcome = DRAW_OUTCOME.COMPLETE;
+          return drawOutcome;
+        }
+        const frameAccepted = renderScatter3dFrame({
           alpha,
           axisStroke,
           axisStrokeWidth,
@@ -27407,6 +27802,8 @@ async function drawScatter(drawOptions = {}){
           gridDash,
           gridOpacity,
           gridStrokeStyle,
+          labelColorLookup,
+
           labelShapeLookup,
           legendGapPx,
           legendLayout,
@@ -27437,6 +27834,11 @@ async function drawScatter(drawOptions = {}){
           zMaxRaw,
           zMinRaw
         });
+        if(!frameAccepted){
+          drawOutcome = DRAW_OUTCOME.CANCELLED;
+          return drawOutcome;
+        }
+        chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
         drawOutcome = DRAW_OUTCOME.COMPLETE;
         return drawOutcome;
       }
@@ -27447,13 +27849,19 @@ async function drawScatter(drawOptions = {}){
       // Build the replacement SVG invisibly and swap it in only after the
       // viewport has been finalized so the user never sees an intermediate,
       // offset frame.
-      plotEl.style.aspectRatio='';
-      plotEl.style.padding='';
-      const baseWidth=Math.max(50,Math.floor(drawableFrame.width||50));
-      const H=Math.max(40,Math.floor(drawableFrame.height||40));
+      if(!scatterGraphHidden){
+        plotEl.style.aspectRatio='';
+        plotEl.style.padding='';
+      }
+      const baseWidth=Math.max(50,drawableFrame.width||50);
+      const H=Math.max(40,drawableFrame.height||40);
       const W=baseWidth;
-      plotEl.style.position='relative';
+      if(!scatterGraphHidden){
+        plotEl.style.position='relative';
+      }
       const svg=document.createElementNS(NS,'svg');
+      svg.dataset.markerGlobalRadius=String(dotSizePx);
+      svg.dataset.markerGlobalNominal=String(dotSizeRaw);
       svg.dataset.scatterStagedSvg = 'true';
       stagedScatterSvgForCleanup = svg;
       svg.setAttribute('width',String(W));
@@ -27486,6 +27894,11 @@ async function drawScatter(drawOptions = {}){
       svg.style.zIndex = '1';
       plotEl.appendChild(svg);
       const commitScatterSvg = () => {
+        if(scatterGraphHidden){
+          // The staged SVG is removed by cleanupUncommittedScatterSvg; the
+          // displayed figure and its DOM nodes stay intact while hidden.
+          return true;
+        }
         previousScatterNodes.forEach(node => {
           if(node !== svg && node.parentNode === plotEl){
             try{ plotEl.removeChild(node); }catch(_err){}
@@ -27572,7 +27985,6 @@ async function drawScatter(drawOptions = {}){
           scatterAxisFormatOptionsY
         );
       };
-      const scatterFontStyles = exportFontStyles('scatter', { tabId: drawTabId });
       const xTickMeasureProfile = (chartStyle && typeof chartStyle.resolveScopedLabelMeasureFont === 'function')
         ? chartStyle.resolveScopedLabelMeasureFont({ styles: scatterFontStyles, role: 'xTick', fallbackPx: fs })
         : { fontSpec: chartStyle.makeFont(fs), fontSizePx: fs };
@@ -27587,8 +27999,10 @@ async function drawScatter(drawOptions = {}){
       const tickFont=yTickMeasureFont;
       const hasYTitle = String(scatterLabelsState?.y == null ? '' : scatterLabelsState.y).trim().length > 0;
       const tickLen=axisMetrics.tickLength;
-      const xMajorTickLength = getScatterAxisMajorTickLength('x') ?? tickLen;
-      const yMajorTickLength = getScatterAxisMajorTickLength('y') ?? tickLen;
+      const majorReach = axis => chartStyle.resolveMajorTickLayoutLength(getScatterAxisMajorTickLength(axis) ?? tickLen,
+        axisStrokeWidth, drawSession.state.axisSettings?.[axis]?.tickLengthReference);
+      const xMajorTickLength = majorReach('x');
+      const yMajorTickLength = majorReach('y');
       const tickGap=axisMetrics.tickLabelGap;
       let cartesianMarginRequirements=chartStyle.computeCartesianMarginRequirements({
         fontSize:fs,
@@ -27682,6 +28096,8 @@ async function drawScatter(drawOptions = {}){
       });
       applyLogTickOverride('x', xScale, manualXMinValue, manualXMaxValue, xMinT, xMaxT, logX);
       applyLogTickOverride('y', yScale, manualYMinValue, manualYMaxValue, yMinT, yMaxT, logY);
+      chartStyle.axisTicks.applyMajorTickOrigin(xScale,axisSettingsForScale.x,logX);
+      chartStyle.axisTicks.applyMajorTickOrigin(yScale,axisSettingsForScale.y,logY);
       if(getBrokenAxisEnabled('x',drawSession)) xScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(xScale,getBrokenAxisSegments('x',drawSession));
       if(getBrokenAxisEnabled('y',drawSession)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',drawSession));
       refreshScatterAxisTickFormatters();
@@ -27716,6 +28132,8 @@ async function drawScatter(drawOptions = {}){
         });
         applyLogTickOverride('x', xScale, manualXMinValue, manualXMaxValue, xMinT, xMaxT, logX);
         applyLogTickOverride('y', yScale, manualYMinValue, manualYMaxValue, yMinT, yMaxT, logY);
+        chartStyle.axisTicks.applyMajorTickOrigin(xScale,axisSettingsForScale.x,logX);
+        chartStyle.axisTicks.applyMajorTickOrigin(yScale,axisSettingsForScale.y,logY);
         if(getBrokenAxisEnabled('x',drawSession)) xScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(xScale,getBrokenAxisSegments('x',drawSession));
         if(getBrokenAxisEnabled('y',drawSession)) yScale.ticks=chartStyle.resolveBrokenAxisMajorTicks(yScale,getBrokenAxisSegments('y',drawSession));
         refreshScatterAxisTickFormatters();
@@ -27773,9 +28191,10 @@ async function drawScatter(drawOptions = {}){
           })
         : null;
       if(lockedCartesianGeometry?.valid === true){
-        margin = { ...lockedCartesianGeometry.margins };
-        plotW = lockedCartesianGeometry.plotRect.width;
-        plotH = lockedCartesianGeometry.plotRect.height;
+        margin = { ...(lockedCartesianGeometry.allocationMargins || lockedCartesianGeometry.margins) };
+        const allocation = lockedCartesianGeometry.allocationRect || lockedCartesianGeometry.plotRect;
+        plotW = allocation.width;
+        plotH = allocation.height;
       }
       let plotConstraint = null;
       if(scatterState.axesVarianceScaled){
@@ -27802,6 +28221,7 @@ async function drawScatter(drawOptions = {}){
         drawSession?.state?.axisSettings?.cartesianFrameLayout
           || drawSession?.state?.axisSettings?.prismFrameGeometry
       );
+      const axisPresentation = Shared.cartesianAxisPresentation.fromControls({ showFrame, axisPresentation2d: drawSession?.state?.axisPresentation2d });
       let scatterCartesianPlan = Shared.cartesianLayout?.planCartesianLayout?.({
         owner: scatterLayoutOwner,
         userFrame: { width: W, height: H },
@@ -27809,6 +28229,7 @@ async function drawScatter(drawOptions = {}){
         requiredMargins,
         axisFrameModel: importedFrameLayout?.axisFrameModel,
         titleBlocks: scatterTitleBlocks,
+        axisPresentation,
         auxiliaryReserves: [],
         externalExtensions: { right: legendVisible ? legendWidth : 0 },
         orientation: 'normal',
@@ -27890,6 +28311,7 @@ async function drawScatter(drawOptions = {}){
         yBroken: brokenYScale?.isBroken
       });
       const scatterAxesLayer = renderScatter2dAxes({
+        axisInsetGapPx: scatterCartesianPlan?.axisInset?.gapPx,
         axisStroke,
         axisStrokeWidth,
         axisStrokeWidthBase,
@@ -27967,11 +28389,14 @@ async function drawScatter(drawOptions = {}){
         debugEnabled,
         densityColorFor,
         dotSizePx,
+        dotSizeRaw,
+        fixedMarkerSize,
         drawJob,
         drawOptions,
         drawSession,
         drawTabId,
         errorBarWidthPx,
+        errorBarWidthRaw,
         showGroupedErrorBars,
         logAxes,
         fill,
@@ -27980,6 +28405,8 @@ async function drawScatter(drawOptions = {}){
         groupedVisualSeriesById,
         info,
         isResizeLivePhase,
+        labelColorLookup,
+
         labelShapeLookup,
         logX,
         logY,
@@ -28059,13 +28486,17 @@ async function drawScatter(drawOptions = {}){
         yMajorTickLength,
         tickGap,
         yTitleSeparation,
+        axisStrokeWidth,
         plotTranslation: scatterCartesianPlan?.plotTranslation,
         info
       });
       const scatterStatsLayer = renderScatter2dStatsLayer({
+        isResizePreview,
+        resizePreviewAnalysis,
         points,
         statisticalObservations,
         summarySnapshot,
+        predictionSourceOptions,
         groupedScatterActive,
         groupedVisualSeriesById,
         xMin,
@@ -28110,7 +28541,7 @@ async function drawScatter(drawOptions = {}){
       });
       statsContextPayload = scatterStatsLayer.statsContextPayload;
       visualRegressionSummary = scatterStatsLayer.visualRegressionSummary;
-      primeScatterStatsContextFromDraw(statsContextPayload);
+      if(!isResizePreview) primeScatterStatsContextFromDraw(statsContextPayload);
       const viewportPerf = perfApi?.start('scatter.viewport.sync', {
         component: 'scatter',
         token
@@ -28134,6 +28565,7 @@ async function drawScatter(drawOptions = {}){
           baselineMargins: scatterCartesianPlan.baselineMargins,
           requiredMargins: scatterCartesianPlan.requiredMargins,
           titleBlocks: scatterTitleBlocks,
+          axisPresentation,
           auxiliaryReserves: [],
           externalExtensions: { right: legendVisible ? legendWidth : 0 },
           orientation: 'normal',
@@ -28158,7 +28590,7 @@ async function drawScatter(drawOptions = {}){
             canCommit: () => isScatterDrawTokenCurrent(drawSession, token) && !drawJob?.signal?.aborted,
             projectionTarget: svg,
             commitFrame: () => { commitScatterSvg(); return true; },
-            commitPresentation: plan => legendProjection.commit(plan)
+            presentation: legendProjection
           })
         : false;
       if(scatterCartesianPlan && !scatterLayoutPublished){
@@ -28167,10 +28599,14 @@ async function drawScatter(drawOptions = {}){
         }
         return drawOutcome;
       }
+      if(scatterLayoutPublished){
+        consumeScatterPrismAxisLengthTarget(scatterCartesianPlan, drawSession, null, scatterSvgBox, svg);
+      }
       if(!scatterCartesianPlan){
         commitScatterSvg();
         legendProjection.commit();
       }
+      if(!isResizePreview) Shared.graphPresentationToolbar?.refresh?.();
       const panelSyncPerf = perfApi?.start('scatter.layout.syncPanels', {
         component: 'scatter',
         token,
@@ -28187,6 +28623,7 @@ async function drawScatter(drawOptions = {}){
         });
       }
       info('scatter render complete with enhanced styles');
+      chartStyle.publishPreparedFontSize(fontInfo, scatterFontSizeVal);
       drawOutcome = DRAW_OUTCOME.COMPLETE;
       } finally {
         cleanupUncommittedScatterSvg();
@@ -28206,8 +28643,9 @@ async function drawScatter(drawOptions = {}){
             ? finalOwnerContext.canCaptureLive === true
             : isScatterSessionActiveForModuleState(drawSession))
           && isCurrentScatterSessionMeta(drawOptions?.__workspaceSessionMeta);
-        if(drawOutcome === DRAW_OUTCOME.COMPLETE && drawOwnerStillProjected){
+        if(!isResizePreview && drawOutcome === DRAW_OUTCOME.COMPLETE && drawOwnerStillProjected){
           syncScatterSessionDurableStateFromModule(drawSession, 'scatter-draw-final-sync');
+          persistScatterLegendPolicy(drawSession.tabId, resolvedScatterLegendPolicy);
         }else{
           scatterDebug('Debug: scatter draw final module sync skipped for stale owner', {
             tabId: drawSession?.tabId || null,
@@ -28275,6 +28713,8 @@ async function drawScatter(drawOptions = {}){
         runtime.activeReasons = runtime.pendingReasons;
         runtime.pendingReasons = null;
       });
+      const preview = Shared.componentLifecycle.isResizePreviewDraw(nextOpts) && isScatterPresentationDraw(nextOpts);
+      const publication = preview ? null : Shared.componentLifecycle.beginOwnerDrawPublication('scatter', drawSession.tabId);
       let status = DRAW_OUTCOME.SKIPPED;
       try{
         if(!isCurrentScatterSessionMeta(nextOpts.__workspaceSessionMeta)){
@@ -28288,7 +28728,10 @@ async function drawScatter(drawOptions = {}){
         }
         const outcome = await drawScatter(nextOpts);
         status = outcome || DRAW_OUTCOME.SKIPPED;
-        if(status === DRAW_OUTCOME.COMPLETE){
+        if(!preview && status === DRAW_OUTCOME.COMPLETE
+          && Shared.componentLifecycle?.isGraphHidden?.('scatter', {
+            tabId: drawSession?.tabId || null
+          }) !== true){
           markScatterRenderRuntimeClean(drawSession);
         }
       }catch(err){
@@ -28296,6 +28739,7 @@ async function drawScatter(drawOptions = {}){
         throw err;
       }finally{
         const latestRuntime = getScatterDrawRuntime(drawSession);
+        let drained = false;
         if(Number(latestRuntime?.cycleId) === drawCycleId){
           updateScatterDrawRuntime(drawSession, runtime => {
             runtime.inProgress = false;
@@ -28318,13 +28762,7 @@ async function drawScatter(drawOptions = {}){
             });
             scheduleScatterDrawForSession(drawSession, replayOptions);
           }else{
-            Shared.componentLifecycle?.emitLifecycleEvent?.({
-              componentKey: 'scatter',
-              tabId: drawSession?.tabId || null,
-              action: 'draw-settled',
-              reason: nextOpts.reason || 'scatter-draw',
-              phase: status
-            });
+            drained = true;
           }
         }else{
           const currentRuntime = getScatterDrawRuntime(drawSession);
@@ -28335,6 +28773,18 @@ async function drawScatter(drawOptions = {}){
             status
           });
         }
+        if(!preview && drained && status==='complete' && drawSession.state.view.viewMode!=='3d'){
+          const stats=drawSession.state.stats;
+          Shared.componentLifecycle.statsCalculation.publishXYReadyContext('scatter',drawSession,publication,{
+            signature:stats.contextSignature,version:stats.contextVersion,lastRunVersion:stats.lastRunVersion,
+            computationPending:getScatterStatsRuntime(drawSession)?.computationPending,restorePending:stats.restorePending
+          });
+        }
+        if(!preview) Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
+          componentKey: 'scatter', tabId: drawSession.tabId,
+          action: drained ? 'draw-settled' : 'draw-attempt-settled',
+          reason: nextOpts.reason || 'scatter-draw', phase: status
+        });
       }
     };
 
@@ -28518,6 +28968,7 @@ async function drawScatter(drawOptions = {}){
           reason: 'scatter-payload-session'
         }, { create: false })
       : getActiveScatterSessionForState();
+    const controlsRuntime = getScatterControlsRuntime(payloadSession);
     const axisSettings = payloadSession?.state?.axisSettings
       ? cloneSimple(payloadSession.state.axisSettings)
       : (payloadSession ? createScatterAxisSettings() : ensureScatterAxisSettings());
@@ -28544,10 +28995,10 @@ async function drawScatter(drawOptions = {}){
       activeHot = null;
     }
     const summaryInput = activeHot?.getSummarySourcePayload?.();
-    const activeManager = summaryInput ? null : (payloadSession?.managers?.dataViews
+    const activeManager = payloadSession?.managers?.dataViews
       || activeHot?.__scatterDataViewsManager
-      || null);
-    const dataViewsPayload = normalizeScatterDataViewsPayload(activeManager?.serialize?.({ includeData: true }) || null);
+      || null;
+    const dataViewsPayload = activeManager?.serialize?.({ includeData: true }) || null;
     const includeDataViews = Shared.dataViewPersistence.shouldPersistDataViews(dataViewsPayload);
     const liveTableData = activeHot?.getData?.()
       || (typeof Shared.hot?.createEmptyData === 'function' ? Shared.hot.createEmptyData(5, 3, 'scatter') : []);
@@ -28566,12 +29017,8 @@ async function drawScatter(drawOptions = {}){
     const themeSnapshot = resolveScatterThemeSnapshot({
       tabId: activeTabId
     });
-    const persistedPaletteDefaults = getActiveScatterPalette({
-      tabId: activeTabId,
-      config: { colorScheme: themeSnapshot.schemeId }
-    });
-    const persistedLabelColors = compactScatterLabelMapForPayload(scatterLabelColors, persistedPaletteDefaults, 'labelColors');
-    const persistedLabelShapes = compactScatterLabelMapForPayload(scatterLabelShapes, SCATTER_SHAPE_DEFAULTS, 'labelShapes');
+    const persistedLabelColors = {...scatterLabelColors};
+    const persistedLabelShapes = {...scatterLabelShapes};
     // Statistical results are durable owner state. Do not reconstruct them from the
     // visible panel during payload capture: on a same-component switch that panel can be
     // between projections even after the workspace owner has changed. Computation and
@@ -28600,9 +29047,14 @@ async function drawScatter(drawOptions = {}){
     const readValue = (el, fallback = '') => (el && el.value !== undefined ? el.value : fallback);
     const readChecked = (el, fallback = false) => (el && typeof el.checked === 'boolean' ? !!el.checked : !!fallback);
     const analysisSettings = payloadSession?.state?.analysisSettings || normalizeScatterAnalysisSettings();
-    const payloadData = summaryInput?.matrix || (includeDataViews
+    const scientificConfig = scatterScientificConfig(payloadSession,analysisSettings);
+    const sourceOwner = captureContext?.requestedTab || context?.tab;
+    const payloadData = summaryInput ? Shared.hot.readDataViewsInputMatrix(activeHot) : (includeDataViews
       ? payloadSourceData
-      : Shared.hot.trimTrailingEmptyCols(payloadSourceData));
+      : (sourceOwner?.payload?.sourceAxes && !sourceOwner.datasetId
+        ? Shared.linkedDatasets.sourceAxes.projectCapture(sourceOwner.payload,payloadSourceData)
+        : (Shared.hot.resolveLinkedRawPayloadMatrix(activeHot, payloadSourceData)
+          || Shared.hot.trimTrailingEmptyCols(payloadSourceData))));
     if (Array.isArray(payloadData) && payloadData.length > 0) {
       payloadData.__graphitixMatrixSignature = computeScatterDataSignature(payloadData);
     }
@@ -28663,9 +29115,13 @@ async function drawScatter(drawOptions = {}){
           showFrame:readChecked(scatterShowFrame, true),
           axisPresentation2d: Shared.cartesianAxisPresentation.normalize(payloadSession?.state?.axisPresentation2d,
             { showFrame: readChecked(scatterShowFrame, true) }),
+          ...(payloadSession?.state?.legendLayout ? { legendLayout: chartStyle.normalizeLegendLayout(payloadSession.state.legendLayout) } : {}),
+          ...(payloadSession?.state?.legendMembership ? { legendMembership: Shared.datasetPresentation.legendOccurrences.normalize(payloadSession.state.legendMembership) } : {}),
+          ...(payloadSession?.state?.legendText ? { legendText: Shared.datasetPresentation.legendOccurrences.normalizeText(payloadSession.state.legendText) } : {}),
+          ...(payloadSession?.state?.markerSizePolicy ? {markerSizePolicy:payloadSession.state.markerSizePolicy} : {}),
           showLegend:scatterShowLegend ? scatterShowLegend.checked : true,
-          legendUserOverride: !!getScatterControlsRuntime().legendUserOverride,
-          legendAutoHidden: !!getScatterControlsRuntime().legendAutoHidden,
+          legendUserOverride: !!controlsRuntime.legendUserOverride,
+          legendAutoHidden: !!controlsRuntime.legendAutoHidden,
           equalAxes: scatterState.equalAxes,
           equalScaleAxes: scatterState.equalScaleAxes,
           axesVarianceScaled: scatterState.axesVarianceScaled,
@@ -28716,16 +29172,12 @@ async function drawScatter(drawOptions = {}){
           prismAnalysisBridges: normalizeScatterPrismAnalysisBridges(payloadSession?.state?.prismAnalysisBridges),
           prismFitRecipe: normalizeScatterPrismFitRecipe(payloadSession?.state?.prismFitRecipe),
           nativeCurveOverlays: normalizeScatterNativeCurveOverlays(payloadSession?.state?.nativeCurveOverlays),
-          errorBarWidth: scatterErrorBarWidth ? scatterErrorBarWidth.value : undefined,
+          errorBarWidth: normalizeScatterErrorBarWidth(payloadSession?.state?.styles?.errorBarWidth),
           log2fcThreshold:scatterLog2FCThreshold?.value || '',
           negLogPThreshold:scatterNegLogPThreshold?.value || '',
           showSignificantLabels: scatterShowSignificantLabels ? !!scatterShowSignificantLabels.checked : undefined,
           regression:{
-            mode: analysisSettings.regressionMode,
-            method: analysisSettings.fitMethod,
-            fitSpec: buildScatterFitSpec(payloadSession),
-            fitInputs: Object.fromEntries(['fitRangeMinX','fitRangeMaxX','initialValuesJson','parameterConstraintsJson','globalFitJson']
-              .map(key => [key, analysisSettings[key]])),
+            ...scientificConfig.regression,
             summary: cloneSimple(ownedStatsState.lastRegressionSummary)
               || (!payloadSession ? scatterLastRegressionSummary : null)
           },
@@ -28752,8 +29204,11 @@ async function drawScatter(drawOptions = {}){
           xLabelAngle: axisSettings.x?.labelAngle ?? null,
           minorTicksX: axisSettings.x?.minorTicks ?? false,
           minorTicksY: axisSettings.y?.minorTicks ?? false,
-          minorTickSubdivisionsX: clampMinorTickSubdivisions(axisSettings.x?.minorTickSubdivisions),
-          minorTickSubdivisionsY: clampMinorTickSubdivisions(axisSettings.y?.minorTickSubdivisions),
+          ...chartStyle.serializeMinorTickExtent(axisSettings),
+          ...chartStyle.serializeAxisTickAppearance(axisSettings),
+          ...chartStyle.serializeTickOriginPolicy(axisSettings),
+          minorTickSubdivisionsX: chartStyle.normalizeMinorTickCount(axisSettings.x?.minorTickSubdivisions),
+          minorTickSubdivisionsY: chartStyle.normalizeMinorTickCount(axisSettings.y?.minorTickSubdivisions),
           minorTickSpacingX:chartStyle.normalizeMinorTickSpacing(axisSettings.x?.minorTickSpacing),
           minorTickSpacingY:chartStyle.normalizeMinorTickSpacing(axisSettings.y?.minorTickSpacing),
           notationX: axisSettings.x?.notation ?? 'auto',
@@ -28794,19 +29249,15 @@ async function drawScatter(drawOptions = {}){
             recomputeRequested: ownedStatsState.recomputeRequested === true,
             contextSignature: ownedStatsState.contextSignature || null,
             contextVersion: Number(ownedStatsState.contextVersion) || 0,
-            statType: analysisSettings.statType,
-            correlationInference: analysisSettings.correlationInference,
-            regressionMode: analysisSettings.regressionMode,
-            observationUnit: analysisSettings.observationUnit,
-            summaryObservationUnit: analysisSettings.summaryObservationUnit,
-            comparisonIntent: analysisSettings.comparisonIntent,
-            fitMethod: analysisSettings.fitMethod,
-            fitSpec: buildScatterFitSpec(payloadSession),
-            doseResponseXScale: analysisSettings.doseResponseXScale,
-            parameterConfidenceMethod: analysisSettings.parameterConfidenceMethod,
+            ...scientificConfig.stats,
+            ...regressionTools.serializeXYPredictionPreferences(analysisSettings),
             showCI: analysisSettings.showCI,
             showPI: analysisSettings.showPI,
             showDiagnostics: isScatterDiagnosticsEnabled(),
+            ordinaryFitArchive: ownedStatsState.lastRunVersion>0
+              && ownedStatsState.lastRunVersion===ownedStatsState.contextVersion
+              && payloadConfig.stats?.ordinaryFitArchive?.fitContextSignature===ownedStatsState.contextSignature
+              ? payloadConfig.stats.ordinaryFitArchive : undefined,
             precomputedStats: persistedStats.precomputedStats,
             precomputedSignature: persistedStats.precomputedSignature,
             advisor: cloneSimple(getScatterAdvisorState(payloadSession)) || createDefaultScatterAdvisorState()
@@ -28824,6 +29275,11 @@ async function drawScatter(drawOptions = {}){
       if(obj.type && obj.type !== 'scatter'){
         console.error('Invalid scatter payload type', { type: obj.type, meta });
         return false;
+      }
+      if(obj.config&&Array.isArray(obj.config.prismDatasetPresentation)){
+        const migrated=migrateScatterPayloadSeriesStyles(obj);
+        if(!migrated) return false;
+        obj=migrated;
       }
       const requestedPayloadOwner = meta?.tab || meta?.tabId || getScatterActiveTabId() || getScatterProjectionTabId() || null;
       if(requestedPayloadOwner && Shared.componentLifecycle?.isOwnerActivationTarget?.('scatter', requestedPayloadOwner, { component: scatter }) !== true){
@@ -28883,7 +29339,7 @@ async function drawScatter(drawOptions = {}){
     const targetWrapper = targetRoot?.querySelector?.('#scatterHotWrapper') || scatterHotWrapper;
     const targetContainer = targetRoot?.querySelector?.('#scatterHot') || targetHot?.__scatterHostContainer || scatterHotContainer;
     const serializedViews = (obj.dataViews && typeof obj.dataViews === 'object')
-      ? normalizeScatterDataViewsPayload(obj.dataViews)
+      ? obj.dataViews
       : null;
     const requestedActiveViewId = obj.activeDataViewId || serializedViews?.activeViewId || null;
     const manager = ensureScatterDataViewsForHot(targetHot, {
@@ -28903,13 +29359,13 @@ async function drawScatter(drawOptions = {}){
         manager.initialize(dataMatrix, { rawTitle: 'Raw' });
       }
     }
-    const activeView = manager?.getActiveView?.();
+    const activeView = manager?.getAnalysisView?.();
     if(targetHot && activeView){
       targetHot.__dataViewsReadOnly = activeView.kind === 'derived' || activeView.readOnly === true;
     }
     const activeViewData = activeView?.data;
     const matrixToLoad = Array.isArray(activeViewData) ? activeViewData : dataMatrix;
-    const filtersToApply = obj.filters || manager?.getActiveView?.()?.filters || null;
+    const filtersToApply = obj.filters || manager?.getAnalysisView?.()?.filters || null;
     if(!skipDataLoad && !styleOnly){
       // The payload is the data owner during hydration. Invalidate its render
       // cache before touching the optional table projection; otherwise a
@@ -28924,8 +29380,8 @@ async function drawScatter(drawOptions = {}){
           targetHot.loadData(matrixToLoad, { structureOperation: 'hydrate' });
           if(obj.exclusions){
             targetHot.applyExclusions?.(obj.exclusions);
-          }else if(manager?.getActiveView?.()?.exclusions){
-            targetHot.applyExclusions?.(manager.getActiveView().exclusions);
+          }else if(manager?.getAnalysisView?.()?.exclusions){
+            targetHot.applyExclusions?.(manager.getAnalysisView().exclusions);
           }
           if(filtersToApply){
             targetHot.applyFilters?.(filtersToApply, { schedule: false });
@@ -29052,7 +29508,6 @@ async function drawScatter(drawOptions = {}){
       scatterState.dotSizeOverrideRaw = scatterState.dotSizeOverrideEnabled && Number.isFinite(restoredDotSizeOverride)
         ? restoredDotSizeOverride
         : null;
-      scatterFill.value=c.fill||scatterFill.value;
       if(scatterColorMode){
         scatterColorMode.value = c.preservePrismColors === true
           && normalizeScatterColorMode(c.colorMode) === 'auto'
@@ -29063,6 +29518,11 @@ async function drawScatter(drawOptions = {}){
         scatterDensityPalette.value = normalizeScatterDensityPalette(c.densityPalette || scatterDensityPalette.value);
       }
       patchScatterSessionStyleState(targetSession, {
+        ...(c.fill != null && c.fill !== '' ? { fill: c.fill } : {}),
+        ...(c.border != null && c.border !== '' ? { border: c.border } : {}),
+        ...(c.borderWidth != null && c.borderWidth !== '' ? { borderWidth: c.borderWidth } : {}),
+        alpha: c.alpha ?? 0,
+        globalShape: c.globalShape ?? null,
         colorMode: c.preservePrismColors === true
           && normalizeScatterColorMode(c.colorMode) === 'auto'
           ? 'solid' : normalizeScatterColorMode(c.colorMode),
@@ -29070,10 +29530,6 @@ async function drawScatter(drawOptions = {}){
         markerFillAlpha: c.markerFillAlpha ?? null,
         markerOutlineAlpha: c.markerOutlineAlpha ?? null
       }, { reason: 'scatter-payload-color-mode-migration' });
-      scatterBorder.value=c.border||scatterBorder.value;
-      scatterBorderWidth.value=c.borderWidth||scatterBorderWidth.value;
-      scatterAlpha.value=c.alpha||0;
-      scatterAlphaVal.textContent=scatterAlpha.value;
       scatterLabelColors = (c.labelColors && typeof c.labelColors === 'object')
         ? { ...c.labelColors }
         : {};
@@ -29086,14 +29542,15 @@ async function drawScatter(drawOptions = {}){
       scatterLabelShapes = (c.labelShapes && typeof c.labelShapes === 'object')
         ? { ...c.labelShapes }
         : {};
-      scatterGlobalShape = SCATTER_SHAPE_VALUES.has(c.globalShape) ? c.globalShape : null;
-      scatterOverlayStyles=sanitizeScatterOverlayStylesMap(c.overlayStyles);
-      invalidateScatterLabelStyleCache();
-      scatterShowGrid.checked=!!c.showGrid;
+      scatterOverlayStyles=sanitizeScatterOverlayStylesMap(c.overlayStyles);      scatterShowGrid.checked=!!c.showGrid;
       setScatterGridStyle(c.gridStyle, c.axis?.strokeWidth);
       scatterShowFrame.checked=!!c.showFrame;
       if(targetSession?.state){
         targetSession.state.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(c.axisPresentation2d, { showFrame: !!c.showFrame });
+        targetSession.state.legendLayout = chartStyle.normalizeLegendLayout(c.legendLayout);
+        if(!styleOnly) targetSession.state.legendMembership = Shared.datasetPresentation.legendOccurrences.normalize(c.legendMembership);
+        if(!styleOnly) targetSession.state.legendText = Shared.datasetPresentation.legendOccurrences.normalizeText(c.legendText);
+        targetSession.state.markerSizePolicy = symbolGeometry.normalizeSizePolicy(c.markerSizePolicy);
       }
       projectScatterAxisPresentation(targetSession);
       const hasStoredShowLegend = Object.prototype.hasOwnProperty.call(c, 'showLegend');
@@ -29175,6 +29632,14 @@ async function drawScatter(drawOptions = {}){
       if(Object.prototype.hasOwnProperty.call(c, 'xMax')){ payloadAxisSettings.manualMaxX = c.xMax; }
       if(Object.prototype.hasOwnProperty.call(c, 'yMin')){ payloadAxisSettings.manualMinY = c.yMin; }
       if(Object.prototype.hasOwnProperty.call(c, 'yMax')){ payloadAxisSettings.manualMaxY = c.yMax; }
+      for(const axis of ['x','y']) {
+        const savedAxis = (meta?.unmergedConfig ?? c).axis;
+        payloadAxisSettings['minorTickExtent' + axis.toUpperCase()] = chartStyle.readMinorTickExtent(savedAxis, axis);
+        for(const [field, value] of Object.entries(chartStyle.readAxisTickAppearance(savedAxis, axis))) {
+          payloadAxisSettings[field + axis.toUpperCase()] = value;
+        }
+      }
+      for(const axis of ['x','y']) payloadAxisSettings['tickOriginPolicy'+axis.toUpperCase()]=chartStyle.readTickOriginPolicy((meta?.unmergedConfig??c).axis,axis);
       applyScatterAxisSettings(payloadAxisSettings, targetSession);
       projectScatterAxisControls(targetSession);
       setScatterLogDisplayPolicy('x', c.logDisplayPolicy?.x ?? (c.logPlusOneX ? 'offset' : (c.axis?.logEnabledX ? 'hide' : null)), targetSession);
@@ -29253,9 +29718,8 @@ async function drawScatter(drawOptions = {}){
         Shared.workspaceToolbar?.syncReplicateMode?.(scatterTableFormatSelect);
       }
       projectScatterUncertaintyControls(targetSession);
-      if(scatterErrorBarWidth && c.errorBarWidth !== undefined && c.errorBarWidth !== null){
-        scatterErrorBarWidth.value = String(c.errorBarWidth);
-      }
+      patchScatterSessionStyleState(targetSession,{errorBarWidth:c.errorBarWidth},{reason:'scatter-payload-errorbar-width'});
+      projectScatterOwnedSymbolControls(targetSession);
       if(scatterLog2FCThreshold && c.log2fcThreshold!==undefined){
         scatterLog2FCThreshold.value=c.log2fcThreshold;
       }
@@ -29322,12 +29786,15 @@ async function drawScatter(drawOptions = {}){
           statType:c.stats?.statType || 'auto', regressionMode:c.stats?.regressionMode || c.regression?.mode || 'linear',
           observationUnit: c.stats?.observationUnit,
           summaryObservationUnit: c.stats?.summaryObservationUnit,
+          ...regressionTools.normalizeXYPredictionPreferences(c.stats),
           comparisonIntent: regressionTools.normalizeXYComparisonIntent(c.stats?.comparisonIntent,
             (Number(c.stats?.lastRunVersion)>0 || c.stats?.precomputedStats || c.regression?.fitSpec?.globalFit || c.stats?.fitSpec?.globalFit)
               ? 'legacy' : 'none'),
           correlationInference: c.stats?.correlationInference || c.stats?.fitSpec?.correlationInference || 'permutation',
-          confidenceLevel: c.stats?.fitSpec?.confidenceLevel ?? c.regression?.fitSpec?.confidenceLevel ?? 95,
-          associationConfidenceLevel: c.stats?.fitSpec?.associationConfidenceLevel ?? null,
+          confidenceLevel: savedConfig.stats?.confidenceLevel ?? c.stats?.fitSpec?.confidenceLevel ?? c.regression?.fitSpec?.confidenceLevel ?? 95,
+          associationConfidenceLevel: Object.hasOwn(savedConfig.stats || {},'associationConfidenceLevel')
+            ? savedConfig.stats.associationConfidenceLevel : c.stats?.fitSpec?.associationConfidenceLevel ?? null,
+          curveConfidenceLevel:c.regression?.curveConfidenceLevel??c.stats?.fitSpec?.curveConfidenceLevel??c.regression?.fitSpec?.curveConfidenceLevel??null,
           fitMethod:c.stats?.fitMethod || c.regression?.method || 'ols',
           doseResponseXScale: c.stats?.doseResponseXScale ?? c.stats?.fitSpec?.xScale ?? c.regression?.fitSpec?.xScale ?? targetSession.state.prismFitRecipe?.xScale,
           parameterConfidenceMethod: regressionTools.readSavedParameterConfidencePreference(savedConfig.stats,savedConfig.regression), showLine:c.showLine===true,
@@ -29335,10 +29802,12 @@ async function drawScatter(drawOptions = {}){
         });
         try{
           let restoredComputedStats = false;
+          let restoredAcceptedContext = false;
           if(hasStatsPayload){
             const obsoleteResult = hasObsoleteScatterResultContract(c.stats.contextSignature);
             const savedVersion = !obsoleteResult && Number.isFinite(Number(c.stats.lastRunVersion)) ? Number(c.stats.lastRunVersion) : 0;
-            const savedSig = !obsoleteResult && typeof c.stats.contextSignature === 'string' ? c.stats.contextSignature : null;
+            const acceptedContext = !obsoleteResult && Shared.componentLifecycle.readSavedStatisticsContext(c.stats.contextSignature,c.stats.contextVersion);
+            const savedSig = acceptedContext?.signature ?? null;
             const savedCtxVer = Number.isFinite(Number(c.stats.contextVersion)) ? Number(c.stats.contextVersion) : 0;
             const savedStatType = typeof c.stats.statType === 'string' ? c.stats.statType : null;
             const savedRegressionMode = typeof c.regression?.mode === 'string'
@@ -29385,8 +29854,8 @@ async function drawScatter(drawOptions = {}){
               statsRuntime.computationStartedAt = 0;
               statsRuntime.contextBootstrapPending = false;
             });
-            const hasResults = !!savedPrecomputedStats || scatterStatsPanelHasRenderedResults(targetStatsResults);
             const restoredPanelModel = normalizeScatterStatsPanelModel(obsoleteResult ? null : c.stats);
+            const hasResults = !!savedPrecomputedStats || scatterStatsPanelModelHasContent(restoredPanelModel);
             const restorePending = hasResults && savedVersion > 0
               ? {
                   contextSignature: savedSig,
@@ -29410,6 +29879,13 @@ async function drawScatter(drawOptions = {}){
               restoredComputedStats = true; // retain the pending owner recalculation below
               setScatterStatsStatus('Recalculating saved statistical analysis…');
             }
+            if(!restoredComputedStats && acceptedContext){
+              scatterLastRegressionSummary = null;
+              clearScatterStatsOutputs(scatterStatsPlaceholder);
+              setScatterStatsStatus('Statistics ready to calculate.');
+              updateScatterStatsButtonState({disabled:false,phase:'ready'});
+              restoredAcceptedContext = true;
+            }
             setScatterSessionStatsState(restoreStatsSession, normalizeScatterOwnedStatsState({
               contextSignature: savedSig,
               contextVersion: savedCtxVer || 0,
@@ -29422,7 +29898,7 @@ async function drawScatter(drawOptions = {}){
               precomputedSignature: savedPrecomputedSignature
             }), { reason: 'scatter-restore-stats-payload' });
           }
-          if(!restoredComputedStats){
+          if(!restoredComputedStats && !restoredAcceptedContext){
             resetScatterStatsRuntimeState({ placeholder: scatterStatsPlaceholder });
           }
         }catch(err){
@@ -29450,8 +29926,6 @@ async function drawScatter(drawOptions = {}){
           : [];
         restoreScatterSelectedRowsFromPayload(scatterHot, selectedRows, resolveScatterTabId(scatterHot));
       }
-      const publicationStyleApply = typeof meta?.reason === 'string'
-        && meta.reason.indexOf('publication-style-scatter') === 0;
       if(!skipDraw && scheduleOriginal){
         const scheduleMeta = normalizeScatterSessionOptions({
           tabId: meta?.tabId || null,
@@ -29470,9 +29944,6 @@ async function drawScatter(drawOptions = {}){
             reason: meta?.reason || (meta?.source ? `payload-${meta.source}` : 'payload')
           });
         }
-      }
-      if(publicationStyleApply){
-        scheduleScatterPublicationStyleStabilization('publication-style-scatter-stabilize');
       }
       const payloadOwnerSession = targetSession;
       syncScatterSessionDurableStateFromModule(payloadOwnerSession, 'scatter-payload-owner-publication');
@@ -30023,7 +30494,7 @@ async function drawScatter(drawOptions = {}){
         const yLabel = style.yLabel != null ? String(style.yLabel).trim() : '';
         const coordinate = meta.prismMeta?.prismXCoordinate;
         ownerSession.state.xColumnFormat = Shared.columnFormats.fromPrism(coordinate);
-        const prismAxisStyle = tableImport.resolvePrismAxisStyle(style, coordinate);
+        const prismAxisStyle = tableImport.resolvePrismAxisStyle(style, coordinate, { spacingHintAxes: ['x', 'y'], minorDensityAxes: ['x', 'y'] });
         const importedGridStyle = style.gridStyle && typeof style.gridStyle === 'object'
           ? style.gridStyle : null;
         if(importedGridStyle){
@@ -30072,8 +30543,8 @@ async function drawScatter(drawOptions = {}){
           }
         }
         const errorBarWidth = Shared.prismSemanticProjection.projectXYErrorBarWidth(style);
-        if(ownerActive && errorBarWidth !== null && scatterErrorBarWidth){
-          scatterErrorBarWidth.value = errorBarWidth;
+        if(errorBarWidth !== null){
+          patchScatterSessionStyleState(ownerSession,{errorBarWidth},{reason:'scatter-prism-errorbar-width'});
         }
 
         const currentStyles = ownerSession.state.styles || createDefaultScatterOwnedStyleState();
@@ -30087,6 +30558,9 @@ async function drawScatter(drawOptions = {}){
         if(!summaryReader) seedScatterObservationMarkerStyles(labelStyles, style.datasetPresentation || meta.prismMeta?.prismDatasetPresentation);
         const labelColors = cloneSimple(currentStyles.labelColors) || {};
         const labelShapes = cloneSimple(currentStyles.labelShapes) || {};
+        const plotOwners = normalizeScatterPrismDatasetPresentation(
+          ownerSession.state.prismDatasetPresentation || meta.prismMeta?.prismDatasetPresentation
+        );
         // Prism's point/series colors are explicit Graphitix styling. Solid
         // is the native Graphitix option that preserves those choices, not
         // a private Prism paint-precedence flag.
@@ -30095,21 +30569,37 @@ async function drawScatter(drawOptions = {}){
             ? scatterColorMode.value
             : (currentStyles.colorMode || SCATTER_DENSITY_MODE_DEFAULT));
         const seriesStyles = Array.isArray(style.seriesStyles) ? style.seriesStyles : [];
+        if(style.markerSizePolicy === 'fixed') ownerSession.state.markerSizePolicy = 'fixed';
         const singleSeries = meta.prismMeta?.tableFormat === SCATTER_TABLE_FORMAT_SINGLE && seriesStyles.length === 1;
         const globalStyle = {};
-        const commonFitThickness=tableImport.resolvePrismCommonFitThickness(seriesStyles);
-        if(commonFitThickness!==null){
-          const overlays=sanitizeScatterOverlayStylesMap(currentStyles.overlayStyles);
-          overlays.trend=sanitizeScatterOverlayStyleEntry({...overlays.trend,thickness:commonFitThickness},'trend');
-          globalStyle.overlayStyles=overlays;
-        }
+        const commonFitThickness = tableImport.resolvePrismCommonFitThickness(seriesStyles);
+        let legacyTrendAppearance = null;
+        const seriesIdentityAmbiguities = [];
         seriesStyles.forEach(series => {
           const label = String(series?.dataSetTitle || '').trim();
           const plotKey = !singleSeries && series?.plotObjectId != null
             ? Shared.datasetPresentation?.keyFor?.({ plotObjectId: series.plotObjectId })
             : null;
-          if(summaryReader ? !summaryReader.blocks[series.dataSetIndex] : (!label && !plotKey && !singleSeries)){ return; }
-          const styleKey = summaryReader ? `group:${series.dataSetIndex}` : (plotKey || label);
+          const plotOwner = plotKey
+            ? Shared.datasetPresentation.resolve(plotOwners, { plotObjectId: series.plotObjectId })
+            : null;
+        const groupLabels = Array.isArray(ownerSession.state.grouped?.seriesGroupLabels)
+          ? ownerSession.state.grouped.seriesGroupLabels : [];
+        const matchingLabels = label ? groupLabels.flatMap((name,index) =>
+            String(name || '').trim() === label ? [index] : []) : [];
+          const groupIndex = summaryReader
+            ? (summaryReader.blocks[series.dataSetIndex] ? series.dataSetIndex : null)
+            : (plotKey ? (plotOwner?.role === 'dataset-series' ? plotOwner.order : null)
+              : (matchingLabels.length === 1 ? matchingLabels[0] : null));
+          if(singleSeries && !summaryReader){
+            if(!label && !plotKey) return;
+          }else if(groupIndex === null){
+            if(plotKey) seriesIdentityAmbiguities.push({ sourcePath: `graph.seriesStyles[${plotKey}]`,
+              reason: 'No unique physical Scatter dataset slot owns this native plot.' });
+            return;
+          }
+          const styleKey = singleSeries && !summaryReader
+            ? (plotKey || label) : Shared.datasetPresentation.groupKey(groupIndex);
           const next = { ...(labelStyles[styleKey] || {}) };
           const appearance = Shared.prismSemanticProjection.projectXYSeriesAppearance({
             series, normalizeMarkerShape: tableImport.normalizePrismMarkerShape
@@ -30122,13 +30612,13 @@ async function drawScatter(drawOptions = {}){
           const shape = appearance.shape;
           if(SCATTER_SHAPE_VALUES.has(shape)){
             next.shape = shape;
-            if(!singleSeries && label && !summaryReader) labelShapes[label] = shape;
+            if(!singleSeries && label && !summaryReader) labelShapes[styleKey] = shape;
           }
           if(appearance.markerFill){
             next.fill = appearance.markerFill;
             if(appearance.markerAlpha !== null) next.markerFillAlpha = appearance.markerAlpha;
             if(appearance.markerOutlineAlpha !== null) next.markerOutlineAlpha = appearance.markerOutlineAlpha;
-            if(!singleSeries && label && !summaryReader) labelColors[label] = appearance.markerFill;
+            if(!singleSeries && label && !summaryReader) labelColors[styleKey] = appearance.markerFill;
           }
           if(appearance.markerStroke) next.borderColor = appearance.markerStroke;
           if(appearance.markerStrokeWidth !== null) next.borderWidth = appearance.markerStrokeWidth;
@@ -30142,16 +30632,14 @@ async function drawScatter(drawOptions = {}){
             if(next.markerFillAlpha != null) globalStyle.markerFillAlpha = next.markerFillAlpha;
             if(next.markerOutlineAlpha != null) globalStyle.markerOutlineAlpha = next.markerOutlineAlpha;
             if(next.shape){ globalStyle.globalShape = next.shape; }
-            if(series.nativeFitLineColor?.hex){
-              const overlays = sanitizeScatterOverlayStylesMap(currentStyles.overlayStyles);
+            if(!style.regressionTrendAppearance && series.nativeFitLineColor?.hex){
               const opacity = series.nativeFitLineColor.opacity;
               const thickness = series.nativeFitLineThickness?.cssPixels;
-              overlays.trend = sanitizeScatterOverlayStyleEntry({
-                ...overlays.trend, color: series.nativeFitLineColor.hex,
+              legacyTrendAppearance = {
+                color: series.nativeFitLineColor.hex,
                 ...(Number.isFinite(opacity) ? { transparency: (1 - opacity) * 100 } : {}),
                 ...(Number.isFinite(thickness) && thickness >= 0 ? { thickness } : {})
-              }, 'trend');
-              globalStyle.overlayStyles = overlays;
+              };
             }
             if(appearance.symbolSize !== null){
               setScatterSessionViewState(ownerSession, { ...ownerSession.state.view,
@@ -30162,6 +30650,15 @@ async function drawScatter(drawOptions = {}){
             labelStyles[styleKey] = next;
           }
         });
+        const overlays = Shared.prismSemanticProjection.projectXYRegressionOverlayStyles({
+          style,
+          currentStyles: currentStyles.overlayStyles,
+          commonFitThickness,
+          legacyTrendAppearance,
+          normalizeStyles: sanitizeScatterOverlayStylesMap,
+          normalizeEntry: sanitizeScatterOverlayStyleEntry
+        });
+        if(overlays) globalStyle.overlayStyles = overlays;
         patchScatterSessionStyleState(ownerSession, {
           ...globalStyle,
           colorMode: currentColorMode,
@@ -30186,15 +30683,14 @@ async function drawScatter(drawOptions = {}){
           }
           scatterLabelStyles = cloneSimple(labelStyles) || {};
           scatterLabelColors = cloneSimple(labelColors) || {};
-          scatterLabelShapes = cloneSimple(labelShapes) || {};
-          invalidateScatterLabelStyleCache();
-        }
+          scatterLabelShapes = cloneSimple(labelShapes) || {};        }
         if(['title', 'xLabel', 'yLabel'].some(key => Object.hasOwn(style, key))){
           setScatterLabelsState(ownerSession, {
             ...getScatterLabelsState(ownerSession),
             ...(Object.hasOwn(style, 'title') ? { title } : {}),
             ...(Object.hasOwn(style, 'xLabel') ? { x: xLabel } : {}),
-            ...(Object.hasOwn(style, 'yLabel') ? { y: yLabel } : {})
+            ...(Object.hasOwn(style, 'yLabel') ? { y: yLabel } : {}),
+            positions: { ...getScatterLabelsState(ownerSession).positions, ...style.axisTitlePositions }
           }, { reason: 'scatter-prism-style-labels' });
         }
         // Imported axis titles are explicit graph settings, just like a
@@ -30220,6 +30716,8 @@ async function drawScatter(drawOptions = {}){
         const configPatch = {
           ...globalStyle,
           ...originControls,
+          ...(summaryReader && meta.plotOwners ? {prismDatasetPresentation:meta.plotOwners} : {}),
+          ...(style.markerSizePolicy === 'fixed' ? {markerSizePolicy:ownerSession.state.markerSizePolicy} : {}),
           ...(errorBarWidth !== null ? { errorBarWidth } : {}),
           ...(importedRowSelection ? { selectedRows: importedRowSelection } : {}),
           colorMode: currentColorMode,
@@ -30234,11 +30732,13 @@ async function drawScatter(drawOptions = {}){
           axis: Shared.prismSemanticProjection.serializeXYAxisSettings('scatter', importedAxis),
           fontStyles: exportFontStyles('scatter', { tabId: ownerSession.tabId }) || {}
         };
+        if(summaryReader && meta.plotOwners) writeScatterPrismPresentationState(ownerSession.state,meta.plotOwners);
         setScatterLogDisplayPolicy('x', importedAxis.x?.logEnabled ? 'hide' : null, ownerSession);
         setScatterLogDisplayPolicy('y', importedAxis.y?.logEnabled ? 'hide' : null, ownerSession);
         configPatch.title = importedLabels.title ?? '';
         configPatch.xLabel = importedLabels.x ?? '';
         configPatch.yLabel = importedLabels.y ?? '';
+        if(style.axisTitlePositions) configPatch.labelPositions = importedLabels.positions;
         for(const key of ['showGrid', 'showFrame', 'showLegend']){
           if(Object.hasOwn(graphVisibility, key)) configPatch[key] = graphVisibility[key];
         }
@@ -30251,8 +30751,17 @@ async function drawScatter(drawOptions = {}){
         if(Array.isArray(style.seriesStyles) && style.seriesStyles.length){
           configPatch.colorSchemeUserOverride = true;
         }
+        const overlayOwnerReceipt = Shared.prismSemanticProjection.readXYRegressionOverlayOwner({
+          style, overlayStyles: ownerSession.state.styles.overlayStyles
+        });
+        const titlePositionReceipt = Shared.prismSemanticProjection.readXYTitlePositionOwner({
+          style, positions: importedLabels.positions
+        });
         return tableImport.createPrismImportReceipt({ ownerTabId: ownerSession.tabId,
-          ambiguous: axisOwnerReceipt.ambiguous, applied: [
+          ambiguous: [...axisOwnerReceipt.ambiguous, ...overlayOwnerReceipt.ambiguous, ...titlePositionReceipt.ambiguous,
+            ...seriesIdentityAmbiguities], applied: [
+            ...overlayOwnerReceipt.applied,
+            ...titlePositionReceipt.applied,
             ...(Object.hasOwn(style, 'title') ? [{ sourcePath: 'graph.title', targetPath: 'config.title', value: configPatch.title }] : []),
             ...(Object.hasOwn(style, 'xLabel') ? [{ sourcePath: 'graph.axes.xLabel', targetPath: 'config.xLabel', value: configPatch.xLabel }] : []),
             ...(Object.hasOwn(style, 'yLabel') ? [{ sourcePath: 'graph.axes.yLabel', targetPath: 'config.yLabel', value: configPatch.yLabel }] : []),
@@ -30439,6 +30948,14 @@ async function drawScatter(drawOptions = {}){
           onPrismStyle: scatter.applyPrismPresentation,
           onProcessed: info => scatterLog('scatter data imported',{rows: info?.rows, cols: info?.cols}),
           onBeforeCompleted: applyScatterImportResult,
+          preparePrismSource:({tabId,result})=>{
+            const owner=getScatterSession(tabId,{reason:'prism-xy-prediction-source-bound'},{create:false});
+            if(!owner) return;
+            return Shared.statsInference.completeImportedXYPredictions({owner,componentKey:'scatter',result,
+              readSettings:session=>session.state.analysisSettings.predictionSettings,
+              readFitSignature:session=>session.state.stats.contextSignature,
+              run:()=>handleScatterStatsComputeClick()});
+          },
           onCompleted: (_result, meta = {}) => {
             const renderReason = 'import-load';
             const tabId = meta.tabId || importOwnerTabId;
@@ -30702,7 +31219,6 @@ async function drawScatter(drawOptions = {}){
           syncScatterColorModeUI(scatterColorModeApplied);
         });
       }
-      scatterLogWarningEl=null;
 
 
 
@@ -30856,16 +31372,16 @@ async function drawScatter(drawOptions = {}){
       }
       if(scatterDotSize){
         bindScatterControlListener(scatterDotSize, 'input', 'dot-size', ()=>{
-          const raw = Number(scatterDotSize.value);
-          if(Number.isFinite(raw)){
+          const raw = chartStyle.dimensionField.optionalValue(scatterDotSize.value);
+          if(raw!==null){
             // Enable manual override on user input
             scatterState.dotSizeOverrideEnabled = true;
             scatterState.dotSizeOverrideRaw = raw;
-          }else{
-            // Non-finite input disables override and falls back to auto sizing
+          }else if(scatterDotSize.value===''&&!scatterDotSize.validity.badInput){
+            // An empty authored value restores adaptive sizing.
             scatterState.dotSizeOverrideEnabled = false;
             scatterState.dotSizeOverrideRaw = null;
-          }
+          }else return;
           setScatterSessionViewState(getScatterProjectionSession({ reason: 'scatter-projection-mutation' }), createScatterOwnedViewStateFromMirrors(), { reason: 'scatter-dot-size-change' });
           scatterLog('scatterDotSize changed', scatterState.dotSizeOverrideEnabled ? scatterState.dotSizeOverrideRaw : '(auto)');
           scheduleScatterViewRefresh('dot-size-change', { renderImpact: 'paint' });
@@ -30884,7 +31400,8 @@ async function drawScatter(drawOptions = {}){
         });
       }
       if(scatterErrorBarWidth){
-        scatterErrorBarWidth.addEventListener('input', () => {
+        bindScatterControlListener(scatterErrorBarWidth,'input','error-bar-width',(_event,owner)=>{
+          persistScatterStyleMutation(owner,{errorBarWidth:normalizeScatterErrorBarWidth(scatterErrorBarWidth.value)},'scatter-errorbar-width');
           syncScatterErrorBarControls();
           scheduleScatterViewRefresh('error-bar-width-change', { renderImpact: 'paint' });
         });
@@ -30912,7 +31429,7 @@ async function drawScatter(drawOptions = {}){
           scheduleScatterViewRefresh('font-size-change', { renderImpact: 'layout' });
         });
       }
-      [scatterShowGrid,scatterStatType,scatterFitMethod,scatterOriginMode,scatterIncludeZeroX,scatterIncludeZeroY,scatterShowPlotStats]
+      [scatterShowGrid,scatterOriginMode,scatterIncludeZeroX,scatterIncludeZeroY]
         .forEach(el=>el&&bindScatterControlListener(el, 'change', el.id || 'config', (_event, owner)=>{
           console.debug('Debug: scatter config changed', { id: el.id, checked: el.checked, value: el.value });
           if(el===scatterOriginMode){
@@ -30932,11 +31449,6 @@ async function drawScatter(drawOptions = {}){
           if(el===scatterIncludeZeroX || el===scatterIncludeZeroY){
             persistTabState('scatter-axis-range-change');
           }
-          if(el===scatterFitMethod) projectScatterRegressionOptionVisibility(owner.session);
-          if(el===scatterStatType || el===scatterFitMethod){
-            requestScatterStatsContextRefresh(`${el.id||'scatter-control'}-change`);
-            persistTabState(el===scatterFitMethod ? 'scatter-fit-method-change' : 'scatter-stat-type-change');
-          }
           if(el === scatterShowGrid){
             // The combined checkbox is an explicit override of both axes.
             const owner = getActiveScatterSessionForState();
@@ -30944,48 +31456,35 @@ async function drawScatter(drawOptions = {}){
               applyScatterAxisSettings({ ...owner.state.axisSettings, gridAxes: null }, owner);
             }
             scheduleScatterViewRefresh('grid-toggle', { renderImpact: 'paint' });
-          }else if(el === scatterStatType){
-            return;
-          }else if(el === scatterFitMethod){
-            scheduleActiveScatterDraw({
-              reason: `${el.id || 'control'}-change`,
-              renderImpact: 'analysis'
-            });
           }else{
             scheduleScatterViewRefresh(`${el.id || 'control'}-change`, { renderImpact: 'layout' });
           }
         }));
-      bindScatterControlListener(getScatterNodeById('scatterComparisonIntent'),'change','comparison-intent',(event,owner)=>{
-        const session=owner.session;
-        setScatterAnalysisSettings(session,{comparisonIntent:event.currentTarget.value});
-        requestScatterStatsContextRefresh('scatter-comparison-intent',session);
-        persistTabState('scatter-comparison-intent',session);
-        scheduleActiveScatterDraw({reason:'scatter-comparison-intent',renderImpact:'analysis'});
-      });
-      [scatterFitRangeMinX, scatterFitRangeMaxX, scatterConfidenceLevel, scatterAssociationConfidenceLevel, scatterParameterConfidenceMethod, getScatterNodeById('scatterDoseResponseXScale'), scatterInitialValuesJson, scatterParameterConstraintsJson, scatterGlobalFitJson]
-        .forEach(el => el && bindScatterControlListener(el, 'change', `fit-spec-${el.id || 'control'}`, (_event, boundOwner) => {
-          const owner=boundOwner.session;
-          validateScatterFitSpecControls();
-          if(owner && el === scatterGlobalFitJson){
-            setScatterAnalysisSettings(owner,{comparisonIntent:el.value.trim()?'legacy':'none'});
+      bindScatterScientificControl(scatterStatType,'statType',el=>({statType:el.value}));
+      bindScatterScientificControl(scatterFitMethod,'fitMethod',el=>({fitMethod:el.value}));
+      bindScatterScientificControl(getScatterNodeById('scatterComparisonIntent'),'comparison-intent',el=>({comparisonIntent:el.value}));
+      const curveConfidenceControl=getScatterNodeById('scatterCurveConfidenceLevel');
+      [scatterFitRangeMinX, scatterFitRangeMaxX, scatterConfidenceLevel, scatterAssociationConfidenceLevel, curveConfidenceControl, scatterParameterConfidenceMethod, getScatterNodeById('scatterDoseResponseXScale'), scatterInitialValuesJson, scatterParameterConstraintsJson, scatterGlobalFitJson]
+        .forEach(el => el && bindScatterScientificControl(el, `fit-spec-${el.id || 'control'}`, () => {
+          if(el===scatterGlobalFitJson){
+            return {globalFitJson:el.value,comparisonIntent:el.value.trim()?'legacy':'none'};
           }
-          if(owner && (el === scatterConfidenceLevel || el === scatterAssociationConfidenceLevel)){
-            // Commit scientific input to its owning session immediately.
-            // The DOM is only the active-tab projection, not durable state.
+          if(el===curveConfidenceControl){
+            const level=regressionTools.normalizeCurveConfidenceLevel(el.value);
+            return el.value.trim()===''||level!==null ? {curveConfidenceLevel:level} : null;
+          }
+          if(el === scatterConfidenceLevel || el === scatterAssociationConfidenceLevel){
             const parsed = parseScatterOptionalNumberInput(el.value);
             if(el === scatterAssociationConfidenceLevel && el.value.trim() === ''){
-              setScatterAnalysisSettings(owner, { associationConfidenceLevel:null });
+              return {associationConfidenceLevel:null};
             }else if(Number.isFinite(parsed) && parsed >= 1 && parsed <= 99.9){
-              setScatterAnalysisSettings(owner, el === scatterAssociationConfidenceLevel
-                ? {associationConfidenceLevel:parsed} : {confidenceLevel:parsed});
+              return el === scatterAssociationConfidenceLevel
+                ? {associationConfidenceLevel:parsed} : {confidenceLevel:parsed};
             }
+            return null;
           }
-          requestScatterStatsContextRefresh(`${el.id || 'scatter-fit-spec'}-change`,owner);
-          persistTabState('scatter-fit-spec-change',owner);
-          scheduleActiveScatterDraw({
-            reason: `${el.id || 'scatter-fit-spec'}-change`,
-            renderImpact: 'analysis'
-          });
+          const field=Object.keys(SCATTER_ANALYSIS_CONTROLS).find(key=>SCATTER_ANALYSIS_CONTROLS[key]===el.id);
+          return field ? {[field]:el.value} : null;
         }));
       [scatterInitialValuesJson, scatterParameterConstraintsJson, scatterGlobalFitJson]
         .forEach(el => el && bindScatterControlListener(el, 'input', `fit-spec-input-${el.id || 'control'}`, () => {
@@ -30999,60 +31498,36 @@ async function drawScatter(drawOptions = {}){
       // CI/PI controls depend on the trend line checkbox (scatterShowLine).
 
       updateCIEnabled();
-      if(scatterShowLine){
-        bindScatterControlListener(scatterShowLine, 'change', 'showLine', ()=>{
-          updateCIEnabled();
-          if(!scatterShowLine.checked){
-            try{
-              if(additionalLineControls && typeof additionalLineControls.close === 'function'){
-                additionalLineControls.close('scatter-trendline-toggle-off');
-              }
-            }catch(e){}
-            try{
-              const host = resolveScatterToolbarHost(global.document);
-              resetScatterDualHostLayout(host);
-            }catch(e){}
-          }
-          scheduleActiveScatterDraw({
-            force: true,
-            userInitiated: true,
-            reason: 'trendline-toggle',
-            renderImpact: 'analysis'
-          });
-        });
-      }
-      if(scatterShowCI){
-        bindScatterControlListener(scatterShowCI, 'change', 'showCI', ()=>{
-          // Prevent enabling CI unless the trend line is active.
-          if(!(scatterShowLine && scatterShowLine.checked)){
-            if(scatterShowCI.checked){ scatterShowCI.checked = false; }
+      for(const key of SCATTER_ANALYSIS_PRESENTATION_KEYS){
+        const control=getScatterNodeById(SCATTER_ANALYSIS_CONTROLS[key]);
+        if(!control) continue;
+        control.dataset.undoIgnore='1';
+        control.dataset.sessionIgnoreDirty='1';
+        bindScatterControlListener(control,'change','overlay-'+key,(_event,boundOwner)=>{
+          const owner=boundOwner.session;
+          const read=()=>owner.state.analysisSettings;
+          const project=state=>{
+            setScatterAnalysisSettings(owner,state);
+            if(!isScatterSessionActiveForModuleState(owner)) return;
+            for(const [field,value] of Object.entries(state)){
+              const input=getScatterNodeById(SCATTER_ANALYSIS_CONTROLS[field],owner.tabId);
+              if(input) input.checked=value;
+            }
             updateCIEnabled();
-            console.debug('Debug: scatter CI blocked', { showLine: !!scatterShowLine?.checked });
-            return;
-          }
-          scheduleActiveScatterDraw({
-            force: true,
-            userInitiated: true,
-            reason: 'interval-ci-toggle',
-            renderImpact: 'analysis'
+            if(!state.showLine){
+              additionalLineControls?.close?.('scatter-trendline-toggle-off');
+              resetScatterDualHostLayout(resolveScatterToolbarHost(global.document));
+            }
+          };
+          const committed=!control.disabled&&Shared.statsInference.commitXYOverlayPreference({
+            owner,componentKey:'scatter',key,value:control.checked,read,project,
+            isLive:()=>getScatterSession(owner.tabId,{reason:'xy-overlay-visibility'},{create:false})===owner,
+            afterCommit(){
+              if(isScatterSessionActiveForModuleState(owner)) scheduleScatterDrawForSession(owner,{reason:'xy-overlay-visibility',force:true,renderImpact:'analysis'});
+            }
           });
-        });
-      }
-      if(scatterShowPI){
-        bindScatterControlListener(scatterShowPI, 'change', 'showPI', ()=>{
-          if(!(scatterShowLine && scatterShowLine.checked)){
-            if(scatterShowPI.checked){ scatterShowPI.checked = false; }
-            updateCIEnabled();
-            console.debug('Debug: scatter PI blocked', { showLine: !!scatterShowLine?.checked });
-            return;
-          }
-          scheduleActiveScatterDraw({
-            force: true,
-            userInitiated: true,
-            reason: 'interval-pi-toggle',
-            renderImpact: 'analysis'
-          });
-        });
+          if(!committed) project(regressionTools.xyOverlay.read('scatter',read()));
+        },undefined);
       }
 
       handleScatterLogToggle('x',scatterLogX);
@@ -31085,42 +31560,42 @@ async function drawScatter(drawOptions = {}){
           scheduleScatterViewRefresh(`log-base-${axis}`, { tabId: session.tabId, invalidate: 'data', renderImpact: 'analysis' });
         });
       });
-      bindScatterControlListener(getScatterNodeById('scatterObservationUnit'), 'change', 'observationUnit', (_event, owner) => {
-        requestScatterStatsContextRefresh('observation-unit-change', owner.session);
-        scheduleScatterDrawForSession(owner.session, { reason: 'observation-unit-change', renderImpact: 'analysis' });
-      });
-      if(scatterRegressionMode){
-        bindScatterControlListener(scatterRegressionMode, 'change', 'regressionMode', (_event, owner)=>{
-          console.debug('Debug: scatter regression mode change',{ value: scatterRegressionMode.value });
-          const beforeFitMethod = scatterFitMethod?.value || null;
-          syncScatterRegressionOptions();
-          const afterFitMethod = scatterFitMethod?.value || null;
-          if(beforeFitMethod !== afterFitMethod){
-            setScatterAnalysisSettings(owner.session,{fitMethod:afterFitMethod});
-            projectScatterRegressionOptionVisibility(owner.session);
-          }
-          requestScatterStatsContextRefresh('regression-mode-change',owner.session);
-          persistTabState('scatter-regression-mode-change',owner.session);
-          scheduleActiveScatterDraw({
-            reason: 'regression-mode-change',
-            renderImpact: 'analysis'
-          });
-        });
-      }
+      bindScatterScientificControl(getScatterNodeById('scatterObservationUnit'),'observationUnit',(el,owner)=>({
+        [owner.managers?.hot?.getSummarySourceSchema?.()?'summaryObservationUnit':'observationUnit']:el.value
+      }));
+      bindScatterScientificControl(scatterRegressionMode,'regressionMode',el=>({regressionMode:el.value}));
       const scatterAxisPresentationHost = getScatterAxisPresentationHost();
       Shared.cartesianAxisPresentationControls.mount(scatterAxisPresentationHost);
       Shared.cartesianAxisPresentationControls.getInputs(scatterAxisPresentationHost).forEach(input => {
+        input.dataset.undoIgnore = '1';
+        input.dataset.sessionIgnoreDirty = '1';
         bindScatterControlListener(input, 'change', 'axis-presentation', (_event, owner) => {
           const session = owner?.session;
           if(!session?.state) return;
+          const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session.tabId);
+          if(!tab) return;
           const axisPresentation2d = Shared.cartesianAxisPresentationControls.read(scatterAxisPresentationHost,
             session.state.axisPresentation2d, { showFrame: scatterShowFrame?.checked });
-          session.state.axisPresentation2d = axisPresentation2d;
-          session.updatedAt = Date.now();
-          const showFrame = Shared.cartesianAxisPresentation.toLegacyShowFrame(axisPresentation2d);
-          if(scatterShowFrame) scatterShowFrame.checked = showFrame;
-          projectScatterAxisPresentation(session);
-          scheduleScatterViewRefresh('axis-presentation', { tabId: session.tabId, renderImpact: 'layout', userInitiated: true });
+          const reason = 'scatter-axis-presentation';
+          const accepted = Shared.styleUndo.commitCartesianAxisPresentation({
+            tab, value: axisPresentation2d, read: () => session.state.axisPresentation2d,
+            isLive: () => scatterSessionsByTabId.get(session.tabId) === session,
+            captureInitialPayload: () => getScatterGraphPayload({ tab, tabId: session.tabId }),
+            project(value){
+              session.state.axisPresentation2d = value;
+              session.updatedAt = Date.now();
+              if(isScatterSessionActiveForModuleState(session)){
+                const frame = getScatterNodeById('scatterShowFrame', session.tabId);
+                if(frame) frame.checked = Shared.cartesianAxisPresentation.toLegacyShowFrame(value);
+                projectScatterAxisPresentation(session);
+              }
+            },
+            afterCommit(){
+              Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: session.tabId, reason });
+              if(isScatterSessionActiveForModuleState(session)) scheduleScatterDrawForSession(session, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+            }
+          });
+          if(!accepted) projectScatterAxisPresentation(session);
         });
       });
       if(scatterShowFrame){
@@ -31140,36 +31615,83 @@ async function drawScatter(drawOptions = {}){
           scheduleScatterViewRefresh('legend-toggle', { renderImpact: 'layout' });
         });
       }
-      const updateScatterAxisManualLimit = (axis, bound, value, reason) => {
-        const session = getActiveScatterSessionForState();
-        if(!session?.state || (axis !== 'x' && axis !== 'y')){
-          return false;
+      const commitScatterEndpoint = (session, axis, endpoint, input) => {
+        const tab = global.Main.session.workspaceState.tabs.find(item => item.id === session.tabId);
+        if(!tab) return;
+        const bound = endpoint === 'min' ? 'manualMin' : 'manualMax';
+        const suffix = axis.toUpperCase();
+        const zeroKey = 'includeZero' + suffix;
+        const reason = 'scatter-axis-limit-change';
+        const read = () => {
+          const settings = session.state.axisSettings;
+          const current = settings[axis];
+          return {
+            limit: current[bound] == null ? '' : String(current[bound]),
+            hint: current.autoRangeHint, logEnabled: current.logEnabled === true,
+            originMode: settings.origin?.originMode, includeZero: settings.origin?.[zeroKey] === true
+          };
+        };
+        const previous = read();
+        const numeric = normalizeScatterAxisManualLimit(input.value);
+        const value = numeric === null ? '' : String(numeric);
+        const accepted = !input.validity.badInput && Shared.styleUndo.commitXYAxisEndpoint({
+          tab, axis, endpoint, value, read, duplicateAxisFields: true,
+          isLive: () => scatterSessionsByTabId.get(session.tabId) === session,
+          captureInitialPayload: () => getScatterGraphPayload({ tabId: session.tabId, tab }),
+          project(snapshot){
+            const settings = session.state.axisSettings;
+            const next = {
+              ...settings, [axis]: {
+                ...settings[axis], [bound]: normalizeScatterAxisManualLimit(snapshot.limit),
+                autoRangeHint: snapshot.hint,
+                ...(Object.hasOwn(snapshot, 'logEnabled') ? { logEnabled: snapshot.logEnabled } : {})
+              },
+              ...(Object.hasOwn(snapshot, 'includeZero') ? {
+                origin: { ...settings.origin, [zeroKey]: snapshot.includeZero }
+              } : {})
+            };
+            session.state.axisSettings = next;
+            session.updatedAt = Date.now();
+            if(isScatterSessionActiveForModuleState(session)){
+              scatterAxisSettings = next;
+              projectScatterAxisControls(session);
+              if(settings[axis].logEnabled !== next[axis].logEnabled && next[axis].logEnabled){
+                clearScatterLogWarning();
+              }
+            }
+          },
+          afterCommit(){
+            Shared.componentLifecycle.clearPostRestoreDrawSuppression('scatter', { tabId: session.tabId, reason });
+            if(isScatterSessionActiveForModuleState(session)){
+              scheduleScatterDrawForSession(session, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+            }
+          }
+        });
+        if(!accepted) input.value = previous.limit;
+        else if(previous.logEnabled && value !== '' && Number(value) <= 0){
+          showScatterLogWarning(`Cannot enable log scale on the ${suffix} axis because the ${endpoint === 'min' ? 'minimum' : 'maximum'} value (${value}) is not positive.`);
+        }else if(!scatterLogX?.checked && !scatterLogY?.checked){
+          clearScatterLogWarning();
         }
-        const next = cloneSimple(session.state.axisSettings) || createScatterAxisSettings();
-        next[axis][bound] = normalizeScatterAxisManualLimit(value);
-        next[axis].autoRangeHint = null;
-        session.state.axisSettings = next;
-        session.updatedAt = Date.now();
-        if(isScatterSessionActiveForModuleState(session)){
-          scatterAxisSettings = next;
-          Shared.componentLifecycle?.persistOwnedUserState?.('scatter', session, {
-            tabId: session.tabId,
-            reason
-          });
-        }
-        return true;
       };
 
       scatterAxisInputs.forEach(({el,axis,context,logLabel})=>{
         if(!el){
           return;
         }
+        if(context !== 'origin-input'){
+          const endpoint = context === 'axis-min-input' ? 'min' : 'max';
+          const bound = endpoint === 'min' ? 'manualMin' : 'manualMax';
+          Shared.styleUndo.bindAxisEndpointInput(el, {
+            bind: bindScatterControlListener, key: context,
+            read: owner => String(owner.session.state.axisSettings[axis][bound] ?? ''),
+            commit: owner => commitScatterEndpoint(owner.session, axis, endpoint, el)
+          });
+          return;
+        }
         el.addEventListener('input',()=>{
           scatterLog(logLabel, el.value);
-          if(context === 'origin-input') captureScatterOriginControls(getActiveScatterSessionForState());
-          if(context === 'axis-min-input' || context === 'axis-max-input'){
-            updateScatterAxisManualLimit(axis, context === 'axis-min-input' ? 'manualMin' : 'manualMax', el.value, 'scatter-axis-limit-edited');
-          }
+          captureScatterOriginControls(getActiveScatterSessionForState());
           const logActive = axis === 'x' ? scatterLogX?.checked : scatterLogY?.checked;
           if(logActive && isScatterLogAxisInputInProgress(el)){
             if(scatterDebugEnabled()){
@@ -31187,10 +31709,7 @@ async function drawScatter(drawOptions = {}){
           scheduleScatterViewRefresh(`${axis}-${context}`);
         });
         el.addEventListener('change',()=>{
-          if(context === 'origin-input') captureScatterOriginControls(getActiveScatterSessionForState());
-          if(context === 'axis-min-input' || context === 'axis-max-input'){
-            updateScatterAxisManualLimit(axis, context === 'axis-min-input' ? 'manualMin' : 'manualMax', el.value, 'scatter-axis-limit-change');
-          }
+          captureScatterOriginControls(getActiveScatterSessionForState());
           if(!revalidateActiveScatterLogAxis(axis,`${context}-change`)){
             return;
           }
@@ -31488,13 +32007,17 @@ async function drawScatter(drawOptions = {}){
     scatterLabelShapes = (cfg.labelShapes && typeof cfg.labelShapes === 'object') ? { ...cfg.labelShapes } : {};
     scatterLabelStyles = (cfg.labelStyles && typeof cfg.labelStyles === 'object') ? { ...cfg.labelStyles } : {};
     scatterGlobalShape = SCATTER_SHAPE_VALUES.has(cfg.globalShape) ? cfg.globalShape : null;
-    scatterOverlayStyles = sanitizeScatterOverlayStylesMap(cfg.overlayStyles);
-    invalidateScatterLabelStyleCache();
-    const activationSession = tabId
+    scatterOverlayStyles = sanitizeScatterOverlayStylesMap(cfg.overlayStyles);    const activationSession = tabId
       ? getScatterSession(tabId, { tabId, reason: 'scatter-activation-axis-owner' }, { create: false })
       : getActiveScatterSessionForState();
     if(activationSession?.state){
+      patchScatterSessionStyleState(activationSession,{errorBarWidth:cfg.errorBarWidth},{reason:'scatter-activation-errorbar-width'});
+      projectScatterOwnedSymbolControls(activationSession);
       activationSession.state.axisPresentation2d = Shared.cartesianAxisPresentation.normalize(cfg.axisPresentation2d, { showFrame: cfg.showFrame === true });
+      activationSession.state.legendLayout = chartStyle.normalizeLegendLayout(cfg.legendLayout);
+      activationSession.state.legendMembership = Shared.datasetPresentation.legendOccurrences.normalize(cfg.legendMembership);
+      activationSession.state.legendText = Shared.datasetPresentation.legendOccurrences.normalizeText(cfg.legendText);
+      activationSession.state.markerSizePolicy = symbolGeometry.normalizeSizePolicy(cfg.markerSizePolicy);
     }
     if(cfg.axis && typeof cfg.axis === 'object'){
       applyScatterAxisSettings({
@@ -31532,20 +32055,61 @@ async function drawScatter(drawOptions = {}){
   scatter.save = () => global.Main?.fileActions?.save?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   scatter.saveAs = () => global.Main?.fileActions?.saveAs?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
   scatter.open = () => global.Main?.fileActions?.open?.() || { status: 'error', reason: 'workspace-file-action-unavailable' };
+  function resolveTablePaletteOverride(payload,meta){
+    const ownerTabId = String(meta?.tabId || meta?.tab?.id || '').trim();
+    const owner = ownerTabId ? getScatterSession(ownerTabId,{tabId:ownerTabId,reason:'scatter-table-data-policy-owner'},{create:false}) : null;
+    const value = owner?.state?.colorSchemeUserOverride;
+    return typeof value === 'boolean' ? value : payload?.config?.colorSchemeUserOverride;
+  }
+
+  // A single-format automatic palette depends only on the distribution of
+  // labels among finite XY observations. Immutable source revisions can
+  // reuse that distribution when every changed row preserves its contribution.
+  const linkedSinglePalettePolicies = new WeakMap();
+  function linkedSinglePalettePolicy(config, before, after){
+    if(!before || !after || !Object.isFrozen(before.cells) || !Object.isFrozen(after.cells)
+      || normalizeScatterGraphType(config.graphType || 'scatter') !== 'scatter'
+      || normalizeScatterTableFormat(config.tableFormat || SCATTER_TABLE_FORMAT_SINGLE) !== SCATTER_TABLE_FORMAT_SINGLE
+      || Shared.linkedDatasets.sourceAxisChanged(before, after, 'row')
+      || Shared.linkedDatasets.sourceAxisChanged(before, after, 'column')) return null;
+    const contribution = row => Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[1]))
+      && Number.isFinite(Shared.dataTransforms.toFiniteNumber(row[2])) ? String(row[0] ?? '').trim() : null;
+    for(let i=1;i<after.cells.length;i++){
+      const oldRow=before.cells[i], newRow=after.cells[i];
+      if(oldRow !== newRow && contribution(oldRow) !== contribution(newRow)) return null;
+    }
+    let policy = linkedSinglePalettePolicies.get(before.cells);
+    if(!policy) policy = resolveScatterDataAwareDefaultPolicy(before.cells, {graphType:'scatter',tableFormat:SCATTER_TABLE_FORMAT_SINGLE});
+    linkedSinglePalettePolicies.set(after.cells, policy);
+    return policy;
+  }
+
+  scatter.requiresTablePayloadDataProjection = function(payload,meta){
+    const override = resolveTablePaletteOverride(payload,meta);
+    if(override !== payload?.config?.colorSchemeUserOverride) return true;
+    if(override !== false) return false;
+    const config=payload.config;
+    const policy=linkedSinglePalettePolicy(config,meta?.before,meta?.after);
+    if(!policy) return true;
+    if(!policy.applicable) return false;
+    const changes=describeScatterPaletteChanges(payload,policy);
+    return changes.needsSchemeUpdate || changes.needsGridSeed;
+  };
+
   scatter.applyTablePayloadData = function applyScatterTablePayloadData(payload, matrix, meta = {}){
     const source = payload && typeof payload === 'object'
       ? payload
       : createEmptyScatterPayload();
-    const nextPayload = cloneSimple(source);
-    nextPayload.data = Array.isArray(matrix)
-      ? matrix.map(row => Array.isArray(row) ? row.slice() : [])
-      : [];
-    const ownerTabId = String(meta?.tabId || meta?.tab?.id || getScatterProjectionTabId() || '').trim();
-    const ownerSession = ownerTabId
-      ? getScatterSession(ownerTabId, { tabId: ownerTabId, reason: 'scatter-table-data-policy-owner' }, { create: false })
-      : null;
-    if(typeof ownerSession?.state?.colorSchemeUserOverride === 'boolean'){
-      nextPayload.config = { ...(nextPayload.config || {}), colorSchemeUserOverride: ownerSession.state.colorSchemeUserOverride };
+    // Both table publication paths already prepare owner-local matrix rows.
+    // Palette policy reads the matrix and replaces configuration, not cells.
+    // Do not serialize the entire prepared payload (including view caches)
+    // merely to determine whether its automatic palette needs updating.
+    const nextPayload = {...source,config:{...source.config},data:Array.isArray(matrix)
+      ? (matrix === source.data ? matrix : matrix.map(row => Array.isArray(row) ? row.slice() : []))
+      : []};
+    const override = resolveTablePaletteOverride(source,meta);
+    if(typeof override === 'boolean'){
+      nextPayload.config = { ...(nextPayload.config || {}), colorSchemeUserOverride: override };
     }
     return applyScatterDataAwareDefaultsToPayload(nextPayload, nextPayload.data, {
       graphType: nextPayload.config?.graphType,
@@ -31580,6 +32144,7 @@ async function drawScatter(drawOptions = {}){
     });
   };
   scatter.getPayload = getScatterGraphPayload;
+  scatter.openDefaultFormatToolbar = openScatterDefaultFormatToolbar;
   scatter.getXColumnFormat = tabId => Shared.columnFormats?.normalizeDurationFormat(
     scatterSessionsByTabId.get(tabId)?.state?.xColumnFormat
   );
@@ -32005,6 +32570,10 @@ async function drawScatter(drawOptions = {}){
     const cacheMeta = getScatterRenderCacheMetadata(cache);
     return cacheMeta?.complete === true
       && cacheMeta?.type === 'scatter'
+      && Shared.renderCacheSchema.collectSceneCapabilities(plotFragment) !== null
+      && Array.from(plotFragment.querySelectorAll('g[data-export-layer="scatter-points"][data-point-renderer="canvas-preview"]'))
+        .every(layer=>Shared.renderCacheSchema.readSceneCapability(layer,'marker-vector-geometry'))
+      && chartStyle.isXYRegressionGeometryCacheCurrent(cacheMeta, cache.plot)
       && symbolGeometry.isRenderCacheCurrent(cache);
   }
 
@@ -32015,6 +32584,9 @@ async function drawScatter(drawOptions = {}){
     const extra = {
       symbolGeometryVersion: symbolGeometry.RENDER_GEOMETRY_VERSION,
       numericalVersion: 1,
+      seriesStyleIdentityVersion: 1,
+      legendTypographyIdentityVersion: chartStyle.LEGEND_TYPOGRAPHY_IDENTITY_VERSION,
+      xyRegressionGeometryVersion: chartStyle.XY_REGRESSION_GEOMETRY_VERSION,
       viewMode: svg?.dataset?.viewMode || null,
       width: svg?.getAttribute?.('width') || '',
       height: svg?.getAttribute?.('height') || '',
@@ -32030,7 +32602,8 @@ async function drawScatter(drawOptions = {}){
       return false;
     }
     const cacheMeta = getScatterRenderCacheMetadata(cache);
-    if(cacheMeta?.numericalVersion !== 1) return false;
+    if(cacheMeta?.numericalVersion !== 1 || cacheMeta.seriesStyleIdentityVersion !== 1) return false;
+    if(!chartStyle.isLegendTypographyCacheCurrent(cacheMeta, cache.plot)) return false;
     if(cacheMeta?.tabId && meta?.tabId && String(cacheMeta.tabId) !== String(meta.tabId)){
       scatterDebug('Debug: scatter render cache restore rejected', {
         reason: 'cache-tab-mismatch',
@@ -32279,7 +32852,7 @@ async function drawScatter(drawOptions = {}){
       tab
       && targetTabId
       && targetTabId !== activeTabId
-      && symbolGeometry.isRenderCacheCurrent(tab.renderCache?.cache)
+      && isCompleteScatterRenderCache(tab.renderCache?.cache)
       && tab.renderCache?.cache?.plot?.fragment
       && typeof tab.renderCache.cache.plot.fragment.querySelector === 'function'
     );
@@ -32298,7 +32871,7 @@ async function drawScatter(drawOptions = {}){
     if(!sourceGroup || !cloneGroup){
       return false;
     }
-    const state = sourceGroup.__scatterCanvasVectorExportState;
+    const state = Shared.renderCacheSchema.readSceneCapability(sourceGroup,'marker-vector-geometry');
     if(!state || !state.buckets){
       return false;
     }
@@ -32347,97 +32920,9 @@ async function drawScatter(drawOptions = {}){
       }
       return node;
     };
-    if(normalized === 'square'){
-      const size = Math.max(radius * 2, 2);
-      const half = size / 2;
-      const rect = doc.createElementNS(NS, 'rect');
-      rect.setAttribute('x', String(cx - half));
-      rect.setAttribute('y', String(cy - half));
-      rect.setAttribute('width', String(size));
-      rect.setAttribute('height', String(size));
-      return applyCommonAttributes(rect);
-    }
-    if(normalized === 'triangle' || normalized === 'triangle-down'){
-      const size = Math.max(radius * 2, 2);
-      const half = size / 2;
-      const path = doc.createElementNS(NS, 'path');
-      const d = normalized === 'triangle-down'
-        ? `M ${cx} ${cy + half} L ${cx + half} ${cy - half} L ${cx - half} ${cy - half} Z`
-        : `M ${cx} ${cy - half} L ${cx + half} ${cy + half} L ${cx - half} ${cy + half} Z`;
-      path.setAttribute('d', d);
-      return applyCommonAttributes(path);
-    }
-    if(normalized === 'diamond'){
-      const size = Math.max(radius * 2, 2);
-      const half = symbolGeometry.resolveEqualAreaHalfExtent(normalized, size / 2);
-      const path = doc.createElementNS(NS, 'path');
-      const d = `M ${cx} ${cy - half} L ${cx + half} ${cy} L ${cx} ${cy + half} L ${cx - half} ${cy} Z`;
-      path.setAttribute('d', d);
-      return applyCommonAttributes(path);
-    }
-    if(normalized === 'cross'){
-      const size = Math.max(radius * 2, 2);
-      const half = size / 2;
-      const bar = Math.max(size / 3, 2);
-      const hb = bar / 2;
-      const top = cy - half;
-      const bottom = cy + half;
-      const left = cx - half;
-      const right = cx + half;
-      const path = doc.createElementNS(NS, 'path');
-      const d = [
-        `M ${left} ${top + hb}`,
-        `L ${left + hb} ${top}`,
-        `L ${cx} ${cy - hb}`,
-        `L ${right - hb} ${top}`,
-        `L ${right} ${top + hb}`,
-        `L ${cx + hb} ${cy}`,
-        `L ${right} ${bottom - hb}`,
-        `L ${right - hb} ${bottom}`,
-        `L ${cx} ${cy + hb}`,
-        `L ${left + hb} ${bottom}`,
-        `L ${left} ${bottom - hb}`,
-        `L ${cx - hb} ${cy}`,
-        'Z'
-      ].join(' ');
-      path.setAttribute('d', d);
-      return applyCommonAttributes(path);
-    }
-    if(normalized === 'plus'){
-      const size = Math.max(radius * 2, 2);
-      const half = size / 2;
-      const bar = Math.max(size / 3, 2);
-      const halfBar = bar / 2;
-      const path = doc.createElementNS(NS, 'path');
-      const d = `M ${cx - halfBar} ${cy - half} H ${cx + halfBar} V ${cy - halfBar} H ${cx + half} V ${cy + halfBar} H ${cx + halfBar} V ${cy + half} H ${cx - halfBar} V ${cy + halfBar} H ${cx - half} V ${cy - halfBar} H ${cx - halfBar} Z`;
-      path.setAttribute('d', d);
-      return applyCommonAttributes(path);
-    }
-    if(normalized === 'asterisk'){
-      const path = doc.createElementNS(NS,'path');
-      path.setAttribute('d',symbolGeometry.asteriskPath(cx,cy,radius));
-      return applyCommonAttributes(path);
-    }
-    if(normalized === 'star'){
-      const outer = Math.max(radius, 1);
-      const inner = Math.max(outer * 0.45, 1);
-      const points = [];
-      for(let i = 0; i < 5; i += 1){
-        const a = (Math.PI * 2 * i) / 5 - Math.PI / 2;
-        points.push({ x: cx + Math.cos(a) * outer, y: cy + Math.sin(a) * outer });
-        const b = a + Math.PI / 5;
-        points.push({ x: cx + Math.cos(b) * inner, y: cy + Math.sin(b) * inner });
-      }
-      const path = doc.createElementNS(NS, 'path');
-      const d = points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ') + ' Z';
-      path.setAttribute('d', d);
-      return applyCommonAttributes(path);
-    }
-    const circle = doc.createElementNS(NS, 'circle');
-    circle.setAttribute('cx', String(cx));
-    circle.setAttribute('cy', String(cy));
-    circle.setAttribute('r', String(radius));
-    return applyCommonAttributes(circle);
+    if(options?.fixedSize === true && radius <= 0) return null;
+    return applyCommonAttributes(symbolGeometry.createXYMarkerNode(doc,normalized,cx,cy,radius,
+      {fixed:options?.fixedSize===true}));
   }
 
   function buildScatterExportCirclePath(cx, cy, r){
@@ -32450,12 +32935,12 @@ async function drawScatter(drawOptions = {}){
     return `M ${x - radius} ${y} a ${radius} ${radius} 0 1 0 ${radius * 2} 0 a ${radius} ${radius} 0 1 0 ${-radius * 2} 0`;
   }
 
-  function buildScatterVectorMarkerSegment(shape,cx,cy,radius){
+  function buildScatterVectorMarkerSegment(shape,cx,cy,radius,fixedSize){
     const x = Number(cx), y = Number(cy), r = Number(radius);
     if(!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(r) || r <= 0) return '';
-    if(shape === 'asterisk') return symbolGeometry.asteriskPath(x,y,r);
+    if(shape === 'asterisk' && fixedSize !== true) return symbolGeometry.asteriskPath(x,y,r);
     if(!shape || shape === 'circle') return buildScatterExportCirclePath(x,y,r);
-    const node = createScatterMarkerElement(shape,{cx:x,cy:y,radius:r});
+    const node = createScatterMarkerElement(shape,{cx:x,cy:y,radius:r,fixedSize});
     if(!node) return '';
     if(node.localName === 'path') return node.getAttribute('d') || '';
     if(node.localName === 'rect'){
@@ -32512,7 +32997,7 @@ async function drawScatter(drawOptions = {}){
         const segments = [];
         const indices = Array.isArray(bucket?.indices) ? bucket.indices : [];
         indices.forEach(index => {
-          const segment = buildScatterVectorMarkerSegment(bucket.shape,cxValues[index],cyValues[index],bucket.radius);
+          const segment = buildScatterVectorMarkerSegment(bucket.shape,cxValues[index],cyValues[index],bucket.radius,bucket.fixedSize);
           if(segment){ segments.push(segment); }
         });
         appended = appendScatterCanvasExportPath(group, bucket, segments, appearanceAdapter) || appended;
@@ -32522,7 +33007,7 @@ async function drawScatter(drawOptions = {}){
         const segments = [];
         const points = Array.isArray(bucket?.points) ? bucket.points : [];
         points.forEach(point => {
-          const segment = buildScatterVectorMarkerSegment(bucket.shape,point.x,point.y,point.r || bucket.radius);
+          const segment = buildScatterVectorMarkerSegment(bucket.shape,point.x,point.y,point.r || bucket.radius,bucket.fixedSize);
           if(segment){ segments.push(segment); }
         });
         appended = appendScatterCanvasExportPath(group, bucket, segments, appearanceAdapter) || appended;
@@ -32677,7 +33162,9 @@ async function drawScatter(drawOptions = {}){
       || Shared.rehydrateLabelDrag?.(title, svg, {
         owner: session,
         tabId: session.tabId,
-        onPositionChange: position => {
+        ...(svg.dataset?.viewMode !== '3d' ? {
+          commitPosition: position => commitScatterLabelPosition(session, 'title', position)
+        } : { onPositionChange: position => {
           const labels = getScatterLabelsState(session);
           const positions = cloneSimple(labels.positions) || {};
           positions.title = {
@@ -32687,17 +33174,19 @@ async function drawScatter(drawOptions = {}){
             relY: position.relY
           };
           patchScatterLabelsState(session, { positions }, { reason: 'scatter-title-position' });
-        }
+        } })
       }) === true;
     const axisLabelDragsReady = Shared.rehydrateLabelDrags?.(svg, {
       owner: session,
       tabId: session.tabId,
-      onPositionChange: (key, _label, position) => {
+      ...(svg.dataset?.viewMode !== '3d' ? {
+        commitPosition: (key, _label, position) => commitScatterLabelPosition(session, key, position)
+      } : { onPositionChange: (key, _label, position) => {
         const labels = getScatterLabelsState(session);
         const positions = cloneSimple(labels.positions) || {};
         positions[key] = { x: position.x, y: position.y, relX: position.relX, relY: position.relY };
         patchScatterLabelsState(session, { positions }, { reason: `scatter-${key}-position` });
-      }
+      } })
     }) !== false;
     svg.querySelectorAll?.('[data-scatter-point-interaction]').forEach(node => {
       try{ attachScatterPointTooltip(node, JSON.parse(node.getAttribute('data-scatter-point-interaction'))); }catch(_err){}
@@ -32794,6 +33283,7 @@ async function drawScatter(drawOptions = {}){
     const rebound3dRenderer = bindScatter3dRotationRenderer(cacheSession, svg, restoredRotationModel || cacheSession?.cache?.scatter3dRotationModel || null);
     const rebound3dRotation = bindScatter3dRotationControls(svg, 'scatter-3d-restore', cacheSession);
     reconcileScatterRestoredStatsContext(cacheSession);
+    Shared.graphPresentationToolbar?.refresh?.();
     if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
       scatterDebug('Debug: scatter render cache restored', {
         restored,
@@ -32830,10 +33320,19 @@ async function drawScatter(drawOptions = {}){
   Shared.workspaceToolbar.bindXYUncertaintyOwner(scatter,'scatter',{
     resolveSession:tabId=>getScatterSession(tabId,{},{create:false}),
     available:(session,schema)=>session.state.grouped.graphType === 'scatter'
-      && (!!schema || session.state.grouped.tableFormat === SCATTER_TABLE_FORMAT_GROUPED),
+      && (!!schema || (session.state.grouped.tableFormat === SCATTER_TABLE_FORMAT_GROUPED
+        && session.state.grouped.replicates > SCATTER_MIN_REPLICATES)),
     allowIndividual:session=>!session.state.grouped.groupedXReplicates,
     capture:captureScatterUncertaintySettings,
-    change:changeScatterUncertaintySettings
+    change:changeScatterUncertaintySettings,
+    series:(owner,schema)=>getScatterXYUncertaintySeries(owner,schema),
+    changeSeries:(owner,datasetId,patch)=>changeScatterXYUncertaintySeries(owner,datasetId,patch)
+  });
+
+  Shared.workspaceToolbar.bindXYUncertaintyAppearance(scatter,'scatter',{
+    resolveSession:tabId=>getScatterSession(tabId,{},{create:false}),
+    entries:getScatterUncertaintyAppearanceEntries,
+    change:commitScatterUncertaintyAppearance
   });
 
   scatter.draw = function draw(options = {}){
@@ -32952,7 +33451,7 @@ async function drawScatter(drawOptions = {}){
     resolveManualLimitForDraw: resolveScatterManualLimitForDraw,
     resolveImportedAxisSettings: (axisSettings, style) => Shared.prismSemanticProjection.projectXYAxisSettings({
       component: 'scatter', currentSettings: cloneSimple(axisSettings) || createScatterAxisSettings(),
-      axisStyle: tableImport.resolvePrismAxisStyle(style || {}),
+      axisStyle: tableImport.resolvePrismAxisStyle(style || {}, undefined, { spacingHintAxes: ['x', 'y'], minorDensityAxes: ['x', 'y'] }),
       normalizeLogBase: chartStyle.normalizeLogBase,
       normalizeAutoRangeHint: chartStyle.axisTicks.normalizeAutoRangeHint
     }),
@@ -32976,6 +33475,13 @@ async function drawScatter(drawOptions = {}){
     normalize3dRotationModel: normalizeScatter3dRotationModel,
     bind3dRotationRenderer: (session, svg, model) => bindScatter3dRotationRenderer(session, svg, model),
     getSession: (tabLike,options={}) => getScatterSession(tabLike || getScatterProjectionTabId() || null, { reason: 'scatter-test-session' }, { create: options.create===true }),
+    buildSummaryPoints:buildScatterSummaryPoints,
+    getXYUncertaintySeries:getScatterXYUncertaintySeries,
+    resolveXYPresentationRecord:resolveScatterXYPresentationRecord,
+    remapGroupPresentation:(owner,before,after)=>remapScatterGroupPresentation(owner,
+      Shared.linkedDatasets.columnIdentityTransform(before,after),'scatter-test-group-remap'),
+    captureSourceStructureState:captureScatterSourceStructureState,
+    restoreSourceStructureState:restoreScatterSourceStructureState,
     getLargeDatasetRenderSummary: (tabLike = null) => {
       const tabId = tabLike || getScatterProjectionTabId() || null;
       const session = getScatterSession(tabId, { tabId, reason: 'scatter-render-summary-test-hook' }, { create: false });
@@ -33012,14 +33518,15 @@ async function drawScatter(drawOptions = {}){
       {...options,preferDoseResponse:options.mode==='logistic'}
     ),
     buildStatsContextPayload: options => buildScatterStatsContextPayload(options),
-    buildColumnLayout: (data,grouped) => buildScatterColumnLayout(data,normalizeScatterOwnedGroupedState(grouped)),
+    predictionFitOutcomes:scatterPredictionFitOutcomes,
+    projectRawStatsContext: projectScatterRawStatsContext,
+    buildColumnLayout: (data,grouped,sourceRoleColumns) => buildScatterColumnLayout(data,normalizeScatterOwnedGroupedState(grouped),sourceRoleColumns),
     resolveSourceColumns: resolveScatterSourceColumns,
     readXYSourceRow: regressionTools.readXYObservationRow,
-    upsertScatterResidualsDataView,
     projectGroupedStatsLabels: (stats, groups) => projectScatterGroupedStatsLabels(stats, groups),
     resolveGroupedTrendColor: (entry, visualGroup, fallback) => resolveScatterGroupedTrendColor(entry, visualGroup, fallback),
     buildCurveSamples: (model, options) => buildScatterCurveSamples(model, options || {}),
-    projectCurveSamplesToView: (samples, minX, maxX) => projectScatterCurveSamplesToView(samples, minX, maxX),
+    projectCurveSamplesToView: (samples, minX, maxX) => chartStyle.projectXYRegressionSamplesToView(samples, minX, maxX),
     buildGroupedComparisonReport: (groups, options = {}) => buildScatterGroupedComparisonReport(groups, options),
     buildGroupedGlobalFitAnalysis: (groups, options = {}) => buildScatterGroupedGlobalFitAnalysis(groups, options),
     buildStatsSignature: (context, options = {}) => buildScatterStatsSignature(context, options),
@@ -33061,4 +33568,33 @@ async function drawScatter(drawOptions = {}){
     }
     return action() || { status: 'handled' };
   };
+  Shared.graphPresentationToolbar?.register?.('scatter', {
+    titlePositions(tabId){
+      const owner = scatterSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const positions = getScatterLabelsState(owner).positions;
+      if(owner.state.view?.viewMode === '3d'){
+        return { positions: { title: positions.title || null }, roles: ['title'] };
+      }
+      return { positions: { title: positions.title || null, xLabel: positions.xLabel || null, yLabel: positions.yLabel || null }, roles: ['title', 'xLabel', 'yLabel'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = scatterSessionsByTabId.get(tabId);
+      if(owner?.state) commitScatterLabelPosition(owner, role, value);
+    },
+    legendLayout(tabId){
+      const owner = scatterSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      return { value: owner.state.legendLayout, available: true };
+    },
+    commitLegendLayout(tabId, value){
+      const owner = scatterSessionsByTabId.get(tabId);
+      if(owner?.state) commitScatterLegendLayout(owner, value);
+    },
+    legendEntries(tabId){
+      return scatterLegendEntriesOptions(tabId);
+    }
+  });
+
+
 })(window);

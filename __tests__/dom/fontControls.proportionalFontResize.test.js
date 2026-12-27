@@ -76,6 +76,63 @@ describe('fontControls proportional font resize', () => {
     expect(xTitle.getAttribute('font-size')).toBe('10px');
   });
 
+  test('prepared legend measurement and visible text use the same authored size reference', () => {
+    const { chartStyle, fontControls } = window.Shared;
+    const styles = {
+      __graph__: { fontSize: '12px', fontSizeResizeReference: 1 },
+      __legend__: { fontSize: '20px', fontSizeResizeReference: 1, fontFamily: 'Arial' },
+      'legend-0': { fontSize: '24pt', fontSizeResizeReference: 1.25 },
+      'legend-1': { fontSize: '18px' }
+    };
+    fontControls.importScopeStyles('scatter', styles, { prune: false });
+    const nodes = [0, 1, 2].map(index => {
+      const text = createTextInSvgBox(`Legend ${index}`);
+      fontControls.markText(text, { scopeId: 'scatter', key: `legend-${index}`, role: 'legend' });
+      return text;
+    });
+    const box = document.getElementById('svgbox');
+    for (const [width, enabled, expected] of [[200, true, [51.2, 18, 40]], [150, true, [38.4, 18, 30]], [200, false, [32, 18, 20]]]) {
+      box.dataset.graphWidthPx = String(width);
+      box.style.width = `${width}px`;
+      box.dataset.resizerProportionalFontResize = String(enabled);
+      nodes.forEach((node, index) => {
+        fontControls.applySavedStyle(node);
+        const measure = chartStyle.resolveScopedLabelMeasureFont({ styles, role: `legend-${index}`,
+          collection: 'legend', fallbackPx: 12, svgBox: box });
+        const raw = node.getAttribute('font-size');
+        const painted = parseFloat(raw) * (raw.endsWith('pt') ? 96 / 72 : 1);
+        expect(measure.fontSizePx).toBeCloseTo(painted, 10);
+        expect(measure.fontSizePx).toBeCloseTo(expected[index], 10);
+      });
+    }
+    expect(fontControls.exportScopeStyles('scatter')).toEqual(styles);
+  });
+
+  test('physical scene font sizes retain their authored units without altering the resize preference', () => {
+    const {fontControls,chartStyle} = window.Shared;
+    const styles = {graphTitle:{fontSize:'14.6667px',fontSizeResizeReference:1}};
+    fontControls.importScopeStyles('heatmap',styles,{prune:false});
+    const title = createTextInSvgBox('Physical title');
+    const box = document.getElementById('svgbox');
+    const svg = box.querySelector('svg');
+    svg.dataset.graphContentPhysicalUnit = 'css-px';
+    fontControls.markText(title,{scopeId:'heatmap',key:'graphTitle'});
+    for(const width of [100,200,75]){
+      box.dataset.graphWidthPx = String(width);
+      box.style.width = `${width}px`;
+      fontControls.applySavedStyle(title);
+      expect(title.getAttribute('font-size')).toBe('14.6667px');
+      expect(chartStyle.resolveScopedLabelMeasureFont({styles,role:'graphTitle',svgBox:box}).fontSizePx).toBeCloseTo(14.6667,8);
+    }
+    expect(box.dataset.resizerProportionalFontResize).toBe('true');
+    expect(fontControls.exportScopeStyles('heatmap')).toEqual(styles);
+    svg.removeAttribute('data-graph-content-physical-unit');
+    box.dataset.graphWidthPx = '200';
+    box.style.width = '200px';
+    fontControls.applySavedStyle(title);
+    expect(parseFloat(title.getAttribute('font-size'))).toBeCloseTo(29.3334,4);
+  });
+
   test('point sizes return exactly to their authored value across repeated resizes', () => {
     const fontControls = window.Shared.fontControls;
     const svgBox = document.getElementById('svgbox');

@@ -93,6 +93,10 @@
         proposedTitle = session.generateUniqueTabTitle(proposedTitle, { excludeTabId: tab.id });
       }
       tab.title = proposedTitle;
+      if(tab.title!==previousTitle && tab.dataBindings?.[0]?.computed?.kind==='grouped-cell-reduction'){
+        tab.uiState={...tab.uiState,groupedReductionTitleMode:'authored'};
+      }
+      if(tab.title!==previousTitle) session.refreshGroupedReductionTitles?.(tab,previousTitle);
       console.debug('Debug: tab rename unique title resolved', {
         tabId,
         previousTitle,
@@ -433,7 +437,10 @@
         if (tab.linkGroupId) { btn.dataset.linkGroupId = tab.linkGroupId; }
         btn.dataset.tabIndex = String(index);
         btn.id = getTabElementId(tab.id);
-        if (tab.previewMarkup) {
+        const hasPreview = typeof previews.mayShowTabPreview === 'function'
+          ? previews.mayShowTabPreview(tab) && !!tab.previewMarkup
+          : !!tab.previewMarkup;
+        if (hasPreview) {
           btn.dataset.hasPreview = 'true';
         } else {
           delete btn.dataset.hasPreview;

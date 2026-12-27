@@ -30,7 +30,7 @@ describe('box frame/layout commit contract', () => {
     expect(strictHelperMatch).toBeTruthy();
     expect(strictHelperMatch[1]).not.toMatch(/getActiveBoxWorkspaceTabId|getActiveBoxSessionInfo/);
 
-    const commitMatch = source.match(/function commitBoxGraphFrame\(frame = \{\}, options = \{\}\)\{([\s\S]*?)\n  \}\n\n  function synchronizeBoxFlipFrameToLayout/);
+    const commitMatch = source.match(/function commitBoxGraphFrame\(frame = \{\}, options = \{\}\)\{([\s\S]*?)\n  \}\n\n  function prepareBoxFlipFrameToLayout/);
     expect(commitMatch).toBeTruthy();
     expect(commitMatch[1]).not.toMatch(/getActiveBoxWorkspaceTabId|getActiveBoxSessionInfo/);
   });
@@ -47,7 +47,8 @@ describe('box frame/layout commit contract', () => {
     const source = boxSource();
     expect(source).toContain('Shared.framePublication?.stage');
     expect(source).toMatch(/publishedId:\s*'boxSvg'/);
-    expect(source).toMatch(/canCommit:\s*\(\) => isBoxDrawTokenCurrent\(drawSession, token\)/);
+    expect(source).toMatch(/const canPublishFrame = \(\) => isBoxDrawTokenCurrent\(drawSession, token\)\s*&& \(!orientationRequest \|\| isBoxOrientationRequestCurrent\(drawSession, orientationRequest\)\)/);
+    expect(source).toMatch(/publishedId:\s*'boxSvg',[\s\S]{0,150}canCommit: canPublishFrame/);
     expect(source).not.toContain('const removeRetainedPlotNodes = () =>');
   });
 
@@ -62,13 +63,15 @@ describe('box frame/layout commit contract', () => {
     const source = boxSource();
     const vertical = source.match(/async function renderBoxVerticalFrame\(context = \{\}\)\{([\s\S]*?)\n    \} = context;/);
     const horizontal = source.match(/async function renderBoxHorizontalFrame\(context = \{\}\)\{([\s\S]*?)\n    \} = context;/);
-    const frameContext = source.match(/const orientationFrameContext = \{([\s\S]*?)\n    \};\n    const orientationResult/);
+    const frameContext = source.match(/const orientationFrameContext = \{([\s\S]*?)\n    \};/);
     expect(vertical).toBeTruthy();
     expect(horizontal).toBeTruthy();
     expect(frameContext).toBeTruthy();
     expect(vertical[1]).toMatch(/\bcheckpoint,/);
     expect(horizontal[1]).toMatch(/\bcheckpoint,/);
     expect(frameContext[1]).toMatch(/\bcheckpoint,/);
+    expect(source).toMatch(/const orientationGeometry = isFlipped\s*\? await renderBoxHorizontalFrame\(orientationFrameContext\)\s*: await renderBoxVerticalFrame\(orientationFrameContext\)/);
+    expect(source).toMatch(/const orientationResult = orientationGeometry && isBoxDrawTokenCurrent\(drawSession, token\)/);
   });
 
   test('significance-label pixel scans request a readback-optimized canvas context', () => {
@@ -80,7 +83,7 @@ describe('box frame/layout commit contract', () => {
     const source = boxSource();
     expect(source).toMatch(/function scheduleBoxDrawForSession[\s\S]*runtime\.scheduled = true/);
     expect(source).toMatch(/async function runBoxDrawCycle[\s\S]*runtime\.scheduled = false/);
-    expect(source).toMatch(/box\.isIdleForSnapshot[\s\S]*?if\(runtime\.scheduled \|\| runtime\.inProgress \|\| runtime\.pendingOptions \|\| runtime\.cooldownTimer\)\{\s*return false;/);
+    expect(source).toMatch(/box\.isIdleForSnapshot[\s\S]*?if\(runtime\.scheduled \|\| runtime\.inProgress \|\| runtime\.pendingOptions \|\| runtime\.cooldownTimer\s*\|\| \(activeSession && boxOrientationRequests\.has\(activeSession\)\)\)\{\s*return false;/);
     expect(source).toMatch(/box\.draw = function[\s\S]*return scheduleBoxDrawForSession\(boundSession, guardedOptions\)/);
   });
 

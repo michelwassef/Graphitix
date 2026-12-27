@@ -605,6 +605,8 @@
     const factor = durationUnits[previous?.unit || inputUnit] / durationUnits[next?.unit || inputUnit];
     if(factor === 1) return settings;
     const scale = value => value == null || value === '' ? value : Number(value) * factor;
+    const hintBase = settings.autoRangeHint?.logBase;
+    const hintLogarithmic = hintBase === 0 ? false : hintBase === 2 || hintBase === 10 ? true : logarithmic;
     return {
       ...settings,
       manualMin: scale(settings.manualMin),
@@ -612,10 +614,11 @@
       tickStart: scale(settings.tickStart),
       tickInterval: logarithmic ? settings.tickInterval : scale(settings.tickInterval),
       autoRangeHint: settings.autoRangeHint && {
+        ...settings.autoRangeHint,
         min: scale(settings.autoRangeHint.min),
         max: scale(settings.autoRangeHint.max),
         tickStart: scale(settings.autoRangeHint.tickStart),
-        tickInterval: logarithmic ? settings.autoRangeHint.tickInterval : scale(settings.autoRangeHint.tickInterval)
+        tickInterval: hintLogarithmic ? settings.autoRangeHint.tickInterval : scale(settings.autoRangeHint.tickInterval)
       },
       additionalTicks: settings.additionalTicks?.map(entry => ({
         ...entry, value: scale(entry.value), ...(entry.shadeEnd != null ? { shadeEnd: scale(entry.shadeEnd) } : {})

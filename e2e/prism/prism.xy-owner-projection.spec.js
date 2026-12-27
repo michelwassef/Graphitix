@@ -2,12 +2,21 @@
 const { privateWitnessUnavailable } = require('../helpers/privateWitness');
 
 const path = require('path');
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
+const { waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 
 const FIXTURES = path.resolve(__dirname, '../../__tests__/fixtures/prism-binary/v10/controlled');
+const GROUPED_LINE_FIXTURE = path.resolve(__dirname,
+  '../../__tests__/fixtures/prism-binary/v10/saveback/line-replicates-exchange-native.prism');
+const GROUPED_SCATTER_FIXTURE = path.resolve(__dirname,
+  '../../__tests__/fixtures/prism-binary/v10/saveback/scatter-exchange-native.prism');
+const XY_SUMMARY_FIXTURE = path.resolve(__dirname,
+  '../../__tests__/fixtures/prism-binary/v10/summary/XY-summary-baseline.prism');
 const CASES = [
   {
     type: 'line', plot: 'linePlot',
@@ -108,6 +117,263 @@ test('Scatter source observation colours and labels survive owner switching and 
   expect((await snapshot()).checkedRows).toHaveLength(9);
   expect(secondId).not.toBe(firstId);
 });
+
+for(const type of ['line','scatter']){
+  test(`raw grouped ${type} reorder keeps row observations with plot owners through undo and cold reopen`,
+    async ({ page }, testInfo) => verifyRawGroupedXYReorder(page,testInfo,type));
+}
+
+test('typed XY series reorder keeps physical source roles and native owners through undo and cold reopen', async ({ page }, testInfo) => {
+  test.setTimeout(180_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await page.locator('#welcomeGraphFileInput').setInputFiles(XY_SUMMARY_FIXTURE);
+  await page.waitForFunction(() => Main.session.workspaceState.sourceDocuments.length > 0);
+  await page.waitForFunction(() => !Main.session.workspaceState.prismImportOperation?.active);
+  await waitForDocumentOpenComplete(page);
+  const owners = await page.evaluate(() => Main.session.workspaceState.tabs.filter(tab => tab.prismBinding?.graphId)
+    .map(tab => ({ id:tab.id, type:tab.type, datasetId:tab.datasetId })));
+  const scatterOwner=owners.find(owner=>owner.type==='scatter');
+  const lineOwner=owners.find(owner=>owner.type==='line');
+  expect(scatterOwner).toBeTruthy();expect(lineOwner).toBeTruthy();
+  expect(lineOwner.datasetId).toBe(scatterOwner.datasetId);
+  const capture=async owner=>{
+    await activate(page,owner.id,owner.type);
+    return captureTypedXYOwner(page,owner.id);
+  };
+  const beforeScatter=await capture(scatterOwner),beforeLine=await capture(lineOwner);
+  const sourceHash=createHash('sha256').update(readFileSync(XY_SUMMARY_FIXTURE)).digest('hex');
+  const reader=await page.evaluate(id=>{
+    const tab=Main.session.workspaceState.tabs.find(item=>item.id===id);
+    const schema=tab.payload.config.inputData;
+    const input=Shared.summaryData.createSourceReader(schema);
+    return {prefix:input.prefixColumns,span:input.roles.length,count:input.blocks.length};
+  },scatterOwner.id);
+  expect(reader).toEqual({prefix:1,span:3,count:2});
+  const order=[1,0];
+  const expectedColumns=beforeScatter.sourceColumns.slice(0,reader.prefix).concat(...order.map(index=>
+    beforeScatter.sourceColumns.slice(reader.prefix+index*reader.span,reader.prefix+(index+1)*reader.span)));
+  const expectedMatrix=beforeScatter.data.map(row=>[...row.slice(0,reader.prefix),...order.flatMap(index=>
+    row.slice(reader.prefix+index*reader.span,reader.prefix+(index+1)*reader.span))]);
+  expect(beforeScatter.data).toHaveLength(beforeLine.data.length);
+  expect(beforeScatter.sourceColumns).toHaveLength(reader.prefix+reader.span*reader.count);
+  await activate(page,scatterOwner.id,'scatter');
+  await page.getByRole('tab',{name:'Data',exact:true}).click();
+  const first=page.locator('#scatterHot .ag-header-cell[col-id="c1"]');
+  const second=page.locator('#scatterHot .ag-header-cell[col-id="c4"]');
+  const handle='.hot-col-drag-handle--group-anchor';
+  await expect(first.locator(handle)).toBeVisible();await expect(second.locator(handle)).toBeVisible();
+  await expect(page.locator('#scatterHot .ag-header-cell[col-id="c2"] .hot-col-drag-handle'))
+    .toHaveClass(/hot-col-drag-handle--hidden/);
+  await expect(page.locator('#scatterHot .ag-header-cell[col-id="c5"] .hot-col-drag-handle'))
+    .toHaveClass(/hot-col-drag-handle--hidden/);
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator('#scatterHot').screenshot({path:testInfo.outputPath('typed-xy-header-desktop.png')});
+  await page.setViewportSize({width:390,height:844});
+  await page.locator('#scatterHot').screenshot({path:testInfo.outputPath('typed-xy-header-narrow.png')});
+  await page.setViewportSize({width:1440,height:900});
+  const from=await first.locator(handle).boundingBox(),to=await second.boundingBox();
+  expect(from).not.toBeNull();expect(to).not.toBeNull();
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);
+  await page.mouse.down();
+  await page.mouse.move(to.x+to.width*0.85,to.y+to.height/2,{steps:15});
+  await expect.poll(async()=> (await captureTypedXYOwner(page,scatterOwner.id)).gridColumns
+    .slice(0,beforeScatter.sourceColumns.length)).toEqual(expectedColumns.map(id=>`c${id}`));
+  await page.mouse.up();
+  await waitForComponentOwnerReady(page,'scatter',{expectedTabId:scatterOwner.id,requireIdle:true,
+    requireMountedRoot:true,requirePublished:true});
+  const afterScatter=await captureTypedXYOwner(page,scatterOwner.id);
+  expect(afterScatter.data).toEqual(expectedMatrix);
+  expect(afterScatter.gridData).toEqual(expectedMatrix);
+  expect(afterScatter.sourceColumns).toEqual(expectedColumns);
+  expect(afterScatter.presentation.map(record=>[record.sourceId,record.plotObjectId,record.order]))
+    .toEqual(order.map((old,index)=>[beforeScatter.presentation[old].sourceId,
+      beforeScatter.presentation[old].plotObjectId,index]));
+  expect(afterScatter.rendered).toEqual(beforeScatter.rendered);
+  await page.locator('#scatterPlot svg').screenshot({path:testInfo.outputPath('typed-xy-reordered-graph.png')});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:testInfo.outputPath('typed-xy-reordered-narrow.png'),fullPage:true});
+  await page.setViewportSize({width:1440,height:900});
+  const afterLine=await capture(lineOwner);
+  expect(afterLine.data).toEqual(expectedMatrix);
+  expect(afterLine.gridData).toEqual(expectedMatrix);
+  expect(afterLine.sourceColumns).toEqual(expectedColumns);
+  expect(afterLine.presentation.map(record=>[record.sourceId,record.plotObjectId,record.order]))
+    .toEqual(order.map((old,index)=>[beforeLine.presentation[old].sourceId,
+      beforeLine.presentation[old].plotObjectId,index]));
+  expect(afterLine.rendered).toEqual(beforeLine.rendered);
+  expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),scatterOwner.id)).toBe(true);
+  expect(await capture(scatterOwner)).toEqual(beforeScatter);
+  expect(await capture(lineOwner)).toEqual(beforeLine);
+  expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),scatterOwner.id)).toBe(true);
+  expect(await capture(scatterOwner)).toEqual(afterScatter);
+  expect(await capture(lineOwner)).toEqual(afterLine);
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',reason:'typed-xy-series-reorder'});
+  await require('node:fs/promises').writeFile(testInfo.outputPath('typed-xy-reordered.graph'),
+    Buffer.from(archive.base64,'base64'));
+  await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:'scatter'});
+  const reopened=await page.evaluate(datasetId=>Main.session.workspaceState.tabs.filter(tab=>
+    tab.datasetId===datasetId&&tab.prismBinding?.graphId).map(tab=>({id:tab.id,type:tab.type})),scatterOwner.datasetId);
+  const reopenedScatter=reopened.find(owner=>owner.type==='scatter'),reopenedLine=reopened.find(owner=>owner.type==='line');
+  expect(reopenedScatter).toBeTruthy();expect(reopenedLine).toBeTruthy();
+  expect(await capture(reopenedScatter)).toEqual(afterScatter);
+  expect(await capture(reopenedLine)).toEqual(afterLine);
+  expect(createHash('sha256').update(readFileSync(XY_SUMMARY_FIXTURE)).digest('hex')).toBe(sourceHash);
+});
+
+async function captureTypedXYOwner(page,tabId){
+  return page.evaluate(id=>{
+    const tab=Main.session.workspaceState.tabs.find(owner=>owner.id===id);
+    const hot=Shared.hot.getOwnedTable(tab);
+    const source=Main.session.linkedDatasetStore.get(tab.datasetId);
+    const matrix=(tab.payload.data||[]).map(row=>row.slice());
+    const rendered=tab.type==='scatter'
+      ? [...document.querySelectorAll('#scatterPlot svg [data-scatter-point-interaction]')].map(node=>{
+        const point=JSON.parse(node.getAttribute('data-scatter-point-interaction'));
+        return {plotObjectId:String(point.plotObjectId),rowIndex:point.rowIndex??null,fill:node.getAttribute('fill'),
+          cx:node.getAttribute('cx'),cy:node.getAttribute('cy')};
+      }).sort((a,b)=>a.plotObjectId.localeCompare(b.plotObjectId)||(a.rowIndex??-1)-(b.rowIndex??-1))
+      : [...document.querySelectorAll('#linePlot svg path[data-line-style-role="line"]')]
+        .map(node=>({plotObjectId:node.getAttribute('data-line-series-plot-id'),
+          sourceId:node.getAttribute('data-line-series-source-id'),stroke:node.getAttribute('stroke'),
+          path:node.getAttribute('d')})).filter(item=>item.plotObjectId!=null)
+        .sort((a,b)=>String(a.plotObjectId).localeCompare(String(b.plotObjectId)));
+    return {type:tab.type,data:matrix,gridData:hot.getSourceData().slice(0,matrix.length)
+      .map(row=>row.slice(0,matrix[0]?.length||0)),sourceColumns:source.columnIds.slice(),
+      gridColumns:hot.gridApi.getColumnState().filter(column=>/^c\d+$/.test(column.colId))
+        .map(column=>column.colId),presentation:tab.payload.config.prismDatasetPresentation.map(record=>({
+          sourceId:record.sourceId,plotObjectId:String(record.plotObjectId),order:record.order,
+          xyPresentation:record.xyPresentation,uncertaintyVisible:record.uncertaintyVisible})),rendered};
+  },tabId);
+}
+
+async function verifyRawGroupedXYReorder(page,testInfo,type){
+  test.setTimeout(240_000);
+  const fixturePath=type==='line'?GROUPED_LINE_FIXTURE:GROUPED_SCATTER_FIXTURE;
+  const originalHash=createHash('sha256').update(readFileSync(fixturePath)).digest('hex');
+  const fixture=await require('../../test-support/prismObservationFixture')
+    .makeGroupedObservationFixture({component:type});
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+  await page.locator('#welcomeGraphFileInput').setInputFiles({name:'grouped-observations.prism',
+    mimeType:'application/octet-stream',buffer:fixture.buffer});
+  await expect.poll(()=>page.evaluate(()=>window.Main.session.getActiveTab()?.type)).toBe(type);
+  await waitForComponentOwnerReady(page,type,{requireIdle:true,requireMountedRoot:true,requirePublished:true});
+  const tabId=await activeTabId(page);
+  const sourceId=await page.evaluate(()=>window.Main.session.getActiveTab().datasetId);
+  const snapshot=()=>page.evaluate(componentType=>{
+    const tab=window.Main.session.getActiveTab();
+    const component=window.Components[componentType];
+    const owner=component.__testHooks.getSession(tab.id);
+    const hot=owner.managers.hot;
+    const payload=tab.payload;
+    const records=(owner.state.prismDatasetPresentation||payload.config.prismDatasetPresentation||[])
+      .map(record=>({sourceId:record.sourceId,plotObjectId:String(record.plotObjectId),order:record.order,
+        observations:(record.observations||[]).map(item=>({sourceRowId:item.sourceRowId,markerRGBA:item.markerRGBA}))
+          .sort((left,right)=>left.sourceRowId-right.sourceRowId)}));
+    const rendered=componentType==='line'
+      ? [...document.querySelectorAll('#linePlot svg path[data-line-style-role="line"]')]
+        .map(node=>({plotObjectId:node.getAttribute('data-line-series-plot-id'),
+          sourceId:node.getAttribute('data-line-series-source-id'),stroke:node.getAttribute('stroke'),path:node.getAttribute('d')}))
+        .filter(item=>item.plotObjectId!=null)
+      : [...document.querySelectorAll('#scatterPlot svg [data-scatter-point-interaction]')]
+        .map(node=>{
+          const point=JSON.parse(node.getAttribute('data-scatter-point-interaction'));
+          return {plotObjectId:String(point.plotObjectId),rowIndex:point.rowIndex??null,
+            fill:node.getAttribute('fill'),cx:node.getAttribute('cx'),cy:node.getAttribute('cy')};
+        });
+    rendered.sort((left,right)=>left.plotObjectId.localeCompare(right.plotObjectId)
+      || (left.rowIndex??-1)-(right.rowIndex??-1));
+    const matrix=(payload.data||[]).map(row=>row.slice());
+    const gridRows=hot.getSourceData().slice(0,matrix.length).map(row=>row.slice(0,matrix[0]?.length||0));
+    return {matrix,gridRows,records,rendered,
+      columnOrder:hot.gridApi.getColumnState().filter(column=>/^c\d+$/.test(column.colId)).map(column=>column.colId),
+      sourceColumnCount:tab.dataBindings?.[0]?.projection?.width??matrix[0]?.length,
+      config:{tableFormat:payload.config.tableFormat,replicates:payload.config.replicates,
+        xReplicates:payload.config.xReplicates,datasetIds:payload.config.prismDatasetIds,
+        xyPresentation:payload.config.prismXYPresentation,uncertaintyVisible:payload.config.prismXYUncertaintyVisible}};
+  },type);
+  await page.getByRole('tab',{name:'Data',exact:true}).click();
+  await waitForComponentOwnerReady(page,type,{expectedTabId:tabId,requireIdle:true,requireMountedRoot:true,requirePublished:true});
+  const before=await snapshot();
+  expect(before.config.tableFormat).toBe('grouped');
+  expect(before.records).toHaveLength(fixture.plotObjectIds.length);
+  expect(before.records.map(record=>record.plotObjectId)).toEqual(fixture.plotObjectIds.map(String));
+  expect(before.records.map(record=>record.observations)).toHaveLength(fixture.plotObjectIds.length);
+  const observationRows=before.records[0].observations.map(item=>item.sourceRowId);
+  expect(observationRows).toHaveLength(fixture.rowCount);
+  expect(before.records.map(record=>record.observations.map(item=>item.sourceRowId)))
+    .toEqual(fixture.plotObjectIds.map(()=>observationRows));
+  expect(before.records.map(record=>new Set(record.observations.map(item=>JSON.stringify(item.markerRGBA))).size))
+    .toEqual(fixture.plotObjectIds.map(()=>1));
+  expect(new Set(before.records.map(record=>JSON.stringify(record.observations[0].markerRGBA))).size)
+    .toBeGreaterThan(1);
+  expect(before.rendered.length).toBeGreaterThan(0);
+  expect(before.gridRows).toEqual(before.matrix);
+  const span=Number(before.config.replicates);
+  const prefix=type==='line'?1:1+(before.config.xReplicates===true?span:1);
+  const displayOnlyColumns=before.matrix[0].length-before.sourceColumnCount;
+  expect([0,1]).toContain(displayOnlyColumns);
+  const physicalPrefix=prefix-displayOnlyColumns;
+  const seriesCount=fixture.plotObjectIds.length;
+  expect(Number.isSafeInteger(span)&&span>0&&physicalPrefix>=1).toBe(true);
+  expect(before.matrix[0]).toHaveLength(prefix+span*seriesCount);
+  const seriesOrder=[1,0,...Array.from({length:seriesCount-2},(_value,index)=>index+2)];
+  const expectedMatrix=before.matrix.map(row=>[...row.slice(0,prefix),...seriesOrder.flatMap(index=>
+    row.slice(prefix+index*span,prefix+(index+1)*span))]);
+  const dataColumns=before.columnOrder.slice(0,before.sourceColumnCount);
+  const expectedColumns=dataColumns.slice(0,physicalPrefix).concat(...seriesOrder.map(index=>
+    dataColumns.slice(physicalPrefix+index*span,physicalPrefix+(index+1)*span)));
+  const hotSelector=`#${type}Hot`;
+  const dragHandleSelector=type==='line'?'.hot-col-drag-handle--group-anchor'
+    :'.hot-col-drag-handle:not(.hot-col-drag-handle--hidden)';
+  const firstResponseGroup=page.locator(`${hotSelector} .ag-header-cell[col-id="${dataColumns[physicalPrefix]}"]`);
+  const secondResponseGroup=page.locator(`${hotSelector} .ag-header-cell[col-id="${dataColumns[physicalPrefix+span]}"]`);
+  await expect(firstResponseGroup.locator(dragHandleSelector)).toBeVisible();
+  await expect(secondResponseGroup.locator(dragHandleSelector)).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await page.locator(hotSelector).screenshot({path:testInfo.outputPath('raw-grouped-header-desktop.png')});
+  await page.setViewportSize({width:390,height:844});
+  await page.locator(hotSelector).screenshot({path:testInfo.outputPath('raw-grouped-header-narrow.png')});
+  await page.setViewportSize({width:1440,height:900});
+  const anchor=firstResponseGroup.locator(dragHandleSelector);
+  const from=await anchor.boundingBox(),to=await secondResponseGroup.boundingBox();
+  expect(from).not.toBeNull();
+  expect(to).not.toBeNull();
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);
+  await page.mouse.down();
+  await page.mouse.move(to.x+to.width*0.85,to.y+to.height/2,{steps:15});
+  await expect.poll(async()=>(await snapshot()).columnOrder.slice(0,before.sourceColumnCount)).toEqual(expectedColumns);
+  await page.mouse.up();
+  await waitForComponentOwnerReady(page,type,{expectedTabId:tabId,requireIdle:true,requireMountedRoot:true,requirePublished:true});
+  const after=await snapshot();
+  expect(after.matrix).toEqual(expectedMatrix);
+  expect(after.gridRows).toEqual(expectedMatrix);
+  expect(after.records.map(record=>[record.sourceId,record.plotObjectId,record.order,
+    record.observations.map(item=>[item.sourceRowId,item.markerRGBA])]))
+    .toEqual(seriesOrder.map((oldIndex,order)=>[before.records[oldIndex].sourceId,
+      before.records[oldIndex].plotObjectId,order,before.records[oldIndex].observations
+        .map(item=>[item.sourceRowId,item.markerRGBA])]));
+  expect(after.rendered).toEqual(before.rendered);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:testInfo.outputPath('raw-reordered-desktop.png'),fullPage:true});
+  await page.locator(`#${type}Plot svg`).screenshot({path:testInfo.outputPath('raw-reordered-graph.png')});
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:testInfo.outputPath('raw-reordered-narrow.png'),fullPage:true});
+  await page.setViewportSize({width:1440,height:900});
+  expect(await page.evaluate(id=>window.Shared.undoManager.undo({tabId:id}),tabId)).toBe(true);
+  await expect.poll(snapshot).toEqual(before);
+  expect(await page.evaluate(id=>window.Shared.undoManager.redo({tabId:id}),tabId)).toBe(true);
+  await expect.poll(snapshot).toEqual(after);
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',reason:'xy-raw-observation-reorder'});
+  await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:type});
+  const reopened=await page.evaluate(({sourceDatasetId,componentType})=>window.Main.session.workspaceState.tabs
+    .find(tab=>tab.datasetId===sourceDatasetId&&tab.type===componentType),{sourceDatasetId:sourceId,componentType:type});
+  expect(reopened).toBeTruthy();
+  await activate(page,reopened.id,type);
+  await expect.poll(snapshot).toEqual(after);
+  expect(createHash('sha256').update(readFileSync(fixturePath)).digest('hex')).toBe(originalHash);
+}
 
 async function importFromWelcome(page, fileName, type){
   const previous = new Set(await page.evaluate(() => window.Main.session.workspaceState.tabs
@@ -345,7 +611,7 @@ test('native legend typography and manually created axis shading stay in ordinar
   const firstId = await importFromWelcome(page, 'line-graph.prism', 'line');
   const snapshot = () => page.evaluate(() => ({
     sizes: [...document.querySelectorAll('#linePlot svg text[data-font-role="legend"]')]
-      .map(node => Number.parseFloat(node.getAttribute('font-size'))),
+      .map(node => Number.parseFloat(getComputedStyle(node).fontSize)),
     shades: [...document.querySelectorAll('#linePlot svg [data-axis-shade="y"]')]
       .map(node => ({ fill: node.getAttribute('fill'), opacity: node.getAttribute('fill-opacity') }))
   }));

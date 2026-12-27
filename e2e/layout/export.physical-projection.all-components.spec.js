@@ -74,7 +74,15 @@ test('all components export their primary graph through the shared physical proj
           viewBoxWidth: exportedViewBox?.width,
           viewBoxHeight: exportedViewBox?.height,
           logicalViewBox: exported.getAttribute('data-export-logical-view-box') || null,
-          pasteTransform: exported.querySelector('g#export-group')?.getAttribute('transform') || null
+          pasteTransform: exported.querySelector('g#export-group')?.getAttribute('transform') || null,
+          transparentPointerTargets: Array.from(exported.querySelectorAll('[pointer-events]')).filter(node => {
+            const pointerEvents = String(node.getAttribute('pointer-events') || '').toLowerCase();
+            const fill = String(node.getAttribute('fill') || '').toLowerCase();
+            const stroke = String(node.getAttribute('stroke') || '').toLowerCase();
+            const fillHit = ['all', 'fill', 'visiblefill', 'visiblepainted'].includes(pointerEvents);
+            const strokeHit = ['all', 'stroke', 'visiblestroke', 'visiblepainted'].includes(pointerEvents);
+            return (fillHit && fill === 'transparent') || (strokeHit && stroke === 'transparent');
+          }).length
         };
       }, { type: component.type, selector: PRIMARY_SVG_BY_COMPONENT[component.type] });
 
@@ -88,6 +96,7 @@ test('all components export their primary graph through the shared physical proj
       expect(result.viewBoxHeight, `${component.type}: physical viewBox height`).toBeCloseTo(result.exportedHeight, 3);
       expect(result.logicalViewBox, `${component.type}: logical viewBox provenance`).toBeTruthy();
       expect(result.pasteTransform, `${component.type}: paste projection`).toMatch(/^matrix\(/);
+      expect(result.transparentPointerTargets, `${component.type}: static SVG contains a transparent interaction surface`).toBe(0);
     });
   }
 

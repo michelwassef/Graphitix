@@ -36,6 +36,22 @@ describe('DataPipeline', () => {
       additionalTicks: [{ value: 1080, shadeEnd: 1800 }]
     });
     expect(axis.manualMin).toBe('6');
+    const partial = { min: null, max: 36, tickStart: 9, tickInterval: 3, logBase: 2 };
+    expect(formats.rebaseDurationAxis(hours, minutes, { autoRangeHint: partial }, { logarithmic: true }).autoRangeHint)
+      .toEqual({ min: null, max: 2160, tickStart: 540, tickInterval: 3, logBase: 2 });
+    expect(partial).toEqual({ min: null, max: 36, tickStart: 9, tickInterval: 3, logBase: 2 });
+  });
+
+  it('rebases saved spacing in its own coordinate system even when dormant', () => {
+    const formats = window.Shared.columnFormats;
+    const hours = formats.fromPrism({ kind: 'elapsed-time', viewStorage: 'numeric-hours' });
+    const minutes = { ...hours, unit: 'minutes' };
+    const linearHint = { min: null, max: null, logBase: 0, tickInterval: 3, tickStart: 1 };
+    const logHint = { min: 1, max: 36, logBase: 10, tickInterval: 1, tickStart: 1 };
+    expect(formats.rebaseDurationAxis(hours, minutes, { autoRangeHint: linearHint }, { logarithmic: true }).autoRangeHint)
+      .toEqual({ ...linearHint, tickInterval: 180, tickStart: 60 });
+    expect(formats.rebaseDurationAxis(hours, minutes, { autoRangeHint: logHint }, { logarithmic: false }).autoRangeHint)
+      .toEqual({ ...logHint, min: 60, max: 2160, tickStart: 60 });
   });
 
   it('should be lazy until a terminal operation is called', () => {

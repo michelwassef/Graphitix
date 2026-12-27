@@ -33,6 +33,21 @@ function hasTrendPath(page) {
   );
 }
 
+function readTrendLegendSwatches(page) {
+  return page.evaluate(() => {
+    const svg = document.querySelector('#scatterPage:not([hidden]) #scatterPlot svg');
+    return [...(svg?.querySelectorAll('[data-legend-line="1"]') || [])].map(line => ({
+      key: line.dataset.legendKey || null,
+      plotObjectId: line.dataset.plotObjectId || null,
+      stroke: line.getAttribute('stroke'),
+      strokeWidth: line.getAttribute('stroke-width'),
+      opacity: line.getAttribute('stroke-opacity'),
+      dash: line.getAttribute('stroke-dasharray'),
+      hasMarker: !!line.parentElement?.querySelector('[data-legend-marker="1"]')
+    }));
+  });
+}
+
 async function captureWorkspaceArchive(page, outputPath) {
   return saveWorkspaceArchive(page, outputPath, {
     scope: 'workspace',
@@ -67,18 +82,39 @@ test('scatter trend line persists after reopening a saved file', async ({ page }
 
   // Compute stats with trend off, then enable the trend line so the saved file has it on.
   const showLineEl = page.locator('#scatterShowLine');
-  await expect(showLineEl).toBeVisible({ timeout: 10_000 });
+  const showLegendEl = page.locator('#scatterShowLegend');
+  const overlayMenu = page.locator('#scatterRegressionOverlayMenu');
+  const overlayTrigger = page.locator('#scatterRegressionOverlayButton');
+  await expect(showLineEl).toHaveCount(1);
+  await expect(showLegendEl).toHaveCount(1);
+  const graphOptions = page.locator('#scatterPage:not([hidden]) .resizer-options-summary').first();
+  if (!(await showLegendEl.isVisible())) await graphOptions.click();
+  await expect(showLegendEl).toBeVisible();
+  if (!(await showLegendEl.isChecked())) {
+    await showLegendEl.check();
+    await waitForScatterIdle(page);
+  }
   if (await showLineEl.isChecked()) {
+    if (!(await overlayMenu.isVisible())) await overlayTrigger.click();
+    await expect(showLineEl).toBeVisible();
     await showLineEl.uncheck();
+    if (await overlayMenu.isVisible()) await overlayTrigger.click();
     await waitForScatterIdle(page);
   }
   await expect(page.locator('#scatterComputeStats')).toBeEnabled({ timeout: 20_000 });
   await page.locator('#scatterComputeStats').click();
   await expect(page.locator('#scatterStatsStatus')).toContainText('Statistics up to date.', { timeout: 35_000 });
+  expect(await readTrendLegendSwatches(page), 'a hidden trend must not remain in the legend').toEqual([]);
+  if (!(await overlayMenu.isVisible())) await overlayTrigger.click();
+  await expect(showLineEl).toBeVisible();
   await showLineEl.check();
+  if (await overlayMenu.isVisible()) await overlayTrigger.click();
   await waitForScatterIdle(page);
 
   expect(await hasTrendPath(page), 'trend path should be present before save').toBe(true);
+  const trendLegendBeforeSave = await readTrendLegendSwatches(page);
+  expect(trendLegendBeforeSave.length, 'visible fit curves should appear beside their point markers').toBeGreaterThan(0);
+  expect(trendLegendBeforeSave.every(entry => entry.hasMarker)).toBe(true);
 
   const archivePath = await captureWorkspaceArchive(page, testInfo.outputPath('scatter-reopen-trend.graph'));
 
@@ -114,6 +150,7 @@ test('scatter trend line persists after reopening a saved file', async ({ page }
     await hasTrendPath(page),
     'trend line must remain rendered after reopening the file and a live redraw'
   ).toBe(true);
+  expect(await readTrendLegendSwatches(page), 'fit legend swatches must survive archive reopening').toEqual(trendLegendBeforeSave);
 
   expect(issues.critical).toEqual([]);
 });

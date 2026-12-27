@@ -2,6 +2,8 @@
   'use strict';
   const Shared = global.Shared = global.Shared || {};
   const tableImport = Shared.tableImport = Shared.tableImport || {};
+  const rawXYGroupedHeaders = (Shared.summaryData || (typeof require === 'function'
+    ? require('./summaryData.js') : null)).rawXYGroupedHeaders;
   const projectNotes = Shared.projectNotes || (typeof require === 'function' ? require('./projectNotes.js') : null);
   const datasetPresentation = Shared.datasetPresentation || (typeof require === 'function'
     ? require('./datasetPresentation.js') : null);
@@ -105,6 +107,7 @@
       seriesConnections: style.seriesConnections || [],
       pieSlices: style.pieSlices || [],
       pieBorder: style.pieBorder || null,
+      ...(style.pieStackWidthFraction!=null?{pieStackWidthFraction:style.pieStackWidthFraction}:{}),
       pieTotalVisible: style.pieTotalVisible
     };
   }
@@ -140,17 +143,24 @@
     ['xLabel', 'graph.axes.xLabel', 'config.xTitle', 'labels'],
     ['yLabel', 'graph.axes.yLabel', 'config.yTitle', 'labels'],
     ['axisRanges', 'graph.axes.ranges', 'config.axisRanges', 'ranges'],
+    ['axisMajorTickSpacing', 'graph.axes.majorTickSpacing', null, 'ranges'],
+    ['axisMinorTickDensity', 'graph.axes.minorTickDensity', null, 'ranges'],
     ['axisScales', 'graph.axes.scales', 'config.axisScales', 'scales'],
     ['axisNumberFormats', 'graph.axes.numberFormats', 'config.axisNumberFormats', 'numberFormats'],
     ['axisGeometry', 'graph.axes.geometry', 'config.axisGeometry', 'geometry'],
+    ['axisTitlePositions', 'graph.axes.titlePositions', 'config.labelPositions', 'geometry'],
     ['axisThickness', 'graph.axes.thickness', 'config.axisThickness', 'axisThickness'],
     ['axisTickLengths', 'graph.axes.tickLengths', 'config.axisTickLengths', 'tickLengths'],
+    ['calibratedXYTickPaint', 'graph.axes.calibratedTickPaint', 'config.axis', 'tickLengths'],
     ['axisTextStyles', 'graph.axes.text', 'config.axisTextStyles', 'fonts'],
     ['titleTextObjects', 'graph.text.titleObjects', 'config.titleTextObjects', 'fonts'],
     ['textObjects', 'graph.text.objects', 'config.textObjects', 'fonts'],
     ['axisFrameGrid', 'graph.axes.frameGrid', 'config.axisFrameGrid', 'frameAndGrid'],
     ['legendVisible', 'graph.legendVisible', 'config.showLegend', 'legend'],
     ['seriesStyles', 'graph.seriesStyles', 'config.seriesStyles', 'seriesStyles'],
+    ['regressionTrendAppearance', 'graph.regressionTrendAppearance', 'config.overlayStyles.trend', 'regressionOverlay'],
+    ['regressionConfidenceAppearance', 'graph.regressionConfidenceAppearance', 'config.overlayStyles.confidence', 'regressionOverlay'],
+    ['regressionDisplaySupport', 'graph.regressionDisplaySupport', 'config.overlayStyles.displaySupport', 'regressionOverlay'],
     ['seriesPlotTypes', 'graph.seriesPlotTypes', 'config.seriesPlotTypes', 'seriesPlotTypes'],
     ['seriesConnections', 'graph.seriesConnections', 'config.seriesConnections', 'seriesConnections'],
     ['seriesLegendLabels', 'graph.seriesLegendLabels', 'config.seriesLegendLabels', 'labels'],
@@ -416,7 +426,21 @@
     return shape === 'triangle-up' ? 'triangle' : shape;
   };
 
-  tableImport.resolvePrismAxisStyle = function resolvePrismAxisStyle(style, coordinate){
+  function projectPrismMinorTicks(source, ranges, brokenAxis, minorDensityAxes) {
+    return Object.fromEntries([['x', 'x'], ['y', 'primaryY']].flatMap(([axis, role]) => {
+      const density = source.axisMinorTickDensity?.[role];
+      if (minorDensityAxes.includes(axis) && ['automatic', 'explicit'].includes(density?.mode)
+        && density.spacing === 'equal' && density.extent === 'full'
+        && ranges[axis] && !brokenAxis[axis] && source.axisScales?.[role]?.type === 'linear') {
+        const subdivisions = density.mode === 'automatic' ? 'auto' : density.subdivisions;
+        return [[axis, { enabled: true, subdivisions, spacing: density.spacing, extent: density.extent }]];
+      }
+      const numeric = source.axisMinorTicks?.[role];
+      return numeric ? [[axis, numeric]] : [];
+    }));
+  }
+
+  tableImport.resolvePrismAxisStyle = function resolvePrismAxisStyle(style, coordinate, { spacingHintAxes = [], minorDensityAxes = [] } = {}){
     const input = style && typeof style === 'object' ? style : {};
     const source = input.axisScales && coordinate?.kind === 'elapsed-time' && ['numeric-hours', 'numeric-days'].includes(coordinate.viewStorage)
       ? { ...input, axisScales: { ...input.axisScales, x: { type: 'linear' } } } : input;
@@ -458,7 +482,11 @@
       : axisFrameGrid.showFrame;
     const presentationControls = typeof showFrame === 'boolean' ? {
       showFrame,
-      axisPresentation2d: decodedPresentation || { frameStyle: showFrame ? 'plain' : 'none' }
+      axisPresentation2d: decodedPresentation
+        ? (source.calibratedXYTickPaint && coordinate == null
+          ? { ...decodedPresentation, scaleBars: { enabled: false, ...decodedPresentation.scaleBars, endCaps: false } }
+          : decodedPresentation)
+        : { frameStyle: showFrame ? 'plain' : 'none' }
     } : {};
     const gridAxes = axisFrameGrid.gridAxes && typeof axisFrameGrid.gridAxes === 'object'
       ? axisFrameGrid.gridAxes : null;
@@ -508,7 +536,21 @@
         || (base !== null && (range.min <= 0
           || (range.tickStart !== null && range.tickStart <= 0)))){ return; }
       if(saved?.manual === true){
-        ranges[axis] = range;
+        const spacing = source.axisMajorTickSpacing?.[sourceAxis];
+        const observation = spacing?.mode === 'automatic' ? spacing.observation : null;
+        // Only ordinary axes that already support a spacing-only observation
+        // may consume this verified native authority. Older, unqualified
+        // component projections remain unchanged pending their own admission.
+        if(spacingHintAxes.includes(axis) && scale?.type === 'linear'
+          && Number.isFinite(observation?.tickInterval) && observation.tickInterval > 0
+          && observation.tickStart === 0){
+          ranges[axis] = { ...range, tickInterval: null, tickStart: null };
+          tickIntervals[axis] = null;
+          autoRanges[axis] = { min: null, max: null, logBase: 0,
+            tickInterval: observation.tickInterval, tickStart: observation.tickStart };
+        }else{
+          ranges[axis] = range;
+        }
       }else if(saved?.manual === false){
         autoRanges[axis] = range;
       }
@@ -534,7 +576,8 @@
         ? prismThicknessToCssPixels(points)
         : null,
       tickLengths,
-      minorTicks:Object.fromEntries([['x','x'],['y','primaryY']].flatMap(([axis,role])=>source.axisMinorTicks?.[role]?[[axis,source.axisMinorTicks[role]]]:[])),
+      calibratedXYTickPaint: coordinate == null ? source.calibratedXYTickPaint || null : null,
+      minorTicks: projectPrismMinorTicks(source, ranges, brokenAxis, minorDensityAxes),
       tickIntervals,
       ranges,
       brokenAxis,
@@ -2236,6 +2279,33 @@
     };
   }
 
+  // Native drawing-object order, not the plot-ID vector or source slot,
+  // controls composition for the independently qualified two-series Area
+  // profiles. Require a complete one-to-one projection and matching paint
+  // mirrors. Do not assign a partial order to an ambiguous graph.
+  function prismAreaPaintRanks(info, mapping, dataSetIds, format){
+    if(format !== 'xy' || mapping.length !== 2 || dataSetIds.length !== 2
+      || info.seriesStyles?.length !== 2 || info.seriesPlotModes?.length !== 2) return null;
+    const modes=info.seriesPlotModes;
+    const profile=modes[0].areaProfile;
+    if(!['solid-fill-only','solid-fill-with-sd'].includes(profile)
+      || !modes.every(mode=>mode.xyBody==='area'&&mode.areaProfile===profile)) return null;
+    const objects=(info.graphObjectTree||[]).filter(object=>object.embeddedPlots?.length);
+    if(objects.length!==2 || !objects.every(object=>object.kindCode===9
+      && object.profile==='expanded-210' && object.childCount===1
+      && object.embeddedPlots.length===1 && object.nativeReferences?.length===0
+      && object.mirror?.stateMatch===true && object.mirror.coordinateMatch===true
+      && object.diagnostics?.length===0 && object.graphOffset===objects[0].graphOffset)
+      || objects[0].recordOffset>=objects[1].recordOffset) return null;
+    const ids=objects.map(object=>object.embeddedPlots[0].nativePlotObjectId);
+    if(new Set(ids).size!==2 || !mapping.every(({record,graphIndex})=>
+      ids.includes(record.plotObjectId) && record.fillColorMirrorsAgree===true
+      && modes.filter(mode=>mode.plotObjectId===record.plotObjectId
+        && mode.dataSetIndex===graphIndex).length===1)) return null;
+    if(new Set(mapping.map(({record})=>record.plotObjectId)).size!==2) return null;
+    return new Map(ids.map((id,rank)=>[id,rank]));
+  }
+
   function prismSeriesStyles(info, graphSheet, dataSetIds, dataSetTitles, tableFormat = '', graphType = ''){
     const styles = Array.isArray(info?.seriesStyles) ? info.seriesStyles : [];
     const format = normalizePrismString(tableFormat).toLowerCase();
@@ -2255,6 +2325,7 @@
           .map(item => [item.dataSetIndex, item.pointsVisible]))
       : null;
     const survivalUsesBorderColor = format === 'survival' && prismSurvivalUsesBarBoxStroke(styles);
+    const areaPaintRanks=prismAreaPaintRanks(info,mapping,dataSetIds,format);
     return mapping.map(({ record: style, dataSetId, dataSetTitle, sourceIndex, graphIndex }) => {
       const borderThickness = style.borderThickness && typeof style.borderThickness === 'object'
         ? {
@@ -2298,13 +2369,18 @@
       const filledBody = prismFilledBodyAppearance(style, graphType, {
         plotObjectId: style.plotObjectId, dataSetId
       });
+      const areaMode = format === 'xy' && (info.seriesPlotModes || []).find(mode =>
+        mode.plotObjectId === style.plotObjectId && mode.dataSetIndex === style.dataSetIndex && mode.areaProfile);
+      const legend = legendLabels.get(style.dataSetIndex);
       return {
         ...style,
+        ...(areaMode && style.fillColorMirrorsAgree ? { areaFill: style.fillColor } : {}),
+        ...(areaPaintRanks?.has(style.plotObjectId) ? { seriesPaintRank:areaPaintRanks.get(style.plotObjectId) } : {}),
         ...(filledBody ? { filledBody } : {}),
         dataSetIndex: sourceIndex,
         graphDataSetIndex: graphIndex,
-        ...(legendLabels.has(style.dataSetIndex) ? {
-          legendLabel: String(legendLabels.get(style.dataSetIndex).label).trim()
+        ...(legend && legend.labelIntent !== 'source' ? {
+          legendLabel: String(legend.label).trim()
         } : {}),
         ...(pointVisibilityByIndex?.has(style.dataSetIndex)
           && typeof pointVisibilityByIndex.get(style.dataSetIndex) === 'boolean'
@@ -2506,20 +2582,46 @@
       return new Set(curves.map(curve => String(curve.plotObjectId))).size === count ? curves : null;
     }
     const commonWidth=resolveNativeCommonFitStroke(info,plotIds,plan.omittedPlotIds);
+    // Source owns color; fit owns width.
+    const fitOccurrence=count===1&&nativeCurves?.length===1
+      ? (info.plotOccurrences||[]).find(plot=>String(plot.plotObjectId)===String(nativeCurves[0].plotObjectId))
+      : null;
+    const verifiedOlsPaint=plan.displaySupport?.mode==='fitted'
+      && Array.isArray(plan.verifiedFitPlotIds)
+      && fitOccurrence?.mode===0&&fitOccurrence.presentationCode===2
+      && fitOccurrence.presentationFlags===2113&&fitOccurrence.errorCode===0
+      && fitOccurrence.drawFlags===137
+      && nativeCurves[0].plotLineThickness?.mode==='explicit'
+      && /^#[0-9a-f]{6}$/i.test(projected[0].lineColor?.hex||'')
+      && projected[0].lineColor.opacity===1;
     const seriesStyles = projected.map((style, index) => {
       const curve = nativeCurves?.[index];
-      const width = plan.verifiedFitPlotIds && curve
+      const width = verifiedOlsPaint ? curve.plotLineThickness : plan.verifiedFitPlotIds && curve
         ? prismPlotLineThickness(curve.plotLineThicknessCode) : commonWidth;
+      const paint=verifiedOlsPaint?style.lineColor:curve?.lineColor;
       return {
         ...style,
-        ...(curve?.lineColor?.hex ? { nativeFitLineColor: curve.lineColor } : {}),
+        ...(paint?.hex ? { nativeFitLineColor: paint } : {}),
         ...projectNativeFitThickness(width)
       };
     });
+    const curve=verifiedOlsPaint?nativeCurves[0]:null;
+    const regressionConfidenceAppearance=curve?.errorBarThickness?.mode==='explicit'
+      ? prismSemanticProjection.projectVerifiedOlsConfidenceAppearance(curve.errorColor,
+        prismThicknessToCssPixels(curve.errorBarThickness.points)) : null;
+    const trend=verifiedOlsPaint
+      ? prismSemanticProjection.projectXYRegressionTrendAppearance(seriesStyles[0]) : null;
+    // The four qualified 90/95 confidence references draw a solid fit and
+    // open dotted bounds. Do not assign arbitrary pattern-code semantics.
+    const regressionTrendAppearance=trend&&regressionConfidenceAppearance
+      ? {...trend,pattern:'solid'} : trend;
     return {
       seriesStyles,
       seriesPlotTypes: plotModes,
       seriesConnections: linked,
+      ...(plan.displaySupport?{regressionDisplaySupport:plan.displaySupport}:{}),
+      ...(regressionTrendAppearance?{regressionTrendAppearance}:{}),
+      ...(regressionConfidenceAppearance?{regressionConfidenceAppearance}:{}),
       datasetPresentation: buildPrismDatasetPresentation({
         seriesStyles, seriesPlotTypes: plotModes, seriesConnections: linked,
         observationPresentation: info.observationPresentation
@@ -2533,12 +2635,13 @@
   // owner estimator must all agree. Neither transport provides fitted values.
   const NATIVE_OLS_REPORT_LIMITATION = 'Additional native regression reports (interpolation, inverse-X or prediction-at-X intervals) are retained but not recomputed.';
 
-  function resolveNativeOlsGraphWitness(native, graph, sheetId, sourceTable, titles, definitions, bin){
+  function resolveNativeOlsGraphWitness(native, graph, sheetId, sourceTable, titles, definitions, bin, {allowConnected=false}={}){
     if(!prismAnalyses || !prismSourceModel
       || normalizePrismTableType(sourceTable?.format || '', sourceTable?.['@class'] || '') !== 'xy') return null;
     const witness = prismAnalyses.resolveNativeOlsPlotWitness(native,
       (graph.inputDataSets || []).map(prismInputDataSetId), sourceTable, bin);
-    if(!witness || !Array.isArray(titles) || titles.length !== sourceTable.dataSets.length) return null;
+    if(!witness || (witness.graphType==='line'&&!allowConnected)
+      || !Array.isArray(titles) || titles.length !== sourceTable.dataSets.length) return null;
     const {observed, analysisId} = witness;
     const descriptor = definitions.filter(item => item.id === analysisId
       && item.analysisClass === 'SIMPLE_LINEAR_REGRESSION');
@@ -2551,21 +2654,27 @@
     return {...witness, bridges};
   }
 
-  function completeNativeOlsGraphPlan(witness, graph, sheetId, sourceTable, titles, bin, built){
-    const {sourceIndex, observed, curves, analysisId, bridges} = witness;
+  function completeNativeOlsGraphPlan(witness, graph, sheetId, sourceTable, titles, bin, built,index=null){
+    const {sourceIndex, observed, curves, analysisId, bridges,graphType} = witness;
     if(built.meta?.supported === false || !built.meta?.prismSourceMap) return null;
-    const nativeFit = prismAnalyses.planNativeXYLinearRegression(bridges, {
-      component: 'scatter',
+    const options = {
+      component: graphType, predictionReportImport:true,
       sourceBinding: {
         dataSheetId: sheetId, xDatasetId: sourceTable.xDataSet,
         viewDatasetIds: [observed[0].datasetUid], tableType: 'xy',
         sourceCellMap: built.meta.prismSourceMap
       },
       rows: built.rows, exclusions: built.exclusions
-    });
+    };
+    const nativeFit = prismAnalyses.planNativeXYLinearRegression(bridges,options);
     if(!nativeFit || nativeFit.sourceDatasetId !== observed[0].datasetUid) return null;
+    if(graphType==='line' && (nativeFit.observationUnit!=='individual'
+      ||nativeFit.controls.showCI!==true||![90,95].includes(nativeFit.controls.curveConfidenceLevel)
+      ||nativeFit.deferredNativeOutputs.length||nativeFit.predictionSettings)) return null;
+    const displaySupport=prismAnalyses.planNativeOlsDisplaySupport(index,witness,sourceTable.uid,options);
     const plan = {
-      graphId: graph.id, sourceSheetId: sheetId, analysisId,
+      graphId: graph.id, sourceSheetId: sheetId, analysisId,graphType,
+      ...(displaySupport?{displaySupport}:{}),
       observedSourceDatasetIds: [observed[0].datasetUid],
       observedResultDatasetIds: [observed[0].datasetUid],
       observedPlotIds: [observed[0].plotObjectId],
@@ -2836,7 +2945,8 @@
       ? seriesPlotTypes.slice().sort((a, b) => a.dataSetIndex - b.dataSetIndex)
         .map(plot => plot.categoryPosition) : [];
     const categoriesBottomUp = centers.length > 1 && centers.length === dataSetIds.length
-      && centers.every((center, i) => center > 0 && (i === 0 || (tableFormat === 'grouped' && info.columnGroupLayout === 'stacked'
+      && centers.every((center, i) => center > 0 && (i === 0 || (tableFormat === 'grouped'
+        && ['stacked','superimposed'].includes(info.columnGroupLayout)
         ? center === centers[i - 1] : center > centers[i - 1])));
     const seriesConnections = prismSeriesConnections(info, graphSheet, dataSetIds, dataSetTitles, tableFormat);
     const whiskerRules = prismSeriesRecordMap(info, info.boxWhiskerRules || [], graphSheet, dataSetIds, dataSetTitles)
@@ -2866,6 +2976,15 @@
     const axisGeometry = info.axisGeometry || null;
     const graphFrameGeometry = info.graphFrameGeometry || null;
     const axisRanges = info.axisRanges || null;
+    const axisMajorTickSpacing = Object.fromEntries(Object.entries(info.axisSemantics || {})
+      .filter(([, semantics]) => semantics.majorTickSpacing)
+      .map(([axis, semantics]) => [axis, semantics.majorTickSpacing]));
+    // The count observation stays in prismGraphBinary, not an ordinary
+    // editable count. Carry only the decoded authoring authority into style.
+    const axisMinorTickDensity = Object.fromEntries(Object.entries(info.axisSemantics || {})
+      .filter(([, semantics]) => semantics.minorTickDensity)
+      .map(([axis, { minorTickDensity: { mode, spacing, extent, subdivisions } }]) =>
+        [axis, { mode, spacing, extent, ...(mode === 'explicit' ? { subdivisions } : {}) }]));
     const axisScales = info.axisScales || null;
     const axisNumberFormats = info.axisNumberFormats || null;
     const axisTickLengths = info.axisTickLengths || null;
@@ -2909,8 +3028,16 @@
       ...(tableFormat === 'xy' && seriesPlotTypes.length
         && seriesPlotTypes.every(plot => plot.xyBody === 'area') ? { lineDisplayMode: 'area' } : {}),
       columnSummary,
+      ...(graphType==='strip' && info.nativeGraphPresentation==='grouped-superimposed-individual-values-with-medians'
+        ? {summaryCenter:'line',stripObservations:true}:{}),
       ...(graphType==='point' && ['column-mean-sd-points','grouped-mean-sd-points'].includes(info.nativeGraphPresentation)
-        ? {pointPlot:{summary:'mean-sd',center:'symbol',observations:false,errorMode:'both'}} : {}),
+        ? {pointPlot:{summary:'mean-sd',center:'symbol',observations:false,errorMode:'both',
+          ...(info.columnSummaryConnectionEnabled?{connectSummaries:true}:{}),
+          ...(info.columnSummaryConnectionStyle?{connectionStyle:{
+            color:info.columnSummaryConnectionStyle.color,
+            thickness:prismThicknessToCssPixels(info.columnSummaryConnectionStyle.points),
+            opacity:info.columnSummaryConnectionStyle.opacity,pattern:info.columnSummaryConnectionStyle.pattern
+          }}:{})}} : {}),
       barSummary,
       barErrorMode,
       categoriesBottomUp,
@@ -2928,6 +3055,8 @@
       axisGeometry,
       graphFrameGeometry,
       axisRanges,
+      ...(Object.keys(axisMajorTickSpacing).length ? { axisMajorTickSpacing } : {}),
+      ...(Object.keys(axisMinorTickDensity).length ? { axisMinorTickDensity } : {}),
       axisMinorTicks: info.axisMinorTicks || null,
       axisDiscontinuities: info.axisDiscontinuities || null,
       axisScales,
@@ -2936,6 +3065,9 @@
       axisOriginPlacementOnly: info.axisOriginPlacementOnly === true,
       axisTickLengths,
       axisThickness,
+      ...(tableFormat === 'xy' && info.calibratedXYTickPaint ? { calibratedXYTickPaint: info.calibratedXYTickPaint } : {}),
+      ...(tableFormat === 'xy' && info.calibratedXYTickPaint && Object.keys(info.axisTitlePositions || {}).length
+        ? { axisTitlePositions: info.axisTitlePositions } : {}),
       axisFrameGrid,
       ...(tableFormat === 'xy' && axisFrameGrid?.gridStyle
         ? { gridStyle: { ...axisFrameGrid.gridStyle } } : {}),
@@ -2951,7 +3083,9 @@
       seriesStyles,
       nativePlotStyles,
       rowLabelSourceIds: normalizePrismString(tableFormat).toLowerCase() === 'xy' ? [] : null,
-      ...(graphType === 'stacked' && tableFormat === 'parts_of_whole' ? { stackOrder: 'top-down' } : {}),
+      ...(graphType === 'stacked' && tableFormat === 'parts_of_whole' ? { stackOrder: 'top-down',
+        ...(graphSeriesCount===1&&dataSetIds.length===1&&info.pieStackWidthFraction!=null
+          ?{pieStackWidthFraction:info.pieStackWidthFraction}:{}) } : {}),
       pieSlices,
       pieBorder,
       pieTotalVisible,
@@ -3081,6 +3215,7 @@
       coverage: info.coverage || null,
       axesStored: info.axes, // Can be auto-scaled, default, or invisible: not forcibly applied.
       axisRanges: info.axisRanges,
+      axisSemantics: info.axisSemantics || null,
       axisMinorTicks: info.axisMinorTicks || null,
       axisDiscontinuities: info.axisDiscontinuities || null,
       axisScales: info.axisScales,
@@ -3125,6 +3260,14 @@
       && [4, 9].includes(header.presentationCode);
   }
 
+  function prismSourceHasArea(info, plotIds){
+    const modes = info?.seriesPlotModes || [];
+    return plotIds.length > 0 && plotIds.every(id => {
+      const matches = modes.filter(mode => String(mode.plotObjectId) === String(id));
+      return matches.length === 1 && matches[0].xyBody === 'area';
+    });
+  }
+
   function inferPrismSourceXYGraphType(binaryInfo, sourcePlotIds){
     if(binaryInfo?.connectRows && binaryInfo.columnGraphType) return binaryInfo.columnGraphType;
     if(hasUnresolvedPrismMatchedPresentation(binaryInfo)) return '';
@@ -3134,7 +3277,7 @@
     const byPlotId = new Map(connections.map(item => [String(item.plotObjectId), item]));
     if(byPlotId.size !== connections.length || plotIds.some(id =>
       typeof byPlotId.get(id)?.connectLines !== 'boolean')) return '';
-    return plotIds.some(id => byPlotId.get(id).connectLines) ? 'line' : 'scatter';
+    return prismSourceHasArea(binaryInfo, plotIds) || plotIds.some(id => byPlotId.get(id).connectLines) ? 'line' : 'scatter';
   }
 
   function inferPrismPreferredGraphType(tableFormat, binaryInfo = null, graphSheet = null, dataSetIds = [], dataSetTitles = []){
@@ -3151,7 +3294,8 @@
       if(!graphSeriesCount || connections.length !== graphSeriesCount){
         return '';
       }
-      return connections.some(series => series.connectLines) ? 'line' : 'scatter';
+      return prismSourceHasArea(binaryInfo, connections.map(series => series.plotObjectId))
+        || connections.some(series => series.connectLines) ? 'line' : 'scatter';
     }
     if(format === 'column'){
       if(binaryInfo?.columnGraphType){ return binaryInfo.columnGraphType; }
@@ -3256,8 +3400,14 @@
     return Shared.linkedDatasets.createRawTransformComputation(stages, titles.join(' + '), plan.transformAnalysisId);
   }
 
-  function prismGraphAppearanceLimitations(info, component){
+  function prismGraphAppearanceLimitations(info, component, nativeRocGraphPlan=null){
     const limitations = [];
+    if(component === 'roc' && info && nativeRocGraphPlan
+      && typeof nativeRocGraphPlan.legendVisible !== 'boolean'){
+      limitations.push('Native ROC legend visibility is unverified; this native analysis graph is not editable.');
+    }else if(component === 'roc' && info && !nativeRocGraphPlan){
+      limitations.push('Native ROC legend visibility is unverified; the ordinary legend default is used.');
+    }
     if(['scatter', 'line'].includes(component)){
       if(info?.plotOccurrences?.some(plot => plot.role === 'reference'
         && info.identityReferencePlotId !== plot.plotObjectId)){
@@ -3267,11 +3417,67 @@
     return limitations;
   }
 
-  function prismNativeGraphPresentationIssue(tableFormat, binaryInfo, graphType = '', sourcePlotIds = null, recomputedPlotIds = []){
+  // A single Column dataset is normally summarized. Admit the row plot only
+  // with an ordinal X coordinate for each occupied row and a matching bar
+  // record, source reference and linear frame. Never infer it from the title.
+  function prismRowBarPlan(index, graph, info, sheetId){
+    const evidence = info?.graphFamilyEvidence?.evidence;
+    const header = evidence?.header;
+    const plot = info?.plotOccurrences?.[0];
+    const x = info?.axisRanges?.x;
+    const extent = info?.axisSemantics?.x?.dataExtent;
+    if(header?.familyCodes?.join(',') !== '0,0' || header.presentationCode !== 1 || header.flags !== 4
+      || info.columnGraphType || evidence.plotCount !== 1 || info.plotOccurrences?.length !== 1
+      || plot?.role !== 'dataset' || plot.mode !== 0 || plot.presentationCode !== 2
+      || plot.presentationFlags !== 0x800 || plot.errorCode !== 0 || plot.drawFlags !== 8
+      || plot.symbolVisible !== false || plot.connectLines !== false || plot.dataSetIndex !== 0
+      || info.axisScales?.x?.type !== 'linear' || info.axisScales?.primaryY?.type !== 'linear'
+      || x?.manual !== false || x.min !== 0.5 || x.majorTickInterval !== 1 || x.tickStart !== 1
+      || extent?.min !== 1 || extent.max < 2 || extent.max + 0.5 !== x.max) return null;
+    const lineage = prismSourceModel.resolveGraphLineage(index,graph.id);
+    if(lineage.status !== 'source' || lineage.sourceTableOwners.length !== 1 || lineage.inputs.length !== 1) return null;
+    const table = index.tablesByUid.get(lineage.sourceTableOwners[0]);
+    if(table?.kind !== 'source' || table.sheetUid !== sheetId || table.format !== 'column'
+      || table.raw.dataFormat !== 'y_single' || table.datasetUids.length !== 1) return null;
+    const id = table.datasetUids[0];
+    const dataset = index.datasetsByUid.get(id);
+    const rep = dataset?.metadata?.replicates?.[0];
+    if(lineage.inputs[0].datasetUid !== id || dataset?.fenID !== plot.nativeDataSetId
+      || dataset.metadata.replicates?.length !== 1 || rep?.valueType !== 'real'
+      || rep.firstRow !== 0 || rep.lastRow + 1 !== extent.max) return null;
+    const presentation = prismBarPresentation(info,graph,id,'rows');
+    return presentation && { graphId:graph.id, sourceSheetId:sheetId, sourceTableUid:table.uid,
+      sourceDatasetIds:[id], presentation };
+  }
+
+  function prismBarPresentation(info,graph,datasetId,basis){
+    const plots = prismNativePlotStyles(info,graph);
+    const plot = plots[0];
+    const occurrence = info?.plotOccurrences?.[0];
+    if(plots.length !== 1 || plot.graphDataSetId !== datasetId || info.plotOccurrences?.length !== 1
+      || occurrence?.plotObjectId !== plot.plotObjectId || occurrence.connectLines !== false
+      || !plot.style.fillColorMirrorsAgree || !plot.style.fillColor?.hex
+      || typeof info.legendVisible !== 'boolean') return null;
+    if(basis === 'centers' && (info.seriesBodyFamily !== 'bar' || occurrence.mode !== 0
+      || occurrence.presentationCode !== 3 || occurrence.drawFlags !== 14 || occurrence.errorCode !== 0)) return null;
+    const label = info.seriesLegendLabels?.find(item=>String(item.plotObjectId) === String(plot.plotObjectId));
+    // The ordinal profile spans one full unit per observation (80% body).
+    // Categorical result plots use the standard half-body gap at both ends.
+    return { basis, gap:basis === 'rows' ? 25 : 50, ends:basis === 'rows' ? 12.5 : 50,
+      legend:label?.label || plot.graphDataSetTitle, visible:info.legendVisible,
+      fill:plot.style.fillColor.hex, opacity:plot.style.fillColor.opacity };
+  }
+
+  function prismNativeGraphPresentationIssue(tableFormat, binaryInfo, graphType = '', sourcePlotIds = null,
+    recomputedPlotIds = [], nativeRocGraphPlan = null){
     // This is the one admission contract used by native graph inventory and
     // editable import. A readable source table is never proof of a graph.
     if(!binaryInfo?.graphFamilyEvidence?.evidence){
       return 'The native graph binary is missing or unreadable. Source observations remain available, but no Graphitix graph can be inferred from them.';
+    }
+    if(graphType === 'roc'){
+      const rocLegendIssue = prismAnalyses?.nativeRocLegendControlIssue?.(nativeRocGraphPlan);
+      if(rocLegendIssue) return rocLegendIssue;
     }
     const format = normalizePrismString(tableFormat).toLowerCase();
     // A Parts-of-Whole source table does NOT imply a pie chart: its native
@@ -3323,14 +3529,18 @@
     if(['column', 'grouped'].includes(format) && modes.some(plot => plot.rangeBody === true)){
       return 'The native min-to-max floating body is not an ordinary quartile box. The source observations are retained; this range presentation is not supported.';
     }
-    if(['column', 'grouped', 'xy'].includes(format) && binaryInfo.columnGraphType === 'box'
-      && binaryInfo.boxWhiskerRules?.some(item => item.code === 2 || item.mirrorCode === 2)){
-      const rules = binaryInfo.boxWhiskerRules;
+    if(['column', 'grouped', 'xy'].includes(format) && binaryInfo.columnGraphType === 'box'){
+      const rules = binaryInfo.boxWhiskerRules || [];
       const indices = new Set(rules.map(item => item.dataSetIndex));
       if(rules.length !== nativePlots || indices.size !== nativePlots
         || !modes.every(mode => indices.has(mode.dataSetIndex))
-        || !rules.every(item => item.rule === 'percentile10-90')){
-        return 'The native Box graph has mixed or unverified percentile whisker rules. A single graph-wide rule cannot preserve this presentation.';
+        || !rules.every(item => item.rule && item.rule === rules[0].rule
+          && item.outliersOnly === rules[0].outliersOnly)
+        || !binaryInfo.columnPointMode){
+        return 'The native Box graph has mixed or unverified whisker rules or point display. A single graph-wide rule cannot preserve this presentation.';
+      }
+      if(binaryInfo.columnPointMode === 'outliers' && binaryInfo.coverage?.fields?.markerShapes !== 'decoded'){
+        return 'The native Box graph uses unsupported outlier symbols. The source observations are retained.';
       }
     }
     if(format === 'column' && header?.familyCodes?.every(code => code === 7)
@@ -3352,6 +3562,13 @@
     if(format === 'xy' && modes.some(plot => plot.xyBody === 'area')
       && (!modes.every(plot => plot.xyBody === 'area') || graphType !== 'line')){
       return 'The native XY graph mixes filled and unfilled bodies that cannot be represented by the ordinary Line area mode.';
+    }
+    if(format === 'xy' && modes.some(plot => plot.xyBody === 'area')
+      && !modes.every(plot => plot.areaProfile && (binaryInfo.seriesStyles || []).some(style =>
+        style.plotObjectId === plot.plotObjectId && style.dataSetIndex === plot.dataSetIndex
+        && style.fillColorMirrorsAgree === true && /^#[0-9a-f]{6}$/i.test(style.fillColor?.hex || '')
+        && Number.isFinite(style.fillColor.opacity) && style.fillColor.opacity >= 0 && style.fillColor.opacity <= 1))){
+      return 'The native Area graph uses unverified fill styling; the original source is preserved.';
     }
     if(format === 'grouped' && header?.familyCodes?.every(code => code === 1)
       && header.presentationCode === 3 && binaryInfo.columnGraphType === 'strip'
@@ -3421,7 +3638,7 @@
       && binaryInfo.seriesConnections[0].connectLines === false
       && binaryInfo.seriesStyles?.length === 1
       && binaryInfo.seriesStyles[0].symbolVisible === false;
-    if(unresolvedOneSeries){
+    if(unresolvedOneSeries && graphType !== 'row-bars'){
       return 'This native Column graph has an unresolved one-series presentation. Box would substitute a summary for the native marks; Histogram requires individual observations rather than precomputed bin counts. The source table is preserved, but this graph cannot yet be rendered faithfully.';
     }
     // Some paired categorical graphs mix raw observations and mean/error
@@ -4886,7 +5103,7 @@
   // graph identity and style are deliberately absent from the source model.
   // A data-only owner must expose the actual observations, not substitute a
   // different graph or silently discard occupied physical source cells.
-  function planRawPrismSourceView(native){
+  function prepareRawPrismSource(native){
     const model = native?.canonicalModel;
     if(!model || !native.sheetId || !native.tableUid
       || !['raw-values', 'raw-replicates'].includes(native.dataShape?.kind)
@@ -4908,10 +5125,86 @@
     if(!source.data.slice(1).some(row => row.some(value => !isPrismBlankCell(value)))
       || source.data.slice(1).some((row, index) => row.some((value, col) =>
         !isPrismBlankCell(value) && !occupied.has(`${index}:${col}`)))) return null;
+    return built;
+  }
+
+  function planRawPrismSourceView(native){
+    const built = prepareRawPrismSource(native);
+    if(!built) return null;
     return { id: `${native.sheetId}:raw-data-only`, tableId: native.sheetId, graphId: '',
       title: `${native.title || 'Prism table'} (data only)`,
       prismMeta: markPrismDataOnly(built.meta), graphDataSetIds: [], viewDataSetIds: [] };
   }
+
+  function resolveNativeGroupedHeatmapFrame(info){
+    const showFrame = info?.axisFrameGrid?.showFrame;
+    const frameStyle = info?.cartesianAxisPresentation?.frameStyle;
+    if(showFrame === true && frameStyle === 'plain'){
+      return { supported: true, matrixBorder: true };
+    }
+    if(showFrame === false && frameStyle === 'none'){
+      return { supported: true, matrixBorder: false };
+    }
+    return { supported: false,
+      reason: 'The native grouped Heatmap frame style has no exact ordinary matrix-border mapping.' };
+  }
+
+  function planGroupedHeatmapView(view, native, sourceView){
+    const candidate = view.groupedReductionCandidate;
+    const built = prepareRawPrismSource(native);
+    if(!built || built.meta.tableFormat !== 'grouped' || !sourceView) return null;
+    const {meta, sourceTable} = built;
+    if(meta.conditionLabels.length !== candidate.rows || meta.groupLabels.length !== candidate.columns) return null;
+    // The preflight uses physical source slots and the ordinary reducer; the
+    // publication transaction will repeat admission with the live owner IDs.
+    const rowIds = sourceTable.data.map((_,i)=>i);
+    const columnIds = sourceTable.sourceColumns.map((_,i)=>i);
+    const prepared = Shared.linkedDatasets.prepareGroupedReduction({
+      cells:sourceTable.data,revision:0,rowIds,columnIds
+    }, {type:'box',data:built.rows,exclusions:built.exclusions,config:{tableFormat:'grouped',grouped:{
+      groups:meta.groupLabels,conditions:meta.conditionLabels,replicatesPerGroup:meta.conditionLabels.length
+    }}}, 'native-heatmap-preflight', {...sourceTable.projection,sourceRowIds:rowIds,sourceColumnIds:columnIds}, candidate.recipe);
+    if(!tableImport.matchesGroupedHeatmapDomain(prepared.data,candidate)) return null;
+    const hasMissingCells=prepared.data.slice(1).some(row=>row.slice(1).some(value=>value==null));
+    const domain=Shared.linkedDatasets.groupedReductionDomain(prepared.data);
+    const near=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)
+      &&Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b));
+    const staleAutomaticRange=(candidate.range.autoMin&&!near(candidate.range.min,domain?.min))
+      ||(candidate.range.autoMax&&!near(candidate.range.max,domain?.max));
+    const effectiveRange={
+      min:candidate.range.autoMin?domain?.min:candidate.range.min,
+      max:candidate.range.autoMax?domain?.max:candidate.range.max
+    };
+    const tickStyle=Shared.quantitativeRamp.normalizeStyle({version:1,palette:candidate.palette,
+      scale:{mode:'linear',min:null,max:null,interpolation:'toward-next',outOfRange:'missing'},missingColor:'#ffffff'});
+    const automaticTickCount=Shared.heatmapScaleModel.createHeatmapValueRamp(effectiveRange,tickStyle).legendTicks().length;
+    const colorBarTickCount=staleAutomaticRange||candidate.legendTickCount===automaticTickCount
+      ? null:candidate.legendTickCount;
+    const matrixAppearance={rowLabels:'left',columnLabels:'bottom',columnRotation:'horizontal',cellGrid:false,colorBarWidthPx:24.5,
+      ...(hasMissingCells?{missingMarker:'cross'}:{}),
+      ...(candidate.matrixBorder?{matrixBorder:true}:{}),
+      ...(colorBarTickCount!==null?{colorBarTickCount}:{})};
+    return { ...view, groupedReductionPlan:{...candidate,sourceViewId:sourceView.id,
+      ...(Object.keys(matrixAppearance).length?{matrixAppearance}:{} )}, prismMeta:{
+      ...view.prismMeta,supported:true,component:'heatmap',kind:'heatmap',graphType:'heatmap',
+      adapter:'prism-grouped-reduction',unsupportedReason:'',
+      importLimitations:['Grouped reduction and perceptual scale endpoints reconstructed. Native graph geometry and editable copy are not yet certified.']
+    }};
+  }
+
+  tableImport.matchesGroupedHeatmapDomain = function matchesGroupedHeatmapDomain(data, candidate){
+    if(data.length !== candidate.rows+1 || data.some(row=>row.length !== candidate.columns+1)) return false;
+    const domain=Shared.linkedDatasets.groupedReductionDomain(data);
+    if(!domain) return false;
+    const {min,max}=domain;
+    const near=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-12*Math.max(1,Math.abs(a),Math.abs(b));
+    const range=candidate.range;
+    return Number.isFinite(min) && Number.isFinite(max)
+      && Number.isFinite(range?.min) && Number.isFinite(range?.max)
+      && typeof range.autoMin==='boolean' && typeof range.autoMax==='boolean'
+      && (range.autoMin && range.autoMax ? range.min<=range.max : range.min<range.max)
+      && (!range.autoMin || near(min,range.min)) && (!range.autoMax || near(max,range.max));
+  };
 
   // Workspace admission is separate from native source/writeback admission.
   // Summary owners use their typed role projection. Raw source-only owners
@@ -5031,7 +5324,44 @@
         // typed table itself cannot be projected.
       }
     }
-    return { views: projected,
+    for(const native of nativeTableViews){
+      const candidates = projected.filter(view=>view.tableId===native.sheetId && view.groupedReductionCandidate);
+      if(!candidates.length) continue;
+      const rawView = planRawPrismSourceView(native);
+      if(rawView?.prismMeta?.tableFormat !== 'grouped') continue;
+      const sourceView = projected.find(view=>view.tableId===native.sheetId && view.prismMeta?.supported===true
+        && view.prismMeta.component==='box' && view.prismMeta.tableFormat==='grouped'
+        && (!view.graphId || JSON.stringify(view.viewDataSetIds)===JSON.stringify(candidates[0].groupedReductionCandidate.nativeBinding.viewDatasetIds))) || rawView;
+      for(const view of candidates){
+        try{
+          const admittedView=planGroupedHeatmapView(view,native,sourceView);
+          if(!admittedView) continue;
+          if(!projected.includes(sourceView)) projected.push(sourceView);
+          projected[projected.indexOf(view)]=admittedView;
+        }catch(error){
+          view.prismMeta={...view.prismMeta,unsupportedReason:`Grouped Heatmap source not admitted: ${error.message}`};
+        }
+      }
+    }
+    // P1: initialize Graph and Statistics off only for a positively
+    // identified, admitted table-only view with no admitted analysis. Graph
+    // views, grouped reductions, analysis sources and analysis owners keep
+    // their ordinary initial presentation.
+    const admittedGroupedSources = new Set(projected
+      .filter(view => view?.groupedReductionPlan?.sourceViewId)
+      .map(view => view.groupedReductionPlan.sourceViewId));
+    const viewsWithDefaults = projected.map(view => {
+      if (!view || view.prismMeta?.supported !== true) return view;
+      if (view.graphId || view.groupedReductionPlan || admittedGroupedSources.has(view.id)) return view;
+      if (view.summaryPlan){
+        if (view.summaryPlan.graph || view.summaryPlan.prismAnalyses?.length) return view;
+      }
+      if (view.prismAnalyses?.length || view.analysisSource) return view;
+      if (view.prismMeta?.nativeAnalysisUids?.length
+        || view.prismMeta?.nativeLineageStatus === 'analysis-derived') return view;
+      return { ...view, initialPanelVisibility: { graph: false, statistics: false } };
+    });
+    return { views: viewsWithDefaults,
       tables: tables.filter(table => !fullyAdmitted.has(table.id)),
       nativeTableViews: nativeTableViews.filter(native => !fullyAdmitted.has(native.sheetId)) };
   };
@@ -5047,8 +5377,6 @@
 
   function canonicalPrismSourceMap(model, rows, meta){
     const tableType = String(model?.tableType || '').toLowerCase();
-    const sourceSeries = Array.isArray(model?.sourceYSeries) ? model.sourceYSeries
-      : (Array.isArray(model?.ySeries) ? model.ySeries : []);
     const sourceRowCount = prismCanonicalRowCount(model);
     const headerRows = meta?.adapter === 'survival' ? 0
       : (['box-grouped', 'box-column-row-bars'].includes(meta?.adapter) ? 2 : 1);
@@ -5058,9 +5386,7 @@
       conditionRows = meta.sourceRows.slice();
       dataRows.push({ sourceRow: null, replicateIndex: 0 });
     }else if(meta?.adapter === 'box-grouped' || (tableType === 'grouped' && meta?.adapter === 'box-single')){
-      conditionRows = Array.from({ length: sourceRowCount }, (_, sourceRow) => sourceRow).filter(sourceRow =>
-        sourceSeries.some(series => (series?.subcolumns || []).some(subcolumn =>
-          !isPrismBlankCell(prismCanonicalValue(subcolumn, sourceRow)))));
+      conditionRows = groupedPrismConditionRows(model);
       for(let replicateIndex = 0; replicateIndex < Math.max(0, rows.length - headerRows); replicateIndex += 1){
         dataRows.push({ sourceRow: null, replicateIndex });
       }
@@ -5215,12 +5541,7 @@
     }
 
     if(graphType === 'scatter' && replicateCount > 1){
-      const header = ['Labels', xTitle];
-      groupLabels.forEach(label => {
-        for(let rep = 0; rep < replicateCount; rep += 1){
-          header.push(rep === 0 ? label : '');
-        }
-      });
+      const header = rawXYGroupedHeaders.fromLabels('scatter', xTitle, groupLabels, replicateCount);
       const rows = [header];
       const excludedCells = [];
       for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
@@ -5262,12 +5583,7 @@
     }
 
     if(replicateCount > 1){
-      const header = [xTitle];
-      groupLabels.forEach(label => {
-        for(let rep = 0; rep < replicateCount; rep += 1){
-          header.push(`${label} Rep ${rep + 1}`);
-        }
-      });
+      const header = rawXYGroupedHeaders.fromLabels('line', xTitle, groupLabels, replicateCount);
       const rows = [header];
       const excludedCells = [];
       for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
@@ -5309,7 +5625,7 @@
     }
 
     if(ySeries.length > 1){
-      const rows = [['Labels', xTitle, ...groupLabels]];
+      const rows = [rawXYGroupedHeaders.fromLabels('scatter', xTitle, groupLabels, 1)];
       const excludedCells = [];
       for(let rowIndex = 0; rowIndex < rowCount; rowIndex += 1){
         const row = [rowLabels[rowIndex] || '', prismCanonicalValue(xSubcolumn, rowIndex)];
@@ -5575,6 +5891,23 @@
     }, { cells: excludedCells });
   }
 
+  // Conditions are physical source rows, not a list of nonempty numerical
+  // observations. Preserve empty positions inside the occupied condition
+  // extent, including explicitly named or excluded conditions. Unused
+  // trailing editor capacity is not a condition.
+  function groupedPrismConditionRows(model){
+    const series = [...(model.sourceYSeries || model.ySeries || []), model.rowTitles];
+    const count = prismCanonicalRowCount(model);
+    let last = -1;
+    for(let row = 0; row < count; row++){
+      if(series.some(item => (item?.subcolumns || []).some(subcolumn =>
+        !isPrismBlankCell(prismCanonicalValue(subcolumn,row)) || prismCanonicalExcluded(subcolumn,row)))){
+        last = row;
+      }
+    }
+    return Array.from({length:last+1},(_,row)=>row);
+  }
+
   function buildCanonicalPrismGroupedImport(model){
     const ySeries = model?.ySeries || [];
     const sourceYSeries = model?.sourceYSeries || ySeries;
@@ -5605,21 +5938,15 @@
         prismGraphPresentation: { version: 1, kind: 'categorical-row-means', seriesColumns }
       }, { cells: excludedCells });
     }
-    const sourceRowCount = prismCanonicalRowCount(model);
     const rowTitleSubcolumn = model?.rowTitles?.subcolumns?.[0] || null;
-    const activeSourceRows = [];
-    for(let rowIndex = 0; rowIndex < sourceRowCount; rowIndex += 1){
-      const hasData = sourceYSeries.some(series => (series.subcolumns || []).some(subcolumn => !isPrismBlankCell(prismCanonicalValue(subcolumn, rowIndex))));
-      if(hasData){
-        activeSourceRows.push(rowIndex);
-      }
-    }
-    if(!activeSourceRows.length){
+    const activeSourceRows = groupedPrismConditionRows(model);
+    if(!activeSourceRows.some(row => sourceYSeries.some(series => (series.subcolumns || []).some(subcolumn =>
+      !isPrismBlankCell(prismCanonicalValue(subcolumn,row)))))){
       return makePrismImportResult([], buildPrismUnsupportedMeta(model, 'Prism Grouped table contains no raw observations.'));
     }
     const groupLabels = ySeries.map((series, index) => normalizePrismString(series.title) || `Group ${index + 1}`);
     const conditionLabels = activeSourceRows.map((rowIndex, conditionIndex) => (
-      normalizePrismString(prismCanonicalValue(rowTitleSubcolumn, rowIndex)) || `Condition ${conditionIndex + 1}`
+      rowTitleSubcolumn ? normalizePrismString(prismCanonicalValue(rowTitleSubcolumn, rowIndex)) : `Condition ${conditionIndex + 1}`
     ));
     const replicateCount = Math.max(1, ...sourceYSeries.map(series => Math.max(1, series?.subcolumns?.length || 0)));
     if(conditionLabels.length === 1){
@@ -5970,7 +6297,10 @@
         for(let condition = 0; condition < count; condition++){
           const col = index * count + condition;
           header(col, sourceCols[0]);
-          if(adapter === 'box-grouped') put(1, col, conditions[condition] + 1, labels[0]);
+          if(adapter === 'box-grouped' && labels[0]!=null
+            && built.rows[1]?.[col]===data[conditions[condition]+1]?.[labels[0]]){
+            put(1, col, conditions[condition] + 1, labels[0]);
+          }
           const offset = adapter === 'box-grouped' ? 2 : 1;
           sourceRows.forEach((entry, row) => {
             const sourceRow = grouped ? conditions[condition] : entry.sourceRow;
@@ -5998,8 +6328,11 @@
         const sourceCols = ys.get(item) || [];
         for(let rep = 0; rep < reps; rep++) viewColumns.push(sourceCols[rep]);
       });
+      const groupedXY = ['xy-series', 'scatter-grouped'].includes(adapter) && built.meta.tableFormat === 'grouped';
+      const firstY = withLabels ? 2 : 1;
       viewColumns.forEach((sourceCol, col) => {
-        header(col, sourceCol);
+        // Follower headings are ordinary editor placeholders, never native titles.
+        if(!groupedXY || col < firstY || (col - firstY) % reps === 0) header(col, sourceCol);
         sourceRows.forEach((entry, row) => put(row + 1, col, entry.sourceRow + 1, sourceCol));
       });
     }else if(adapter === 'survival'){
@@ -6119,38 +6452,7 @@
     };
   }
 
-  function parsePrismRowSelectors(value, rowCount, options = {}){
-    const count = Number(rowCount);
-    const maxExpansion = Number.isSafeInteger(options.maxExpansion) && options.maxExpansion >= 0
-      ? options.maxExpansion : 100000;
-    const rows = new Set();
-    const invalid = [];
-    const tokens = String(value ?? '').trim().split(/[\s,;]+/).filter(Boolean);
-    tokens.forEach(token => {
-      const match = /^(\d+)(?:~(\d+))?$/.exec(token);
-      if(!match){
-        invalid.push({ token, reason: 'invalid-row-selector' });
-        return;
-      }
-      const start = Number(match[1]);
-      const end = match[2] == null ? start : Number(match[2]);
-      if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end)
-        || start < 0 || end < 0 || start > end){
-        invalid.push({ token, reason: 'invalid-row-range' });
-        return;
-      }
-      if(!Number.isSafeInteger(count) || count < 0 || end >= count){
-        invalid.push({ token, reason: 'row-out-of-bounds' });
-        return;
-      }
-      if(end - start + 1 > maxExpansion || rows.size + end - start + 1 > maxExpansion){
-        invalid.push({ token, reason: 'row-range-too-large' });
-        return;
-      }
-      for(let row = start; row <= end; row += 1) rows.add(row);
-    });
-    return { rows: [...rows].sort((left, right) => left - right), invalid };
-  }
+  const {parsePrismRowSelectors}=prismSourceModel;
 
   tableImport.parsePrismRowSelectors = parsePrismRowSelectors;
 
@@ -6926,7 +7228,8 @@
       graphType: association.graphType || '',
       nativePresentationIssue: association.isDerivedHeatmap ? ''
         : prismNativeGraphPresentationIssue(association.tableFormat || sourceModel.tableFormat,
-          association.binaryInfo, association.graphType, association.nativeOlsPlan?.observedPlotIds || null),
+          association.binaryInfo, association.graphType, association.nativeOlsPlan?.observedPlotIds || null,
+          [], association.nativeRocGraphPlan),
       pointMode: association.pointMode || '',
       flipAxes: association.binaryInfo?.columnFlipAxes === true,
       columnRowsAsGroups: association.binaryInfo?.columnRowsAsGroups === true,
@@ -7000,7 +7303,8 @@
     const comparisonPlan = planComparison(built, association, model);
     if(built.meta){
       built.meta.importLimitations = [...(built.meta.importLimitations || []),
-        ...prismGraphAppearanceLimitations(association?.binaryInfo, built.meta.component)];
+        ...prismGraphAppearanceLimitations(association?.binaryInfo, built.meta.component,
+          association?.nativeRocGraphPlan)];
     }
     const viewDataSetIds = association?.sourceProjection?.datasetIds || [];
     const viewDataSetIndexes = association?.sourceProjection?.sourceIndexes || [];
@@ -7102,7 +7406,8 @@
           planComparison(viewBuilt, view, tableModel);
           if(viewBuilt.meta){
             viewBuilt.meta.importLimitations = [...(viewBuilt.meta.importLimitations || []),
-              ...prismGraphAppearanceLimitations(view.binaryInfo, viewBuilt.meta.component)];
+              ...prismGraphAppearanceLimitations(view.binaryInfo, viewBuilt.meta.component,
+                view.nativeRocGraphPlan)];
           }
           const sourceProjection = view.sourceProjection;
           const duplicateTemplateGraph = fingerprintCounts.get(prismPzfxGraphFingerprint(view.binaryInfo)) > 1;
@@ -7427,7 +7732,7 @@
         && area.startRow === 0
         && area.startCol === 0
         && area.endRow - area.startRow + 1 === data.length){
-        hot.loadData(data);
+        hot.loadData(data, { source: 'UndoRedo.tableImport.restoreHotSnapshot' });
         return true;
       }
       return false;
@@ -7916,7 +8221,9 @@
               readBinaryTableDirectory(), readBinaryFontDirectory()
             ]);
             const info = await inspectPrismGraphBinary(bytes, tables, fonts);
-            return { bytes, info };
+            const paint = document.formatVersion === '1-2-0'
+              ? prismCapabilities.projectCalibratedXYTickPaint(info?.calibratedXYTickPaintProfile) : null;
+            return { bytes, info: paint ? { ...info, calibratedXYTickPaint: paint } : info };
           })());
         }
         return graphBinaryCache.get(graphId);
@@ -7999,9 +8306,15 @@
       const prismRawDoseResponseGraphs = new Map(graphSheets.map(graph => [graph.id,
         prismAnalyses?.planNativeRawDoseResponseGraph?.(prismSourceIndex, graph.id) || null
       ]).filter(([, plan]) => !!plan));
-      const prismFrequencyGraphs = new Map(graphSheets.map(graph => [graph.id,
-        prismAnalyses?.planNativeFrequencyGraph?.(prismSourceIndex, graph.id) || null
-      ]).filter(([, plan]) => !!plan));
+      const prismFrequencyGraphs = new Map();
+      for(const graph of graphSheets){
+        const plan = prismAnalyses?.planNativeFrequencyGraph?.(prismSourceIndex, graph.id);
+        if(!plan) continue;
+        // An invalidated result cannot certify the graph's last automatic
+        // range. Never read calculated values from the native cache.
+        const hasResults = !!zip.file('analyses/' + plan.analysisId + '/results.json');
+        prismFrequencyGraphs.set(graph.id, { ...plan, hasResults });
+      }
       const prismCorrelationHeatmaps = prismDerivedHeatmap
         ? await prismDerivedHeatmap.discover({
           document, graphs: graphSheets, sourceSheets: dataSheetsById, index: prismSourceIndex,
@@ -8331,7 +8644,7 @@
         }
       }
       Shared.hot.endOwnerProjectionTransaction(transaction, {
-        projected: publish,
+        accepted: true, projected: publish,
         finalProjectionRequests: publish && typeof options.scheduleDraw === 'function' ? 1 : 0
       });
       importTransaction = null;
@@ -8806,9 +9119,9 @@
             nativeOlsGraphPlans.set(cacheKey, (async () => {
               const bin = (await readPrismArchiveGraphBinary(graph))?.info;
               const witness = resolveNativeOlsGraphWitness(nativeGraphById.get(graph.id),
-                graph, sheetId, sourceTable, titles, prismAnalysisDefinitions, bin);
+                graph, sheetId, sourceTable, titles, prismAnalysisDefinitions, bin,{allowConnected:true});
               if(!witness) return null;
-              const {sourceIndex} = witness;
+              const {sourceIndex,graphType} = witness;
               const sourceIds = sourceTable.dataSets;
               const candidateSheet = dataSheetsById.get(sheetId);
               const csv = sheetId === dataSheetId ? dataCsv
@@ -8827,10 +9140,10 @@
                 viewDataSetIndexes: [sourceIndex],
                 xTitle: await readDataSetTitle(sourceTable.xDataSet),
                 rowTitleLabel: await readDataSetTitle(sourceTable.rowTitlesDataSet),
-                graphType: 'scatter'
+                graphType
               });
-              const built = buildCanonicalPrismImport(model, 'scatter');
-              return completeNativeOlsGraphPlan(witness, graph, sheetId, sourceTable, titles, bin, built);
+              const built = buildCanonicalPrismImport(model, graphType);
+              return completeNativeOlsGraphPlan(witness, graph, sheetId, sourceTable, titles, bin, built,prismSourceIndex);
             })());
           }
           return nativeOlsGraphPlans.get(cacheKey);
@@ -8881,7 +9194,8 @@
                     association.projection?.datasetIds || candidateDataSetIds)
                 : null;
               const nativeOls = mixedGraphPlan?.kind === 'ols' ? mixedGraphPlan.plan : null;
-              const graphType = nativeSurvivalGraphPlan ? 'survival' : nativeRocGraphPlan ? 'roc' : mixedGraphPlan ? 'scatter' : (association.sourceLineagePlan
+              const rowBars = prismRowBarPlan(prismSourceIndex,graph,graphBinary?.info,table.id);
+              const graphType = rowBars ? 'row-bars' : nativeSurvivalGraphPlan ? 'survival' : nativeRocGraphPlan ? 'roc' : nativeOls ? nativeOls.graphType : mixedGraphPlan ? 'scatter' : (association.sourceLineagePlan
                 ? inferPrismSourceXYGraphType(graphBinary?.info, association.sourcePlotIds)
                 : (graphBinary?.info
                 ? (isPrismArchiveRocGraph(graph, graphBinary.info)
@@ -8898,7 +9212,7 @@
                 : association.sourceLineagePlan && graphType ? 'verified-native-source-lineage'
                   : resolvePrismGraphTypeSource(candidateTableType, graphBinary?.info, graphType);
               const categoricalXY = candidateTableType === 'xy' && ['strip', 'box', 'bar', 'violin'].includes(graphType);
-              const component = graphType === 'line' ? 'line' : graphType === 'roc' ? 'roc'
+              const component = rowBars ? 'hist' : graphType === 'line' ? 'line' : graphType === 'roc' ? 'roc'
                 : (categoricalXY ? 'box'
                   : (candidateTableType === 'xy' ? (graphType || 'scatter')
                     : (candidateTableType === 'survival' ? 'survival'
@@ -8917,17 +9231,58 @@
                 ? 'The native source plots could not be projected completely onto the editable XY datasets.' : '';
               const mixedGraphPlanIssue = association.sourceLineagePlan && !mixedGraphPlan
                 ? 'The native source and derived plots do not have a verified Graphitix recomputation plan.' : '';
+              const evidence = graphBinary?.info?.graphFamilyEvidence?.evidence;
+              const reduction = evidence?.heatmapReduction;
+              const palette = evidence?.heatmapPreset?.preset;
+              const groupedHeatmapFrame = candidateTableType === 'grouped' && reduction && palette
+                ? resolveNativeGroupedHeatmapFrame(graphBinary?.info) : null;
               const nativePresentationIssue = prismNativeGraphPresentationIssue(candidateTableType,
                 graphBinary?.info, graphType, association.sourceLineagePlan
                   ? association.sourcePlotIds : (nativeSurvivalGraphPlan?.plotIds || nativeRocGraphPlan?.plotIds || null),
-                mixedGraphPlan?.plan?.recomputedPlotIds || []);
+                mixedGraphPlan?.plan?.recomputedPlotIds || [], nativeRocGraphPlan)
+                || groupedHeatmapFrame?.reason || '';
               const supported = table.prismMeta?.supported !== false && !association.inputConflict && !!sourceProjection
                 && !nativePresentationIssue && !sourceLineageProjectionIssue && !mixedGraphPlanIssue;
+              const heatmapShape = reduction && candidateTableType==='grouped' && document.formatVersion==='1-2-0'
+                ? prismBinary.locateGroupedHeatmapShape(prismBinary.parseOuter(graphBinary.bytes)) : null;
+              const resolution = association.sourceResolution;
+              // Heatmap matrix labels are the native X/Y tick text collections,
+              // not independent free-text objects. Reuse the common font
+              // resolver, including unresolved-font handling, for both axes.
+              const groupedHeatmapFonts = () => {
+                const styles = tableImport.resolvePrismFontStyles(graphBinary.info);
+                return Object.fromEntries([
+                  ['__collection__:columnLabels', styles.xTick],
+                  ['__collection__:rowLabels', styles.yTick]
+                ].filter(([, style]) => style && Object.keys(style).length));
+              };
+              const groupedReductionCandidate = candidateTableType==='grouped' && reduction && palette
+                && groupedHeatmapFrame?.supported === true
+                && !association.inputConflict && resolution?.status==='resolved'
+                && resolution.sourceTableOwners.length===1 && resolution.sourceTableOwners[0]===candidateTable.uid
+                && JSON.stringify(resolution.orderedDatasetUids)===JSON.stringify(candidateDataSetIds)
+                && resolution.inputs.every(input=>input.role==='source' && input.tableUid===candidateTable.uid)
+                ? {
+                  recipe:{method:reduction.method,rowLabelMode:reduction.rowLabelMode,columnLabelMode:reduction.columnLabelMode},
+                  rows:reduction.rows,columns:reduction.columns,range:reduction.range,palette:`${palette}-256`,
+                  matrixBorder:groupedHeatmapFrame.matrixBorder,
+                  legendTickCount:reduction.legendTickCount,
+                  ...(heatmapShape ? {matrixExtentPt:heatmapShape.extentPt} : {}),
+                  title:graphBinary.info.graphTitleVisible===false?'':graphBinary.info.labels?.title || '',
+                  fontStyles:groupedHeatmapFonts(),
+                  graphBinaryBytes:graphBinary.bytes.slice(),
+                  nativeBinding:{sourceFormat:'prism',dataSheetId:table.id,tableId:candidateTable.uid,
+                    graphId:graph.id,datasetIds:candidateDataSetIds.slice(),viewDatasetIds:candidateDataSetIds.slice(),
+                    graphDatasetIds:resolution.orderedDatasetUids.slice(),graphPlotIds:resolution.inputs.map(input=>input.plotId),
+                    tableType:'grouped',dataFormat:table.prismMeta.dataFormat, rowTitlesDatasetId:candidateTable.rowTitlesDataSet || '',
+                    ...(table.prismMeta.dataFormat==='y_replicates'?{tableRetentionOnly:true}:{retentionOnly:true})}
+                } : null;
               if(supported) importableGraphViewCount += 1;
               prismImportViews.push({
                 id: `${table.id}:${graph.id}`,
                 tableId: table.id,
                 graphId: graph.id,
+                ...(groupedReductionCandidate ? {groupedReductionCandidate} : {}),
                 // Explicit native navigator names outrank the existing
                 // display-label fallback; the plot's drawing text stays in
                 // its separate native style/config projection.
@@ -8940,7 +9295,8 @@
                   graphType: supported ? graphType : '',
                   groupLayout: graphBinary?.info?.columnGroupLayout || undefined,
                   importLimitations: [...(table.prismMeta?.importLimitations || []),
-                    ...prismGraphAppearanceLimitations(graphBinary?.info, component)],
+                    ...prismGraphAppearanceLimitations(graphBinary?.info, component,
+                      nativeRocGraphPlan)],
                   graphTypeSource: supported ? graphTypeSource : '',
                   flipAxes: graphBinary?.info?.columnFlipAxes === true || table.prismMeta?.flipAxes === true,
                   ...(nativeSurvivalGraphPlan ? {
@@ -8997,7 +9353,8 @@
               });
             }
           }
-          if(graphViews.length && !importableGraphViewCount){
+          if(graphViews.length && (!importableGraphViewCount || prismImportViews.some(view=>view.tableId===table.id && view.groupedReductionCandidate))
+            && !prismNativeTableViews.some(view=>view.sheetId===table.id)){
             const firstUnsupported = prismImportViews.find(view => view.tableId === table.id
               && view.graphId && view.prismMeta?.supported === false);
             const nativeTableView = await nativeTableViewForId(table.id,
@@ -9252,6 +9609,7 @@
         let sourceLineageProjectionIssue = '';
         let selectedMixedGraphPlan = null;
         let selectedTransformPresentation = null;
+        let barPlan = null;
         let selectedNativeFitRecipe = null;
         if(graphSheetId){
           const graphBinary = presentationGraph
@@ -9259,6 +9617,10 @@
           if(graphBinary){
             const { info: binaryInfo } = graphBinary;
             selectedPrismBinaryInfo = binaryInfo;
+            barPlan = selectedFrequencyGraph ? {
+              ...selectedFrequencyGraph,
+              presentation: prismBarPresentation(binaryInfo,presentationGraph,selectedFrequencyGraph.resultDatasetId,'centers')
+            } : prismRowBarPlan(prismSourceIndex,presentationGraph,binaryInfo,dataSheetId);
             prismGraphBinaryBytes = graphBinary.bytes.slice();
             if(selectedTransformGraph){
               selectedTransformPresentation = describePrismTransformPresentation(chosenGraph,
@@ -9283,6 +9645,7 @@
             prismPreferredGraphType = selectedNativeSurvivalGraphPlan ? 'survival'
               : selectedNativeRocGraphPlan ? 'roc'
               : selectedTransformPresentation ? selectedTransformPresentation.graphType
+              : selectedOlsPlan ? selectedOlsPlan.graphType
               : selectedMixedGraphPlan ? 'scatter'
               : selectedSourceLineagePlan ? sourceLineageGraphType
               : (isPrismArchiveRocGraph(chosenGraph, binaryInfo)
@@ -9301,16 +9664,53 @@
               : selectedOlsPlan ? 'verified-native-ols-source-lineage'
               : selectedSourceLineagePlan && prismPreferredGraphType ? 'verified-native-source-lineage'
                 : resolvePrismGraphTypeSource(tableFormat, binaryInfo, prismPreferredGraphType);
-            // Derived frequency plots have different result-dataset UUIDs.
-            // Decode axes/text/geometry from the correct graph, but do not
-            // attempt to bind its saved result-series styling to source data.
-            const presentationIds = selectedFrequencyGraph ? [] : viewDataSetIds;
-            const presentationTitles = selectedFrequencyGraph ? [] : viewDataSetTitles;
+            // Result plots own their own appearance. Never assign a result UUID to Raw.
+            const presentationIds = selectedFrequencyGraph ? [selectedFrequencyGraph.resultDatasetId] : viewDataSetIds;
+            const presentationTitles = selectedFrequencyGraph ? [barPlan.presentation?.legend || ''] : viewDataSetTitles;
             const styleGraph = selectedTransformPresentation?.graph || presentationGraph;
             prismGraphBinary = prismBinarySummary(binaryInfo, styleGraph,
               presentationIds, presentationTitles, tableFormat, columnGraphType);
             prismStyle = prismGraphStyle(binaryInfo, styleGraph,
               presentationIds, presentationTitles, tableFormat, columnGraphType);
+            if(prismPreferredGraphType === 'roc'){
+              prismStyle = { ...prismStyle,
+                legendVisible: typeof selectedNativeRocGraphPlan?.legendVisible === 'boolean'
+                  ? selectedNativeRocGraphPlan.legendVisible : null };
+            }
+            const markerProfile = binaryInfo.calibratedXYMarkerProfile;
+            // Only ordinary source-only y_single owners with an exact
+            // occurrence mapping receive the physical radius projection.
+            if(document.formatVersion === '1-2-0' && tableFormat === 'xy'
+              && tableInfo.dataFormat === 'y_single' && markerProfile?.component === prismPreferredGraphType
+              && !selectedTransformGraph && !selectedMixedGraphPlan && !selectedSourceLineagePlan
+              && !selectedFrequencyGraph && prismStyle?.seriesStyles?.length === markerProfile.series.length){
+              const converted = prismStyle.seriesStyles.map(series=>{
+                const match = markerProfile.series.find(item=>item.dataSetIndex === series.graphDataSetIndex
+                  && String(item.plotObjectId) === String(series.plotObjectId) && item.nominal === series.symbolSize);
+                const radius = prismCapabilities.projectCalibratedXYMarkerRadius(match?.nominal);
+                return radius === null ? null : {...series,physicalMarkerRadius:radius};
+              });
+              if(converted.every(Boolean)){
+                const legendObjects = binaryInfo.seriesLegendObjects;
+                const completeLegend = markerProfile.component === 'line'
+                  && legendObjects?.length === markerProfile.series.length
+                  && markerProfile.series.every(series=>legendObjects.filter(item=>
+                    item.dataSetIndex === series.dataSetIndex && String(item.plotObjectId) === String(series.plotObjectId)).length === 1);
+                prismStyle = {...prismStyle,markerSizePolicy:'fixed',seriesStyles:converted,
+                  ...(completeLegend ? {nativeLegendOccurrences:legendObjects} : {}),
+                  ...(markerProfile.component === 'line' && binaryInfo.legendVisible === true
+                    ? {legendLayout:completeLegend ? prismCapabilities.projectCalibratedXYLegendSample(binaryInfo.calibratedXYLegendGeometry?.rowPitchPx) : {matchMarkers:true}} : {})};
+                const sampleOrigin=completeLegend && binaryInfo.calibratedXYLegendGeometry?.sampleOrigin;
+                const frame=prismStyle.graphFrameGeometry;
+                const plot=binaryInfo.graphObjectTree?.find(object=>object.kindCode===10)?.geometry?.rectTuple?.[2];
+                if(sampleOrigin && frame?.legend && plot){
+                  const x=(sampleOrigin[0]-plot[0])*frame.nativeScale.x;
+                  const y=(sampleOrigin[1]-plot[1])*frame.nativeScale.y;
+                  prismStyle={...prismStyle,graphFrameGeometry:{...frame,legend:{...frame.legend,
+                    sampleAnchor:{gapX:Number((x-frame.plot.width).toFixed(4)),offsetY:Number(y.toFixed(4))}}}};
+                }
+              }
+            }
             if((selectedTransformGraph && selectedVerifiedTransform.omittedPlotIds.length) || selectedMixedGraphPlan || selectedSourceLineagePlan){
               const derivedSeries = selectedOlsPlan
                 ? projectPrismDerivedXYSeries(binaryInfo, chosenGraph, selectedOlsPlan,
@@ -9398,9 +9798,9 @@
           columnRowsAsGroups: prismGraphBinary?.columnRowsAsGroups === true,
           nativePresentationIssue: chosenGraph && !selectedTransformGraph
             ? (sourceLineageProjectionIssue || prismNativeGraphPresentationIssue(
-                tableFormat, selectedPrismBinaryInfo, prismPreferredGraphType,
+                tableFormat, selectedPrismBinaryInfo, barPlan?.presentation?.basis === 'rows' ? 'row-bars' : prismPreferredGraphType,
                 selectedSourceLineagePlan ? graphAssociation.sourcePlotIds : (selectedNativeRocGraphPlan?.plotIds || null),
-                selectedMixedGraphPlan?.plan?.recomputedPlotIds || [])) : '',
+                selectedMixedGraphPlan?.plan?.recomputedPlotIds || [], selectedNativeRocGraphPlan)) : '',
           categoricalRowsAsObservations: prismGraphBinary?.categoricalRowsAsObservations === true,
           rocSeries
         });
@@ -9447,11 +9847,12 @@
           }
         }
         let prismMeta = options.prismTableOnly === true ? markPrismDataOnly(canonicalBuilt.meta) : canonicalBuilt.meta || null;
-        if(selectedFrequencyGraph && prismMeta){
+        if(barPlan && prismMeta?.supported !== false){
           prismMeta = { ...prismMeta,
             component: 'hist', kind: 'hist', supported: true,
-            graphType: 'histogram', graphTypeSource: 'recomputed-frequency-analysis',
-            adapter: 'prism-source-frequency'
+            graphType: selectedFrequencyGraph ? 'histogram' : 'row-bars',
+            graphTypeSource: selectedFrequencyGraph ? 'recomputed-frequency-analysis' : 'ordinal-source-bars',
+            adapter: selectedFrequencyGraph ? 'prism-source-frequency' : 'prism-source-row-bars'
           };
         }
         if(selectedTransformGraph && prismMeta){
@@ -9527,7 +9928,8 @@
         }
         if(prismMeta){
           prismMeta.importLimitations = [...(prismMeta.importLimitations || []),
-            ...prismGraphAppearanceLimitations(selectedPrismBinaryInfo, prismMeta.component)];
+            ...prismGraphAppearanceLimitations(selectedPrismBinaryInfo, prismMeta.component,
+              selectedNativeRocGraphPlan)];
           if(prismStyle?.datasetPresentation){
             prismMeta.prismDatasetPresentation = normalizePrismDatasetPresentation(prismStyle.datasetPresentation);
           }
@@ -9651,7 +10053,7 @@
             prismNativeGraphInventory,
             prismImportViews,
             ...(selectedTransformPlan ? { prismDerivedGraphPlan: clonePrismProjection(selectedTransformPlan) } : {}),
-            ...(selectedFrequencyGraph ? { prismFrequencyGraphPlan: clonePrismProjection(selectedFrequencyGraph) } : {}),
+            ...(barPlan ? { prismHistogramPlan: clonePrismProjection(barPlan) } : {}),
             ...(selectedNativeFitRecipe ? { prismNativeFitRecipe: clonePrismProjection(selectedNativeFitRecipe) } : {}),
             ...(selectedMixedGraphPlan?.kind === 'ols' ? {prismNativeOlsGraphPlan:clonePrismProjection(selectedMixedGraphPlan.plan)} : {}),
             prismTableCount: prismTables.length,
@@ -9690,7 +10092,7 @@
           result.prismTableCount = prismTables.length;
           result.prismImportViews = prismImportViews;
           if(selectedTransformPlan) result.prismDerivedGraphPlan = clonePrismProjection(selectedTransformPlan);
-          if(selectedFrequencyGraph) result.prismFrequencyGraphPlan = clonePrismProjection(selectedFrequencyGraph);
+          if(barPlan) result.prismHistogramPlan = clonePrismProjection(barPlan);
           if(selectedNativeFitRecipe) result.prismNativeFitRecipe = clonePrismProjection(selectedNativeFitRecipe);
           if(selectedMixedGraphPlan?.kind === 'ols') result.prismNativeOlsGraphPlan = clonePrismProjection(selectedMixedGraphPlan.plan);
           result.prismGraphAssociation = prismGraphAssociation;
@@ -9853,7 +10255,10 @@
       result = await openFileCore(inputEl, importOptions, () => {
         progressHandle = Shared.loadingOverlay?.beginTableImportProgress?.(importOptions.hot, ownerTabId) || null;
       });
-      if(result?.prismNativeTableViews?.length){
+      const hasPrismWorkspaceCandidates = result?.prismNativeTableViews?.length
+        || result?.prismImportViews?.length
+        || result?.prismTables?.length;
+      if(hasPrismWorkspaceCandidates){
         result.prismWorkspaceImport = tableImport.planPrismWorkspaceImport(result);
       }
       if(result && ['prism', 'pzfx'].includes(getFileExtension(file)) && prismImportResultHandler){
@@ -10011,6 +10416,7 @@
         undoManager.record({
           label,
           scope,
+          sourceHistory: true,
           undo(){
             if(!hot){
               return false;
@@ -10163,6 +10569,7 @@
           undoManager.record({
             label,
             scope,
+            sourceHistory: true,
             undo(){
               return tableImport.restoreHotSnapshot(hot, snapshotBefore, {
                 debugLabel: `${debugLabel}.undoSnapshot`,

@@ -1,4 +1,4 @@
-const { test } = require('@playwright/test');
+const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForOverlayStatus } = require('../helpers/contractWaits');
@@ -30,6 +30,7 @@ test('Box graph-type change shows the heavy redraw overlay', async ({ page }) =>
 test('Heatmap view-family change shows the heavy redraw overlay', async ({ page }) => {
   test.setTimeout(60_000);
   await openComponent(page, 'heatmap', 'heatmapPage');
+  await page.locator('#heatmapView').selectOption('corr-columns');
   await page.evaluate(() => {
     const rows = [['Variable', ...Array.from({ length: 10 }, (_, index) => `C${index + 1}`)]];
     for(let row = 0; row < 600; row += 1){
@@ -41,6 +42,19 @@ test('Heatmap view-family change shows the heavy redraw overlay', async ({ page 
     });
   });
 
+  await expect(page.locator('#heatmapView')).toHaveValue('corr-columns');
+  await page.evaluate(() => {
+    window.__heatmapOverlayHistory = [];
+    const panel = document.querySelector('#heatmapGraphPanel');
+    const record = () => {
+      const overlay = panel.querySelector('.venn-loading-overlay');
+      if (overlay) window.__heatmapOverlayHistory.push({status:overlay.dataset.jobStatus, hidden:overlay.hidden});
+    };
+    new MutationObserver(record).observe(panel, {subtree:true, childList:true, attributes:true,
+      attributeFilter:['data-job-status','hidden']});
+    record();
+  });
   await page.locator('#heatmapView').selectOption('values');
-  await waitForOverlayStatus(page, '#heatmapGraphPanel .venn-loading-overlay', 'running', { timeout: 5_000 });
+  await expect.poll(() => page.evaluate(() => window.__heatmapOverlayHistory), {timeout:5000})
+    .toContainEqual({status:'running', hidden:false});
 });

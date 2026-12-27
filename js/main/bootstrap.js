@@ -483,7 +483,16 @@
       if (!config) return;
       const shouldEnsure = initialConfig && config.type === initialConfig.type;
       if (shouldEnsure) {
-        const finalizeEnsure = () => {
+        const owner = activeType === config.type ? activeTab : null;
+        const activationToken = domControls.getActivationSequence?.();
+        const ensureOptions = owner ? {
+          tab: owner, tabId: owner.id, type: owner.type, workspaceActivationToken: activationToken,
+          reason: 'bootstrap-active'
+        } : { reason: 'bootstrap-active' };
+        const finalizeEnsure = result => {
+          if (result === null || result === false) return;
+          if (owner && session.getActiveTab() !== owner) return;
+          if (activationToken !== undefined && domControls.isActivationCurrent?.(activationToken) === false) return;
           initializedTypes.push(config.type);
           if (typeof domControls.markWorkspaceInitialized === 'function') {
             domControls.markWorkspaceInitialized(config.type, { reason: 'bootstrap-active' });
@@ -493,13 +502,13 @@
         };
         if (typeof config.ensure === 'function') {
           try {
-            const ensureResult = config.ensure();
+            const ensureResult = config.ensure(ensureOptions);
             if (ensureResult && typeof ensureResult.then === 'function') {
-              ensureResult.then(() => finalizeEnsure()).catch(err => {
+              ensureResult.then(finalizeEnsure).catch(err => {
                 console.error('bootstrap async ensure error', { type: config.type, err });
               });
             } else {
-              finalizeEnsure();
+              finalizeEnsure(ensureResult);
             }
           } catch (err) {
             console.error('bootstrap ensure error', { type: config.type, err });

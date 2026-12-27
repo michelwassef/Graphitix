@@ -1,4 +1,6 @@
 'use strict';
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
 const fs=require('node:fs');
 const path=require('node:path');
 const reader=require('../../js/shared/prismBinary.js');
@@ -126,7 +128,7 @@ describe('bidirectional native field contracts',()=>{
     expect(()=>apply([old[0],{...old[1],tickInterval:0.5}])).toThrow('tick-mode');
     expect(codec.readNativeFieldBaseline(bytes,field,{component:'box'})).toEqual({found:false});
   });
-  (process.env.GRAPHITIX_PRISM_PONE_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_PONE_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'native split-X geometry and inherited stroke preserve custom marks and reject automatic-width mode',async()=>{
       const JSZip=require('jszip');
       const archive=await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_PONE_FIXTURE));
@@ -194,7 +196,7 @@ describe('bidirectional native field contracts',()=>{
     expect(reader.extractAxisDiscontinuities(reader.parseOuter(after))?.x).toBeUndefined();
   });
 
-  (process.env.GRAPHITIX_PRISM_PONE_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_PONE_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'composes native split-axis custom label typography, color and geometry in the owned record transaction',async()=>{
       const JSZip=require('jszip'),pako=require('pako');
       global.pako=pako;

@@ -105,20 +105,24 @@
   }
 
   api.stage = function stage(tab, options = {}) {
-    if (presentation?.tab === tab) return;
     const previous = presentation;
     const state = Main.session?.workspaceState;
     const cold = tab.loadedFromArchive === true && !state?.loadedWorkspaces?.[tab.id];
-    if (!cold) { api.cancel(); return; }
+    const initializing = options.canonicalBootstrap === true;
+    if (!cold && !initializing) { api.cancel(); return; }
+    if (presentation?.tab === tab) return;
     const host = options.host || document.getElementById('workspaceMain');
     if (!host) return;
     // During rapid switches the last committed view is still the one on screen.
     // Transfer that surface, not the partially restored intermediate destination.
-    const retained = previous?.retained || retainView(options.source
+    const retained = cold ? (previous?.retained || retainView(options.source
       || Array.from(host.querySelectorAll('.workspace-page, #welcomeScreen'))
-        .find(root => !root.hidden && getComputedStyle(root).display !== 'none'), host);
-    const displayedTab = previous?.displayedTab || options.previousTab || null;
-    if (previous) releaseRoot(previous);
+        .find(root => !root.hidden && getComputedStyle(root).display !== 'none'), host)) : null;
+    const displayedTab = cold ? (previous?.displayedTab || options.previousTab || null) : null;
+    if (previous) {
+      releaseRoot(previous);
+      if (previous.retained !== retained) previous.retained?.viewport.remove();
+    }
     const surface = previous?.surface || document.createElement('div');
     surface.className = 'workspace-restore-status';
     const message = previous?.message || document.createElement('div');
@@ -130,7 +134,7 @@
     if (!message.isConnected) surface.append(message);
     if (!surface.isConnected) host.append(surface);
     retained?.restoreScroll();
-    presentation = { tab, displayedTab, surface, retained, message, root: null };
+    presentation = { tab, displayedTab, surface, retained, message, root: null, initializing: !cold };
   };
 
   api.getDisplayedTabId = function getDisplayedTabId(state) {
@@ -139,7 +143,7 @@
   };
 
   api.beginActivation = function beginActivation(tab, root, plan = {}) {
-    api.stage(tab, { host: root.parentElement });
+    api.stage(tab, { host: root.parentElement, canonicalBootstrap: plan.canonicalBootstrap });
     if (!presentation || presentation.tab !== tab) return () => {};
     releaseRoot(presentation);
     // Every activation receives a new identity, including ABA/restarts for one tab.
@@ -153,7 +157,7 @@
     root.inert = true;
     item.prediction = api.predict(tab, plan);
     item.started = performance.now();
-    item.message.textContent = item.prediction.showMessage ? `Restoring ${tab.title || 'workspace'}…` : '';
+    item.message.textContent = item.prediction.showMessage ? `${item.initializing ? 'Preparing' : 'Restoring'} ${tab.title || 'workspace'}…` : '';
     item.message.setAttribute('role', 'status');
     item.message.hidden = !item.prediction.showMessage;
     refreshTabs();

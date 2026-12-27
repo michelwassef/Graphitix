@@ -3,9 +3,92 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
-const { buildWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
+const { activateToolbarSection } = require('../helpers/uiDriver');
+const { buildWorkspaceArchive, openWorkspaceArchive, parseWorkspaceArchive } = require('../helpers/archiveDriver');
 const { getComponentByType } = require('../../test-support/componentCatalog');
 const { waitForOwnerReady } = require('../../test-support/readiness');
+
+test('hidden graph owners omit browser and archive previews without hiding their peers', async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  const component = getComponentByType('box');
+  await openComponentFromWelcome(page, component, { first: true, loadExample: true });
+  await waitForOwnerReady(page, { type: 'box', requireIdle: true });
+  const visibleId = await page.evaluate(() => Main.session.getActiveTab().id);
+  await openComponentFromWelcome(page, component, { loadExample: true });
+  await waitForOwnerReady(page, { type: 'box', requireIdle: true });
+  const hiddenId = await page.evaluate(() => Main.session.getActiveTab().id);
+  const setGraph = async visible => {
+    const toolbar = await activateToolbarSection(page, component, 'General');
+    const button = toolbar.locator('[data-panel-visibility-toggle="graph"]');
+    await button.click();
+    await expect(button).toHaveAttribute('aria-pressed', String(visible));
+  };
+  const tabButton = id => page.locator(`#workspaceTabsList [data-tab-id="${id}"]`);
+  const tooltip = page.locator('.workspace-tab__preview-tooltip');
+  const gallery = page.locator('#workspaceGallery');
+  const openGallery = async () => {
+    await page.locator('#workspaceGalleryButton').click();
+    await expect(gallery).toBeVisible();
+  };
+  const card = id => gallery.locator(`[data-gallery-tab-id="${id}"]`);
+
+  await expect(tabButton(hiddenId)).toHaveAttribute('data-has-preview', 'true');
+  await setGraph(false);
+  await expect(tabButton(hiddenId)).not.toHaveAttribute('data-has-preview', 'true');
+  const activeVisibility = () => page.evaluate(() => Main.session.readPanelVisibility(Main.session.getActiveTab()));
+  await page.locator('#boxPage:not([hidden]) button[data-undo-command="undo"]').click();
+  await expect.poll(activeVisibility).toEqual({ graph: true, statistics: true });
+  await page.locator('#boxPage:not([hidden]) button[data-undo-command="redo"]').click();
+  await expect.poll(activeVisibility).toEqual({ graph: false, statistics: true });
+  await tabButton(visibleId).click();
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: visibleId, requireIdle: true });
+  await tabButton(hiddenId).hover();
+  await expect(tooltip).toBeHidden();
+  await openGallery();
+  await expect(card(visibleId).locator('img')).toHaveCount(1);
+  await expect(card(hiddenId)).toHaveAttribute('data-preview-state', 'hidden');
+  await expect(card(hiddenId).locator('.workspace-gallery__thumbnail')).toBeHidden();
+  await expect(card(hiddenId).locator('img')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('hidden-preview-desktop.png') });
+  await page.setViewportSize({ width: 900, height: 700 });
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: visibleId, requireIdle: true });
+  await expect(card(hiddenId).locator('.workspace-gallery__thumbnail')).toBeHidden();
+  await expect(card(hiddenId).locator('img')).toHaveCount(0);
+  await page.screenshot({ path: testInfo.outputPath('hidden-preview-narrow.png') });
+  await page.keyboard.press('Escape');
+
+  const archive = await buildWorkspaceArchive(page);
+  const parsed = await parseWorkspaceArchive(page, archive.base64);
+  const hiddenIndex = parsed.session.tabs.findIndex(tab => tab.uiState?.panelVisibility?.graph === false);
+  expect(hiddenIndex).toBeGreaterThanOrEqual(0);
+  expect(parsed.session.tabs[hiddenIndex].previewMarkup).toBeFalsy();
+  expect(parsed.session.tabs.some(tab => !!tab.previewMarkup)).toBe(true);
+  await openWorkspaceArchive(page, archive, { filePath: testInfo.outputPath('hidden-preview.graph'), componentType: 'box' });
+  const reopenedId = await page.evaluate(() => Main.session.workspaceState.tabs.find(tab =>
+    tab.uiState?.panelVisibility?.graph === false)?.id);
+  expect(reopenedId).toBeTruthy();
+  await expect(tabButton(reopenedId)).not.toHaveAttribute('data-has-preview', 'true');
+  await tabButton(reopenedId).click();
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: reopenedId, requireIdle: true });
+  await setGraph(true);
+  await openGallery();
+  await expect(card(reopenedId).locator('img')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await setGraph(false);
+  await tabButton(reopenedId).click({ button: 'right' });
+  await page.locator('#tabContextDuplicateReuse').click();
+  await waitForOwnerReady(page, { type: 'box', requireIdle: true });
+  const duplicateId = await page.evaluate(() => Main.session.getActiveTab().id);
+  expect(duplicateId).not.toBe(reopenedId);
+  expect(await activeVisibility()).toEqual({ graph: false, statistics: true });
+  await expect(tabButton(duplicateId)).not.toHaveAttribute('data-has-preview', 'true');
+  await setGraph(true);
+  await openGallery();
+  await expect(card(reopenedId)).toHaveAttribute('data-preview-state', 'hidden');
+  await expect(card(duplicateId).locator('img')).toHaveCount(1);
+});
 
 test('gallery presents existing owners without activating or changing them', async ({ page }, testInfo) => {
   test.setTimeout(120_000);
@@ -25,6 +108,12 @@ test('gallery presents existing owners without activating or changing them', asy
   await graphType.selectOption(differentType);
   await waitForOwnerReady(page, { type: 'box', requireIdle: true });
   const second = await page.evaluate(() => window.Main.session.getActiveTab().id);
+  // Switching away takes an ordinary owner checkpoint. An idle draw alone
+  // does not capture a reusable frame for the gallery's checkpoint test.
+  await page.locator(`#workspaceTabsList [data-tab-id="${first}"]`).click();
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: first, requireIdle: true });
+  await page.locator(`#workspaceTabsList [data-tab-id="${second}"]`).click();
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: second, requireIdle: true });
   await page.evaluate(({ first, second }) => {
     window.Main.tabs.beginRenameTab(first);
     window.Main.tabs.commitTabRename(first, 'First graph');
@@ -40,8 +129,8 @@ test('gallery presents existing owners without activating or changing them', asy
       cache: !!window.Main.session.getCurrentRenderCacheCheckpoint(t),
       width: plot.clientWidth, height: plot.clientHeight };
   });
-  // Wait for the ordinary graph-type edit and its deferred canonical
-  // publication before measuring gallery-only effects.
+  // Verify that the checkpoint matches the mounted frame before measuring
+  // gallery-only effects.
   await page.waitForFunction(() => {
     const tab = window.Main.session.getActiveTab();
     const root = Shared.workspaceTabs.getMountedRoot(tab, tab.type);

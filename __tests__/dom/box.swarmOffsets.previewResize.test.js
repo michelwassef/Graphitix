@@ -53,7 +53,7 @@ describe('Box swarm offsets — preview and resize', () => {
 
   test('unlocked box resize uses the resizer viewport instead of inflated plot height', () => {
     expect(suite.hooks).toBeDefined();
-    expect(typeof suite.hooks.syncBoxPlotResizeZone).toBe('function');
+    expect(typeof suite.hooks.prepareBoxPlotResizeZone).toBe('function');
     document.body.innerHTML = [
       '<div id="boxPage">',
       '<div id="boxGraphPanel">',
@@ -72,7 +72,10 @@ describe('Box swarm offsets — preview and resize', () => {
     Object.defineProperty(plot, 'clientWidth', { configurable: true, get: () => 303 });
     Object.defineProperty(plot, 'clientHeight', { configurable: true, get: () => 558 });
 
-    const zone = suite.hooks.syncBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' });
+    const beforeStyle = plot.getAttribute('style');
+    const zone = suite.hooks.prepareBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' });
+    expect(plot.getAttribute('style')).toBe(beforeStyle);
+    expect(suite.hooks.publishBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' })).toEqual(zone);
 
     expect(zone.height).toBe(428);
     expect(zone.rawHeight).toBe(558);
@@ -85,7 +88,7 @@ describe('Box swarm offsets — preview and resize', () => {
 
   test('unlocked vertical box resize can grow after a previous shrink', () => {
     expect(suite.hooks).toBeDefined();
-    expect(typeof suite.hooks.syncBoxPlotResizeZone).toBe('function');
+    expect(typeof suite.hooks.prepareBoxPlotResizeZone).toBe('function');
     document.body.innerHTML = [
       '<div id="boxPage">',
       '<div id="boxGraphPanel">',
@@ -104,7 +107,10 @@ describe('Box swarm offsets — preview and resize', () => {
     Object.defineProperty(plot, 'clientHeight', { configurable: true, get: () => 263 });
     viewport.getBoundingClientRect = () => ({ width: 472, height: 383, top: 0, left: 0, right: 472, bottom: 383 });
 
-    const zone = suite.hooks.syncBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' });
+    const beforeStyle = plot.getAttribute('style');
+    const zone = suite.hooks.prepareBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' });
+    expect(plot.getAttribute('style')).toBe(beforeStyle);
+    expect(suite.hooks.publishBoxPlotResizeZone({ reason: 'resize', resizePhase: 'move' })).toEqual(zone);
 
     expect(zone.height).toBe(383);
     expect(zone.rawHeight).toBe(263);

@@ -774,8 +774,8 @@
   // Title mode is independent of the other bits in the 18-byte text
   // owner. Qualify the owner and length mirror, not mutually exclusive
   // values of the automatic/custom bits.
-  function locateTitleTextLayout(outer, item){
-    if (!item || !['title','xLabel','yLabel'].includes(item.role)) return null;
+  function locateTextLayout(outer, item){
+    if (!item) return null;
     const node = outer.nodes.get(item.recordOffset);
     const record = outer.records.find(entry => entry.offset === item.recordOffset);
     const owner = node?.parent;
@@ -786,9 +786,15 @@
     const flags = data.getUint16(owner.start + 8,true);
     if (data.getUint16(owner.start,true) !== item.objectId
       || data.getUint16(owner.start + 6,true) !== record.size
-      || record.size !== item.recordSize || flags !== item.objectFlags
-      || !(flags & 0x8000) || (flags & ~0xC602) !== 0) return null;
-    return {record:owner,flags,customFlags:titleTextMode.custom(flags)};
+      || record.size !== item.recordSize || flags !== item.objectFlags) return null;
+    return {record:owner,flags};
+  }
+
+  function locateTitleTextLayout(outer, item){
+    if (!item || !['title','xLabel','yLabel'].includes(item.role)) return null;
+    const layout = locateTextLayout(outer,item);
+    if (!layout || !(layout.flags & 0x8000) || (layout.flags & ~0xC602) !== 0) return null;
+    return {...layout,customFlags:titleTextMode.custom(layout.flags)};
   }
 
   function extractTexts(outer){
@@ -1134,6 +1140,97 @@
     return ranges;
   }
 
+  // Independent Prism 10 native renders (C-02, 14 Dec 2026) establish this
+  // lattice only for continuous linear primary-Y axes with both bounds fixed
+  // and automatic major spacing. The stored interval is a preference, not
+  // an explicit setting. The saved start is not the automatic lattice origin.
+  function decodeMajorTickSpacing(range, axisRole, data, settings, segment, extent, scale){
+    if(!['x', 'primaryY'].includes(axisRole) || settings?.size !== 68 || segment?.size !== 134
+      || range?.manual !== true || scale?.type !== 'linear'
+      || data.getUint16(settings.start + 4, true) !== 12
+      || (data.getUint16(segment.start + 26, true) & 0x7000) !== 0
+      || extent?.min !== range.min || extent?.max !== range.max || extent.consistency){
+      return null;
+    }
+    const flags = data.getUint16(settings.start + 6, true);
+    // X is qualified only for the fixed, zero-origin decimal lattice.
+    if (axisRole === 'x') return flags === 1 && range.min === 0 && range.tickStart === 0 ? { mode: 'explicit' } : null;
+    if(flags === 1) return { mode: 'explicit' };
+    if(flags !== 0 && flags !== 16) return null;
+    const span = range.max - range.min;
+    const storedStep = range.majorTickInterval;
+    if(!Number.isFinite(span) || span <= 0 || !Number.isFinite(storedStep) || storedStep <= 0) return null;
+    const divisions = span / storedStep;
+    // Generate decimal 1/2/5 values rather than accumulating binary products.
+    const candidates = value => {
+      const exponent = Math.floor(Math.log10(value));
+      return [exponent - 1, exponent, exponent + 1].flatMap(power =>
+        [1, 2, 5].map(factor => Number(factor + 'e' + power)))
+        .filter(step => Number.isFinite(step) && step > 0);
+    };
+    const retainStored = divisions >= 2 && divisions <= 5 && candidates(storedStep).includes(storedStep);
+    const target = span / 5;
+    if(!Number.isFinite(target) || target <= 0) return null;
+    const step = retainStored ? storedStep : candidates(target).find(value => value >= target);
+    // Do not admit coordinates that cannot express distinct integer lattice
+    // indices. These extreme profiles have not been independently qualified.
+    if(!Number.isFinite(step) || !Number.isSafeInteger(Math.ceil(range.min / step))
+      || !Number.isSafeInteger(Math.floor(range.max / step))) return null;
+    return { mode: 'automatic', observation: { tickInterval: step, tickStart: 0 } };
+  }
+
+  // Desktop vector sweeps show a stored explicit count above nine is
+  // clamped during native rendering. Admit only exact visual equivalents.
+  function isFullMinorTickCount(value) {
+    return Number.isInteger(value) && value >= 1 && value <= 9;
+  }
+
+  // Keep the native automatic authority distinct from its saved count.
+  // Measured continuous decimal profiles with explicit major spacing:
+  // primary Y and fixed zero-origin X (automatic or explicit).
+  // Numeric decoding and inverse
+  // eligibility retain their existing independent contracts.
+  function decodeMinorTickDensity(outer, axisRole, range, majorTickSpacing, segments, numberFormat){
+    if(!['x', 'primaryY'].includes(axisRole) || majorTickSpacing?.mode !== 'explicit'
+      || numberFormat?.notation !== 'decimal') return null;
+    const index = axisRole === 'x' ? 0 : 3;
+    const mode = locateAxisModeRecord(outer, index);
+    if ([4, 5].includes(mode?.flags)) {
+      // A paired explicit stroke is independent of minor density authority.
+      // Desktop interval edits and reopening verify both modes.
+      const width = locateAxisThicknessRecords(outer);
+      const pairedMode = locateAxisModeRecord(outer, index === 0 ? 3 : 0);
+      if (![4, 5].includes(pairedMode?.flags) || !width || width.points <= 0
+        || width.records.some(record => record.legacy)) return null;
+    } else if (![6, 7].includes(mode?.flags)) return null;
+    const segment = segments.get(index);
+    const data = view(outer.bytes);
+    if(data.getUint16(segment.start + 26, true) !== 0) return null;
+    if([1, 2].some(offset => {
+      const continuation = segments.get(index + offset);
+      return continuation?.size !== 134 || data.getFloat64(continuation.start + 18, true) !== 0;
+    })) return null;
+    const originIndex = range.tickStart / range.majorTickInterval;
+    if(!Number.isSafeInteger(Math.round(originIndex))
+      || Math.abs(originIndex - Math.round(originIndex)) > 1e-10) return null;
+    const first = Math.ceil(range.min / range.majorTickInterval);
+    const last = Math.floor(range.max / range.majorTickInterval);
+    if(!Number.isSafeInteger(first) || !Number.isSafeInteger(last) || last - first > 8190) return null;
+    const intervals = data.getUint16(segment.start + 52, true);
+    if ((mode.flags & 1) === 0) {
+      const stored = intervals - 1;
+      if (stored < 1 || stored > 12) return null;
+      // The desktop engine retains the encoded count but clips the rendered
+      // lattice at nine. Only the effective count belongs to graph controls.
+      const subdivisions = Math.min(stored, 9);
+      return { mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions,
+        ...(stored !== subdivisions ? { storedSubdivisions: stored } : {}) };
+    }
+    if(![0, 5, 10].includes(intervals) || data.getUint16(segment.start + 30, true) === 0) return null;
+    return { mode: 'automatic', spacing: 'equal', extent: 'full',
+      storedSubdivisions: intervals === 0 ? 0 : intervals - 1 };
+  }
+
   function extractAxisSemantics(outer){
     const summaries = outer.records.filter(record => record.type === 0x0017 && record.size === 60);
     const byIndex = axisSegmentsByRole(outer);
@@ -1143,6 +1240,7 @@
     const decodedAxes = extractAxes(outer) || {};
     const scales = extractAxisScales(outer) || {};
     const ranges = extractAxisRanges(outer) || {};
+    const numberFormats = extractAxisNumberFormats(outer) || {};
     return Object.fromEntries(names.map((axisRole, index) => {
       const summary = summaries[index];
       const firstSegment = byIndex.get(index * 3);
@@ -1150,6 +1248,10 @@
       const nativeSegmentIds = [0, 1, 2].map(offset =>
         data.getUint16(byIndex.get(index * 3 + offset).start, true));
       const decoded = decodedAxes[axisRole] || {};
+      const majorTickSpacing = decodeMajorTickSpacing(ranges[axisRole], axisRole, data,
+        scaleRecord, firstSegment, decoded, scales[axisRole]);
+      const minorTickDensity = decodeMinorTickDensity(outer, axisRole, ranges[axisRole],
+        majorTickSpacing, byIndex, numberFormats[axisRole]);
       return [axisRole, {
         axisRole, nativeSummaryRecord: { offset: summary.offset, size: summary.size },
         nativeSegmentIds,
@@ -1158,6 +1260,8 @@
         segmentDomain: { min: data.getFloat64(firstSegment.start + 2, true), max: data.getFloat64(firstSegment.start + 10, true) },
         ...(ranges[axisRole] ? { tickStart: ranges[axisRole].tickStart, tickInterval: ranges[axisRole].majorTickInterval,
           mode: ranges[axisRole].manual ? 'manual' : 'automatic' } : {}),
+        ...(majorTickSpacing ? { majorTickSpacing } : {}),
+        ...(minorTickDensity ? { minorTickDensity } : {}),
         ...(scaleRecord?.size === 68 && firstSegment?.size === 134 ? {
           rangeModeSource: { recordType: '0x00A5', payloadDisplacement: 4,
             rawFlags: data.getUint16(scaleRecord.start + 4, true),
@@ -1191,10 +1295,19 @@
     const names = ['x', 'primaryY', 'secondaryY'];
     const legacy = axisRecords.every(record => record.size === 32);
     if(legacy){
-      // Prism 5/6 PZFX stores the scale record without the later base-code
-      // fields. Its legacy axis record represents a linear scale; a logarithmic
-      // axis is not representable in this layout.
-      return Object.fromEntries(names.map(name => [name, { type: 'linear', code: 0 }]));
+      // Prism 5/6 PZFX stores each scale code in its graph-level axis summary,
+      // not in the shorter 0x00A5 axis record used by later files.
+      const summaries = graphChildren(outer).filter(record => record.type === 0x0017 && record.size === 60);
+      if(summaries.length !== 3 || !axisSegmentsByRole(outer)) return null;
+      for(let index = 0; index < names.length; index += 1){
+        const code = data.getUint16(summaries[index].start + 46, true);
+        if(code === 0){
+          scales[names[index]] = { type: 'linear', code };
+        }else if(code === 1 || code === 2){
+          scales[names[index]] = { type: 'log', base: code === 1 ? 10 : 2, code };
+        }
+      }
+      return scales;
     }
     for(let index = 0; index < names.length; index += 1){
       const record = axisRecords[index];
@@ -1302,12 +1415,16 @@
     const relative = rect => ({
       x: Number(((rect.left - outer.left) * scaleX).toFixed(4)),
       y: Number(((rect.top - outer.top) * scaleY).toFixed(4)),
-      width: Number((rect.width * (rect === plot ? scaleX : scaleX)).toFixed(4)),
-      height: Number((rect.height * (rect === plot ? scaleY : scaleY)).toFixed(4))
+      width: Number((rect.width * scaleX).toFixed(4)),
+      height: Number((rect.height * scaleY).toFixed(4))
     });
     const outerPx = relative(outer);
     const innerPx = relative(inner);
-    const plotPx = relative(plot);
+    // The drawing rectangle cross-references the axis and supplies its
+    // origin, but is a cached drawing bound, not the physical axis length.
+    // Native rendering and the axis editor use the axis record's extent.
+    // Keep the native rectangle in the object tree for reciprocal patches.
+    const plotPx = { ...relative(plot), width: xPixels, height: yPixels };
     const legendObject = objects.find(object => Number(object?.kindCode) === 12
       && object?.geometry?.unit === 'unknown-native-integers'
       && Array.isArray(object.geometry.rectTuple)
@@ -1719,6 +1836,63 @@
     });
   }
 
+  // The measured continuous XY paint profile is narrower than the general
+  // nominal tick-length and stroke decoders. Preserve those legacy fields.
+  function extractCalibratedXYTickPaintProfile(outer){
+    if(!outer || outer.legacyUnclosed8003 || hasSegmentedAxes(outer)) return null;
+    const presentation = extractCartesianAxisPresentation(outer);
+    if(!presentation || (presentation.frameStyle === 'offset' && !Number.isFinite(presentation.offset?.gapPx))) return null;
+    const semantics = extractAxisSemantics(outer);
+    const geometry = extractAxisGeometry(outer);
+    const origins = extractAxisOrigins(outer);
+    const thickness = locateAxisThicknessRecords(outer);
+    const modeRecords = locateAxisThicknessModeRecords(outer);
+    const lengths = extractAxisTickLengths(outer);
+    if(!thickness || thickness.records.some(record => record.legacy)
+      || !modeRecords || ![12, 18, 24].includes(thickness.encodedValue)
+      || geometry?.secondaryY?.storedUnits !== geometry?.y?.storedUnits) return null;
+    const codes = {};
+    for(const [axis, role] of [['x', 'x'], ['y', 'primaryY']]){
+      const state = semantics?.[role];
+      const density = state?.minorTickDensity;
+      const length = lengths?.[axis];
+      if(state?.scale?.type !== 'linear' || state.mode !== 'manual'
+        || state.majorTickSpacing?.mode !== 'explicit' || state.rangeModeSource?.controlBitsAgree !== true
+        || !['automatic', 'explicit'].includes(density?.mode) || density.spacing !== 'equal' || density.extent !== 'full'
+        || origins?.[role] !== 'zero' || !(geometry?.[axis]?.storedUnits > 0)
+        || ![2, 3, 4, 5].includes(length?.code) || length.storedValue !== length.code) return null;
+      codes[axis] = length.code;
+    }
+    return {strokeUnits: thickness.encodedValue, codes};
+  }
+
+  // Axis-title 0x002F is a signed placement scalar in this profile, not
+  // a plot identity or a copy of the compact/expanded drawing rectangles.
+  function locateAxisTitleDistance(outer, role, titles = null, tree = null){
+    if(!['xLabel', 'yLabel'].includes(role)
+      || !extractCalibratedXYTickPaintProfile(outer)
+      || extractCartesianAxisPresentation(outer)?.frameStyle !== 'none') return null;
+    const matches = (titles || extractTexts(outer).titleTextObjects).filter(item => item.role === role);
+    if(matches.length !== 1) return null;
+    const title = matches[0];
+    if(title.activeTextRunCount !== 1 || /[\r\n]/.test(title.value)
+      || (role === 'xLabel' ? (title.rotation ?? 0) !== 0 : title.rotation !== 90)) return null;
+    const objects = (tree || extractGraphObjectTree(outer)).objects;
+    const object = objects.find(item => item.recordOffset === title.ownerDrawingRecordOffset);
+    if(object?.kindCode !== 2 || object.profile !== 'expanded-210'
+      || !object.mirror?.coordinateMatch || !object.mirror?.stateMatch
+      || object.nativeReferences.length !== 1 || object.nativeReferences[0].size !== 2
+      || object.embeddedPlots.length) return null;
+    const record = outer.records.find(item => item.offset === object.nativeReferences[0].recordOffset);
+    if(!record || record.type !== 0x002F || record.size !== 2) return null;
+    const field = nativeScalarField(record, 0, 'int16');
+    const sign = role === 'xLabel' ? 1 : -1;
+    const unit = CSS_PIXELS_PER_INCH / GRAPHICS_UNITS_PER_INCH;
+    const value = { mode: 'distance', reference: role === 'xLabel' ? 'outer-edge' : 'center',
+      distancePx: Number((sign * readNativeScalar(outer.bytes, field) * unit).toFixed(4)) };
+    return { field, value, sign, unit };
+  }
+
   function locateAxisNumericFields(outer){
     const segments = axisSegmentsByRole(outer);
     const summaries = outer?.records?.filter(record => record.type === 0x0017 && record.size === 60) || [];
@@ -1903,7 +2077,10 @@
       const axisVisibility = hideX ? (hideY ? 'neither' : 'y') : 'x';
       const xScaleBar = hideX && (flags & 0x20) !== 0;
       const yScaleBar = hideY && (flags & 0x40) !== 0;
-      return { frameStyle: 'none', axisVisibility, scaleBars: { enabled: xScaleBar || yScaleBar } };
+      return { frameStyle: 'none', axisVisibility, scaleBars: {
+        enabled: xScaleBar || yScaleBar,
+        ...(hideX && hideY && xScaleBar !== yScaleBar ? { axes: xScaleBar ? 'x' : 'y' } : {})
+      } };
     }
 
     const offset = (outer.bytes[start + 28] & 0x02) !== 0;
@@ -2585,13 +2762,14 @@
       const shapeB = outer.bytes[start + 109];
       const size = seriesSymbolSizeFields(data, style, schema).effectiveSymbolSize.value;
       if(shapeA !== shapeB || size > 32){ return null; }
-      const symbolOutlined = [6, 7, 8, 9, 10].includes(shapeA);
-      const symbolRecognized = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 22].includes(shapeA);
-      const baseShape = symbolOutlined ? shapeA - 5 : shapeA;
+      const basicOutline = shapeA >= 6 && shapeA <= 10;
+      const centered = ({ 30: 'circle-dot', 36: 'square-dot', 31: 'circle-cross' })[shapeA];
+      const symbolOutlined = basicOutline || !!centered;
+      const baseShape = basicOutline ? shapeA - 5 : shapeA;
       const shape = ({ 1: 'square', 2: 'triangle-up', 3: 'triangle-down',
-        4: 'diamond', 5: 'circle', 13: 'asterisk', 22: 'star' })[baseShape] || '';
+        4: 'diamond', 5: 'circle', 11: 'cross', 12: 'plus', 13: 'asterisk', 22: 'star' })[baseShape] || centered || '';
       const symbolBorderCode = outer.bytes[start + 157];
-      const symbolBorderPoints = !symbolRecognized ? null : !symbolOutlined ? 0 : symbolBorderCode === 7 ? 0.25
+      const symbolBorderPoints = !shape ? null : !symbolOutlined ? 0 : symbolBorderCode === 7 ? 0.25
         : (symbolBorderCode === 8 ? 0.5 : (symbolBorderCode >= 9 && symbolBorderCode <= 136 ? symbolBorderCode - 8 : null));
       const color = key => {
         const { styleOffset: rgbaOffset, plotOffset: legacyOffset } = seriesColorMirrors[key];
@@ -2610,8 +2788,13 @@
         || (symbolOutlined ? { rgba: [255, 255, 255, 0], hex: '#ffffff', opacity: 0 } : null);
       const symbolBorderColor = color('symbolBorderColor')
         || (symbolOutlined ? borderColor : (schema === 'legacy' ? borderColor : symbolColor));
-      const fillColor = color('fillcolor')
-        || { rgba: [255, 255, 255, 0], hex: '#ffffff', opacity: 0 };
+      const nativeFill = color('fillcolor');
+      const fillColor = nativeFill || { rgba: [255, 255, 255, 0], hex: '#ffffff', opacity: 0 };
+      const fillOffsets = seriesColorMirrors.fillcolor;
+      const verifiedFill = !!(properties && schema === 'rgba' && nativeFill?.rgba?.length === 4
+        && nativeFill.rgba.every((value, i) => outer.bytes[start + fillOffsets.styleOffset + i] === value)
+        && nativeFill.rgba.slice(0, 3).every((value, i) => outer.bytes[plot.start + fillOffsets.plotOffset + i] === value)
+        && outer.bytes[plot.start + fillOffsets.plotOffset + 3] === 0);
       result.push({
         dataSetIndex, plotObjectId, symbolSize: size, symbolVisible: shapeA !== 0 && size > 0, shape, shapeCode: shapeA, symbolOutlined,
         ...(schema === 'rgba' ? { fillPattern: {
@@ -2623,6 +2806,7 @@
         } } : {}),
         symbolBorderThickness: { encodedValue: symbolBorderCode, points: symbolBorderPoints },
         fillColor,
+        ...(verifiedFill ? { fillColorMirrorsAgree: true } : {}),
         patternColor: color('patterncolor'),
         borderColor,
         borderThickness: readSeriesBodyBorderThickness(data, style, schema),
@@ -2703,6 +2887,52 @@
       };
     });
     return Object.keys(result).length === styleRecords.length ? result : null;
+  }
+
+  // Desktop Open/Save As/reopen vectors establish this bounded physical
+  // marker profile. The positive explicit float owns the size; the two
+  // compact bytes are resolved mirrors. Never convert an automatic choice
+  // or a connected series whose line width depends on that choice.
+  function extractCalibratedXYMarkerProfile(outer){
+    if(!outer || outer.legacyUnclosed8003 || hasSegmentedAxes(outer)) return null;
+    const presentation = extractCartesianAxisPresentation(outer);
+    if(presentation?.frameStyle !== 'none' || presentation.axisVisibility !== 'both') return null;
+    const scales = extractAxisScales(outer);
+    const geometry = extractAxisGeometry(outer);
+    if(scales?.x?.type !== 'linear' || scales?.primaryY?.type !== 'linear'
+      || !(geometry?.x?.storedUnits > 0) || !(geometry?.y?.storedUnits > 0)
+      || geometry.secondaryY?.storedUnits !== geometry.y.storedUnits) return null;
+    const tree = extractGraphObjectTree(outer);
+    if(!extractGraphFrameGeometry(tree,geometry)) return null;
+    const family = extractGraphFamilyEvidence(outer);
+    if(family?.family !== 'series'
+      || !family.evidence?.objectKinds?.every(kind=>[2,8,9,10,12].includes(kind))) return null;
+    const styles = extractSeriesStyles(outer,null);
+    const raw = locateSeriesStyleFields(outer);
+    const modes = extractSeriesPlotModes(outer);
+    const connections = extractSeriesConnections(outer);
+    if(!styles?.length || !raw || styles.length !== Object.keys(raw).length
+      || modes?.length !== styles.length || connections?.length !== styles.length
+      || extractObservationPresentation(outer)?.length !== 0) return null;
+    const connected = connections.every(item=>item.connectLines === true);
+    if(!connected && !(styles.length === 1 && connections[0].connectLines === false)) return null;
+    const series = [];
+    for(const style of styles){
+      const {dataSetIndex,plotObjectId,shapeCode} = style;
+      const fields = raw[dataSetIndex];
+      const mode = modes.find(item=>item.dataSetIndex === dataSetIndex && item.plotObjectId === plotObjectId);
+      const connection = connections.find(item=>item.dataSetIndex === dataSetIndex && item.plotObjectId === plotObjectId);
+      const nominal = fields?.explicitSymbolSize?.value;
+      if(!fields || view(outer.bytes).getUint16(fields.plotRecordStart,true) !== plotObjectId
+        || !connection || mode?.mode !== 0 || mode.presentationCode !== 2
+        || mode.xyPresentation !== 'mean' || mode.xyUncertaintyVisible !== false || mode.areaProfile
+        || !style.symbolVisible || style.symbolOutlined || !(connected ? [1,2,5] : [5]).includes(shapeCode)
+        || ![3,6,10].includes(nominal) || fields.symbolSize.value !== nominal
+        || outer.bytes[fields.plotRecordStart+62] !== nominal
+        || (connected && (style.plotLineThickness?.mode !== 'explicit' || !(style.plotLineThickness.points > 0)))) return null;
+      series.push({dataSetIndex,plotObjectId,nominal});
+    }
+    return {component:connected?'line':'scatter',series};
   }
 
   function locateSeriesPlotColorFields(outer, rootTree, propertyBytes){
@@ -2838,6 +3068,9 @@
     const stylesByPlot = new Map((seriesRecords(outer, tables) || [])
       .map(entry => [entry.plot.offset, entry]));
     const columnSignature = columnPlotSignature(outer)?.join(',');
+    const areaHeaders = outer.records.filter(record => record.type === 0x009e && record.size === 142);
+    const areaHeader = columnSignature === '0,0,0,4' && areaHeaders.length === 1
+      && [50, 74, 124].every(offset => data.getUint16(areaHeaders[0].start + offset, true) === 4);
     const flippedColumnSummary = ['3,3,3,6', '3,3,3,14'].includes(columnSignature);
     const verticalColumnStrip = columnSignature === '3,3,3,1';
     const valueScale = verticalColumnStrip ? extractAxisScales(outer)?.primaryY : null;
@@ -2976,7 +3209,30 @@
       const bodySelector = rgbaBody && outer.bytes[style.start + 113] === outer.bytes[style.start + 193]
         ? outer.bytes[style.start + 113] : null;
       const rangeBody = bodyCode === 4 && [24, 105, 125].every(offset => outer.bytes[style.start + offset] === 255);
-      const xyBody = bodyCode === 0 && mode === 1 && presentationCode === 4
+      // Body activation and supported appearance are separate. A native
+      // Area with an unqualified appearance must not fall through to Line.
+      // The graph/body signature and per-plot activation bit are independent
+      // of the connecting stroke, error metric and dormant fill paint.
+      const areaActive = areaHeader && (drawFlagsWord & 0x0800) !== 0;
+      const areaStyle = areaActive && bodyCode === 0 && style?.size === 313
+        && errorDirectionCode === 2 && [34, 109].every(offset => outer.bytes[style.start + offset] === 0)
+        && data.getUint32(style.start + 8, true) === connectionFlag;
+      const areaProfile = areaStyle && mode === 0 && presentationCode === 2
+        && presentationFlags === 0x0840 && errorCode === 0 && drawFlagsWord === 0x0800
+        && bodySelector === 0 && connectionFlag === 0 && outer.bytes[style.start + 71] === 0
+        && data.getUint16(style.start + 85, true) === 20 && data.getUint16(record.start + 96, true) === 16
+        ? 'solid-fill-only'
+        : areaStyle && mode === 0 && presentationCode === 2
+          && presentationFlags === 0x0800 && errorCode === 0 && drawFlagsWord === 0x0808
+          && bodySelector === 0 && connectionFlag === 1 && outer.bytes[style.start + 71] === 0
+          && data.getUint16(style.start + 85, true) === 0 && data.getUint16(record.start + 96, true) === 0
+          ? 'solid-fill-with-line'
+        : areaStyle && mode === 1 && presentationCode === 4 && presentationFlags === 0
+          && errorCode === 1 && drawFlagsWord === 0x080e && bodySelector === 25 && connectionFlag === 1
+          && outer.bytes[style.start + 71] === 1
+          && data.getUint16(style.start + 85, true) === 0 && data.getUint16(record.start + 96, true) === 0
+          ? 'solid-fill-with-sd' : null;
+      const xyBody = areaActive ? 'area' : bodyCode === 0 && mode === 1 && presentationCode === 4
         ? (bodySelector === 20 && connectionFlag === 0 && outer.bytes[style.start + 34] === 0
           && outer.bytes[style.start + 109] === 0 ? 'spikes'
           : bodySelector === 25 && connectionFlag === 1 && (drawFlagsWord & 0x0800) !== 0 ? 'area' : null)
@@ -2985,6 +3241,7 @@
         dataSetIndex: indices[index], plotObjectId: data.getUint16(record.start, true), mode, presentationCode, presentationFlags,
         ...(rangeBody ? { rangeBody: true } : {}),
         ...(xyBody ? { xyBody } : {}),
+        ...(areaProfile ? { areaProfile } : {}),
         categoryPosition: data.getUint16(record.start + 24, true),
         errorCode, errorDirectionCode, drawFlags, drawFlagsWord, individualValues, groupedSummary, columnSummary, barSummary,
         xyPresentation, xyUncertaintyVisible,
@@ -3174,7 +3431,11 @@
     '1,1,1,38':{flipAxes:false,code:1,groupLayout:'interleaved'},
     '1,1,1,45':{flipAxes:false,code:1,groupLayout:'separated'},
     '2,2,2,39':{flipAxes:true,code:2,groupLayout:'interleaved'},
-    '2,2,2,46':{flipAxes:true,code:2,groupLayout:'separated'}
+    '2,2,2,46':{flipAxes:true,code:2,groupLayout:'separated'},
+    '1,1,1,47':{flipAxes:false,code:1,groupLayout:'superimposed'},
+    '2,2,2,48':{flipAxes:true,code:2,groupLayout:'superimposed'},
+    '1,1,1,49':{flipAxes:false,code:1,groupLayout:'superimposed',connected:true},
+    '2,2,2,50':{flipAxes:true,code:2,groupLayout:'superimposed',connected:true}
   });
   function categoricalPointProfile(signature){
     return signature ? CATEGORICAL_POINT_PROFILES[signature.join(',')] || null : null;
@@ -3313,6 +3574,36 @@
       && plot.groupedSummary === 'none';
   }
 
+  // The witnessed raw superimposed Strip reuses the stacked graph header.
+  // Three independent subtype mirrors (27), the Strip body, every physical
+  // follower arrangement (3), and the median/observation mode resolve it.
+  function extractGroupedSuperimposedStrip(outer,signature,modes){
+    const count=modes.length;
+    const entries=(seriesRecords(outer)||[]).filter(entry=>entry.dataSetIndex!==null);
+    const connections=extractSeriesConnections(outer)||[];
+    const styles=extractSeriesStyles(outer)||[];
+    const mirror=outer.records.filter(record=>record.type===0x009e&&record.size===142);
+    const data=view(outer.bytes);
+    if(signature.join(',')!=='1,1,1,2'||count<2||mirror.length!==1
+      ||![50,74,124].every(offset=>data.getUint16(mirror[0].start+offset,true)===27)
+      ||!completeSeriesIndices(modes,count)||!completeSeriesIndices(entries,count)
+      ||!completeSeriesIndices(connections,count)||!completeSeriesIndices(styles,count)
+      ||!modes.every(mode=>mode.mode===1&&mode.presentationCode===3&&mode.presentationFlags===0
+        &&mode.errorCode===0&&mode.errorDirectionCode===0&&mode.drawFlagsWord===0x040e
+        &&mode.groupedSummary==='median-point')
+      ||!entries.every(({plot,style,schema,dataSetIndex,plotObjectId})=>
+        schema==='rgba'&&style?.size===313
+        &&outer.bytes[style.start+67]===3&&outer.bytes[style.start+297]===3
+        &&outer.bytes[style.start+113]===24&&(outer.bytes[style.start+15]&0x10)===0
+        &&outer.bytes[style.start+32]===(dataSetIndex===0?0:3)
+        &&data.getUint32(style.start+8,true)===0&&data.getUint8(plot.start+64)===0
+        &&modes.some(mode=>mode.dataSetIndex===dataSetIndex&&mode.plotObjectId===plotObjectId)
+        &&connections.some(c=>c.dataSetIndex===dataSetIndex&&c.plotObjectId===plotObjectId&&!c.connectLines)
+        &&styles.some(s=>s.dataSetIndex===dataSetIndex&&s.plotObjectId===plotObjectId&&s.symbolVisible&&s.shape))) return null;
+    return {graphType:'strip',flipAxes:false,groupLayout:'superimposed',signature,
+      presentation:'grouped-superimposed-individual-values-with-medians'};
+  }
+
   function extractGroupedColumnGraphPresentation(outer, signature){
     if(!signature || outer.records.some(record => record.type === 0x80D6)) return null;
     const headerArrangement = GROUPED_LAYOUTS[signature.join(',')];
@@ -3320,6 +3611,9 @@
     const family = seriesGraphFamily(outer);
     const modes = extractSeriesPlotModes(outer);
     if(!family || !modes?.length || (headerArrangement.family && headerArrangement.family !== family)) return null;
+    if(family==='strip'&&signature.join(',')==='1,1,1,2'){
+      return extractGroupedSuperimposedStrip(outer,signature,modes);
+    }
     const styleEvidence = groupedLayoutStyleEvidence(outer, headerArrangement, family);
     const arrangement = styleEvidence
       ? { ...headerArrangement, groupLayout: styleEvidence.groupLayout }
@@ -3429,9 +3723,32 @@
     return null;
   }
 
-  function extractCategoricalPointPresentation(outer,signature,profile){
+  // Only the witnessed uniform solid connection profile maps to the
+  // ordinary graph-wide summary connection style. The native connection
+  // switches, color mirrors and explicit width must independently agree.
+  function uniformSummaryConnectionStyle(outer,entries,styles,enabled){
+    const data=view(outer.bytes),first=styles?.[0];
+    const color=first?.lineColor,points=first?.plotLineThickness?.points;
+    if(!color || color.opacity!==1 || first.plotLineThickness?.mode!=='explicit'
+      || !Number.isFinite(points) || entries.length!==styles.length) return null;
+    const {styleOffset,plotOffset}=seriesColorMirrors.connectlinecolor;
+    if(!entries.every(({plot,style,plotObjectId,dataSetIndex})=>{
+      const item=styles.find(s=>s.plotObjectId===plotObjectId&&s.dataSetIndex===dataSetIndex);
+      return item?.lineColor?.hex===color.hex && item.lineColor.opacity===color.opacity
+        && item.plotLineThickness?.mode==='explicit' && item.plotLineThickness.points===points
+        && data.getUint32(style.start+8,true)===Number(enabled)
+        && data.getUint16(plot.start+94,true)===10
+        && data.getUint16(style.start+149,true)===10
+        && color.rgba.every((v,i)=>outer.bytes[style.start+styleOffset+i]===v)
+        && color.rgba.slice(0,3).every((v,i)=>outer.bytes[plot.start+plotOffset+i]===v)
+        && outer.bytes[plot.start+plotOffset+3]===0;
+    })) return null;
+    return {color:color.hex,points,opacity:1,pattern:'solid'};
+  }
+
+  function extractCategoricalPointPresentation(outer,signature,profile,rootTree=null){
     const {flipAxes,groupLayout}=profile;
-    const modes=extractSeriesPlotModes(outer),styles=extractSeriesStyles(outer);
+    const modes=extractSeriesPlotModes(outer),styles=extractSeriesStyles(outer,rootTree);
     const connections=extractSeriesConnections(outer),count=modes?.length || 0;
     if(!count || seriesGraphFamily(outer)!=='point'
       || !completeSeriesIndices(modes,count) || !completeSeriesIndices(styles||[],count)
@@ -3441,11 +3758,12 @@
         && item.errorDirectionCode===2
         && item.drawFlagsWord===((flipAxes?0x8000:0)+(groupLayout?14:12)))
       || !styles.every(item=>item.symbolVisible===true)
-      || !connections.every(item=>item.connectLines===false)
+      || !connections.every(item=>item.connectLines===(profile.connected===true))
       || !modes.every(item=>styles.some(style=>style.plotObjectId===item.plotObjectId
         && style.dataSetIndex===item.dataSetIndex)
         && connections.some(connection=>connection.plotObjectId===item.plotObjectId
           && connection.dataSetIndex===item.dataSetIndex))) return null;
+    let summaryConnectionStyle=null;
     if(groupLayout){
       const entries=(seriesRecords(outer)||[]).filter(entry=>entry.dataSetIndex!==null);
       if(!completeSeriesIndices(entries,count)||!entries.every(entry=>
@@ -3453,13 +3771,45 @@
         && outer.bytes[entry.style.start+67]===profile.code
         && outer.bytes[entry.style.start+297]===7
         && (outer.bytes[entry.style.start+15]&0x10)===0
-        && outer.bytes[entry.style.start+32]===(entry.dataSetIndex===0||groupLayout==='separated'?0:1))) return null;
+        && outer.bytes[entry.style.start+32]===(entry.dataSetIndex===0?0:
+          {separated:0,interleaved:1,superimposed:3}[groupLayout]))) return null;
+      // Preserve the verified dormant style as ordinary owner state as well.
+      // Other disconnected profiles remain readable without a writable line.
+      if(groupLayout==='superimposed'){
+        summaryConnectionStyle=uniformSummaryConnectionStyle(outer,entries,styles,profile.connected===true);
+        if(profile.connected&&!summaryConnectionStyle) return null;
+      }
     }
     return {graphType:'point',flipAxes,signature,...(groupLayout?{groupLayout}:{}),
+      ...(summaryConnectionStyle?{summaryConnectionStyle,summaryConnectionEnabled:profile.connected===true}:{}),
       presentation:groupLayout?'grouped-mean-sd-points':'column-mean-sd-points'};
   }
 
-  function extractColumnGraphPresentation(outer){
+  // The graph subtype has four independent stored mirrors. Resolve them
+  // together with all physical plot switches, not from an edited UI value.
+  function locateSummaryConnectionVisibility(outer,rootTree){
+    const profile=extractColumnGraphPresentation(outer,rootTree);
+    if(!rootTree||profile?.groupLayout!=='superimposed'||!profile.summaryConnectionStyle
+      ||typeof profile.summaryConnectionEnabled!=='boolean') return null;
+    const enabled=profile.summaryConnectionEnabled;
+    const subtype=(profile.flipAxes?48:47)+(enabled?2:0);
+    const headers=outer.records.filter(r=>r.type===0x0013&&r.size===48);
+    const mirrors=outer.records.filter(r=>r.type===0x009e&&r.size===142);
+    if(headers.length!==1||mirrors.length!==1) return null;
+    const offsets=[headers[0].start+42,...[50,74,124].map(n=>mirrors[0].start+n)];
+    const data=view(outer.bytes);
+    if(!offsets.every(offset=>data.getUint16(offset,true)===subtype)) return null;
+    const entries=(seriesRecords(outer)||[]).filter(entry=>entry.dataSetIndex!==null);
+    if(!entries.length||!completeSeriesIndices(entries,entries.length)
+      ||!entries.every(({plot,style})=>data.getUint8(plot.start+64)===Number(enabled)
+        &&data.getUint32(style.start+8,true)===Number(enabled))) return null;
+    return {enabled,flipAxes:profile.flipAxes,subtypeOffsets:offsets,
+      plots:entries.map(({plot,style,dataSetIndex,plotObjectId})=>({
+        dataSetIndex,plotObjectId,plotOffset:plot.start+64,styleOffset:style.start+8
+      }))};
+  }
+
+  function extractColumnGraphPresentation(outer,rootTree=null){
     const signature = columnPlotSignature(outer);
     if(!signature){
       return null;
@@ -3484,7 +3834,7 @@
     ];
     const pointProfile=categoricalPointProfile(signature);
     if(pointProfile){
-      return extractCategoricalPointPresentation(outer,signature,pointProfile);
+      return extractCategoricalPointPresentation(outer,signature,pointProfile,rootTree);
     }
     // Native matched-observation Column graph. The typed 0x0013 record and
     // all per-series plot records are required: dataset titles and source
@@ -3571,7 +3921,10 @@
         return { graphType: 'strip', flipAxes: false, signature,
           presentation: 'individual-values-with-mean-bars' };
       }
-      return null;
+      // This header is shared with the independently witnessed Grouped
+      // superimposed Strip. Resolve its body and arrangement in the grouped
+      // decoder; an unmatched Column signature alone is not a rejection.
+      return extractGroupedColumnGraphPresentation(outer, signature);
     }
     const match = known.find(item => matches(item[0]));
     if(match){
@@ -3613,6 +3966,107 @@
     return ({ 1: 'pie', 2: 'donut', 4: 'stacked' })[type] || '';
   }
 
+  function extractPieStackWidthFraction(outer, sourceReferences){
+    // The independently qualified vertical-slice profile has a single
+    // plotted dataset and one 612-byte 0x80D6 record. Its +36 float is the
+    // width authority; the neighboring integer is not a width mirror.
+    if(sourceReferences?.status!=='present' || sourceReferences.ids?.length!==1) return null;
+    const records=outer.records.filter(record=>record.type===0x80D6);
+    if(records.length!==1 || records[0].size!==612 || extractPartsOfWholeGraphType(outer)!=='stacked') return null;
+    const value=view(outer.bytes).getFloat32(records[0].start+36,true);
+    return Number.isFinite(value)&&value>0&&value<=1?value:null;
+  }
+
+  // The four perceptual preset IDs were independently compared against all
+  // 256 RGB samples and reciprocally edited in native Prism. This establishes
+  // the palette selector only, not the reduction, range, interpolation or
+  // native-copy capability. Resolve it inside its owning heatmap record.
+  function extractGroupedHeatmapEvidence(outer, header){
+    if(header?.presentationCode !== 40 || header.flags !== 0
+      || header.familyCodes?.length !== 2 || !header.familyCodes.every(code => code === 1)) return null;
+    const owners = graphChildren(outer).filter(record => record.type === 0x80f4);
+    if(owners.length !== 1 || owners[0].size !== 200) return null;
+    const owner = owners[0];
+    const children = childrenOf(outer, owner);
+    const descriptors = children.filter(record => record.type === 0x00f5);
+    const selectors = children.filter(record => record.type === 0x00fe);
+    if(descriptors.length !== 1 || descriptors[0].size !== 44
+      || selectors.length !== 1 || selectors[0].size !== 12) return null;
+    const descriptor = descriptors[0], selector = selectors[0], data = view(outer.bytes);
+    // The owner reference is not a palette-mode enum. The independently
+    // authored preset graphs have different references, and a selector
+    // attached to the wrong graph object can fall back to another palette.
+    const graph = outer.nodes.get(owner.offset)?.parent;
+    const container = graphChildren(outer).filter(record => record.type === 0x8018);
+    if(graph?.size !== 2 || container.length !== 1 || container[0].size !== 12) return null;
+    const graphId = data.getUint16(graph.start, true);
+    const objectId = data.getUint32(owner.start + 4, true);
+    const objects = childrenOf(outer, container[0]).filter(record => record.type === 0x80fa && record.size === 30);
+    const fields = objects.flatMap(record => childrenOf(outer, record).filter(child => child.type === 0x00f8));
+    const legends = objects.flatMap(record => childrenOf(outer, record).filter(child => child.type === 0x00f9));
+    const tickRecord=legends.length===1&&legends[0].size>=60?legends[0]:null;
+    const legendTickCount=tickRecord?data.getUint32(tickRecord.start+56,true):0;
+    if(data.getUint32(owner.start + 8, true) !== graphId
+      || data.getUint32(container[0].start, true) !== graphId
+      || fields.length !== 1 || fields[0].size !== 116
+      || legends.length !== 1 || legends[0].size < 60
+      || data.getUint32(legends[0].start+4,true)!==60
+      || legends[0].size !== 60+12*data.getUint32(legends[0].start+56,true)
+      || data.getUint32(fields[0].start + 4, true) !== objectId
+      || data.getUint32(fields[0].start + 8, true) !== graphId
+      || data.getUint32(legends[0].start + 8, true) !== objectId
+      || data.getUint32(legends[0].start + 16, true) !== objectId
+      || legendTickCount<2 || legendTickCount>10) return null;
+    if(data.getUint32(owner.start, true) !== 4
+      || data.getUint32(descriptor.start, true) !== 2
+      || data.getUint32(descriptor.start + 4, true) !== descriptor.size
+      || data.getUint32(descriptor.start + 8, true) !== data.getUint32(owner.start + 4, true)
+      || data.getUint32(descriptor.start + 12, true) !== 0
+      || data.getUint32(descriptor.start + 16, true) !== 1
+      || data.getUint32(selector.start, true) !== 2
+      || data.getUint32(selector.start + 4, true) !== 0) return null;
+    const field = nativeScalarField(selector, 8, 'uint32');
+    const code = readNativeScalar(outer.bytes, field);
+    const preset = ({5:'magma',6:'inferno',7:'plasma',8:'viridis'})[code];
+    const presetEvidence = preset ? { preset, code, recordOffset: selector.offset, field } : null;
+    const result = { preset: presetEvidence, reduction: null };
+    // Independent Format Graph edits establish the method at +76, not the
+    // owner discriminator at +0 or the graph-local reference at +4.
+    const methodField = nativeScalarField(owner,76,'uint32');
+    const methodCode = readNativeScalar(outer.bytes,methodField);
+    const method = ['mean','median','geomean','sd','sem','cv'][methodCode];
+    const rows = data.getUint32(owner.start+68,true), columns = data.getUint32(owner.start+72,true);
+    const rangeFlags = data.getUint32(owner.start+12,true);
+    if(!method || rows < 1 || columns < 1 || (rangeFlags & ~0xc0)!==0x80709) return result;
+    const range = { min:data.getFloat64(owner.start+28,true),max:data.getFloat64(owner.start+36,true),
+      autoMin:!!(rangeFlags&0x40),autoMax:!!(rangeFlags&0x80) };
+    if(!Number.isFinite(range.min)||!Number.isFinite(range.max)||range.min>range.max) return result;
+    const axes = axisSegmentsByRole(outer);
+    const x = axes?.get(0), y = axes?.get(3);
+    if(x?.size!==134||y?.size!==134) return result;
+    const xFlags=data.getUint16(x.start+26,true),yFlags=data.getUint16(y.start+26,true);
+    const xLabelRecords=childrenOf(outer,x).filter(record=>record.type===0x88&&record.size===2);
+    if(![0x100,0x300].includes(xFlags)||![0x100,0x300].includes(yFlags)||xLabelRecords.length!==1) return result;
+    const labelFlags=data.getUint16(xLabelRecords[0].start,true);
+    if(![0,8].includes(labelFlags)) return result;
+    const axisRanges=extractAxisRanges(outer);
+    if(axisRanges?.x?.min!==1||axisRanges?.x?.max!==columns
+      ||axisRanges?.primaryY?.min!==1||axisRanges?.primaryY?.max!==rows) return result;
+    const rangeFields={flags:nativeScalarField(owner,12,'uint32'),
+      min:nativeScalarField(owner,28,'float64'),max:nativeScalarField(owner,36,'float64')};
+    const majorTickModeField=nativeScalarField(fields[0],12,'uint32');
+    const majorTickIntervalField=nativeScalarField(fields[0],44,'float64');
+    const majorTickMode=readNativeScalar(outer.bytes,majorTickModeField);
+    const majorTickInterval=readNativeScalar(outer.bytes,majorTickIntervalField);
+    result.reduction={ method, methodCode, methodField, rows, columns, range, rangeFields, rangeFlags,
+      legendTickCount,majorTickMode,majorTickInterval,
+      majorTickIntervalSupported:[3,35].includes(majorTickMode)&&Number.isFinite(majorTickInterval)&&majorTickInterval>0,
+      majorTickModeField,majorTickIntervalField,
+      rowLabelMode:yFlags===0x300?'source':'ordinal',columnLabelMode:labelFlags===8?'source':'ordinal',
+      labelFields:{rowLabelMode:nativeScalarField(y,26,'uint16'),columnLabelMode:nativeScalarField(xLabelRecords[0],0,'uint16')} };
+    return result;
+  }
+
   function extractGraphFamilyEvidence(outer){
     const data = view(outer.bytes);
     const headers = outer.records.filter(record => record.type === 0x0013 && record.size === 48);
@@ -3627,11 +4081,14 @@
     const plotCount = outer.records.filter(record => record.type === 0x8028).length;
     const partsOfWhole = extractPartsOfWholeGraphType(outer);
     const columnPresentation = extractColumnGraphPresentation(outer);
+    const heatmap = extractGroupedHeatmapEvidence(outer,header);
     const evidence = {
       header, objectKinds, plotCount,
       pieObject: outer.records.some(record => record.type === 0x80D6 && record.size >= 44),
       partsOfWhole: partsOfWhole || null,
-      columnPresentation: columnPresentation || null
+      columnPresentation: columnPresentation || null,
+      heatmapPreset: heatmap?.preset || null,
+      heatmapReduction: heatmap?.reduction || null
     };
     const candidates = [];
     if(evidence.pieObject && partsOfWhole) candidates.push(partsOfWhole);
@@ -3647,8 +4104,8 @@
     };
   }
 
-  function extractColumnPointMode(outer){
-    const presentation = extractColumnGraphPresentation(outer);
+  function extractColumnPointMode(outer, presentation = extractColumnGraphPresentation(outer),
+    distribution = distributionPresentation(outer, tableDirectory(outer), presentation)){
     if(presentation?.pointMode === 'none' || presentation?.pointMode === 'overlay'){
       return presentation.pointMode;
     }
@@ -3679,45 +4136,48 @@
           && plot.presentationFlags === 0x0801 && plot.errorCode === 1
           && [8, 40].includes(plot.drawFlagsWord))) return 'none';
     }
-    const modes = extractColumnPointModes(outer);
+    const { pointModes: modes, whiskerRules } = distribution;
+    if(whiskerRules.length && whiskerRules.every(item => item.outliersOnly)) return 'outliers';
     if(!modes.length || modes.some(item => typeof item.pointsVisible !== 'boolean')) return '';
     return modes.some(item => item.pointsVisible) ? 'overlay' : 'none';
   }
 
-  function distributionStyleEntries(outer, tables){
-    if(!['box', 'violin'].includes(extractColumnGraphType(outer))) return [];
+  function distributionPresentation(outer, tables, presentation = extractColumnGraphPresentation(outer)){
+    const pointModes = [], whiskerRules = [];
+    const result = { pointModes, whiskerRules };
+    if(!['box', 'violin'].includes(presentation?.graphType)) return result;
     const entries = seriesRecords(outer, tables);
-    // Series record profiles are validated centrally by seriesStyleSchema.
-    // Do not repeat its size list here: Prism's 317-byte RGBA profile
-    // carries the same Box selectors as its 313-byte counterpart.
-    if(!entries?.length || entries.some(entry => !entry.style || !entry.schema)) return [];
-    return entries.filter(entry => Number.isInteger(entry.dataSetIndex));
+    if(!entries?.length || entries.some(entry => !entry.style || !entry.schema)) return result;
+    const columnBox = presentation.signature?.[0] === 4;
+    for(const {dataSetIndex, style, schema} of entries){
+      if(!Number.isInteger(dataSetIndex)) continue;
+      const selector = outer.bytes[style.start + 125];
+      // Outliers are not a Boolean visibility edit. Keep the 0/6 inverse
+      // unavailable for these plots, even when every series has outliers.
+      pointModes.push({ dataSetIndex, code: selector,
+        pointsVisible: selector === 6 ? true : (selector === 0 ? false : null) });
+      if(presentation.graphType !== 'box') continue;
+      const code = outer.bytes[style.start + 24];
+      const mirrorCode = outer.bytes[style.start + 105];
+      // Native 10.1.2 conflict probes: Column +125 controls both endpoints
+      // and marks. Matching +24/+105 can retain an earlier choice on save.
+      const coupled = columnBox && (style.size === 313 || style.size === 317);
+      const active = coupled ? (selector === 6 ? 0 : selector) : code;
+      const rule = code !== mirrorCode || code > 2 ? null
+        : (active === 2 && schema === 'rgba' ? 'percentile10-90'
+          : ({ 0: 'range', 1: 'iqr15' }[active] || null));
+      whiskerRules.push({ dataSetIndex, code, mirrorCode, rule,
+        outliersOnly: coupled && (rule === 'percentile10-90' || rule === 'iqr15') });
+    }
+    return result;
   }
 
   function extractBoxWhiskerRules(outer, tables = tableDirectory(outer)){
-    if(extractColumnGraphType(outer) !== 'box') return [];
-    return distributionStyleEntries(outer, tables).map(entry => {
-      const code = outer.bytes[entry.style.start + 24];
-      const mirror = outer.bytes[entry.style.start + 105];
-      // The RGBA percentile profile is independently corroborated by the
-      // native 10th/90th percentile endpoints and outlier positions.
-      // Preserve the mirror for admission diagnostics on inconsistent records.
-      const rule = code !== mirror ? null
-        : (code === 2 && entry.schema === 'rgba' ? 'percentile10-90'
-          : ({ 0: 'range', 1: 'iqr15' }[code] || null));
-      return { dataSetIndex: entry.dataSetIndex, code, mirrorCode: mirror, rule };
-    });
+    return distributionPresentation(outer, tables).whiskerRules;
   }
 
   function extractColumnPointModes(outer, tables = tableDirectory(outer)){
-    return distributionStyleEntries(outer, tables).map(entry => {
-      const code = outer.bytes[entry.style.start + 125];
-      return {
-        dataSetIndex: entry.dataSetIndex,
-        pointsVisible: code === 6 ? true : (code === 0 ? false : null),
-        code
-      };
-    });
+    return distributionPresentation(outer, tables).pointModes;
   }
 
   function extractZvalFrame(outer){
@@ -4217,23 +4677,29 @@
 
   // Label identity does not depend on the layout version. Visibility and its
   // writable offsets require the independently verified modern mirror.
+  function resolveSeriesLegendVisibilityRecord(outer, graphic, text, data){
+    const layoutMirrors = childrenOf(outer, graphic).filter(record => record.type === 0x00DB && record.size >= 38);
+    if(layoutMirrors.length !== 1) return null;
+    const flagsOffset = graphic.start + 28;
+    const mirrorOffset = layoutMirrors[0].start + 36;
+    const flags = data.getUint16(flagsOffset, true);
+    const mirrorFlags = data.getUint16(mirrorOffset, true);
+    if(flags !== mirrorFlags || !text.visibilityOffsets
+      || text.visibilityOffsets[0] !== flagsOffset
+      || text.visibilityOffsets[1] !== mirrorOffset
+      || text.visible !== ((flags & 0x0200) === 0)) return null;
+    return { flagsOffset, mirrorOffset, flags, visible: text.visible };
+  }
+
   function extractSeriesLegendObjects(outer, tables = tableDirectory(outer)){
     const entries = resolveSeriesLegendEntries(outer, tables);
     if(!entries) return null;
     const data = view(outer.bytes);
     const objects = [];
     for(const { graphic, text, ...identity } of entries){
-      const layoutMirrors = childrenOf(outer, graphic).filter(record => record.type === 0x00DB && record.size >= 38);
-      if(layoutMirrors.length !== 1) return null;
-      const flagsOffset = graphic.start + 28;
-      const mirrorOffset = layoutMirrors[0].start + 36;
-      const flags = data.getUint16(flagsOffset, true);
-      const mirrorFlags = data.getUint16(mirrorOffset, true);
-      if(flags !== mirrorFlags || !text.visibilityOffsets
-        || text.visibilityOffsets[0] !== flagsOffset
-        || text.visibilityOffsets[1] !== mirrorOffset
-        || text.visible !== ((flags & 0x0200) === 0)) return null;
-      objects.push({ ...identity, recordOffset: graphic.offset, flagsOffset, mirrorOffset, flags, visible: text.visible });
+      const visibility = resolveSeriesLegendVisibilityRecord(outer,graphic,text,data);
+      if(!visibility) return null;
+      objects.push({ ...identity, recordOffset: graphic.offset, ...visibility });
     }
     return objects;
   }
@@ -4268,6 +4734,174 @@
     } : null;
   }
 
+  // A native scale bar is an axis-owned interval, not a free line. Its
+  // displacement is authoritative; endpoint rectangles are drawing caches.
+  function locateCartesianScaleBarPlacement(outer, tree){
+    const presentation = extractCartesianAxisPresentation(outer);
+    if(presentation?.axisVisibility !== 'neither' || !presentation.scaleBars?.enabled
+      || presentation.scaleBars.axes || !extractCalibratedXYTickPaintProfile(outer)) return null;
+    const frame = locateCartesianFrameResize(outer);
+    if(!frame) return null;
+    const objects = extractGraphObjectTree(outer).objects;
+    const records = new Map(outer.records.map(record => [record.offset, record]));
+    const collections = graphChildren(outer).filter(record => record.type === 0x8018 && record.size === 12);
+    const headers = graphChildren(outer).filter(record => record.type === 0x13 && record.size === 48);
+    if(collections.length !== 1 || headers.length !== 1) return null;
+    const collection = collections[0], header = headers[0], data = view(outer.bytes);
+    const drawingRecords = childrenOf(outer,collection).filter(record => record.type === 0x8020);
+    const properties = tree instanceof Map ? tree.get('SEDObject_Array') : null;
+    if(drawingRecords.length !== objects.length || data.getUint32(collection.start+4,true) !== objects.length
+      || !Array.isArray(properties) || properties.length !== objects.length
+      || objects.some((object,index) => drawingRecords[index].offset !== object.recordOffset
+        || !(properties[index] instanceof Map)
+        || (properties[index].get('XYPlot_Map') instanceof Map) !== (object.kindCode === 9))) return null;
+    const origin = [frame.rectTuple[2][0],frame.rectTuple[2][1]+frame.units[1]];
+    const base = [frame.rectTuple[0][0]-300,frame.rectTuple[0][3]+300];
+    const spines = objects.filter(object => object.kindCode === 8);
+    const explicit = objects.filter(object => object.kindCode === 3);
+    if(spines.length !== 2 || ![0,2].includes(explicit.length)
+      || spines.some(object => !object.geometry || object.flags !== (explicit.length ? 0x0830 : 0x30))) return null;
+    const spineStrokes=spines.map(object=>childrenOf(outer,records.get(object.recordOffset))
+      .filter(record=>record.type===0x23&&record.size===26));
+    if(spineStrokes.some(strokes=>strokes.length!==1)) return null;
+    const strokeProfile=spineStrokes.map(([record])=>outer.bytes.subarray(record.start,record.start+record.size));
+    if(strokeProfile[0][12]!==0 || !strokeProfile[0].every((value,i)=>value===strokeProfile[1][i])
+      || [4,5,6].some(i=>strokeProfile[0][i]!==0)) return null;
+    const bars = {}, manualBars = {}, owners = {};
+    const projectAnchor = anchor => ({xPx:Number(((anchor[0]-origin[0])*0.16).toFixed(8)),
+      yPx:Number(((anchor[1]-origin[1])*0.16).toFixed(8))});
+    for(const axis of ['x','y']){
+      const index = axis === 'x' ? 0 : 1;
+      const object = explicit.find(item => (item.flags & 0x3000) === (index ? 0x2000 : 0x1000));
+      let anchor = base;
+      if(explicit.length){
+        if(!object?.geometry || object.profile !== 'expanded-210' || (object.flags & ~0x3005)
+          || object.embeddedPlots.length || object.nativeReferences.length) return null;
+        const parent = records.get(object.recordOffset), layout = records.get(object.child.recordOffset);
+        const children = childrenOf(outer,parent);
+        const schema = [[0x84,2],[0xDB,210],[0x23,26],[0x80D8,32],[0x40D8,0],[0x78,24],[0xA9,44]];
+        if(children.length !== schema.length || children.some((record,i)=>record.type!==schema[i][0] || record.size!==schema[i][1])) return null;
+        const shape = children.filter(record => record.type === 0x80D8 && record.size === 32);
+        const stroke = children.filter(record => record.type === 0x23 && record.size === 26);
+        const propertyRow = properties[objects.indexOf(object)];
+        const rgba = ['PCFF_BorderStyle::bordercolor','PCFF_FillStyle::fillcolor',
+          'PCFF_FillStyle::patterncolor','PCFF_FillStyle::symbolcolor','PCFF_LineStyle::linecolor'];
+        // The independently authored profiles have opaque black stroke/fill
+        // and a role-specific pattern leaf. Do not assign arbitrary property
+        // rows by count alone or claim other paint profiles are understood.
+        if(stroke.length !== 1 || propertyRow.size !== rgba.length
+          || rgba.some(key => {
+            const leaf = propertyRow.get(key);
+            const channel = !index && key === rgba[2] ? 255 : 0;
+            return leaf?.type !== 1 || leaf.bytes?.length !== 4
+              || !leaf.bytes.every((value,i) => value === (i === 3 ? 255 : channel));
+          }) || !strokeProfile[index].every((value,i)=>outer.bytes[stroke[0].start+i]===(i===12?3:value))) return null;
+        if(shape.length !== 1 || data.getUint32(layout.start,true) !== 11
+          || data.getUint32(layout.start+4,true) !== index
+          || data.getUint32(shape[0].start,true) !== 2 || data.getUint32(shape[0].start+4,true) !== index
+          || data.getUint32(shape[0].start+24,true) !== 2) return null;
+        const vertices = childrenOf(outer,shape[0]);
+        const rect = object.rectTuple[2];
+        if(vertices.length !== 2 || object.rectTuple[1].some((value,i)=>value!==rect[i])
+          || object.rectTuple[0].some((value,i)=>value!==rect[i]+(i<2?-72:72))
+          || (index ? rect[0]!==rect[2] || rect[1]>=rect[3] : rect[1]!==rect[3] || rect[0]>=rect[2])
+          || vertices.some((record,i)=>record.type!==0xD9 || record.size!==20 || data.getUint32(record.start,true)!==2
+            || data.getInt32(record.start+4,true)!==rect[i*2]
+            || data.getInt32(record.start+8,true)!==rect[i*2+1]
+            || data.getUint32(record.start+16,true)!==0x400+i)) return null;
+        const orientation = data.getUint16(parent.start+26,true);
+        const offsets = [40,48,56,64,104,112,120,128];
+        const delta = [data.getInt32(layout.start+40,true),data.getInt32(layout.start+44,true)];
+        if(orientation!==index*2 || offsets.some(offset=>delta.some((value,i)=>data.getInt32(layout.start+offset+i*4,true)!==value))) return null;
+        anchor = [rect[0],rect[index ? 3 : 1]];
+        if(anchor.some((value,i)=>value!==base[i]+delta[i])) return null;
+        const corners = Array.from({length:8},(_,i)=>data.getInt32(layout.start+72+i*4,true));
+        const manual = corners.some(Boolean);
+        if(manual){
+          // Manual corners can retain the previous interval extent. Validate
+          // their orientation, topology and anchored endpoint, not the length
+          // of the current rendered (or cached) vertex rectangle.
+          const [x0,y0,x1,y1,x2,y2,x3,y3] = corners;
+          if(index ? x0!==anchor[0] || x1!==x0 || x2!==x0 || x3!==x0
+            || y0!==y1 || y2!==y3 || y2!==anchor[1] || y0>=y2
+            : x0!==anchor[0] || x3!==x0 || x1!==x2 || x1<=x0
+              || y0!==anchor[1] || y1!==y0 || y2!==y0 || y3!==y0) return null;
+          manualBars[axis] = {anchor:projectAnchor(anchor)};
+        }else if(delta.some(Boolean)) return null;
+        const strokeValue = readAxisStrokeRecord(outer,stroke[0]);
+        if(!strokeValue || strokeValue.legacy) return null;
+        owners[axis] = {object,parent,layout,vertices,stroke:stroke[0],
+          strokeLocation:axisStrokeLocation(strokeValue,stroke[0].offset),orientation,delta,corners,offsets,anchor,manual};
+      }
+      bars[axis] = {anchor:projectAnchor(anchor)};
+    }
+    const close = graphChildren(outer).find(record => record.type === 0x4018 && record.offset > collection.offset);
+    if(!close || close.size !== 0) return null;
+    return {bars,manualBars,automaticPosition:projectAnchor(base),owners,collection,close,header,spines,frame,base,origin,properties,records};
+  }
+
+  // Grouped Heatmaps use square cells inside a fixed longest-axis extent.
+  // Verify every authoritative dimension and its geometry mirrors before
+  // allowing a condition-count transaction. Drawing rectangles retain their
+  // original insets (including the legitimate cached frame overhang).
+  function locateGroupedHeatmapShape(outer){
+    const reduction = extractGraphFamilyEvidence(outer)?.evidence?.heatmapReduction;
+    const frame = locateCartesianFrameResize(outer);
+    const axes = locateAxisNumericFields(outer);
+    if (!reduction || !frame || !axes || reduction.rows < 2 || reduction.columns < 2) return null;
+    const {rows, columns} = reduction;
+    const owners = graphChildren(outer).filter(record => record.type === 0x80f4 && record.size === 200);
+    const headers = graphChildren(outer).filter(record => record.type === 0x13 && record.size === 48);
+    const summaries = outer.records.filter(record => record.type === 0x17 && record.size === 60);
+    const colorBars = outer.records.filter(record => record.type === 0xf8 && record.size === 116);
+    if (owners.length !== 1 || headers.length !== 1 || summaries.length !== 3 || colorBars.length !== 1) return null;
+    const owner = owners[0], header = headers[0];
+    const size = frame.units[0] / columns;
+    const extent = Math.max(...frame.units);
+    const scalar = (record, offset, type) => nativeScalarField(record, offset, type);
+    const cellFields = [scalar(owner,88,'uint32'), scalar(owner,92,'uint32'),
+      scalar(owner,184,'float64'), scalar(owner,192,'float64')];
+    const lengthFields = ['x','y','secondaryY'].map((axis,i) => [axes[axis].geometry,
+      scalar(summaries[i],42,'uint16')]);
+    lengthFields[1].push(scalar(colorBars[0],96,'uint32'));
+    const ends = [scalar(header,4,'int16'), scalar(header,6,'int16')];
+    const origin = frame.rectTuple[2].slice(0,2);
+    const read = field => readNativeScalar(outer.bytes,field);
+    if (!Number.isSafeInteger(size) || size <= 0 || frame.units[1] !== rows * size
+      || cellFields.some(field => read(field) !== size)
+      || lengthFields.some((fields,i) => fields.some(field => read(field) !== frame.units[Math.min(i,1)]))
+      || origin.some((value,i) => read(scalar(header,i*2,'int16')) !== value
+        || read(ends[i]) !== value + frame.units[i])
+      || read(axes.y.range.max) !== rows
+      || read({offset:axes.y.range.max.mirrorOffset,type:'float64'}) !== rows) return null;
+    return {rows,columns,extent,extentPt:extent*72/GRAPHICS_UNITS_PER_INCH,size,frame,cellFields,lengthFields,ends,origin,
+      rowCountField:scalar(owner,68,'uint32'), rowRangeField:axes.y.range.max};
+  }
+
+  // In the connected XY legend profile the mirrored rectangles are a
+  // drawing cache, not the position command. Prism UI drag clears the
+  // automatic placement bit, records the displacement twice and stores the
+  // four corners of the manually positioned inner rectangle. Resolve these
+  // fields through the same drawing object, never through an absolute offset.
+  function locateConnectedLegendTranslation(outer, object, records){
+    const parent=records.get(object.recordOffset),child=records.get(object.child.recordOffset);
+    if(parent?.size!==30||child?.size!==210||object.flags!==0x0420) return null;
+    const flags=childrenOf(outer,parent).filter(r=>r.type===0x84&&r.size===2);
+    if(flags.length!==1) return null;
+    const data=view(outer.bytes),mode=data.getUint16(flags[0].start,true);
+    if(![0,0x2000].includes(mode)||data.getUint16(child.start+38,true)!==mode) return null;
+    const offsets=[40,48,56,64,104,112,120,128];
+    const translation=[data.getInt32(child.start+40,true),data.getInt32(child.start+44,true)];
+    if(offsets.some(offset=>translation.some((value,axis)=>data.getInt32(child.start+offset+axis*4,true)!==value))) return null;
+    const [left,top,right,bottom]=object.geometry.rectTuple[1];
+    const corners=[left,top,right,top,right,bottom,left,bottom];
+    if(mode===0x2000&&translation.some(Boolean)) return null;
+    if(corners.some((value,index)=>data.getInt32(child.start+72+index*4,true)!==(mode===0x2000?0:value))) return null;
+    return {mode,translation,modeFields:[nativeScalarField(flags[0],0,'uint16'),nativeScalarField(child,38,'uint16')],
+      displacementFields:offsets.flatMap(offset=>[0,1].map(axis=>({axis,field:nativeScalarField(child,offset+axis*4,'int32')}))),
+      cornerFields:corners.map((value,index)=>({axis:index%2,value,field:nativeScalarField(child,72+index*4,'int32')}))};
+  }
+
   function locateLegendPlacement(outer){
     const tree = extractGraphObjectTree(outer);
     const frameGeometry = extractGraphFrameGeometry(tree, extractAxisGeometry(outer));
@@ -4284,17 +4918,80 @@
       return locateDrawingCoordinates(object, records);
     });
     if (targets.some(target => !target)) return null;
-    const first = legends[0].geometry.rectTuple[0];
+    const calibrated = extractCalibratedXYLegendGeometry(outer,extractCalibratedXYMarkerProfile(outer),tree,entries);
+    const translations=calibrated?.sampleOrigin?legends.map(object=>locateConnectedLegendTranslation(outer,object,records)):null;
+    const manualTranslation=translations?.every(item=>item&&item.mode===translations[0]?.mode
+      &&item.translation.every((value,axis)=>value===translations[0].translation[axis]))?translations:null;
+    const first = calibrated?.sampleOrigin || legends[0].geometry.rectTuple[0];
     const unit = CSS_PIXELS_PER_INCH / GRAPHICS_UNITS_PER_INCH;
     const toPixels = value => Number((value * unit).toFixed(4));
     return {
       fields: targets.flat(), unit,
+      ...(calibrated?.sampleOrigin?{manualTranslation}:{}),
       origin: [first[0] - plot[0], first[1] - plot[1]],
       value: {
         offsetX: toPixels(first[0] - plot[0]), offsetY: toPixels(first[1] - plot[1]),
-        plotWidth: frameGeometry.plot.width, plotHeight: frameGeometry.plot.height
+        plotWidth: frameGeometry.plot.width, plotHeight: frameGeometry.plot.height,
+        ...(calibrated?.sampleOrigin ? {anchor:'sample-start'} : {})
       }
     };
+  }
+
+  // The calibrated connected XY sample references have contiguous inner
+  // legend-row rectangles. Their physical center pitch, not the gap around
+  // the largest marker, agrees with the independently rendered PDF samples.
+  function extractCalibratedXYLegendGeometry(outer, profile, tree, entries){
+    if(profile?.component!=='line' || profile.series.length<2 || entries?.length!==profile.series.length) return null;
+    const ordered=entries.slice().sort((a,b)=>a.dataSetIndex-b.dataSetIndex);
+    if(!ordered.every((entry,index)=>entry.visible && entry.dataSetIndex===index
+      && profile.series.some(series=>series.dataSetIndex===index && String(series.plotObjectId)===entry.plotObjectId))) return null;
+    const objects=tree.objects.filter(object=>object.kindCode===12);
+    if(objects.length!==ordered.length) return null;
+    const records=new Map(outer.records.map(record=>[record.offset,record]));
+    const rows=ordered.map(entry=>objects.find(object=>object.recordOffset===entry.recordOffset));
+    if(rows.some(row=>!locateDrawingCoordinates(row,records))) return null;
+    const rects=rows.map(row=>row.geometry.rectTuple[1]);
+    const [left,top,,bottom]=rects[0];
+    const pitch=bottom-top;
+    if(!(pitch>0) || rects.some((rect,index)=>rect[0]!==left || rect[1]!==top+index*pitch || rect[3]!==top+(index+1)*pitch)) return null;
+    // The independently rendered connected Line profiles place the sample
+    // 200 drawing units before the text rectangle (128 sample + 72 gap).
+    // The row center is the sample's vertical reference, not its outer box.
+    const textRects=rows.map(row=>row.geometry.rectTuple[2]);
+    const textLeft=textRects[0]?.[0];
+    const rowPitchPx=pitch * CSS_PIXELS_PER_INCH / GRAPHICS_UNITS_PER_INCH;
+    if(!Number.isFinite(textLeft)||textRects.some((rect,index)=>!rect || rect[0]!==textLeft
+      || rect[1]<rects[index][1] || rect[3]>rects[index][3] || rect[2]<=rect[0])
+      || textLeft-left!==248) return {rowPitchPx};
+    return {rowPitchPx,
+      sampleOrigin:[textLeft-200,(top+bottom)/2]};
+  }
+
+  function seriesLegendLabelIntent(outer, {graphic,text}){
+    // Explicit editing retains the custom bit even for source-equal text.
+    // The independently mirrored visibility bit does not own label provenance.
+    const visibility = resolveSeriesLegendVisibilityRecord(outer,graphic,text,view(outer.bytes));
+    const witnessedProfile = visibility && (visibility.flags & ~0x0200) === 0x0420
+      && [0,0x8000,0x8400].includes(text.objectFlags);
+    return witnessedProfile ? (text.objectFlags === 0x8400 ? 'custom' : 'source') : undefined;
+  }
+
+  function locateSeriesLegendTextLayout(outer, target, labelIntent){
+    const entries = resolveSeriesLegendEntries(outer,tableDirectory(outer));
+    const matches = entries?.filter(item => item.dataSetIndex === target.dataSetIndex
+      && item.plotObjectId === String(target.plotObjectId));
+    if (matches?.length !== 1) return null;
+    const entry = matches[0];
+    if (!['source','custom'].includes(labelIntent)
+      || seriesLegendLabelIntent(outer,entry) !== labelIntent) return null;
+    const objects = extractSeriesLegendObjects(outer);
+    if (!objects?.some(item => item.plotObjectId === entry.plotObjectId && item.visible)) return null;
+    const layout = locateTextLayout(outer,entry.text);
+    return layout ? {...layout,text:entry.text,customFlags:layout.flags} : null;
+  }
+
+  function locateSourceLegendTextLayout(outer, target){
+    return locateSeriesLegendTextLayout(outer,target,'source');
   }
 
   function extractSeriesLegendLabels(outer, _texts, tables = tableDirectory(outer)){
@@ -4304,12 +5001,14 @@
     for(const item of objects){
       if(!item.label) continue;
       const labels = labelsByIndex.get(item.dataSetIndex) || [];
-      labels.push(item.label);
+      const labelIntent = seriesLegendLabelIntent(outer,item);
+      labels.push({ label:item.label, plotObjectId:item.plotObjectId,
+        ...(labelIntent ? {labelIntent} : {}) });
       labelsByIndex.set(item.dataSetIndex, labels);
     }
     return Array.from(labelsByIndex, ([dataSetIndex, labels]) => ({ dataSetIndex, labels }))
       .filter(item => item.labels.length === 1)
-      .map(item => ({ dataSetIndex: item.dataSetIndex, label: item.labels[0] }))
+      .map(item => ({ dataSetIndex: item.dataSetIndex, ...item.labels[0] }))
       .sort((left, right) => left.dataSetIndex - right.dataSetIndex);
   }
 
@@ -4319,6 +5018,20 @@
     if(!objects.length) return false;
     const values = new Set(objects.map(item => item.visible));
     return values.size === 1 ? objects[0].visible : null;
+  }
+
+  function extractSeriesGraphLegendControlCandidate(outer, graphFamilyEvidence){
+    if(graphFamilyEvidence?.family !== 'series' || graphFamilyEvidence?.confidence !== 'compositional'){
+      return null;
+    }
+    const headers = graphChildren(outer).filter(record => record.type === 0x13);
+    if(!headers.length) return null;
+    if(headers.length !== 1 || headers[0].size !== 48) return { status: 'unresolved', reason: 'header-shape' };
+    const header = headers[0];
+    const flags = view(outer.bytes).getUint16(header.start + 26, true);
+    // Keep the candidate separate from item visibility. Only a higher-level
+    // native graph plan with a verified analysis family may interpret it.
+    return { status: 'candidate', recordOffset: header.offset, flags };
   }
 
   // SG03: record-anchored evidence for fields ALREADY decoded above. This is
@@ -4377,6 +5090,8 @@
         } : null;
         axes[name] = {
           range, scale: scaleSources,
+          majorTickSpacing: decoded.axisSemantics?.[name]?.majorTickSpacing
+            ? { mode: { primary: locate(activeRangeSettings, 6, 'u16') } } : null,
           geometry: decoded.axisGeometry?.[name === 'primaryY' ? 'y' : name]?.storedUnits != null
             ? { storedUnits: { primary: discontinuity?locate(summary,42,'u16'):locate(segment,30,'u16') } } : null,
           numberFormat: numberFormat && [122, 134].includes(segment.size)
@@ -4585,10 +5300,14 @@
     const comparisonTable = extractComparisonTable(outer);
     const axisOriginPlacementOnly=resolveSegmentedLowerOrigins(graphObjectTree,axisDiscontinuities,axisGeometry);
     const graphFamilyEvidence = extractGraphFamilyEvidence(outer);
+    const seriesGraphLegendControlCandidate = extractSeriesGraphLegendControlCandidate(outer, graphFamilyEvidence);
     const bodyEvidence = seriesBodyEvidence(outer);
     const pieDisplayFlags = extractPieDisplayFlags(outer);
     const columnPresentation = extractColumnGraphPresentation(outer);
+    const distribution = distributionPresentation(outer, tables, columnPresentation);
     const graphSection = outer.records.find(record => record.type === 0x8012 && record.depth === 1);
+    const markerProfile = extractCalibratedXYMarkerProfile(outer);
+    const legendObjects = extractSeriesLegendObjects(outer, tables);
     const info = {
       sheetName: graphSection ? sectionName(outer, graphSection) : '',
       labels: titles.labels, displayLabels, textObjects: titles.texts,
@@ -4598,7 +5317,9 @@
         ?? null,
       pieDisplayFlags,
       seriesLegendLabels: extractSeriesLegendLabels(outer, titles.texts, tables),
+      seriesLegendObjects: legendObjects?.map(({dataSetIndex,plotObjectId,visible})=>({dataSetIndex,plotObjectId,visible})) ?? null,
       legendVisible: extractSeriesLegendVisibility(outer, tables),
+      seriesGraphLegendControlCandidate,
       axes, axisRanges, axisMinorTicks, axisDiscontinuities, axisScales, axisSemantics, axisNumberFormats,
       axisOrigins: extractAxisOrigins(outer,axisOriginPlacementOnly),
       axisOriginPlacementOnly,
@@ -4623,6 +5344,13 @@
         ...item, fontDirectorySource
       })),
       axisTickLengths: extractAxisTickLengths(outer),
+      calibratedXYTickPaintProfile: extractCalibratedXYTickPaintProfile(outer),
+      calibratedXYMarkerProfile: markerProfile,
+      calibratedXYLegendGeometry: extractCalibratedXYLegendGeometry(outer,markerProfile,graphObjectTree,legendObjects),
+      axisTitlePositions: Object.fromEntries(['xLabel', 'yLabel'].flatMap(role => {
+        const located = locateAxisTitleDistance(outer, role, titles.titleTextObjects, graphObjectTree);
+        return located ? [[role, located.value]] : [];
+      })),
       axisThickness: extractAxisThickness(outer),
       axisFrameGrid: extractAxisFrameGrid(outer),
       cartesianAxisPresentation: extractCartesianAxisPresentation(outer),
@@ -4640,11 +5368,14 @@
       categoricalRowsAsObservations: columnPresentation?.rowsAsObservations === true,
       connectRows: columnPresentation?.connectRows === true,
       columnConnectionGroups: columnPresentation?.connectionGroups || null,
+      columnSummaryConnectionStyle: null,
+      columnSummaryConnectionEnabled: false,
       nativeGraphPresentation: columnPresentation?.presentation || null,
       partsOfWholeGraphType: extractPartsOfWholeGraphType(outer),
-      columnPointMode: extractColumnPointMode(outer),
-      columnPointModes: extractColumnPointModes(outer, tables),
-      boxWhiskerRules: extractBoxWhiskerRules(outer, tables),
+      pieStackWidthFraction: extractPieStackWidthFraction(outer,sourceReferences),
+      columnPointMode: extractColumnPointMode(outer, columnPresentation, distribution),
+      columnPointModes: distribution.pointModes,
+      boxWhiskerRules: distribution.whiskerRules,
       seriesStyleRecordSizes: seriesStyleRecordSizes(outer)
     };
     info.sourceReferences.datasets.forEach(source => {
@@ -4673,9 +5404,26 @@
       const tree = parsePropertyTree(bytes);
       axisProperties = tree;
       info.colors = colorsFromTree(tree);
+      const placement = locateCartesianScaleBarPlacement(outer,tree);
+      if(placement){
+        info.cartesianAxisPresentation = {...info.cartesianAxisPresentation, scaleBars:{
+          ...info.cartesianAxisPresentation.scaleBars, automaticPosition:placement.automaticPosition,
+          ...(Object.keys(placement.manualBars).length ? {bars:placement.manualBars} : {})
+        }};
+      }
       info.seriesStyles = extractSeriesStyles(outer, tree, tables);
+      if(columnPresentation?.summaryConnectionStyle){
+        const verified=extractColumnGraphPresentation(outer,tree);
+        info.columnSummaryConnectionStyle=verified?.summaryConnectionStyle||null;
+        info.columnSummaryConnectionEnabled=verified?.summaryConnectionEnabled===true;
+      }
       info.pieSlices = extractPieSlices(tree);
       info.pieBorder = extractPieBorder(outer, tree);
+    }
+    if(columnPresentation?.summaryConnectionEnabled===true && !info.columnSummaryConnectionStyle){
+      info.columnGraphType='';
+      info.columnGroupLayout=null;
+      info.nativeGraphPresentation=null;
     }
     const identity=locateIdentityReferenceFields(outer,tables);
     info.identityReferencePlotId=identity?.plotObjectId??null;
@@ -4792,15 +5540,15 @@
     return graphInfos;
   }
 
-  const api = Object.freeze({ readNativeScalar, encodeNativeScalar, nativeScalarField, nativeStrokePreset, decodeNativeStrokePreset, locateIdentityReferenceFields, identityPatterns, parseOuter, serializeOuter, parseFontTable, serializeFontTable, appendFontFamilies, parseTextStyle, serializeTextStyle, templateFontDirectory, resolveTextFontReferences, projectSymbolText, extractAxisFontReferences, tableDirectory, axisSegmentsByRole, extractTexts, locateTitleTextLayout, extractAxes, extractAxisRanges, extractAxisMinorTicks, locateAxisMinorTickFields, extractAxisDiscontinuities, locateAxisDiscontinuityFields, hasSegmentedAxes, extractAxisSemantics, extractAxisScales, extractAxisNumberFormats, extractAxisGeometry,
-    extractAxisTextStyles, locateAxisTextStyleFields, extractAxisTickLengths, extractAxisOrigins, extractAxisPresentation, extractObservationPresentation,
+  const api = Object.freeze({ readNativeScalar, encodeNativeScalar, nativeScalarField, nativeStrokePreset, decodeNativeStrokePreset, locateIdentityReferenceFields, identityPatterns, parseOuter, serializeOuter, parseFontTable, serializeFontTable, appendFontFamilies, parseTextStyle, serializeTextStyle, templateFontDirectory, resolveTextFontReferences, projectSymbolText, extractAxisFontReferences, tableDirectory, axisSegmentsByRole, extractTexts, locateTitleTextLayout, extractAxes, extractAxisRanges, extractAxisMinorTicks, locateAxisMinorTickFields, isFullMinorTickCount, extractAxisDiscontinuities, locateAxisDiscontinuityFields, hasSegmentedAxes, extractAxisSemantics, extractAxisScales, extractAxisNumberFormats, extractAxisGeometry,
+    extractAxisTextStyles, locateAxisTextStyleFields, extractAxisTickLengths, extractCalibratedXYTickPaintProfile, locateAxisTitleDistance, extractAxisOrigins, extractAxisPresentation, extractObservationPresentation,
     locateCategoricalSeparatorAxis, categoricalSeparatorRecordPayloads, categoricalSeparatorWidths, extractAxisThickness, locateAxisThicknessRecords, locateInheritedAxisThicknessRecords, locateAxisThicknessModeRecords, locateAxisNumericFields, locateAxisStrokeColorMirrors, locateAxisTickTextColors, locateAxisGridColorMirrors, extractAxisFrameGrid, extractCartesianAxisPresentation, locateCartesianOffsetFields, extractZvalFrame, parsePropertyTree, serializePropertyTree, propertyTreeFields, colorsFromTree,
     extractGraphObjectTree, extractGraphFamilyEvidence, extractComparisonTable, extractComparisonPresentation, extractLegacyOneWayAnalyses,
     extractLegacyAnalysisLineage,
-    extractSeriesStyles, locateSeriesStrokeWidth, locateSeriesFillPatternFields, locateSeriesStyleFields, locateSeriesPlotColorFields, extractPieSlices, extractPieBorder, locatePieBorderFields, extractSeriesPlotModes, extractSeriesConnections, extractGraphPlotOccurrences,
-    extractColumnGraphPresentation, extractColumnGraphType, extractColumnFlipAxes, locateGroupedLayoutStyleFields, seriesColorMirrors, columnIndividualSummaries, columnIndividualSummarySupportsAlternateFlag,
+    extractSeriesStyles, locateSeriesStrokeWidth, locateSeriesFillPatternFields, locateSeriesStyleFields, extractCalibratedXYMarkerProfile, locateSeriesPlotColorFields, extractPieSlices, extractPieBorder, locatePieBorderFields, extractSeriesPlotModes, extractSeriesConnections, extractGraphPlotOccurrences,
+    extractColumnGraphPresentation, extractColumnGraphType, extractColumnFlipAxes, locateGroupedLayoutStyleFields, locateSummaryConnectionVisibility, seriesColorMirrors, columnIndividualSummaries, columnIndividualSummarySupportsAlternateFlag,
     extractPartsOfWholeGraphType, extractColumnPointMode, extractColumnPointModes, extractBoxWhiskerRules,
-    extractSeriesLegendLabels, extractSeriesLegendVisibility, extractSeriesLegendObjects, locateLegendPlacement, locateCartesianFrameResize,
+    extractSeriesLegendLabels, extractSeriesLegendVisibility, extractSeriesLegendObjects, locateSeriesLegendTextLayout, locateSourceLegendTextLayout, locateLegendPlacement, locateCartesianFrameResize, locateCartesianScaleBarPlacement, locateGroupedHeatmapShape,
     selectGraphForTable, extractTemplateGraphs, replaceTemplateGraph, inspect, inspectAll });
   if(typeof module !== 'undefined' && module.exports){
     module.exports = api;

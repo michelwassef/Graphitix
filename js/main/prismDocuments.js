@@ -328,8 +328,11 @@
         if (!window.Shared.notes.importForOwner(tab.id, importedNotes)) return declined('notes-owner-unavailable');
         revision = Number(tab.userRevision) || 0;
       }
-      // Capture the settled owner's canonical state, then copy it before source
-      // storage yields. A user edit during either wait must never enter the baseline.
+      // Import initialization publishes the settled owner, rather than reading
+      // an existing archive checkpoint. The provisional imported payload can
+      // still contain an axis target consumed during the first rendered frame.
+      // Complete the initial publication before copying the immutable baseline.
+      // A user edit during either wait must never enter that baseline.
       const captureReceipt = { captured: false };
       session.persistActiveTabState(tab, {
         reason: 'prism-import-saveback-baseline',
@@ -337,7 +340,7 @@
         snapshotIntent: {
           captureLivePayload: true,
           allowSkipLivePayloadCapture: false,
-          snapshotCapture: true
+          snapshotCapture: false
         },
         captureRenderCache: false,
         captureReceipt
@@ -369,6 +372,18 @@
   // and settled owner capture have both completed.
   function createImportedSourceIdentity(result, tab) {
     const source = result?.prismSourceBinding || {};
+    const computation=tab.dataBindings?.[0]?.computed;
+    let groupedSource=null;
+    if(computation?.kind==='grouped-cell-reduction'){
+      const owners=workspaceState.tabs.filter(owner=>owner.datasetId===tab.datasetId
+        &&owner.dataBindings?.[0]?.groupedReductionOwnerKey===computation.sourceOwnerKey);
+      if(owners.length!==1||owners[0]===tab||!computation.sourceProjection
+        ||owners[0].prismBinding?.tableId!==source.tableId
+        ||owners[0].prismBinding?.dataSheetId!==source.dataSheetId){
+        throw new Error('Missing canonical native grouped reduction source owner.');
+      }
+      groupedSource=owners[0].prismBinding;
+    }
     return {
       dataSheetId: String(source.dataSheetId || result?.prismTableId || ''),
       tableId: String(source.tableId || ''),
@@ -381,12 +396,12 @@
           ? clonePlain(result.prismMeta.prismSourceMap) : null),
       // The store normalizes imported projections (row plans, row IDs,
       // local rows). Capture the actual owned projection, not its input.
-      sourceProjection: result.prismSourceTable?.projection
+      sourceProjection: groupedSource ? clonePlain(computation.sourceProjection) : result.prismSourceTable?.projection
         ? clonePlain(tab.dataBindings?.[0]?.projection || result.prismSourceTable.projection) : null,
-      ...(tab.dataBindings?.[0]?.computed && result.prismSourceTable
-        ? {sourceComputation:clonePlain(tab.dataBindings[0].computed)} : {}),
-      sourceHeader: result.prismSourceTable?.data?.[0] ? result.prismSourceTable.data[0].slice() : null,
-      sourceRowIds: Array.isArray(tab?.dataBindings?.[0]?.projection?.rowPlan?.sourceRowIds)
+      ...(computation && (result.prismSourceTable||groupedSource)
+        ? {sourceComputation:clonePlain(computation)} : {}),
+      sourceHeader: groupedSource ? clonePlain(groupedSource.sourceHeader) : result.prismSourceTable?.data?.[0] ? result.prismSourceTable.data[0].slice() : null,
+      sourceRowIds: groupedSource ? computation.sourceRowIds.slice() : Array.isArray(tab?.dataBindings?.[0]?.projection?.rowPlan?.sourceRowIds)
         ? tab.dataBindings[0].projection.rowPlan.sourceRowIds.slice() : null,
       ...(source.derivedTransform ? { derivedTransform: clonePlain(source.derivedTransform) } : {}),
       ...(source.derivedFrequency ? { derivedFrequency: clonePlain(source.derivedFrequency) } : {}),
@@ -450,8 +465,10 @@
     // Even an unqualified table can have hidden physical columns. Verify
     // preservation of its complete source, not only the rendered view.
     const tableRetentionOnly = !retentionOnly && source.tableRetentionOnly === true;
-    const retainedSourceMatrixHash = (retentionOnly || tableRetentionOnly) && result.prismSourceTable
-      ? await window.Shared.prismDocument.sourceMatrixHash(result.prismSourceTable.data) : null;
+    const retainedMatrix=result.prismSourceTable?.data || (sourceIdentity.sourceComputation?.kind==='grouped-cell-reduction'
+      ? session.linkedDatasetStore.get(tab.datasetId)?.cells : null);
+    const retainedSourceMatrixHash = (retentionOnly || tableRetentionOnly) && retainedMatrix
+      ? await window.Shared.prismDocument.sourceMatrixHash(retainedMatrix) : null;
     if (retentionOnly) savebackProof = null;
     const originalGraphSettingsRef = retainOriginalGraphSettings(descriptorFor(sourceId), result);
     return {
@@ -700,13 +717,17 @@
       if (!component) throw new Error('The selected Prism table is not supported.');
       await callbacks.awaitReady(component, firstOwner.id);
       check();
-      for (const view of views) {
+      const publicationOrder=[...views.filter(view=>!view.groupedReductionPlan),...views.filter(view=>view.groupedReductionPlan)];
+      for (const view of publicationOrder) {
         const type = callbacks.resolveComponent(view?.prismMeta);
         const isSelected = String(view?.tableId || view?.id || '') === String(firstResult.prismTableId || '')
           && String(view?.graphId || '') === String(firstResult.prismGraphId || '');
         if (isSelected || !type) continue;
         check();
-        const result = await callbacks.importTable(file, type, view, token);
+        const sourceView=view.groupedReductionPlan ? views.find(candidate=>candidate.id===view.groupedReductionPlan.sourceViewId) : null;
+        const sourceOwner=sourceView ? ownerByView.get(viewKey(sourceView)) : null;
+        if(view.groupedReductionPlan && !sourceOwner) throw new Error('The grouped Heatmap source was not published.');
+        const result = await callbacks.importTable(file, type, view, token, sourceOwner);
         check();
         const ownerId = String(result?.prismImportOwnerTabId || '');
         if (!result || result.prismImportAccepted === false || !workspaceState.tabs.some(tab => tab.id === ownerId)) {
@@ -740,7 +761,7 @@
   api.bindImportedSourceView = function bindImportedSourceView(file, tab, tableId, sourceTable) {
     if(!file || !tableId || !sourceTable || !workspaceState.tabs.includes(tab)) throw new Error('Missing native source owner or identity.');
     if (!importDocumentIds.has(file)) importDocumentIds.set(file, createId());
-    return session.linkedDatasetStore.importView(tab, {
+    return session.bindImportedSourceView(tab, {
       sourceKey: `${importDocumentIds.get(file)}:${tableId}`,
       data: sourceTable.data, projection: sourceTable.projection, computed:sourceTable.computed
     });
@@ -830,8 +851,8 @@
       } else if(result.prismDerivedGraphPlan){
         throw new Error('The Prism computed graph has no canonical source.');
       }
-      if(result.prismFrequencyGraphPlan){
-        const plan = result.prismFrequencyGraphPlan;
+      if(result.prismHistogramPlan){
+        const plan = result.prismHistogramPlan;
         if(!result.prismSourceTable || tab.type !== 'hist'
           || plan.graphId !== result.prismGraphId
           || plan.sourceSheetId !== result.prismTableId){
@@ -858,17 +879,24 @@
       const controls = window.Main?.domControls;
       const activation = controls?.getActivationSequence?.();
       const activeOwner = () => String(workspaceState?.activeTabId || session?.getActiveTab?.()?.id || '') === String(tab.id);
+      let preparation;
       if (sourceIdentity && typeof prepare === 'function' && activeOwner()) {
         // The ordinary calculation may need the decoded source UUIDs before
         // the immutable saveback baseline exists. Scope that identity to this
         // import, never to the mounted component or a provisional saved tab.
         preparingSource = { ownerToken, identity: sourceIdentity };
         preparingSourceIdentities.set(tab, preparingSource);
-        await prepare({ tabId: tab.id, result });
+        preparation=await prepare({ tabId: tab.id, result });
         assertImportOwner(ownerToken);
+        // A missing calculated report is not loss of the original project.
+        // Retain the immutable source without a proof of complete import.
+        if(preparation?.status==='unavailable'){
+          console.warn('Prism owner report preparation unavailable.',{tabId:tab.id,reason:preparation.reason});
+          operation?.retentionLimitations.add((tab.title||tab.id)+': Imported analysis report could not be calculated ('+preparation.reason+').');
+        }
       }
       const info = result.prismProjectNotes?.find(section => section.kind === 'project');
-      const currentPreparation = (Number(tab.userRevision) || 0) === revision
+      const currentPreparation = preparation?.status!=='unavailable'&&(Number(tab.userRevision) || 0) === revision
         && (activation === undefined || controls?.isActivationCurrent?.(activation) === true);
       const baseline = currentPreparation
         ? await captureImportedTabBaseline(ownerToken, info ? window.Shared.projectNotes.toHtml(info.notes) : null)
@@ -949,7 +977,7 @@
         return { status: 'cancelled', reason: 'import-owner-changed' };
       }
       if (!derivedProjectionComplete
-        && (result.prismDerivedGraphPlan || result.prismFrequencyGraphPlan)) {
+        && (result.prismDerivedGraphPlan || result.prismHistogramPlan)) {
         throw error;
       }
       if (operation?.active && !operation.aborted && isImportOwnerCurrent(ownerToken)) {

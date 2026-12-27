@@ -91,8 +91,7 @@ async function setLockRatio(page, component, checked) {
     const root = active?.type === type
       ? (window.Shared?.workspaceTabs?.getMountedRoot?.(active.id, type) || document.querySelector(`#${pageId}:not([hidden])`))
       : null;
-    const svgBox = root?.querySelector?.('.svgbox') || null;
-    const checkbox = svgBox?.querySelector?.('.resizer-aspect-checkbox') || null;
+    const checkbox = root?.querySelector?.('.resizer-aspect-checkbox') || null;
     if (!checkbox) {
       throw new Error(`Lock ratio checkbox not found for ${type}`);
     }
@@ -148,7 +147,7 @@ async function collectViewportMetrics(page, component) {
       : null;
     const svgBox = root?.querySelector?.('.svgbox') || null;
     const svg = svgBox?.querySelector?.('svg') || null;
-    const checkbox = svgBox?.querySelector?.('.resizer-aspect-checkbox') || null;
+    const checkbox = root?.querySelector?.('.resizer-aspect-checkbox') || null;
     const boxRect = svgBox?.getBoundingClientRect?.() || null;
     const svgRect = svg?.getBoundingClientRect?.() || null;
     const vb = svg?.viewBox?.baseVal || null;

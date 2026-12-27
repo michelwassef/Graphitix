@@ -149,12 +149,13 @@ async function checkMutation(entry, title, modify, reason){
         onRows: rows => ({ rows: rows.length })
       });
       assert.equal(imported?.prismStyle?.whiskerRule, 'percentile10-90');
+      assert.equal(imported.prismMeta.pointMode, 'outliers');
       console.log('PASS Box: verified uniform percentile whiskers');
     }finally{
       fs.rmSync(probe.dir,{recursive:true,force:true});
     }
     await checkMutation(box, 'Box: contradictory percentile whisker mirror',
-      context => setPercentile(context, true), /mixed or unverified percentile whisker rules/i);
+      context => setPercentile(context, true), /mixed or unverified whisker rules/i);
   }
   // Different graphs within the same project must carry independent
   // admission and rendering decisions, even when a sibling is damaged.
@@ -211,8 +212,21 @@ async function checkMutation(entry, title, modify, reason){
       assert.ok(imported.matrix.length>2);
       console.log('PASS Grouped mean/SD point',flipAxes,groupLayout);
     }
-    for(const graphId of ["3AFE9185-8632-416D-A9D7-EC820D33EF63", "D8941807-95F0-4DEC-B93A-BED478853BC4", "077547E7-2227-4461-B3EC-57DC776D9867", "EA14BB46-C64F-406C-8713-72CB226CF886"]){
-      assert.equal(result.prismImportViews.find(view=>view.graphId===graphId)?.prismMeta?.supported,false);
+    for(const [graphId,flipAxes,connected] of [
+      ['3AFE9185-8632-416D-A9D7-EC820D33EF63',false,false],
+      ['D8941807-95F0-4DEC-B93A-BED478853BC4',false,true],
+      ['077547E7-2227-4461-B3EC-57DC776D9867',true,false],
+      ['EA14BB46-C64F-406C-8713-72CB226CF886',true,true]
+    ]){
+      const entry=result.prismImportViews.find(view=>view.graphId===graphId);
+      assert.equal(entry?.prismMeta?.supported,true);
+      assert.equal(entry.prismMeta.graphType,'point');
+      const imported=await global.Shared.tableImport.openFile({
+        files:[Object.assign(new Blob([fs.readFileSync(groupedPointFile)]),{name:'Grouped.prism'})],dataset:{}
+      },{prismGraphId:graphId,suppressPrismBatch:true,renameTab:false,onRows:rows=>({matrix:rows})});
+      assert.equal(imported.prismMeta.flipAxes,flipAxes);
+      assert.equal(imported.prismStyle.groupLayout,'superimposed');
+      assert.equal(imported.prismStyle.pointPlot.connectSummaries===true,connected);
     }
   }
   console.log('PASS shared native-graph admission contract');

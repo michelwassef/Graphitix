@@ -3,6 +3,7 @@ const { test, expect } = require('@playwright/test');
 const HEAVY_HEATMAP_ROWS = 5000;
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForOwnerReady } = require('../../test-support/readiness');
 
 async function activateWelcomeTab(page) {
   await page.evaluate(() => {
@@ -196,6 +197,26 @@ test.describe('Canvas-backed tab previews', () => {
 
     const preview = await captureActiveTabPreview(page);
     await assertCanvasPreview(page, preview, 'box');
+
+    await page.locator(`#workspaceTabsList [data-tab-id="${preview.tabId}"]`).click();
+    await waitForOwnerReady(page, { type: 'box', expectedTabId: preview.tabId, requireIdle: true });
+    const hidden = await page.evaluate(async () => {
+      const session = Main.session;
+      const tab = session.getActiveTab();
+      const config = Main.components.registry[tab.type];
+      const preview = Main.previews.captureWorkspacePreview(config, tab, { reason: 'e2e-hide-pending-canvas' });
+      const pending = Main.previews.awaitPendingCaptures([tab.id]);
+      const accepted = session.setPanelVisibility(tab, 'graph', false);
+      await pending;
+      return { queued: preview?.pendingPng === true, accepted, hidden: !session.readPanelVisibility(tab).graph,
+        markup: tab.previewMarkup, signature: tab.previewSignature, meta: tab.previewMeta };
+    });
+    expect(hidden).toEqual({ queued: true, accepted: true, hidden: true, markup: null, signature: null, meta: null });
+    const button = page.locator(`#workspaceTabsList [data-tab-id="${preview.tabId}"]`);
+    await expect(button).not.toHaveAttribute('data-has-preview', 'true');
+    await page.locator('#workspaceTabsList .workspace-tab.is-welcome').click();
+    await button.hover();
+    await expect(page.locator('.workspace-tab__preview-tooltip')).toBeHidden();
   });
 
   test('large scatter preview uses the actual canvas bitmap', async ({ page }) => {

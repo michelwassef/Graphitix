@@ -114,7 +114,7 @@ def main():
                 return {series,curves};
               };
               const readPowerTicks=()=>[...document.querySelectorAll('#scatterPlot svg text')]
-                .map(element=>element.textContent.trim())
+                .map(element=>(window.Shared?.chartStyle?.readMathText?.(element) ?? element.textContent).trim())
                 .filter(label=>/^10[⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+$/.test(label));
               const initialPowerTicks=readPowerTicks();
               const initialAppearance=captureAppearance();

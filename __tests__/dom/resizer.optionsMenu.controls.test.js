@@ -10,6 +10,27 @@ describe('Shared resizer options menu controls', () => {
 
   beforeEach(harness.setup);
 
+  test('passive layout restoration projects both unzoomed fields without scheduling a redraw', () => {
+    const box = harness.createSvgBox();
+    const onResize = jest.fn();
+    window.Shared.attachResizableBox(box, {
+      componentName: 'hist', tabId: 'tab-a', defaultWidth: 420, defaultHeight: 320,
+      minWidth: 120, minHeight: 90, onResize
+    });
+    const api = box.__sharedResizableBoxApi;
+    api.setZoomLevel(0.75, { mode: 'fit' });
+    expect(api.getZoomLevel()).toBe(0.75);
+    onResize.mockClear();
+    const width = box.querySelector('.resizer-size-width');
+    const height = box.querySelector('.resizer-size-height');
+    api.applySize({ axis: 'both', width: 372, height: 300, forceExact: true, suppressOnResize: true });
+    expect(box.dataset.graphWidthPx).toBe('372');
+    expect(box.dataset.graphHeightPx).toBe('300');
+    expect([width.value, height.value]).toEqual(['372', '300']);
+    expect(onResize).not.toHaveBeenCalled();
+    api.destroy();
+  });
+
   test('creates controls directly in the header without staging a tray inside the graph', () => {
     const box = harness.createSvgBox();
     const frame = document.createElement('div');
@@ -28,17 +49,34 @@ describe('Shared resizer options menu controls', () => {
     box.__sharedResizableBoxApi.destroy();
   });
 
-  test('explicit zoom and manual resizing replace fit intent in the owning session', () => {
+  test('explicit zoom and manual resizing replace fit intent in the owning session', async () => {
     const tab = { id: 'tab-a', type: 'scatter' };
     const record = { runtime: {} };
     window.Shared.workspaceTabs = {
       resolveTab: () => tab,
       ensureSessionRecord: () => record
     };
-    window.Main = { session: { workspaceState: { activeTabId: tab.id } } };
-    window.Shared.undoManager = { record: jest.fn() };
+    const commitTabLayout = jest.fn((owner, layout) => {
+      expect(owner).toBe(tab);
+      owner.layoutState = layout;
+      return true;
+    });
+    window.Main = {
+      session: { workspaceState: { activeTabId: tab.id, tabs: [tab] }, getActiveTab: () => tab, commitTabLayout },
+      domControls: {},
+      components: { registry: { scatter: { applyLayoutState: layout => {
+        window.Shared.resizer.restoreGraphViewState(tab, layout);
+        return true;
+      } } } }
+    };
+    window.Shared.componentLifecycle = { beginRestoreTransaction: () => () => {} };
+    window.Shared.componentLayout = {
+      captureStateFor: () => ({ svgBox: {}, graphView: { ...record.runtime.graphView } }),
+      withTabLayoutOverrides: layout => layout
+    };
     window.Shared.chartStyle = { getDefaultGraphViewScale: () => 0.95 };
     jest.resetModules();
+    require('../../js/shared/undo.js');
     require('../../js/shared/resizer.js');
     const box = harness.createSvgBox();
     box.dataset.workspaceTabId = tab.id;
@@ -53,11 +91,14 @@ describe('Shared resizer options menu controls', () => {
     expect(api.beginUserResize('x')).toBe(true);
     expect(record.runtime.graphView).toEqual({ version: 1, mode: 'manual', zoomLevel: 1.25 });
     api.finishUserResize();
-    const resizeAction = window.Shared.undoManager.record.mock.calls.at(-1)[0];
-    resizeAction.undo();
+    expect(commitTabLayout).toHaveBeenCalledTimes(1);
+    expect(tab.layoutState.graphView).toEqual({ version: 1, mode: 'manual', zoomLevel: 1.25 });
+    expect(await window.Shared.undoManager.undo({ tabId: tab.id })).toBe(true);
     expect(record.runtime.graphView).toEqual({ version: 1, mode: 'fit' });
-    resizeAction.redo();
+    expect(tab.layoutState.graphView).toEqual({ version: 1, mode: 'fit' });
+    expect(await window.Shared.undoManager.redo({ tabId: tab.id })).toBe(true);
     expect(record.runtime.graphView).toEqual({ version: 1, mode: 'manual', zoomLevel: 1.25 });
+    expect(tab.layoutState.graphView).toEqual(record.runtime.graphView);
     api.destroy();
     delete window.Main;
   });
@@ -236,6 +277,10 @@ describe('Shared resizer options menu controls', () => {
     ]);
     expect(menu.querySelector('.resizer-size-width')?.getAttribute('aria-label')).toBe('Graph width in pixels');
     expect(menu.querySelector('.resizer-size-height')?.getAttribute('aria-label')).toBe('Graph height in pixels');
+    for (const field of menu.querySelectorAll('.resizer-size-control-group input')) {
+      expect(field.getAttribute('data-undo-ignore')).toBe('1');
+      expect(field.getAttribute('data-session-ignore-dirty')).toBe('1');
+    }
   });
 
   test('tracks axis-title applicability from the active rendered graph', async () => {

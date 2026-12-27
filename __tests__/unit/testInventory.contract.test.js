@@ -1,5 +1,5 @@
 'use strict';
-const { isGovernedE2ESkip, parseSkipPolicy } = require('../../test-support/skipGovernance.js');
+const { isGovernedE2ESkip, isGovernedJestSkip, parseSkipPolicy } = require('../../test-support/skipGovernance.js');
 
 const path = require('path');
 const fs = require('fs');
@@ -13,8 +13,15 @@ const {
 const { buildFileManifest, validateManifest } = require('../../test-support/testManifest.js');
 const { getScenarioIdsForFile } = require('../../test-support/scenarioCatalog.js');
 const { summarizeTestOrganization, validateTestOrganization } = require('../../test-support/testOrganization.js');
+const { renderInventoryCsv } = require('../../scripts/generate-testing-inventory.cjs');
 
 describe('test inventory static contract', () => {
+  test('generated CSV retains CRLF line endings', () => {
+    const csv = renderInventoryCsv({ manifest: { entries: [] } });
+    expect(csv.endsWith('\r\n')).toBe(true);
+    expect(csv.replace(/\r\n/g, '')).not.toContain('\n');
+  });
+
   test('has no undiscovered Jest-style specs and uses the canonical catalog', () => {
     const inventory = collectStaticInventory(path.resolve(__dirname, '../..'));
 
@@ -28,6 +35,15 @@ describe('test inventory static contract', () => {
     expect(inventory.organization.oversizedLegacyRoot).toEqual([]);
     expect(inventory.organization.oversized.length).toBeGreaterThan(0);
     expect(inventory.patterns.directComponentBootstraps.every(record => record.review)).toBe(true);
+  });
+
+  test('Jest wildcard discovery is rooted in the canonical test tree', () => {
+    const { projects } = require('../../jest.config.js');
+    for (const project of projects) {
+      for (const pattern of project.testMatch.filter(value => value.includes('*'))) {
+        expect(pattern.startsWith('<rootDir>/__tests__/')).toBe(true);
+      }
+    }
   });
 
   test('rejects ungrouped suites even when they are below the oversized limit', () => {
@@ -110,6 +126,8 @@ describe('test inventory static contract', () => {
         });
         if (fileRecord.file.startsWith('e2e/')) {
           expect(isGovernedE2ESkip(match)).toBe(true);
+        } else {
+          expect(isGovernedJestSkip(match, fileRecord.file)).toBe(true);
         }
       }
     }
@@ -117,7 +135,7 @@ describe('test inventory static contract', () => {
 
   test('private witness provisioning distinguishes optional, mandatory and broken inputs', () => {
     const os = require('node:os');
-    const { privateWitnessUnavailable } = require('../../e2e/helpers/privateWitness');
+    const { privateWitnessUnavailable, privateWitnessTest } = require('../../test-support/privateWitness');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'graphitix-witness-'));
     const filename = path.join(directory, 'fixture.prism');
     const original = process.env;
@@ -128,16 +146,47 @@ describe('test inventory static contract', () => {
       delete process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES;
       expect(() => privateWitnessUnavailable('UNRELATED_FLAG')).toThrow(TypeError);
       expect(privateWitnessUnavailable(key)).toBe(true);
+      const registration = Object.assign(() => {}, { skip: () => {} });
+      const policy = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+      expect(privateWitnessTest(registration, key, 'file', policy)).toBe(registration.skip);
+      expect(() => privateWitnessTest(registration, key, 'file', 'not governed')).toThrow(TypeError);
       process.env.GRAPHITIX_REQUIRE_PRIVATE_WITNESSES = '1';
       expect(() => privateWitnessUnavailable(key)).toThrow(key);
+      expect(() => privateWitnessTest(registration, key, 'file', policy)).toThrow(key);
       process.env[key] = filename;
       expect(() => privateWitnessUnavailable(key)).toThrow(key);
       fs.writeFileSync(filename, 'test');
       expect(privateWitnessUnavailable(key)).toBe(false);
+      expect(privateWitnessTest(registration, key, 'file', policy)).toBe(registration);
+      expect(() => privateWitnessTest(registration, key, 'directory', '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Private native reference directory unavailable.')).toThrow(key);
       process.env[key] = directory;
       expect(() => privateWitnessUnavailable(key)).toThrow(key);
     } finally {
       process.env = original;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('discovers bare skip references, conditional aliases, and governed registrations', () => {
+    const os = require('node:os');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'graphitix-skip-ast-'));
+    const filename = 'fixture.test.js';
+    try {
+      fs.writeFileSync(path.join(directory, filename), [
+        'const select = missing ? test : test.skip;',
+        'const alias = test["skip"];',
+        'test.skip("direct", () => {});',
+        'privateWitnessTest(test, "GRAPHITIX_TEST_PRIVATE", "file", "[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.")("native", () => {});',
+        '// test.skip("comment");',
+        'const literal = "test.skip()";',
+        'expect(privateWitnessTest(fakeTest, key, "file", reason)).toBe(fakeTest);'
+      ].join('\n'));
+      const matches = collectSkipDeclarations([filename], directory).files[0].matches;
+      expect(matches.map(match => match.registration)).toEqual([
+        'unreviewed-reference', 'unreviewed-reference', 'direct', 'privateWitnessTest'
+      ]);
+      expect(matches.map(match => isGovernedJestSkip(match, filename))).toEqual([false,false,false,true]);
+    } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
@@ -164,10 +213,13 @@ describe('test inventory static contract', () => {
     const declarations = collectSkipDeclarations(
       ['e2e/prism/prism.automatic-statistical-results.spec.js'], rootDir
     ).files[0].matches;
-    const skip = declarations.find(match => match.line === 72);
-    expect(skip.skipPolicy?.removalGate).toBe('private-native-fixture-provisioning');
-    expect(skip.reasonText).toMatch(/\[skip-policy/);
-    expect(isGovernedE2ESkip(skip)).toBe(true);
+    const skips = declarations.filter(match => match.text === 'test.skip(privateWitnessUnavailable(key),skipReason)');
+    expect(skips.length).toBeGreaterThan(0);
+    for (const skip of skips) {
+      expect(skip.skipPolicy?.removalGate).toBe('private-native-fixture-provisioning');
+      expect(skip.reasonText).toMatch(/\[skip-policy/);
+      expect(isGovernedE2ESkip(skip)).toBe(true);
+    }
   });
 
   test('external fixture policy accepts only a missing fixture path condition', () => {

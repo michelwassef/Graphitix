@@ -144,6 +144,11 @@ for (const component of COMPONENT_CATALOG) {
       expectLayout(layout);
       expect(layout.canonical).toEqual(initial.canonical);
       expect(layout.columns, `${component.type}: keep controls alongside figures on laptop viewports`).toBe(width >= 1024 ? 2 : 1);
+      if (width >= 1024 && ['line', 'scatter', 'box', 'heatmap'].includes(component.type)) {
+        // Fit must account for the complete rendered envelope, including
+        // legends. The authored dimensions are checked separately above.
+        expect(layout.paneScrolls, `${component.type}: Fit must reserve the control panel`).toBe(false);
+      }
       await testInfo.attach(`${component.type}-${width}-layout`, { body: JSON.stringify(layout), contentType: 'application/json' });
       await page.screenshot({ path: testInfo.outputPath(`${component.type}-${width}.png`) });
     }

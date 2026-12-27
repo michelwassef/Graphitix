@@ -151,4 +151,22 @@ describe('shared export projection physical-size contract', () => {
     expect(frame.width).toBeCloseTo(96, 12);
     expect(frame.height).toBeCloseTo(96, 12);
   });
+
+  test('physical scene geometry retains its CSS-pixel size independently of fitted display dimensions', () => {
+    const svg = makeSvg({ viewBox: '0 0 360 420', preserveAspectRatio: 'xMinYMid meet' });
+    svg.dataset.graphContentPhysicalUnit = 'css-px';
+    svg.dataset.graphContentBaseWidth = '360';
+    svg.dataset.graphContentBaseHeight = '380';
+    svg.dataset.graphContentReserveBottom = '40';
+    svg.setAttribute('width', '180');
+    svg.setAttribute('height', '210');
+    const api = window.Shared.exportProjection;
+    const projection = api.resolve(svg);
+    expect(projection.ownerFrame.authority).toBe('physical-scene');
+    expect(projection.logicalToPhysical).toEqual({ x: 1, y: 1, uniform: true });
+    expect(projection.physical).toEqual({ width: 360, height: 420 });
+    expect(projection.pdf).toEqual({ widthPt: 270, heightPt: 315 });
+    svg.removeAttribute('data-graph-content-physical-unit');
+    expect(api.resolve(svg).ownerFrame.authority).not.toBe('physical-scene');
+  });
 });

@@ -36,6 +36,94 @@ describe('Main.components.ensureComponent', () => {
     jest.dontMock('../../js/components/box.js');
   });
 
+  test.each([
+    ['false', () => false],
+    ['throw', () => { throw new Error('injected initialization failure'); }],
+    ['async false', () => Promise.resolve(false)],
+    ['async rejection', () => Promise.reject(new Error('injected initialization failure'))]
+  ].flatMap(([label, ensure]) => [true, false].map(cached => [label, cached, ensure])))(
+    'initialization refusal (%s, cached=%s) never returns a component',
+    async (_label, cached, ensure) => {
+      const component = { ready: false, ensure: jest.fn(ensure) };
+      window.Components = cached ? { box: component } : {};
+      if (!cached) {
+        jest.doMock('../../js/components/box.js', () => {
+          window.Components.box = component;
+          return {};
+        });
+      }
+      try {
+        require('../../js/main/components.js');
+        expect(await window.Main.components.ensureComponent('box')).toBeNull();
+        expect(component.ensure).toHaveBeenCalledTimes(1);
+      } finally {
+        if (!cached) jest.dontMock('../../js/components/box.js');
+      }
+    }
+  );
+
+  test('a late cached initialization cannot certify a superseded owner', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    window.Components = { box: { ensure: () => pending } };
+    window.Main = { session: { workspaceState: { activeTabId: 'a' } } };
+    require('../../js/main/components.js');
+    const result = window.Main.components.ensureComponent('box', { ensureOptions: { tabId: 'a' } });
+    window.Main.session.workspaceState.activeTabId = 'b';
+    finish(true);
+    expect(await result).toBeNull();
+  });
+
+  function bootstrapEnsureFixture(ensure) {
+    const tab = { id: 'a', type: 'box' };
+    const sibling = { id: 'b', type: 'box' };
+    const workspaceState = { activeTabId: tab.id, tabs: [tab, sibling] };
+    const config = { type: 'box', ensure: jest.fn(ensure) };
+    const domControls = {
+      createDomHandles: () => ({}), hideWorkspaceElement: jest.fn(),
+      markWorkspaceInitialized: jest.fn(), ensureDefaultPayload: jest.fn(),
+      getActivationSequence: () => 1, isActivationCurrent: token => token === 1
+    };
+    window.Main = {
+      session: { workspaceState, getActiveTab: () => workspaceState.tabs.find(item => item.id === workspaceState.activeTabId) },
+      components: { registry: { box: config } }, domControls,
+      previews: {}, sessionActions: {}, tabDrag: {}
+    };
+    require('../../js/main/bootstrap.js');
+    window.Main.bootstrap.init(window.Main);
+    return { tab, sibling, config, domControls, workspaceState };
+  }
+
+  test.each([
+    ['false', () => false], ['null', () => null],
+    ['async false', () => Promise.resolve(false)], ['async null', () => Promise.resolve(null)]
+  ])('bootstrap initialization refusal (%s) cannot certify a default workspace', async (_label, ensure) => {
+    const { domControls } = bootstrapEnsureFixture(ensure);
+    await Promise.resolve();
+    expect(domControls.markWorkspaceInitialized).not.toHaveBeenCalled();
+    expect(domControls.ensureDefaultPayload).not.toHaveBeenCalled();
+  });
+
+  test('bootstrap initialization cannot publish a late receipt for a superseded owner', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const { workspaceState, sibling, domControls } = bootstrapEnsureFixture(() => pending);
+    workspaceState.activeTabId = sibling.id;
+    finish(true);
+    await Promise.resolve();
+    expect(domControls.markWorkspaceInitialized).not.toHaveBeenCalled();
+    expect(domControls.ensureDefaultPayload).not.toHaveBeenCalled();
+  });
+
+  test('bootstrap initialization accepts the current owner and preserves synchronous setup', () => {
+    const { tab, config, domControls } = bootstrapEnsureFixture(() => undefined);
+    expect(config.ensure).toHaveBeenCalledWith(expect.objectContaining({
+      tab, tabId: tab.id, type: tab.type, workspaceActivationToken: 1
+    }));
+    expect(domControls.markWorkspaceInitialized).toHaveBeenCalledWith('box', { reason: 'bootstrap-active' });
+    expect(domControls.ensureDefaultPayload).toHaveBeenCalledTimes(1);
+  });
+
   test('returns loaded component synchronously when present globally', () => {
     if (typeof global.window.Components !== 'object') {
       global.window.Components = {};
@@ -166,6 +254,14 @@ describe('Main.components.ensureComponent', () => {
 
     expect(window.Main.components.registry.pca.hasRenderedGraph({ root })).toBe(false);
     expect(pcaHasRenderedGraph).toHaveBeenCalledWith({ root });
+
+    expect(window.Main.components.registry.line.hasRenderedGraph({ root, tabId: 'workspace-4' })).toBe(false);
+    expect(hasRenderableGraphContent).toHaveBeenLastCalledWith(root, {
+      selectors: ['#linePlot'],
+      contentSelectors: ['#lineSvg [data-series]', 'canvas'],
+      allowText: false,
+      owner: { tabId: 'workspace-4', component: 'line' }
+    });
 
     expect(window.Main.components.registry.heatmap.hasRenderedGraph({ root })).toBe(false);
     expect(hasRenderableGraphContent).toHaveBeenLastCalledWith(root, {

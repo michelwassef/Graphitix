@@ -138,6 +138,26 @@ describe('Save format prompt', () => {
     await expect(resultPromise).resolves.toMatchObject({ status: 'cancelled' });
   });
 
+  test('uses readable setting names when a native copy block supplies them', async () => {
+    const pending = prompt.request({
+      prismAvailable: false,
+      blockedResult: {
+        status: 'blocked',
+        reason: 'Prism save is blocked because this import includes unsupported changes.',
+        changes: [{ paths: ['/payload/config/colors/scale/min', '/payload/config/matrixAppearance/colorBarTickCount'],
+          displayPaths: ['quantitative color range', 'color-bar tick count'],
+          guidance: 'Save as .graph to keep the edit.' }]
+      }
+    });
+    const status = document.getElementById('prismSaveFormatPrompt-status');
+
+    expect(status.textContent).toContain('Affected settings: quantitative color range, color-bar tick count.');
+    expect(status.textContent).not.toContain('/payload/config/');
+
+    document.getElementById('prismSaveFormatPrompt').__prismSaveFormatControls.cancel.click();
+    await expect(pending).resolves.toMatchObject({ status: 'cancelled' });
+  });
+
   test('separates native blockers from local viewport preferences', async () => {
     const pending = prompt.request({
       prismAvailable: false,

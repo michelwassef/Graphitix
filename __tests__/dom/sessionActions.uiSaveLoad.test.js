@@ -362,6 +362,27 @@ describe('sessionActions — UI save and load actions', () => {
     expect(context.session.persistActiveTabState).not.toHaveBeenCalled();
   });
 
+  test('append namespaces independent source identities before session hydration', async () => {
+    const sessionActions = installSessionActions();
+    require('../../js/shared/linkedDatasets.js');
+    const data = [['X','Y'],[1,2]];
+    const payload = {type:'line',data,sourceAxes:{version:1,sourceId:'old-xy',revision:4,
+      rowIds:[9,7],columnIds:[1,5],nextRowId:12,nextColumnId:8}};
+    const tabs = [{title:'One',type:'line',payload},{title:'Two',type:'line',payload}];
+    window.Shared.graphArchive.parseFile.mockResolvedValue({source:'graph-archive',session:{tabs,activeIndex:0}});
+    const applySessionData = jest.fn();
+    const context = {
+      Shared:window.Shared, session:{applySessionData,fastClonePayload:value=>JSON.parse(JSON.stringify(value)),
+        markSessionDirty:jest.fn()}, workspaceState:{tabs:[]}, withSessionContext:value=>value
+    };
+    await sessionActions.loadWorkspaceFile(context,{name:'incoming.graph'},{loadMode:'append',fileName:'incoming.graph'});
+    const restored = applySessionData.mock.calls[0][0].tabs.map(tab=>tab.payload.sourceAxes);
+    expect(restored[0]).toEqual(payload.sourceAxes);
+    expect(restored[1]).toMatchObject({revision:0,rowIds:[9,7],columnIds:[1,5],nextRowId:12,nextColumnId:8});
+    expect(restored[1].sourceId).not.toBe(restored[0].sourceId);
+    expect(tabs[1].payload.sourceAxes).toBe(payload.sourceAxes);
+  });
+
   test('loadWorkspaceFile appends tabs when loadMode is append and marks session dirty', async () => {
     const sessionActions = installSessionActions();
     const parsed = {

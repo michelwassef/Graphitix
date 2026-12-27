@@ -104,7 +104,45 @@ test('native single-row SDN categorical summaries render as ordinary symbols and
       await expect(page.locator('#boxGraphType')).toHaveValue('point');
       await expect(page.locator('#boxSummaryCenter')).toHaveValue('both');
       await expect(page.locator('#boxStripObservations')).toBeHidden();
+      // Entered summary values cannot acquire a raw-data quartile convention.
+      const quartile=page.locator('#boxQuartileMethod');
+      await expect(quartile).toBeHidden();
+      await expect(quartile).toBeDisabled();
+      const summaryState=()=>page.evaluate(id=>{
+        const tab=Main.session.workspaceState.tabs.find(t=>t.id===id);
+        const owner=Components.box.__testHooks.getSession(id);
+        return {input:tab.payload.config.inputData,data:tab.payload.data,
+          method:tab.payload.config.quartileMethod||'linear',ownerMethod:owner.state.quartileMethod,
+          stats:tab.payload.config.stats,display:tab.payload.config.summaryDisplay};
+      },t.id);
+      const before=await summaryState();
+      expect(before.input.format.kind).toBe('summary');
+      // Deliberate negative event: a disabled control must not mutate the
+      // entered-summary owner even if a stale change event is delivered.
+      await quartile.evaluate((node,value)=>{
+        node.value=value;
+        node.dispatchEvent(new Event('change',{bubbles:true}));
+      },before.ownerMethod==='prism'?'linear':'prism');
+      await waitForComponentOwnerReady(page,'box',{expectedTabId:t.id,requireIdle:true,requireMountedRoot:true,requirePublished:true});
+      expect(await summaryState()).toEqual(before);
+      await expect(quartile).toBeHidden();
+      await expect(quartile).toBeDisabled();
+      // Both native Grouped sources are admitted as row-oriented ordinary
+      // Column summaries. Every visible summary column must retain its style.
+      expect(t.config.inputData).toMatchObject({layout:'column',orientation:'rows'});
+      const marks = await plot.locator('[data-box-summary-symbol]').evaluateAll(nodes=>nodes.map(node=>({
+        column: Number(node.closest('[data-style-trace]').getAttribute('data-style-trace')),
+        shape: node.getAttribute('data-point-shape')
+      })).sort((a,b)=>a.column-b.column));
+      const columns = Array.from({length:t.config.inputData.datasets},(_,index)=>index);
+      expect(marks.map(mark=>mark.column)).toEqual(columns);
+      expect(Object.keys(t.config.pointStyles).map(Number).sort((a,b)=>a-b)).toEqual(columns);
+      expect(marks.map(mark=>mark.shape)).toEqual(columns.map(column=>t.config.pointStyles[column].shape));
       if(t.title === 'GelComponent-pH'){
+        expect(marks.map(mark=>mark.shape)).toEqual([
+          'circle','square','triangle','triangle-down','diamond',
+          'circle','square','triangle','triangle-down','diamond','asterisk'
+        ]);
         const asterisk = plot.locator('[data-box-summary-symbol][data-point-shape="asterisk"]');
         await expect(asterisk).toHaveCount(1);
         expect((await asterisk.getAttribute('d')).match(/L/g)).toHaveLength(23);

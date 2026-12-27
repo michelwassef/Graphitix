@@ -275,6 +275,293 @@ describe('UI events: Histogram and statistics', () => {
     ).toBeCloseTo(0.55, 6);
   });
 
+  test('Histogram: grid and axes paint above data marks in overlay and panel layouts', async () => {
+    await activateWorkspace('hist');
+    await flushAsyncWork(20);
+
+    const component = window.Components?.hist;
+    const tab = window.Main?.tabs?.getActiveTab?.();
+    expect(component).toBeTruthy();
+    expect(tab).toBeTruthy();
+
+    for (const [plotMode, display] of [
+      ['histogram', 'overlay'],
+      ['density', 'overlay'],
+      ['histogram', 'panels'],
+      ['density', 'panels']
+    ]) {
+      const payload = component.createEmptyPayload();
+      payload.data = [
+        ['Control', 'Treatment'],
+        [38, 41],
+        [42, 46],
+        [50, 55],
+        [62, 70]
+      ];
+      payload.config = {
+        ...(payload.config || {}),
+        plotMode,
+        showGrid: true,
+        seriesLayout: { display, arrangement: 'grid', sharedY: true },
+        ...(plotMode === 'density' ? { distributions: { selected: ['normal'], showPdf: true } } : {})
+      };
+      const reason = `test-hist-layer-order-${plotMode}-${display}`;
+      component.loadFromPayload(payload, {
+        source: reason,
+        tab,
+        tabId: tab.id,
+        skipDraw: true
+      });
+      await component.draw({ reason, tabId: tab.id });
+      await flushAsyncWork(20);
+
+      const svg = document.getElementById('histSvg');
+      expect(svg).toBeTruthy();
+      if (plotMode === 'density') {
+        expect(svg.querySelectorAll('[data-overlay-type="pdf"]').length).toBeGreaterThan(0);
+      }
+      const markSelector = '[data-series-role="hist-trace"], [data-series-role="hist-fill"], '
+        + '[data-series-role="hist-border"], [data-series-role="density-area"], [data-series-role="density-line"], '
+        + '[data-overlay-type], .hist-overlay';
+      if (display === 'overlay') {
+        const children = Array.from(svg.children);
+        const gridIndex = children.findIndex(node => node.getAttribute('data-grid-control') === '1');
+        const dataIndex = children.findIndex(node => node.getAttribute('data-layer') === 'hist-data');
+        const axisIndex = children.findIndex(node => node.getAttribute('data-presentation-part') === 'axis-roles');
+        expect(gridIndex).toBeGreaterThanOrEqual(0);
+        expect(dataIndex).toBeGreaterThan(gridIndex);
+        expect(axisIndex).toBeGreaterThan(dataIndex);
+        const dataLayer = children[dataIndex];
+        const marks = Array.from(svg.querySelectorAll(markSelector));
+        expect(marks.length).toBeGreaterThan(0);
+        expect(marks.every(node => node.closest('[data-layer="hist-data"]') === dataLayer)).toBe(true);
+      } else {
+        const panels = Array.from(svg.querySelectorAll('[data-hist-panel-index]'));
+        expect(panels.length).toBeGreaterThan(0);
+        panels.forEach(panel => {
+          const children = Array.from(panel.children);
+          const gridIndex = children.findIndex(node => node.getAttribute('data-hist-panel-grid') === '1');
+          const dataIndex = children.findIndex(node => node.getAttribute('data-layer') === 'hist-panel-data');
+          const axisIndex = children.findIndex(node => node.getAttribute('data-presentation-part') === 'axis-roles');
+          expect(gridIndex).toBeGreaterThanOrEqual(0);
+          expect(dataIndex).toBeGreaterThan(gridIndex);
+          expect(axisIndex).toBeGreaterThan(dataIndex);
+          const dataLayer = children[dataIndex];
+          const marks = Array.from(panel.querySelectorAll(markSelector));
+          expect(marks.length).toBeGreaterThan(0);
+          expect(marks.every(node => node.closest('[data-layer="hist-panel-data"]') === dataLayer)).toBe(true);
+        });
+      }
+    }
+  });
+
+  test('Histogram: zero density border thickness omits density outlines in overlay and panel layouts', async () => {
+    await activateWorkspace('hist');
+    await flushAsyncWork(20);
+
+    const component = window.Components?.hist;
+    const tab = window.Main?.tabs?.getActiveTab?.();
+    const drawDensity = async (borderWidth, display) => {
+      const payload = component.createEmptyPayload();
+      payload.data = [['Values'], [85], [89], [103], [110], [115], [122], [139], [145]];
+      payload.config = {
+        ...(payload.config || {}),
+        plotMode: 'density',
+        borderWidth,
+        seriesLayout: { display, arrangement: 'grid', sharedY: true }
+      };
+      const reason = `test-hist-density-border-${display}-${borderWidth}`;
+      component.loadFromPayload(payload, {
+        source: reason,
+        tab,
+        tabId: tab.id,
+        skipDraw: true
+      });
+      await component.draw({ reason, tabId: tab.id });
+      await flushAsyncWork(20);
+      return document.getElementById('histSvg');
+    };
+
+    for (const display of ['overlay', 'panels']) {
+      let svg = await drawDensity(0, display);
+      expect(svg.querySelectorAll('[data-series-role="density-area"]').length).toBeGreaterThan(0);
+      expect(svg.querySelectorAll('[data-series-role="density-line"]').length).toBe(0);
+      expect(svg.querySelectorAll('[data-series-role="hist-border"]').length).toBe(0);
+
+      svg = await drawDensity(2.5, display);
+      const lines = Array.from(svg.querySelectorAll('[data-series-role="density-line"]'));
+      expect(lines.length).toBeGreaterThan(0);
+      expect(lines.every(node => Number(node.getAttribute('stroke-width')) > 0)).toBe(true);
+
+      svg = await drawDensity(0, display);
+      expect(svg.querySelectorAll('[data-series-role="density-line"]').length).toBe(0);
+    }
+  });
+
+  test('Histogram: density border width live projection reaches zero without clamping', async () => {
+    await activateWorkspace('hist');
+    await flushAsyncWork(20);
+
+    const component = window.Components?.hist;
+    const tab = window.Main?.tabs?.getActiveTab?.();
+    const payload = component.createEmptyPayload();
+    payload.data = [['Values'], [85], [89], [103], [110], [115], [122], [139], [145]];
+    payload.config = {
+      ...(payload.config || {}),
+      plotMode: 'density',
+      borderWidth: 2,
+      distributions: { selected: ['normal'], showPdf: true },
+      seriesLayout: { display: 'panels', arrangement: 'grid', sharedY: true }
+    };
+    component.loadFromPayload(payload, {
+      source: 'test-hist-density-border-live-zero',
+      tab,
+      tabId: tab.id,
+      skipDraw: true
+    });
+    await component.draw({ reason: 'test-hist-density-border-live-zero', tabId: tab.id });
+    await flushAsyncWork(20);
+
+    const svg = document.getElementById('histSvg');
+    const line = svg.querySelector('[data-series-role="density-line"]');
+    const curve = svg.querySelector('[data-overlay-type="pdf"]');
+    expect(line).toBeTruthy();
+    expect(curve).toBeTruthy();
+    const curveWidth = curve.getAttribute('stroke-width');
+    expect(Number(curveWidth)).toBeGreaterThan(0);
+    expect(Number(line.getAttribute('stroke-width'))).toBeGreaterThan(0);
+    const applied = window.Shared.visualProjection.apply(svg, {
+      component: 'hist',
+      channel: 'trace-border',
+      tabId: tab.id,
+      attributes: { strokeWidth: 0 }
+    });
+    expect(applied).toBe(true);
+    expect(line.getAttribute('stroke-width')).toBe('0');
+    expect(curve.getAttribute('stroke-width')).toBe(curveWidth);
+  });
+
+  test('Histogram: Trace border thickness changes one series unless Scope is Global', async () => {
+    await activateWorkspace('hist');
+    await flushAsyncWork(20);
+
+    const component = window.Components?.hist;
+    const tab = window.Main?.tabs?.getActiveTab?.();
+    expect(component).toBeTruthy();
+    expect(tab).toBeTruthy();
+
+    const closePickers = () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+    };
+
+    for (const [plotMode, display] of [
+      ['histogram', 'overlay'],
+      ['density', 'panels']
+    ]) {
+      const payload = component.createEmptyPayload();
+      payload.data = [
+        ['Control', 'Treatment'],
+        [38, 41],
+        [42, 46],
+        [50, 55],
+        [62, 70],
+        [72, 80]
+      ];
+      payload.config = {
+        ...(payload.config || {}),
+        plotMode,
+        borderWidth: 2,
+        seriesLayout: { display, arrangement: 'grid', sharedY: true }
+      };
+      const reason = `test-hist-border-scope-${plotMode}-${display}`;
+      component.loadFromPayload(payload, {
+        source: reason,
+        tab,
+        tabId: tab.id,
+        skipDraw: true
+      });
+      await component.draw({ reason, tabId: tab.id });
+      await flushAsyncWork(20);
+
+      const borderRole = plotMode === 'density' ? 'density-line' : 'hist-border';
+      const targetRole = plotMode === 'density' ? 'density-area' : 'hist-fill';
+      const readWidth = key => Number(
+        document.querySelector(`#histSvg [data-series-key="${key}"][data-series-role="${borderRole}"]`)
+          ?.getAttribute('stroke-width')
+      );
+      const openTraceToolbar = async key => {
+        const target = document.querySelector(`#histSvg [data-series-key="${key}"][data-series-role="${targetRole}"]`);
+        expect(target).toBeTruthy();
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await flushAsyncWork(5);
+        const toolbar = document.querySelector('.font-toolbar-host--visible [aria-label="Trace"]');
+        expect(toolbar).toBeTruthy();
+        return toolbar;
+      };
+
+      const initial0 = readWidth('col-0');
+      const initial1 = readWidth('col-1');
+      expect(initial0).toBeGreaterThan(0);
+      expect(initial1).toBeGreaterThan(0);
+
+      let toolbar = await openTraceToolbar('col-0');
+      toolbar.querySelector('.shared-border-style-chip')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await flushAsyncWork(5);
+      const pickerInput = document.querySelector('.shared-color-picker[data-visible="1"] input[aria-label="Border thickness"]');
+      expect(pickerInput).toBeTruthy();
+      pickerInput.value = '5';
+      pickerInput.dispatchEvent(new Event('input', { bubbles: true }));
+      pickerInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsyncWork(20);
+      closePickers();
+      await flushAsyncWork(5);
+
+      const scopedPayload = component.getPayload();
+      expect(scopedPayload?.config?.seriesBorderWidths?.['col-0']).toBeCloseTo(5, 6);
+      expect(Number(scopedPayload?.config?.borderWidth)).toBe(2);
+      const scoped0 = readWidth('col-0');
+      const scoped1 = readWidth('col-1');
+      expect(scoped0).toBeGreaterThan(initial0);
+      expect(scoped1).toBeCloseTo(initial1, 6);
+
+      component.loadFromPayload(scopedPayload, {
+        source: `${reason}-reload`,
+        tab,
+        tabId: tab.id,
+        skipDraw: true
+      });
+      await component.draw({ reason: `${reason}-reload`, tabId: tab.id });
+      await flushAsyncWork(20);
+      expect(readWidth('col-0')).toBeCloseTo(scoped0, 6);
+      expect(readWidth('col-1')).toBeCloseTo(scoped1, 6);
+
+      toolbar = await openTraceToolbar('col-0');
+      const scopeSelect = toolbar.querySelector('select');
+      expect(scopeSelect).toBeTruthy();
+      scopeSelect.value = 'global';
+      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsyncWork(5);
+      const canonicalWidthInput = toolbar.querySelector('input[aria-label="Border thickness"]');
+      expect(canonicalWidthInput).toBeTruthy();
+      canonicalWidthInput.value = '3.5';
+      canonicalWidthInput.dispatchEvent(new Event('input', { bubbles: true }));
+      canonicalWidthInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await flushAsyncWork(20);
+
+      const globalPayload = component.getPayload();
+      expect(Number(globalPayload?.config?.borderWidth)).toBeCloseTo(3.5, 6);
+      expect(globalPayload?.config?.seriesBorderWidths).toEqual({});
+      const global0 = readWidth('col-0');
+      const global1 = readWidth('col-1');
+      expect(global0).toBeCloseTo(global1, 6);
+      expect(global0).toBeGreaterThan(scoped1);
+      closePickers();
+      await flushAsyncWork(5);
+    }
+  });
+
   test('Proportion Graph: Load Example populates data', async () => {
     await activateWorkspace('pie');
     const btn = document.getElementById('pieLoadExample');

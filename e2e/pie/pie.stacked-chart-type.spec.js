@@ -22,7 +22,11 @@ test.describe('Pie chart type controls', () => {
     await expect(graphFieldset.locator('#pieStartAngle, #pieBorderColor, #pieBorderWidth')).toHaveCount(0);
     await expect(page.locator('#pieRadialControlState')).toBeHidden();
     await expect(page.locator('.resizer-options-menu #pieShowLegend')).toHaveCount(1);
-    await expect(page.locator('#pieGraphPanel .config-panel > fieldset').filter({ hasText: 'Options' })).toHaveCount(0);
+    const configFieldsets = page.locator('#pieGraphPanel .config-panel > fieldset');
+    await expect(configFieldsets.locator(':scope > legend').filter({ hasText: /^Options$/ })).toHaveCount(0);
+    const stackedOptions = configFieldsets.filter({ has: page.locator('[data-cartesian-axis-presentation-host="pie"]') });
+    await expect(stackedOptions).toHaveCount(1);
+    await expect(stackedOptions).toBeHidden();
     await clickExampleButton(page, PIE, { requireMountedRoot: true });
     const waitForTraceMode = mode => page.waitForFunction(expectedMode => {
       const traces = Array.from(document.querySelectorAll('#piePage:not([hidden]) #piePlot svg [data-pie-trace-mode]'));
@@ -46,7 +50,9 @@ test.describe('Pie chart type controls', () => {
 
     await page.locator('#pieChartType').selectOption('stacked');
     await waitForTraceMode('stacked');
-    const lockRatio = page.locator('#piePage:not([hidden]) .svgbox .resizer-aspect-checkbox');
+    await expect(stackedOptions).toBeVisible();
+    const optionsSummary = page.locator('#pieGraphPanel .resizer-options-summary');
+    const lockRatio = page.locator('#pieGraphPanel .resizer-options-menu .resizer-aspect-checkbox');
     await expect(lockRatio).toBeEnabled();
     await expect(lockRatio).not.toBeChecked();
 
@@ -66,14 +72,15 @@ test.describe('Pie chart type controls', () => {
     expect(stackedPanelLayout.width).toBeCloseTo(initialPanelLayout.width, 0);
     expect(stackedPanelLayout.paletteContained).toBe(true);
 
-    await lockRatio.evaluate(checkbox => {
-      checkbox.checked = true;
-      checkbox.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await optionsSummary.click();
+    await expect(lockRatio).toBeVisible();
+    await lockRatio.check();
     await expect(lockRatio).toBeChecked();
+    await optionsSummary.click();
 
     await page.locator('#pieChartType').selectOption('pie');
     await waitForTraceMode('pie');
+    await expect(stackedOptions).toBeHidden();
     await expect(lockRatio).toBeChecked();
     await expect(lockRatio).toBeDisabled();
     const forcedRadialPreference = await page.evaluate(() => ({
@@ -94,6 +101,7 @@ test.describe('Pie chart type controls', () => {
     await expect(lockRatio).toBeChecked();
     await page.locator('#pieChartType').selectOption('donut');
     await waitForTraceMode('donut');
+    await expect(stackedOptions).toBeHidden();
     const donutPanelLayout = await readPanelLayout();
     expect(donutPanelLayout.width).toBeCloseTo(initialPanelLayout.width, 0);
     expect(donutPanelLayout.paletteContained).toBe(true);

@@ -1,6 +1,84 @@
 'use strict';
 
 const presentation = require('../../js/shared/datasetPresentation.js');
+const sources = require('../../js/shared/linkedDatasets.js');
+
+describe('physical legend occurrence membership', () => {
+  const model = presentation.legendOccurrences;
+  const token = (source, kind, roles) => JSON.stringify(['xy-source-dataset-v1', source, kind, roles]);
+  const key = (roles, native = {}) => model.key({datasetId:token('source','raw',roles)}, native);
+
+  test('independent states follow physical roles, not labels or current order', () => {
+    const a=key([1]), b=key([2]), c=key([3]), d=key([4]);
+    const saved=model.withState(model.withState(model.withState(null,a,'hidden'),b,'absent'),c,'unresolved');
+    const entries=[b,d,a,c].map(occurrenceId=>({label:'Same',occurrenceId}));
+    expect(model.plan(entries,JSON.parse(JSON.stringify(saved))).map(e=>[e.occurrenceId,e.membership,e.legendSlot,e.membershipEditable]))
+      .toEqual([[b,'absent',0,true],[d,'visible',1,true],[a,'hidden',2,true],[c,'unresolved',3,false]]);
+    expect(model.plan([{occurrenceId:d}],saved)[0].explicitMembership).toBeNull();
+    expect(model.withState(saved,a,null)).toEqual({[b]:'absent',[c]:'unresolved'});
+    expect(saved[a]).toBe('hidden');
+  });
+
+  test('distinct native plot occurrences remain distinct; conflicting claims are unresolved', () => {
+    const a=key([1],{sourceId:'dataset',plotObjectId:'0'});
+    const b=key([1],{sourceId:'dataset',plotObjectId:'1'});
+    const conflict=key([2],{sourceId:'other',plotObjectId:'0'});
+    expect(model.plan([{occurrenceId:a},{occurrenceId:b}],{[a]:'hidden'}).map(e=>e.membership)).toEqual(['hidden','visible']);
+    expect(model.plan([{occurrenceId:a},{occurrenceId:a},{occurrenceId:b},{occurrenceId:conflict},{}],null)
+      .map(e=>e.membership)).toEqual(['unresolved','unresolved','visible','unresolved','unresolved']);
+    expect(key([1],{sourceId:'dataset'})).toBeNull();
+    expect(key([2,1])).toBeNull();
+    expect(key([1,1])).toBeNull();
+    expect(model.key({datasetId:token('source','summary',[2,1])})).not.toBeNull();
+    expect(()=>model.normalize({[a]:'unsupported'})).toThrow('Invalid legend occurrence');
+    expect(()=>model.normalize({'Same':'hidden'})).toThrow('Invalid legend occurrence');
+  });
+
+  test('proven source transfer preserves ordered typed roles and dormant requests, rejects collisions', () => {
+    const a=key([1,2]), missing=key([9]);
+    const typed=model.key({datasetId:token('source','summary',[2,1])});
+    const mapped=model.transfer({[a]:'hidden',[typed]:'absent',[missing]:'unresolved'},'source','fork',new Map([[1,7],[2,5]]));
+    const target=model.key({datasetId:token('fork','raw',[5,7])});
+    const targetTyped=model.key({datasetId:token('fork','summary',[5,7])});
+    expect(mapped).toEqual({[target]:'hidden',[targetTyped]:'absent',[missing]:'unresolved'});
+    expect(()=>model.transfer({[a]:'hidden',[target]:'visible'},'source','fork',new Map([[1,7],[2,5]]))).toThrow('Ambiguous');
+    expect(sources.parseXYSourceDatasetId(token('source','raw',[2,1]))).toBeNull();
+  });
+
+  test('authored source and custom text have independent intent even when equal or empty',()=>{
+    const a=key([1]),b=key([2]),c=key([3]);
+    const preferences=model.withText(model.withText(model.withText(null,a,{mode:'source'}),b,{mode:'custom',text:'Same'}),c,{mode:'custom',text:''});
+    const candidates=[{occurrenceId:b,label:'Renamed'},{occurrenceId:c,label:''},{occurrenceId:a,label:'Renamed'}];
+    const legacy=candidates.map(entry=>({...entry,label:'retained imported text'}));
+    expect(model.project(legacy,candidates,null,preferences).map(entry=>entry.label)).toEqual(['Same','','Renamed']);
+    expect(model.project(legacy,candidates,null,model.withText(preferences,a,null)).map(entry=>entry.label)).toEqual(['Same','','retained imported text']);
+    expect(model.project([legacy[0]],[candidates[0],candidates[0]],null,preferences)[0].label).toBe('retained imported text');
+    const transferred=model.transferText(preferences,'source','fork',new Map([[1,7],[2,8]]));
+    expect(transferred).toEqual({[model.key({datasetId:token('fork','raw',[7])})]:{mode:'source'},[model.key({datasetId:token('fork','raw',[8])})]:{mode:'custom',text:'Same'},[c]:{mode:'custom',text:''}});
+    expect(()=>model.normalizeText({[a]:{mode:'source',text:'guessed'}})).toThrow('Invalid legend text intent');
+    expect(()=>model.normalizeText({[a]:{mode:'custom'}})).toThrow('Invalid legend text intent');
+  });
+
+  test('ordinary font tokens follow admitted occurrences and never infer legacy provenance',()=>{
+    const a=key([1],{sourceId:'native::source',plotObjectId:'plot/1'});
+    const b=key([2]), c=key([3]);
+    const aFont=model.fontKey(a), bFont=model.fontKey(b);
+    expect(aFont).not.toContain('::');
+    expect(model.parseFontKey(aFont)).toBe(a);
+    expect(model.parseFontKey('legend-0')).toBeNull();
+    expect(model.parseFontKey('legend-occurrence:%')).toBeNull();
+    const entries=model.plan([b,c,a].map(occurrenceId=>({label:'Same',occurrenceId})),{[c]:'unresolved'});
+    expect(entries.map((entry,i)=>model.resolveFontKey(entry,i,{}))).toEqual([bFont,'legend-1',aFont]);
+    const styles={'legend-0':{fontSize:'12px'},[aFont]:{fontSize:'30px'}};
+    expect(model.resolveFontKey(entries[0],0,styles)).toBe('legend-0');
+    expect(model.resolveFontKey(entries[2],2,styles)).toBe(aFont);
+    expect(model.hasFonts(styles)).toBe(true);
+    const transferred=model.transferFonts(styles,'source','fork',new Map([[1,7],[2,8]]));
+    const remapped=model.fontKey(model.key({datasetId:token('fork','raw',[7])},{sourceId:'native::source',plotObjectId:'plot/1'}));
+    expect(transferred).toEqual({'legend-0':styles['legend-0'],[remapped]:styles[aFont]});
+    expect(()=>model.transferFonts({...styles,[remapped]:{}},'source','fork',new Map([[1,7],[2,8]]))).toThrow('Ambiguous');
+  });
+});
 
 describe('shared dataset presentation contract', () => {
   test.each(['line','scatter'])('ordinary %s raw settings use the shared immutable planner',component=>{
@@ -34,6 +112,33 @@ describe('shared dataset presentation contract', () => {
     const config={prismXYPresentation:['mean-ci']};
     expect(presentation.xyUncertaintyFromRecords(config,'scatter')).toEqual({uncertaintyDisplay:'bars',uncertaintyMetric:'ci'});
     expect(presentation.xyUncertaintyFromRecords(config,'line')).toEqual({uncertaintyDisplay:'band',uncertaintyMetric:'ci'});
+  });
+
+  test.each(['line','scatter'])('%s per-series uncertainty overrides keep only supported semantic fields',component=>{
+    const source={xyUncertaintyDisplay:'bars',xyUncertaintyMetric:'ci',xyUncertaintyConfidenceLevel:.90,
+      connectLines:false,seriesLabel:'retained-ordinary-style'};
+    expect(presentation.normalizeXYSeriesUncertaintyOverride(source,component)).toEqual({
+      xyUncertaintyDisplay:'bars',xyUncertaintyMetric:'ci',xyUncertaintyConfidenceLevel:.90
+    });
+    expect(presentation.normalizeXYSeriesUncertaintyOverride({...source,xyUncertaintyDisplay:'band'},'scatter'))
+      .toEqual({xyUncertaintyMetric:'ci',xyUncertaintyConfidenceLevel:.90});
+    expect(presentation.normalizeXYSeriesUncertaintyOverride({...source,xyUncertaintyMetric:'mixed'},component))
+      .toEqual({xyUncertaintyDisplay:'bars',xyUncertaintyConfidenceLevel:.90});
+  });
+
+  test('per-series uncertainty resolves source identity and keeps dormant modes out of typed summaries',()=>{
+    const record=presentation.normalize([{sourceId:'native',plotObjectId:'plot-1',xyPresentation:'individual'}])[0];
+    const raw=presentation.resolveXYSeriesUncertaintySettings(record,'scatter',{
+      display:'mixed',metric:'mixed',override:{xyUncertaintyDisplay:'bars'},
+      metricOptions:[{value:'sd'},{value:'sem'},{value:'ci'},{value:'range'}]
+    });
+    expect(raw).toMatchObject({sourceDisplay:'individual',sourceMetric:'sd',display:'bars',metric:'sd'});
+    const typed=presentation.resolveXYSeriesUncertaintySettings(record,'line',{
+      schema:{format:{uncertainty:'sd'}},display:'bars',metric:'entered',
+      override:{xyUncertaintyDisplay:'individual',xyUncertaintyMetric:'ci'},
+      metricOptions:[{value:'entered'}]
+    });
+    expect(typed).toMatchObject({display:'bars',metric:'entered',displayOverride:null,metricOverride:null});
   });
 
   test('independent Line uncertainty geometry survives metric edits and legacy migration',()=>{
@@ -79,6 +184,27 @@ describe('shared dataset presentation contract', () => {
     expect(next.prismDatasetPresentation[2]).toEqual(records[2]);
   });
 
+  test('series composition is exact-keyed, independent of source order and reversible',()=>{
+    const keys=['group:0','group:1','group:2'];
+    const styles={'group:0':{fill:'red'},'group:1':{fill:'green'},'group:2':{fill:'blue'}};
+    const apply=(source,changes)=>Object.fromEntries(Object.entries({...source,...Object.fromEntries(Object.entries(changes)
+      .map(([key,patch])=>[key,{...source[key],...patch}]))}).map(([key,style])=>[key,
+        Object.fromEntries(Object.entries(style).filter(([,value])=>value!==undefined))]));
+    expect(presentation.seriesPaintPlan(keys,styles)).toEqual({mode:'roles',keys,editable:true});
+    const enabled=apply(styles,presentation.planSeriesPaintChange(keys,styles,{mode:'series'}));
+    const moved=apply(enabled,presentation.planSeriesPaintChange(keys,enabled,{key:'group:0',position:2}));
+    expect(presentation.seriesPaintPlan(keys,moved).keys).toEqual(['group:1','group:2','group:0']);
+    const saved=JSON.parse(JSON.stringify(moved));
+    expect(presentation.seriesPaintPlan(keys.slice().reverse(),saved).keys).toEqual(['group:1','group:2','group:0']);
+    expect(presentation.seriesPaintPlan([...keys,'group:3'],saved).keys).toEqual(['group:1','group:2','group:0','group:3']);
+    expect(presentation.seriesPaintPlan(['group:0','group:2'],saved).keys).toEqual(['group:2','group:0']);
+    expect(presentation.planSeriesPaintChange(keys,saved,{key:'group:0',position:2})).toEqual({});
+    expect(presentation.planSeriesPaintChange(['group:0','group:0'],saved,{mode:'series'})).toEqual({});
+    expect(apply(saved,presentation.planSeriesPaintChange(keys,saved,{mode:'roles'}))).toEqual(styles);
+    expect(keys).toEqual(['group:0','group:1','group:2']);
+    expect(styles['group:0']).toEqual({fill:'red'});
+  });
+
   test('fit visibility is default-on, exact-keyed, immutable and archive-compatible', () => {
     const original = {'group:0':{fill:'#123456'},'group:1':{fill:'#654321'}};
     const hidden = presentation.withFitCurveVisibility(original,'group:0',false);
@@ -105,7 +231,7 @@ describe('shared dataset presentation contract', () => {
       overlayStyles: { global: { width: 2 }, bySeries: { A: { visible: true }, B: { visible: false } } } };
     const before = JSON.parse(JSON.stringify(config));
     const migrated = presentation.migrateLineGroupStyles(config, ['B', 'A', 'A']);
-    expect(migrated.linePresentationIdentity).toBe(1);
+    expect(migrated.linePresentationIdentity).toBe(2);
     expect(migrated.labelColors).toEqual({'group:0':'#0000ff','group:1':'#ff0000','group:2':'#ff0000'});
     expect(migrated.seriesStyles).toEqual({'group:0':{shape:'circle'},'group:1':{shape:'square'},'group:2':{shape:'square'}});
     expect(migrated.overlayStyles).toEqual({global:{width:2},bySeries:{'group:0':{visible:false},'group:1':{visible:true},'group:2':{visible:true}}});
@@ -113,7 +239,39 @@ describe('shared dataset presentation contract', () => {
     const reopened = JSON.parse(JSON.stringify(migrated));
     expect(presentation.migrateLineGroupStyles(reopened, ['Renamed', 'Renamed', 'A'])).toBe(reopened);
     const native = {...config, prismDatasetIds:['native-id']};
-    expect(presentation.migrateLineGroupStyles(native, ['A'])).toBe(native);
+    expect(presentation.migrateLineGroupStyles(native, ['A'])).toMatchObject({
+      linePresentationIdentity:2,labelColors:{'group:0':'#ff0000'}
+    });
+  });
+
+  test('migrates native Line plot styles to their recorded group slots after reopen', () => {
+    const config = {
+      linePresentationIdentity: 2,
+      prismDatasetPresentation: [
+        { plotObjectId: 'plot-17', order: 1, role: 'dataset-series' },
+        { plotObjectId: 'plot-09', order: 0, role: 'dataset-series' }
+      ],
+      labelColors: { 'plot:plot-17': '#0000ff', 'plot:plot-09': '#ff0000' },
+      seriesStyles: {
+        'plot:plot-17': { fill: '#0000ff', lineStroke: '#0000ff' },
+        'plot:plot-09': { fill: '#ff0000', markerFill: '#ff0000' }
+      },
+      overlayStyles: { bySeries: { 'plot:plot-17': { visible: false } } }
+    };
+    const before = JSON.parse(JSON.stringify(config));
+    const migrated = presentation.migrateLineGroupStyles(config, ['A', 'B']);
+    expect(migrated).toMatchObject({
+      linePresentationIdentity: 2,
+      labelColors: { 'group:0': '#ff0000', 'group:1': '#0000ff' },
+      seriesStyles: {
+        'group:0': { fill: '#ff0000', markerFill: '#ff0000' },
+        'group:1': { fill: '#0000ff', lineStroke: '#0000ff' }
+      },
+      overlayStyles: { bySeries: { 'group:1': { visible: false } } }
+    });
+    expect(config).toEqual(before);
+    const reopened = JSON.parse(JSON.stringify(migrated));
+    expect(presentation.migrateLineGroupStyles(reopened, ['Renamed A', 'Renamed B'])).toBe(reopened);
   });
 
   test('keeps native legend labels with the owner plot identity across normalization and reopen', () => {
@@ -373,5 +531,43 @@ describe('shared dataset presentation contract', () => {
     expect(ambiguous.map(record => record.connectLines)).toEqual([true, true]);
     const patched = presentation.patch(records, { sourceId: 'dataset-a', index: 1 }, { connectLines: false });
     expect(patched.map(record => record.connectLines)).toEqual([true, false]);
+  });
+});
+
+
+describe('ordinary XY style address projection', () => {
+  test('retains the selected style address independently of physical plot provenance', () => {
+    expect(presentation.xySeriesStyleKey({styleKey:'group:1',plotObjectId:0,seriesId:'group:0',datasetIndex:0}))
+      .toBe('group:1');
+    expect(presentation.xySeriesStyleKey({styleKey:'group:0',plotObjectId:15,name:'duplicate'}))
+      .toBe('group:0');
+    expect(presentation.xySeriesStyleKey({styleKey:'group:1',plotObjectId:15,name:'duplicate'}))
+      .toBe('group:1');
+  });
+  test('preserves existing native and raw unprojected address selection', () => {
+    expect(presentation.xySeriesStyleKey({plotObjectId:0,seriesId:'group:2'})).toBe('group:2');
+    expect(presentation.xySeriesStyleKey({seriesId:'group:2',datasetIndex:1})).toBe('group:1');
+    expect(presentation.xySeriesStyleKey({datasetIndex:0})).toBe('group:0');
+    expect(presentation.xySeriesStyleKey({name:'Control'})).toBe('Control');
+    expect(presentation.xySeriesStyleKey()).toBeNull();
+  });
+
+  test('migrates only unambiguous dataset plot styles and refuses conflicting addresses',()=>{
+    const records=[
+      {role:'dataset-series',sourceId:'a',plotObjectId:'10',order:0},
+      {role:'dataset-series',sourceId:'b',plotObjectId:'11',order:1},
+      {role:'derived-curve',sourceId:'fit',plotObjectId:'12',order:2}
+    ];
+    expect(presentation.migratePlotSeriesStyles({
+      'plot:10':{fill:'red'},'plot:12':{fill:'black'},'plot:12|source-row:1':{fill:'blue'}
+    },records)).toEqual({
+      'group:0':{fill:'red'},'plot:12':{fill:'black'},'plot:12|source-row:1':{fill:'blue'}
+    });
+    expect(presentation.migratePlotSeriesStyles({
+      'plot:10':{fill:'red'},'group:0':{fill:'blue'}
+    },records)).toBeNull();
+    expect(presentation.migratePlotSeriesStyles({'plot:10':{}},[
+      {...records[0],order:1},records[1]
+    ])).toBeNull();
   });
 });

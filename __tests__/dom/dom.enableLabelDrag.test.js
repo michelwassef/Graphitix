@@ -320,6 +320,30 @@ describe('Shared.enableLabelDrag', () => {
     expect(entry.to).toEqual(expect.objectContaining({ x: 18, y: 26 }));
   });
 
+  test.each([true, false])('owner accepts or rejects a drag without DOM history (accepted=%s)', accepted => {
+    const { svg, text } = createSvgText();
+    const commitPosition = jest.fn(() => accepted);
+    window.Shared.enableLabelDrag(text, svg, {
+      positionMetrics: { xOrigin: 0, yOrigin: 0, xScale: 100, yScale: 100 },
+      commitPosition
+    });
+    text.dispatchEvent(new window.MouseEvent('mousedown', {
+      bubbles: true, cancelable: true, button: 0, clientX: 100, clientY: 120
+    }));
+    window.dispatchEvent(new window.MouseEvent('mousemove', {
+      bubbles: true, cancelable: true, buttons: 1, clientX: 112, clientY: 134
+    }));
+    expect(commitPosition).not.toHaveBeenCalled();
+    window.dispatchEvent(new window.MouseEvent('mouseup', {
+      bubbles: true, cancelable: true, button: 0, clientX: 112, clientY: 134
+    }));
+    expect(commitPosition).toHaveBeenCalledTimes(1);
+    expect(commitPosition).toHaveBeenCalledWith({ x: 22, y: 34, relX: 0.22, relY: 0.34 });
+    expect(text.getAttribute('x')).toBe(accepted ? '22' : '10');
+    expect(text.getAttribute('y')).toBe(accepted ? '34' : '20');
+    expect(window.Shared.undoManager.recordStateChange).not.toHaveBeenCalled();
+  });
+
   test('committed positions notify owner state on drag, undo, and redo', () => {
     const { svg, text } = createSvgText();
     const onPositionChange = jest.fn();
@@ -678,7 +702,7 @@ describe('Shared.enableLabelDrag', () => {
     expect(window.Shared.undoManager.recordStateChange).not.toHaveBeenCalled();
   });
 
-  test('pointer label drag cancels when its tab deactivates before pointer up', () => {
+  test.each([false, true])('pointer label drag cancels when its tab deactivates before pointer up (prepared=%s)', prepared => {
     const ownerRoot = document.createElement('section');
     ownerRoot.className = 'workspace-page';
     ownerRoot.dataset.workspaceTabId = 'tab-a';
@@ -690,10 +714,12 @@ describe('Shared.enableLabelDrag', () => {
     window.Main = { session: { workspaceState: { activeTabId } } };
     const onPositionChange = jest.fn();
     const onDragEnd = jest.fn();
+    const commitPosition = jest.fn(() => true);
     window.Shared.enableLabelDrag(text, svg, {
       owner: { tabId: 'tab-a' },
       onPositionChange,
-      onDragEnd
+      onDragEnd,
+      ...(prepared ? { commitPosition, positionMetrics: { xOrigin: 0, yOrigin: 0, xScale: 100, yScale: 100 } } : {})
     });
 
     text.dispatchEvent(new window.MouseEvent('mousedown', {
@@ -714,6 +740,11 @@ describe('Shared.enableLabelDrag', () => {
 
     expect(onPositionChange).not.toHaveBeenCalled();
     expect(onDragEnd).not.toHaveBeenCalled();
+    expect(commitPosition).not.toHaveBeenCalled();
+    if(prepared){
+      expect(text.getAttribute('x')).toBe('10');
+      expect(text.getAttribute('y')).toBe('20');
+    }
   });
 
 });

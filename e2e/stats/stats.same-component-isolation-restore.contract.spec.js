@@ -77,7 +77,8 @@ const CASES = [
     }),
     assertVariant: snapshot => {
       expect(snapshot.hasControls).toBe(true);
-      expect(snapshot.hasResultsModel || snapshot.hasReportModel || snapshot.tabHasResultsModel || snapshot.tabHasReportModel, JSON.stringify(snapshot)).toBe(true);
+      expect(snapshot.hasResultsModel && snapshot.hasReportModel && snapshot.tabHasResultsModel && snapshot.tabHasReportModel,
+        JSON.stringify(snapshot)).toBe(true);
     }
   },
   {
@@ -391,7 +392,7 @@ async function computeStats(page, componentCase) {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(active?.id || null, type) || document;
     root.querySelector(computeSelector)?.click();
   }, { type: componentCase.key, computeSelector: componentCase.computeSelector });
-  await page.waitForFunction(({ type, statusSelector }) => {
+  const completion = await page.waitForFunction(({ type, statusSelector }) => {
     const state = window.Main?.session?.workspaceState;
     const active = state?.tabs?.find(tab => tab?.id === state.activeTabId) || null;
     const stats = active?.payload?.config?.stats || null;
@@ -399,15 +400,34 @@ async function computeStats(page, componentCase) {
     if(type === 'box'){
       const version = Number(componentState?.statsLastRunVersion || 0);
       const contextVersion = Number(componentState?.statsContextVersion || 0);
-      if(version > 0 && version === contextVersion && !!(stats?.resultsModel || stats?.reportModel)){
-        return true;
-      }
+      const root = window.Shared.workspaceTabs.getMountedRoot(active.id, 'box');
+      if(version <= 0 || version !== contextVersion
+        || !/Statistics up to date/i.test(String(root?.querySelector(statusSelector)?.textContent || ''))) return false;
+      // Sample completion, not a later incidental payload capture.
+      const owner = window.Components.box.__testHooks.getSession(active.id);
+      const result = owner?.state?.results;
+      return {
+        version, savedVersion: stats?.lastRunVersion || 0,
+        sameSignature: stats?.contextSignature === result?.signature,
+        hasResults: !!stats?.resultsModel,
+        hasReport: !!stats?.reportModel,
+        sameResults: JSON.stringify(stats?.resultsModel) === JSON.stringify(result?.panelModel?.resultsModel),
+        sameReport: JSON.stringify(stats?.reportModel) === JSON.stringify(result?.panelModel?.reportModel)
+      };
     }else if(stats?.resultsModel || stats?.reportModel){
       return true;
     }
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(active?.id || null, type) || document;
     return /Statistics up to date/i.test(String(root.querySelector(statusSelector)?.textContent || ''));
   }, { type: componentCase.key, statusSelector: componentCase.statusSelector }, { timeout: 45_000 });
+  if(componentCase.key === 'box'){
+    const proof = await completion.jsonValue();
+    expect(proof).toMatchObject({
+      savedVersion: proof.version, sameSignature: true, hasResults: true, hasReport: true,
+      sameResults: true, sameReport: true
+    });
+  }
+  await completion.dispose();
   await page.waitForFunction(({ type, resultsSelector }) => {
     const state = window.Main?.session?.workspaceState;
     const active = state?.tabs?.find(tab => tab?.id === state.activeTabId) || null;

@@ -115,7 +115,7 @@ async function openComponentFromWelcome(page, component, options = {}) {
     }
   }
   if (!launched) {
-    const state = await page.evaluate(() => {
+    const state = await page.evaluate(expectedTabId => {
       const workspaceState = window.Main?.session?.workspaceState;
       const active = workspaceState?.tabs?.find(tab => tab?.id === workspaceState.activeTabId) || null;
       return {
@@ -126,7 +126,7 @@ async function openComponentFromWelcome(page, component, options = {}) {
           : [],
         expectedTabId: expectedTabId || null
       };
-    }).catch(() => null);
+    }, expectedTabId).catch(() => null);
     const details = state ? ` ${JSON.stringify(state)}` : '';
     const causeMessage = lastError ? ` Cause: ${lastError.message || String(lastError)}` : '';
     throw new Error(`Failed to open component card: ${component.type}.${details}${causeMessage}`);
@@ -200,6 +200,33 @@ async function waitForDocumentOpenComplete(page, timeoutMs = 120_000) {
   }
 }
 
+// Opening a replacement archive must establish a new document, not merely
+// observe that the existing workspace has no active document operation.
+async function openReplacementWorkspaceArchive(page, filePath, timeoutMs = 120_000) {
+  const previousTabs = await page.evaluateHandle(() => window.Main.session.workspaceState.tabs);
+  const confirmReplacement = async dialog => {
+    if (dialog.type() === 'confirm' && dialog.message() === 'This will replace your current workspace tabs. Continue without saving first?') {
+      await dialog.accept();
+    } else {
+      await dialog.dismiss();
+    }
+  };
+  page.on('dialog', confirmReplacement);
+  try {
+    await page.locator('#workspaceSessionInput').setInputFiles(filePath);
+    await page.waitForFunction(({ previous, name }) => {
+      const state = window.Main.session.workspaceState;
+      const graphs = state.tabs.filter(tab => !tab.isWelcome);
+      return state.tabs !== previous && state.sessionFileName === name
+        && graphs.length > 0 && graphs.every(tab => tab.loadedFromArchive === true);
+    }, { previous: previousTabs, name: path.basename(filePath) }, { timeout: timeoutMs });
+    await waitForDocumentOpenComplete(page, timeoutMs);
+  } finally {
+    page.off('dialog', confirmReplacement);
+    await previousTabs.dispose();
+  }
+}
+
 module.exports = {
   COMPONENT_MATRIX,
   clickExpectedExampleButton,
@@ -210,6 +237,7 @@ module.exports = {
   installOwnerPayloadDriver,
   maybeHandleDuplicatePrompt,
   openComponentFromWelcome,
+  openReplacementWorkspaceArchive,
   waitForActiveComponentLaunch,
   waitForDocumentOpenComplete
 };

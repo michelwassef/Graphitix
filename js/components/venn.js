@@ -287,13 +287,16 @@
   };
 
   const formatSharedPValue = value => {
-    const formatter = Shared.pValueFormatter?.format
-      || Shared.formatters?.formatPValue
-      || Shared.formatPValue;
     const scientific = Shared.statsReporting?.getPValueFormatScientific?.({
       target: state.ui.significanceResults || global.document?.getElementById?.('significanceResults') || null,
       tabId: getVennProjectionTabId() || null
     }) === true;
+    if(typeof Shared.statsReporting?.formatPValueNumber === 'function'){
+      return Shared.statsReporting.formatPValueNumber(value, { scientific });
+    }
+    const formatter = Shared.pValueFormatter?.format
+      || Shared.formatters?.formatPValue
+      || Shared.formatPValue;
     if(typeof formatter === 'function'){
       return formatter(value, { scientific, forceScientific: scientific });
     }
@@ -385,15 +388,82 @@
     return fallback ?? formatSharedPValue(numeric);
   }
 
-  function markVennSignificanceResultsStale(reason = 'venn-significance-level-change'){
-    Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', projectedVennSession || getActiveVennSessionForState());
+  function projectVennScientificControls(owner){
+    if(!isVennSessionActiveForModuleState(owner)) return;
+    const payload = owner.state.snapshot?.payload;
+    if(state.ui.inputs?.caseSensitive) state.ui.inputs.caseSensitive.checked = !!payload?.config?.caseSensitive;
+    if(state.ui.totalGenesInput) state.ui.totalGenesInput.value = payload?.analysis?.totalGenes ?? '';
+    ensureVennStatsInferenceControls()?.refresh?.();
+    syncVennPlotStatsControlAvailability();
+  }
+
+  function commitVennScientificSettings(owner, patch, reason, {inference} = {}){
+    if(!isVennSessionActiveForModuleState(owner)) return false;
+    const changesCase = Object.hasOwn(patch, 'caseSensitive');
+    const changesUniverse = Object.hasOwn(patch, 'totalGenes');
+    const changesInference = inference !== undefined;
+    const read = () => {
+      const payload = owner.state.snapshot?.payload;
+      return {
+        ...(changesCase ? {caseSensitive: !!payload?.config?.caseSensitive} : {}),
+        ...(changesUniverse ? {totalGenes: payload?.analysis?.totalGenes ?? ''} : {}),
+        ...(changesInference ? {inference: Shared.statsInference.captureTabState(owner.tabId)} : {})
+      };
+    };
+    const accepted = Shared.componentLifecycle.statsCalculation.commitSettings('venn', owner, {
+      read, next: {...patch, ...(changesInference ? {inference} : {})},
+      isLive: () => getVennSession(owner.tabId, {reason}, {create: false}) === owner,
+      selectConfig: config => changesCase && Object.hasOwn(config, 'caseSensitive')
+        ? {caseSensitive: config.caseSensitive} : {},
+      configChange: changesCase ? {caseSensitive: patch.caseSensitive} : {},
+      ...(changesUniverse ? {
+        selectAnalysis: analysis => Object.hasOwn(analysis, 'totalGenes') ? {totalGenes: analysis.totalGenes} : {},
+        analysisChange: {totalGenes: patch.totalGenes}
+      } : {}),
+      ...(changesInference ? Shared.statsInference.ownedFields(inference) : {}),
+      label: 'venn:analysis-setting', scope: 'vennStats', reason, outputKeys: [],
+      preparePayload(payload){
+        return {...payload, analysis: {...payload.analysis, lastSignificance: null,
+          significancePanelModel: normalizeVennSignificancePanelModel()}};
+      },
+      project(_value, _phase, prepared){
+        const analysis = prepared.payload.analysis;
+        owner.state.snapshot = cloneVennSessionSnapshot({...owner.state.snapshot,
+          payload: prepared.payload, totalGenes: analysis.totalGenes ?? '', lastSignificance: null,
+          significanceHtml: '', significanceModel: analysis.significancePanelModel});
+        owner.results = createVennResultsStateForPatch(owner.results, analysis, {
+          lastSignificance: null, significancePanelModel: analysis.significancePanelModel
+        });
+        if(owner.state.runtime){
+          owner.state.runtime = cloneVennRuntimeSnapshot({
+            ...owner.state.runtime,
+            analysis: {...owner.state.runtime.analysis, lastSignificance: null,
+              significancePanelModel: analysis.significancePanelModel},
+            ui: {...owner.state.runtime.ui, totalGenes: analysis.totalGenes ?? ''}
+          });
+        }
+        if(changesCase){
+          for(const kind of ['go', 'string', 'goSpecies', 'stringSpecies', 'analysisSpecies', 'species']){
+            invalidateVennAnalysisRequest({tabId: owner.tabId, session: owner}, kind, reason);
+          }
+        }
+        if(isVennSessionActiveForModuleState(owner)) invalidateVennSignificance(owner);
+      },
+      afterCommit(){
+        scheduleVennDrawForSession(owner, {reason, ...(changesCase ? {mode: 'lists'} : {}),
+          renderImpact: changesCase ? 'analysis' : 'paint'});
+      }
+    });
+    if(!accepted) projectVennScientificControls(owner);
+    return accepted;
+  }
+
+  function invalidateVennSignificance(owner){
     state.analysis.lastSignificance = null;
     state.analysis.significancePanelModel = null;
     Shared.statsReporting.markPanelStale(state.ui.significanceResults);
-    syncVennPlotStatsControlAvailability();
-    if(state.ui.statsStatus){ state.ui.statsStatus.textContent = Shared.componentLifecycle.statsCalculation.invalidationMessage('venn', projectedVennSession || getActiveVennSessionForState()); }
-    captureVennSessionStateFromActive(projectedVennSession, { reason });
-    requestScheduledDraw('venn-significance-stale', null, { renderImpact: 'paint' });
+    projectVennScientificControls(owner);
+    if(state.ui.statsStatus){ state.ui.statsStatus.textContent = Shared.componentLifecycle.statsCalculation.invalidationMessage('venn', owner); }
   }
 
   function hasCurrentVennSignificance(){
@@ -452,7 +522,11 @@
       method: 'holm',
       source: 'venn-stats-inference',
       compact: true,
-      onChange: markVennSignificanceResultsStale
+      commit: ({next, tabId, reason}) => {
+        const owner = getActiveVennSessionForState();
+        if(owner?.tabId !== tabId) return false;
+        return commitVennScientificSettings(owner, {}, reason, {inference: next});
+      }
     });
     return host.__vennStatsInferenceController;
   }
@@ -1667,45 +1741,42 @@
     };
   }
 
-  function createClearedVennResultsState(activeResultsTab = 'go', options = {}){
-    const preservedOverlay = options && Object.prototype.hasOwnProperty.call(options, 'stringOverlay')
-      ? normalizeStringOverlayModel(options.stringOverlay)
-      : normalizeStringOverlayModel();
-    return createDefaultVennResultsState({
-      goResult: null,
-      goFormatted: [],
-      goOrganism: '',
-      goPerformed: false,
-      activeResultsTab: normalizeAnalysisResultsTab(activeResultsTab),
-      stringSvg: '',
-      stringEnrichment: null,
-      stringOverlay: preservedOverlay,
-      stringPerformed: false,
-      lastSignificance: null,
-      significancePanelModel: {}
-    });
-  }
-
-  function createClearedVennAnalysisPatch(activeResultsTab = 'go', options = {}){
-    return createVennAnalysisPayloadFromResults(createClearedVennResultsState(activeResultsTab, options), {
-      activeResultsTab: normalizeAnalysisResultsTab(activeResultsTab),
-      goLimit: 5,
-      stringLimit: 5
-    });
-  }
-
-  function clearVennSessionAnalysisResults(reason = 'venn-analysis-clear', options = {}){
-    const owner = getActiveVennSessionForState();
-    if(!owner?.tabId){
-      return false;
+  // Service result mirrors are projections of an accepted owner endpoint.
+  // Do not repaint the other service or touch the independent significance
+  // result when one GO/STRING stage settles.
+  function projectVennServiceResultFields(kind,results){
+    if(kind==='go'){
+      state.analysis.lastGOResult=results.lastGOResult;
+      state.analysis.lastGOFormatted=results.lastGOFormatted.slice();
+      state.analysis.lastGOOrganism=results.lastGOOrganism;
+      state.analysis.goPerformed=!!results.goPerformed;
+    }else{
+      state.analysis.lastStringSVG=results.lastStringSVG||'';
+      state.analysis.lastStringEnrichment=results.lastStringEnrichment;
+      state.analysis.stringPerformed=!!results.stringPerformed;
     }
-    const activeResultsTab = normalizeAnalysisResultsTab(state.analysis.activeResultsTab || owner.results?.activeResultsTab || 'go');
-    owner.results = createClearedVennResultsState(activeResultsTab, options);
+    state.analysis.activeResultsTab=results.activeResultsTab;
+  }
+
+  function clearVennSessionAnalysisResults(owner, reason){
+    const api = global.Main?.session;
+    if(!owner?.tabId || !isVennSessionActiveForModuleState(owner)) return false;
+    const receipt = api?.captureDerivedPublicationOwner?.(getVennTabById(owner.tabId));
+    if(!receipt) return false;
+    // GO/STRING results depend on the selected region. Significance depends
+    // on counts, and the region, result-tab and overlay settings are user
+    // choices. Do not clear any of those through a result publication.
+    const patch = {
+      goResult: null, goFormatted: [], goOrganism: '', goPerformed: false,
+      stringSvg: '', stringEnrichment: null, stringPerformed: false
+    };
+    const next = createVennResultsStateForPatch(owner.results, receipt.tab.payload?.analysis, patch);
+    const fields = Object.fromEntries(Object.entries(patch).map(([key,value]) => [`analysis.${key}`,value]));
+    if(!api.publishDerivedTabPayload(receipt, fields, { reason, acceptUnchanged: true })) return false;
+    owner.results = next;
     owner.updatedAt = Date.now();
-    return updateTabAnalysisPayload(owner.tabId, createClearedVennAnalysisPatch(activeResultsTab, options), {
-      reason,
-      origin: 'user'
-    });
+    for(const kind of ['go','string']) invalidateVennAnalysisRequest({ tabId: owner.tabId, session: owner }, kind, reason);
+    return true;
   }
 
   function createDefaultVennDurableState(source = {}){
@@ -2080,29 +2151,18 @@
 
   function getVennDeactivationSession(tab, meta = {}){
     const tabId = getVennDeactivationTabId(tab, meta);
-    const activeSession = getActiveVennSessionForState();
-    const activeTabId = getVennProjectionTabId() || activeSession?.tabId || null;
-    if(tabId && activeTabId && String(tabId) !== String(activeTabId)){
-      return getVennSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'venn-deactivate-target-session' }, { create: false });
-    }
-    return activeSession || (tabId ? getVennSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'venn-deactivate-active-session' }, { create: false }) : null);
+    return tabId ? getVennSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'venn-deactivate-target-session' }, { create: false }) : null;
   }
 
   function captureVennSessionForDeactivation(tab, meta = {}){
     const tabId = getVennDeactivationTabId(tab, meta);
-    const activeSession = getActiveVennSessionForState();
-    const activeTabId = getVennProjectionTabId() || activeSession?.tabId || null;
     const targetSession = getVennDeactivationSession(tab, meta);
-    if(tabId && activeTabId && String(tabId) !== String(activeTabId)){
-      debugLog('inactive-tab deactivate skipped active mirror capture', {
-        tabId,
-        activeTabId,
-        reason: meta?.reason || 'venn-deactivate-capture'
+    // Deactivation is ordered against the outgoing DOM, not the incoming
+    // workspace selection. Never capture through an incoming owner lookup.
+    if(targetSession && targetSession.tabId === tabId && ownsVennProjection(targetSession)){
+      captureVennSessionStateFromActive(targetSession, {
+        ...(meta || {}), outgoingProjection: true, reason: meta?.reason || 'venn-deactivate-capture'
       });
-      return targetSession;
-    }
-    if(targetSession){
-      captureVennSessionStateFromActive(targetSession, { ...(meta || {}), reason: meta?.reason || 'venn-deactivate-capture' });
     }
     return targetSession;
   }
@@ -2392,6 +2452,30 @@
     return patchVennVisualState(owner, { labelPositions: nextPositions }, meta);
   }
 
+  function commitVennLabelPosition(owner, key, value){
+    const tab = global.Main.session.workspaceState.tabs.find(item => item.id === owner?.tabId);
+    if(!tab || !owner?.state) return false;
+    const reason = 'venn-title-position';
+    return Shared.styleUndo.commitStyleLabelPosition({
+      tab, key, value,
+      read: () => normalizeVennLabelPositions(owner.state.labelPositions)[key] ?? null,
+      isLive: () => vennSessionsByTabId.get(owner.tabId) === owner,
+      captureInitialPayload: () => getVennGraphPayload({ tab, tabId: owner.tabId }),
+      project(next){
+        const positions = normalizeVennLabelPositions({ ...normalizeVennLabelPositions(owner.state.labelPositions), [key]: next });
+        patchVennVisualState(owner, { labelPositions: positions }, { reason });
+        if(owner.state.snapshot && typeof owner.state.snapshot === 'object'){
+          owner.state.snapshot.payload = cloneVennPayload(tab.payload);
+        }
+        if(isVennSessionActiveForModuleState(owner)) Shared.graphPresentationToolbar?.refresh?.();
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('venn', { tabId: owner.tabId, reason });
+        if(isVennSessionActiveForModuleState(owner)) scheduleVennDrawForSession(owner, { reason, renderImpact: 'layout', userInitiated: true, silentOverlay: true });
+      }
+    });
+  }
+
   function captureVennResultsStateFromActive(session = null){
     const owner = ensureVennSessionOwnershipShape(session);
     if(owner?.tabId && !isVennSessionActiveForModuleState(owner)){
@@ -2424,7 +2508,7 @@
       || ''
     ).trim();
     const activeTabId = getVennActiveTabId();
-    if(ownerTabId && ((activeTabId && ownerTabId !== activeTabId) || (rootTabId && ownerTabId !== rootTabId))){
+    if(!ownsVennProjection(shaped) || (!meta.outgoingProjection && activeTabId && ownerTabId !== activeTabId)){
       shaped.updatedAt = Date.now();
       debugLog('session capture skipped for inactive or mismatched Venn owner', {
         reason: meta?.reason || 'venn-capture-owner-guard',
@@ -2436,7 +2520,8 @@
     }
     const snapshot = captureVennSnapshot({
       tabId: shaped.tabId,
-      skipDomRebind: true
+      skipDomRebind: true,
+      forceLive: meta.outgoingProjection === true
     });
     const runtime = captureVennRuntimeStateSnapshot(shaped);
     const notes = captureVennNotesMirror();
@@ -2464,7 +2549,7 @@
     const normalized = createDefaultVennResultsState(results || {});
     state.analysis.lastGOResult = normalized.lastGOResult;
     state.analysis.lastGOFormatted = normalized.lastGOFormatted.slice();
-    state.analysis.lastGOOrganism = normalized.lastGOOrganism || 'hsapiens';
+    state.analysis.lastGOOrganism = normalized.lastGOOrganism;
     state.analysis.goPerformed = !!normalized.goPerformed;
     state.analysis.lastStringSVG = normalized.lastStringSVG || '';
     state.analysis.lastStringEnrichment = normalized.lastStringEnrichment;
@@ -2512,12 +2597,16 @@
       notesState.control.setOpen(!!notesState.open);
     }
     withVennSessionProjection(() => {
+      // Runtime-only state (including species detection results) must be
+      // projected from this owner before applying its graph snapshot. The
+      // snapshot refresh can capture the active runtime again.
+      applyVennRuntimeStateSnapshot(durable.runtime, shaped);
       if(durable.snapshot?.payload && state.ui.inputs){
         applyVennSnapshot({
           ...durable.snapshot,
+          ...(durable.runtime?.ui || {}),
+          fileName: durable.fileName,
         });
-      }else if(durable.runtime){
-        applyVennRuntimeStateSnapshot(durable.runtime, shaped);
       }
       applyVennResultsStateToActive(shaped.results || {}, shaped);
     });
@@ -2527,6 +2616,7 @@
     state.labelPositions = cloneSimple(durable.labelPositions) || state.labelPositions || { title: null };
     state.ui.lockRatioPrevious = durable.lockRatioPrevious;
     state.drawPending = durable.drawPending === true;
+    shaped.cache.projectedRoot = state.ui.root;
     if(!state.ui.root && shaped.root){
       state.ui.root = shaped.root;
     }
@@ -2537,13 +2627,13 @@
   function bindVennSessionForTab(tabLike = null, meta = {}, options = {}){
     const tabId = normalizeVennSessionTabId(tabLike, meta);
     if(!tabId){ return null; }
-    if(projectedVennSession && projectedVennSession.tabId && projectedVennSession.tabId !== tabId){
-      captureVennSessionStateFromActive(projectedVennSession, {
-        reason: meta?.reason || 'venn-session-switch-capture'
-      });
-    }
+    const previousProjection = projectedVennSession;
     const session = getVennSession(tabId, { ...(meta || {}), tabId, reason: meta?.reason || 'venn-session-bind' }, { create: true });
     if(!session){ return null; }
+    if(previousProjection && previousProjection !== session){
+      previousProjection.cache.projectedRoot = null;
+      session.cache.projectedRoot = null;
+    }
 
     // Bind the owner compatibility bridge before hydrating or projecting it.
     // Hydration helpers may consult the component's projected owner, and the
@@ -2555,11 +2645,12 @@
     }
     bindVennLayoutManagerForSession(session);
 
+    let hydratedOwner = false;
     const activeWorkspaceTabId = String(global.Main?.session?.workspaceState?.activeTabId || '').trim();
     if(options.apply === true && activeWorkspaceTabId === tabId && session.cache.ownerPayloadHydrated !== true){
       const ownerPayload = getVennWorkspaceTab(tabId)?.payload || null;
       if(ownerPayload && typeof ownerPayload === 'object'){
-        hydrateVennSessionFromPayload(ownerPayload, {
+        hydratedOwner = !!hydrateVennSessionFromPayload(ownerPayload, {
           ...(meta || {}),
           tabId,
           reason: meta?.reason || 'venn-session-bind-payload-hydrate'
@@ -2569,7 +2660,7 @@
     const root = meta?.root || resolveVennRoot(tabLike || tabId || null) || session.root || null;
     session.root = root || session.root || null;
     session.refs.root = root || session.refs.root || null;
-    if(options.apply === true){
+    if(options.apply === true && (hydratedOwner || previousProjection !== session || session.cache.projectedRoot !== state.ui.root)){
       applyVennSessionStateToActive(session, options);
     }
     syncVennSessionRefsFromActive(session);
@@ -3105,9 +3196,15 @@
     const requestedTabId = String(tabId || '').trim();
     if(!requestedTabId){ return true; }
     const activeTabId = getVennActiveTabId();
-    const rootTabId = getVennRootTabId();
     return (!activeTabId || activeTabId === requestedTabId)
-      && (!rootTabId || rootTabId === requestedTabId);
+      && ownsVennProjection(getVennSession(requestedTabId, {}, { create: false }));
+  }
+
+  function ownsVennProjection(session){
+    if(!session || projectedVennSession !== session || !state.ui.root) return false;
+    const rootTabId = getVennRootTabId();
+    return (!rootTabId || rootTabId === session.tabId)
+      && (!session.root || session.root === state.ui.root);
   }
 
   function getStoredVennPayloadForTab(tabId = null){
@@ -3207,17 +3304,7 @@
       inputs.borderWidth.value = String(clampNumber(style.borderWidth, Number(defaultStyle.borderWidth), 0));
     }
     if(inputs.borderWidthVal){ inputs.borderWidthVal.textContent = formatVennBorderWidthDisplay(inputs.borderWidth?.value); }
-    const fontBase = style.fontsize !== undefined && style.fontsize !== null
-      ? style.fontsize
-      : defaultStyle.fontsize;
-    if(inputs.fontsize){
-      if(inputs.fontsize.dataset){
-        inputs.fontsize.dataset.fontBasePt = String(fontBase);
-      }
-      const fontInfo = resolveFontInfo(fontBase);
-      inputs.fontsize.value = Number.isFinite(fontInfo?.pt) ? fontInfo.pt : inputs.fontsize.value;
-      chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, fontInfo, input: inputs.fontsize });
-    }
+    projectVennFontSize(inputs, style.fontsize ?? defaultStyle.fontsize);
     applyUpSetStyleToActive(style.upset);
     if(style.labelPositions){
       state.labelPositions = normalizeVennLabelPositions(style.labelPositions);
@@ -4967,10 +5054,6 @@
     }
     const inputs = ensureInputs?.() || state.ui.inputs || {};
     const fontInput = inputs.fontsize || state.ui.inputs?.fontsize || getVennNodeById('fontsize');
-    if(fontInput && fontInput.dataset && typeof fontInput.dataset.fontBasePt === 'undefined'){
-      fontInput.dataset.fontBasePt = String(fontInput.value || rawSize || '');
-      debug('Debug: venn font size base ensured', { value: fontInput.value }); // Debug: ensure base dataset
-    }
     const drawableFrame = resolveVennDrawableFrame(stageEl);
     const dataset = svgBox?.dataset || {};
     const parsedDefaultWidth = parsePositiveFloat(chartStyle.DEFAULT_WIDTH);
@@ -4985,78 +5068,26 @@
     const frameHeight = parsePositiveFloat(drawableFrame.height);
     const effectiveWidth = Number.isFinite(frameWidth) ? frameWidth : storedWidth;
     const effectiveHeight = Number.isFinite(frameHeight) ? frameHeight : storedHeight;
-    if (typeof chartStyle.resolveScaledFontSize === 'function') {
-      const info = chartStyle.resolveScaledFontSize({
-        rawSize,
-        width: effectiveWidth,
-        height: effectiveHeight,
-        zoomScale: 1,
-        defaultWidth,
-        defaultHeight,
-        svgBox,
-        input: fontInput
-      });
-      debug('Debug: venn resolveFontInfo scaled', {
-        raw: rawSize,
-        width: effectiveWidth,
-        height: effectiveHeight,
-        storedWidth,
-        storedHeight,
-        defaultWidth,
-        defaultHeight,
-        hasSvgBox: !!svgBox,
-        styleScale: info?.scaleInfo?.styleScale
-      });
-      return info;
-    }
-    let normalized = null;
-    if (typeof chartStyle.normalizeFontSize === 'function') {
-      normalized = chartStyle.normalizeFontSize(rawSize);
-    } else {
-      const basePt = chartStyle.BASE_FONT_SIZE_PT || 12;
-      const numeric = Number(rawSize);
-      const pt = Number.isFinite(numeric) ? numeric : basePt;
-      const factor = chartStyle.PT_TO_PX || (96 / 72);
-      const px = Number((pt * factor).toFixed(2));
-      normalized = { pt, px };
-    }
-    const fallbackPx = Number.isFinite(normalized?.px) ? normalized.px : Number(normalized?.scaledPx);
-    const safePx = Number.isFinite(fallbackPx) ? fallbackPx : 12;
-    const safePt = Number.isFinite(normalized?.pt) ? normalized.pt : 12;
-    const safeWidth = Number.isFinite(effectiveWidth) ? effectiveWidth : defaultWidth;
-    const safeHeight = Number.isFinite(effectiveHeight) ? effectiveHeight : defaultHeight;
-    const scaleX = Number.isFinite(defaultWidth) && defaultWidth > 0 ? safeWidth / defaultWidth : 1;
-    const scaleY = Number.isFinite(defaultHeight) && defaultHeight > 0 ? safeHeight / defaultHeight : 1;
-    const fallbackScaleInfo = {
-      width: safeWidth,
-      height: safeHeight,
+    const info = chartStyle.prepareScaledFontSize({
+      rawSize,
+      width: effectiveWidth,
+      height: effectiveHeight,
+      zoomScale: 1,
       defaultWidth,
       defaultHeight,
-      scaleX,
-      scaleY,
-      scaleW: scaleX,
-      scaleH: scaleY,
-      styleUnclamped: Math.sqrt(Math.max(scaleX * scaleY, 0)),
-      styleScale: 1,
-      scale: 1,
-      radiusScale: 1,
-      strokeScale: 1,
-      legacyMinScale: Math.min(scaleX, scaleY),
-      textScale: 1
-    };
-    const info = {
-      pt: safePt,
-      px: normalized?.px ?? safePx,
-      scaledPx: safePx,
-      scaleInfo: fallbackScaleInfo
-    };
-    debug('Debug: venn resolveFontInfo fallback', {
+      svgBox,
+      input: fontInput
+    });
+    debug('Debug: venn resolveFontInfo scaled', {
       raw: rawSize,
       width: effectiveWidth,
       height: effectiveHeight,
       storedWidth,
       storedHeight,
-      info
+      defaultWidth,
+      defaultHeight,
+      hasSvgBox: !!svgBox,
+      styleScale: info?.scaleInfo?.styleScale
     });
     return info;
   }
@@ -6418,7 +6449,7 @@
           event: options.event || null,
           reason: options.reason || 'venn-analysis-organism'
         });
-    if(!isVennCallbackOwnerCurrent(owner)){
+    if(!isVennCallbackOwnerCurrent(owner) || options.isCurrent?.()===false){
       debugLog('venn analysis organism skipped stale owner', {
         tabId: owner?.tabId || null,
         reason: options.reason || 'venn-analysis-organism'
@@ -6444,7 +6475,7 @@
       const guess = allGenes.length
         ? await guessSpecies(allGenes, { cache: detection.cache, cacheKey, owner: speciesOwner })
         : null;
-      if(!isVennAnalysisRequestCurrent(speciesOwner, requestKind)){
+      if(!isVennAnalysisRequestCurrent(speciesOwner, requestKind) || options.isCurrent?.()===false){
         debugLog('venn analysis organism ignored stale completion', {
           tabId: owner.tabId,
           cacheKey,
@@ -6452,9 +6483,9 @@
         });
         return '';
       }
-      commitVennSpeciesSelection(speciesOwner, guess || '', guess ? true : false, {
+      if(!commitVennSpeciesSelection(speciesOwner, guess || '', guess ? true : false, {
         reason: guess ? 'venn-analysis-species-detected' : 'venn-analysis-species-missing'
-      });
+      })) return '';
       if(guess){
         return guess;
       }
@@ -6507,7 +6538,7 @@
   }
 
   function scheduleVennAnalysisOptionRefresh(kind, owner, reason = 'venn-analysis-option-refresh') {
-    if(!owner?.session || !isVennCallbackOwnerActive(owner) || !['go', 'string'].includes(kind)){
+    if(!owner?.session || !isVennCallbackOwnerCurrent(owner) || !['go', 'string'].includes(kind)){
       return false;
     }
     const results = createDefaultVennResultsState(owner.session.results || {});
@@ -6525,6 +6556,11 @@
       Shared.componentLifecycle?.clearComponentTimeout?.(venn, cache[timerKey]);
       cache[timerKey] = null;
     }
+    if(!isVennCallbackOwnerActive(owner)){
+      cache[tokenKey]=null;
+      cache[pendingKey]=true;
+      return true;
+    }
     const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     cache[tokenKey] = token;
     cache[pendingKey] = false;
@@ -6539,7 +6575,7 @@
         cache[pendingKey] = true;
         return;
       }
-      refreshVennAnalysesForCurrentRegion({
+      return refreshVennAnalysesForCurrentRegion({
         go: kind === 'go',
         string: kind === 'string',
         activeResultsTab: state.analysis.activeResultsTab || kind
@@ -6704,45 +6740,37 @@
       debug('Debug: venn analysis auto-refresh skipped', { reason, cause: 'empty-region' });
       return;
     }
-    const organism = await resolveVennAnalysisOrganism({
-      owner,
-      genes: speciesGenes,
-      reason: `${reason}-species`,
-      requestKind: 'autoRefreshSpecies'
+    const services=[...(normalized.go?[{kind:'go',requestConfig:goOptions}]:[]),
+      ...(normalized.string?[{kind:'string',requestConfig:stringOptions}]:[])];
+    return launchVennServices(owner,services,genes,speciesGenes,{
+      reason,activeResultsTab:normalized.activeResultsTab,autoRefresh:true
     });
-    if (!organism || !isVennCallbackOwnerCurrent(owner)) {
-      debug('Debug: venn analysis auto-refresh skipped', { reason, cause: organism ? 'stale-owner' : 'missing-organism' });
-      return;
+  }
+
+  // A service owns its receipt from the original user intent, not from the
+  // later completion of species recognition. Separate GO/STRING generations
+  // allow one service to be superseded without cancelling its sibling.
+  async function launchVennServices(owner,services,genes,speciesGenes,options){
+    const requests=services.map(service=>({...service,receipt:beginVennAnalysisRequest(service.kind,{
+      owner,reason:options.reason
+    })})).filter(service=>service.receipt.token);
+    const current=request=>isVennAnalysisRequestCurrent(request.receipt,request.kind);
+    if(!requests.length) return;
+    const launched=new Set();
+    try{
+      const organism=await resolveVennAnalysisOrganism({owner,genes:speciesGenes,
+        reason:`${options.reason}-species`,
+        requestKind:requests.length===1?`${requests[0].kind}Species`:'autoRefreshSpecies',
+        alertMessage:options.alertMessage,isCurrent:()=>requests.some(current)});
+      if(!organism) return;
+      await Promise.all(requests.filter(current).map(request=>{
+        launched.add(request);
+        const run=request.kind==='go'?runGOAnalysis:runStringAnalysis;
+        return run(genes,organism,{...options,owner,requestOwner:request.receipt,requestConfig:request.requestConfig});
+      }));
+    }finally{
+      for(const request of requests) if(!launched.has(request)) finishVennAnalysisRequest(request.receipt,request.kind);
     }
-    if (normalized.stringOverlay && isVennCallbackOwnerActive(owner)) {
-      state.analysis.stringOverlay = normalizeStringOverlayModel(normalized.stringOverlay);
-      syncStringOverlayControls();
-    }
-    if (normalized.go) {
-      runGOAnalysis(genes, organism, {
-        owner,
-        activeResultsTab: normalized.activeResultsTab,
-        autoRefresh: true,
-        requestConfig: goOptions
-      });
-    }
-    if (normalized.string) {
-      runStringAnalysis(genes, organism, {
-        owner,
-        activeResultsTab: normalized.activeResultsTab,
-        autoRefresh: true,
-        requestConfig: stringOptions
-      });
-    }
-    debug('Debug: venn analysis auto-refresh started', {
-      reason,
-      tabId: owner.tabId,
-      geneCount: genes.length,
-      organism,
-      go: normalized.go,
-      string: normalized.string,
-      activeResultsTab: normalized.activeResultsTab
-    });
   }
 
   function populateRegion(code, options = {}) {
@@ -6949,7 +6977,9 @@
   }
 
   function clearAnalysis(options = {}) {
-    const preserveStringOverlay = !!options.preserveStringOverlay;
+    const projecting = isProjectingVennSession();
+    if(!projecting && !clearVennSessionAnalysisResults(getActiveVennSessionForState(), 'venn-analysis-clear')) return false;
+    const preserveStringOverlay = !projecting || !!options.preserveStringOverlay;
     const preservedStringOverlay = preserveStringOverlay
       ? normalizeStringOverlayModel(options.stringOverlay || state.analysis.stringOverlay)
       : normalizeStringOverlayModel();
@@ -6959,6 +6989,7 @@
     clearGoChartSvg();
     state.analysis.lastGOResult = null;
     state.analysis.lastGOFormatted = [];
+    state.analysis.lastGOOrganism = '';
     state.analysis.goDisplayLimit = 5;
     state.analysis.lastStringSVG = null;
     state.analysis.lastStringEnrichment = null;
@@ -6967,10 +6998,9 @@
     state.analysis.goPerformed = false;
     state.analysis.stringPerformed = false;
     if (state.ui.stringNetworkExport) state.ui.stringNetworkExport.hidden = true;
-    if(!isProjectingVennSession()){
-      clearVennSessionAnalysisResults('venn-analysis-clear', preserveStringOverlay ? { stringOverlay: preservedStringOverlay } : {});
-    }
+
     debug('Debug: venn clearAnalysis invoked', { preserveStringOverlay }); // Debug: analysis outputs cleared
+    return true;
   }
 
   function normalizeAnalysisResultsTab(tabName) {
@@ -7165,32 +7195,30 @@
       && owner?.session === projectedVennSession;
     const shouldProjectOwner = options.projectResults !== false
       && (isVennSessionActiveForModuleState(owner) || projectProjectedOwner);
-    if(owner?.results){
-      owner.results = createDefaultVennResultsState({
-        ...owner.results,
-        activeResultsTab: nextTab
-      });
-      owner.updatedAt = Date.now();
-      if(shouldProjectOwner){
-        applyVennResultsStateToActive(owner.results);
-      }
-    }
     let visibility = { hasGo: false, hasString: false, showTabs: false, visibleTab: nextTab };
-    if(shouldProjectOwner){
-      state.analysis.activeResultsTab = nextTab;
+    const project = results => {
+      if(!shouldProjectOwner) return;
+      applyVennResultsStateToActive(results,owner);
       visibility = updateAnalysisResultsVisibility();
-    }
+    };
+    const projectLocal = () => {
+      if(!owner?.results) return;
+      owner.results = createDefaultVennResultsState({...owner.results,activeResultsTab:nextTab});
+      owner.updatedAt = Date.now();
+      project(owner.results);
+    };
     if (options.syncPayload !== false) {
       const targetTabId = owner?.tabId || ownerTabId || resolveActiveVennTabId();
       if(targetTabId){
-        updateTabAnalysisPayload(targetTabId, { activeResultsTab: nextTab }, {
+        if(!updateTabAnalysisPayload(targetTabId, { activeResultsTab: nextTab }, {
           reason: options.reason || 'venn-analysis-tab',
-          origin: 'user'
-        });
+          origin: 'user',project
+        })) return owner?.results?.activeResultsTab || 'go';
       }else{
+        projectLocal();
         syncActiveVennPayload(options.reason || 'venn-analysis-tab');
       }
-    }
+    }else projectLocal();
     debug('Debug: venn analysis results tab set', {
       tab: nextTab,
       visibleTab: visibility.visibleTab,
@@ -7249,48 +7277,35 @@
     const session = global.Main?.session;
     if (!session || !tabId || !analysisPatch || typeof analysisPatch !== 'object') return false;
     const tab = getVennTabById(tabId);
-    if (!tab) return false;
-    const cloneFn = session.fastClonePayload || session.clonePayload;
-    let payload = tab.payload ? (cloneFn ? cloneFn(tab.payload) : cloneSimple(tab.payload)) : null;
-    if (!payload && typeof venn.createEmptyPayload === 'function') {
-      payload = venn.createEmptyPayload();
-    }
-    if (!payload) return false;
-    const previousAnalysis = payload.analysis && typeof payload.analysis === 'object' ? payload.analysis : {};
+    if (!tab?.payload || typeof session.commitTabPayload !== 'function') return false;
+    const previousAnalysis = tab.payload.analysis || {};
     const resolvedReason = meta.reason || 'venn-analysis-update';
-    const ownerSession = getVennSession(tabId, { tabId, reason: resolvedReason }, { create: true });
+    const ownerSession = getVennSession(tabId, { tabId, reason: resolvedReason }, { create: false });
+    if(!ownerSession || (meta.owner && (!isVennCallbackOwnerCurrent(meta.owner) || meta.owner.session!==ownerSession))) return false;
     const canonicalResults = createVennResultsStateForPatch(
-      ownerSession?.results || {},
+      ownerSession.results || {},
       previousAnalysis,
       analysisPatch
     );
-    if(ownerSession){
-      ownerSession.results = canonicalResults;
-      ownerSession.updatedAt = Date.now();
-    }
     const uiState = createVennAnalysisUiStateForPatch(previousAnalysis, analysisPatch);
-    payload.analysis = createVennAnalysisPayloadFromResults(canonicalResults, uiState);
-    let changed = false;
-    if (typeof session.updateTabPayload === 'function') {
-      changed = session.updateTabPayload(tab, () => payload, {
-        reason: resolvedReason,
-        origin: meta.origin || 'user'
-      });
-    } else if (typeof session.assignTabPayload === 'function') {
-      changed = session.assignTabPayload(tab, payload, { reason: resolvedReason });
-      if (changed && typeof session.markTabUserModified === 'function') {
-        session.markTabUserModified(tab, resolvedReason, { origin: meta.origin || 'user' });
+    const analysis = {...previousAnalysis,...createVennAnalysisPayloadFromResults(canonicalResults, uiState)};
+    const project = () => {
+      ownerSession.results = canonicalResults;
+      if(ownerSession.state?.snapshot){
+        ownerSession.state.snapshot = {...ownerSession.state.snapshot,payload:cloneVennPayload(tab.payload)};
       }
-    } else {
-      return false;
+      ownerSession.updatedAt = Date.now();
+      if(isVennSessionActiveForModuleState(ownerSession)) meta.project?.(canonicalResults);
+    };
+    // An identical accepted endpoint can still settle an asynchronous
+    // request. A rejected changed endpoint must never project results.
+    if(JSON.stringify(previousAnalysis)===JSON.stringify(analysis)){
+      project();
+      return true;
     }
-    debugLog('venn tab analysis patched', {
-      tabId,
-      reason: resolvedReason,
-      keys: Object.keys(analysisPatch || {}),
-      changed
-    });
-    return changed;
+    return session.commitTabPayload(tab,{...tab.payload,analysis},{
+      reason:resolvedReason,origin:meta.origin || 'user',projectAcceptedOwner:project
+    })===true;
   }
 
   function beginVennAnalysisRequest(kind, meta = {}) {
@@ -7325,7 +7340,7 @@
       tabId,
       session,
       sessionGeneration: Number(callbackOwner.sessionGeneration) || 0,
-      token
+      token, kind
     };
   }
 
@@ -7361,18 +7376,12 @@
     if (!owner || !owner.session || !owner.tabId || !patch || typeof patch !== 'object' || !isVennCallbackOwnerCurrent(owner)) {
       return false;
     }
-    const session = getVennSession(owner.tabId, { tabId: owner.tabId, reason: meta.reason || 'venn-analysis-session-commit' }, { create: true })
-      || owner.session;
-    session.results = createDefaultVennResultsState({
-      ...(session.results || {}),
-      ...patch
-    });
-    session.updatedAt = Date.now();
-    updateTabAnalysisPayload(owner.tabId, patch, {
+    if(owner.kind && !isVennAnalysisRequestCurrent(owner,owner.kind)) return false;
+    return updateTabAnalysisPayload(owner.tabId, patch, {
+      ...meta,owner,
       reason: meta.reason || 'venn-analysis-session-commit',
-      origin: meta.origin || 'user'
+      origin: meta.origin || 'lifecycle'
     });
-    return true;
   }
 
   function isVennAnalysisOwnerActive(owner) {
@@ -7392,41 +7401,44 @@
     }
     const value = speciesValue == null ? '' : String(speciesValue);
     const indicator = getSpeciesIndicatorColor(indicatorSuccess);
-    const ownerSession = getVennSession(owner.tabId, {
-      tabId: owner.tabId,
-      reason: meta.reason || 'venn-species-commit'
-    }, { create: true }) || owner.session || null;
-    if (ownerSession) {
+    const reason = meta.reason || 'venn-species-commit';
+    const api = global.Main?.session;
+    const tab = getVennTabById(owner.tabId);
+    const ownerSession = owner.session;
+    if(!tab?.payload || typeof api?.commitTabPayload !== 'function') return false;
+    const analysis = {...tab.payload.analysis, speciesValue: value, speciesIndicator: indicator};
+    const project = () => {
       const snapshot = ownerSession.state?.snapshot || null;
       if (snapshot) {
         snapshot.speciesValue = value;
         snapshot.speciesIndicator = indicator;
+        snapshot.payload = cloneVennPayload(tab.payload);
       }
       const runtime = ownerSession.state?.runtime || null;
       if (runtime) {
-        runtime.ui = runtime.ui && typeof runtime.ui === 'object' ? runtime.ui : {};
-        runtime.ui.speciesValue = value;
-        runtime.ui.speciesIndicator = indicator;
+        ownerSession.state.runtime = cloneVennRuntimeSnapshot({
+          ...runtime, ui: {...runtime.ui, speciesValue: value, speciesIndicator: indicator}
+        });
       }
       ownerSession.updatedAt = Date.now();
-    }
-    updateTabAnalysisPayload(owner.tabId, {
-      speciesValue: value,
-      speciesIndicator: indicator
-    }, {
-      reason: meta.reason || 'venn-species-commit',
-      origin: meta.origin || 'user'
-    });
-    if (isVennAnalysisOwnerActive(owner)) {
-      if (state.ui.speciesSelect) {
+      if (isVennSessionActiveForModuleState(ownerSession) && state.ui.speciesSelect) {
         state.ui.speciesSelect.value = value;
         state.ui.speciesSelect.style.backgroundColor = indicator;
       }
-      captureVennSessionStateFromActive(ownerSession || projectedVennSession, {
-        reason: meta.reason || 'venn-species-commit'
+      Shared.workspaceTabs.captureRuntimeState(tab, 'venn', global.Main.components.registry.venn, {
+        reason, source: 'species-detection-publication'
       });
+    };
+    // Recognition is derived enrichment, not a second user edit. The request's
+    // owner/token has already been checked by the caller; preserve every
+    // unrelated analysis field rather than recapturing a potentially newer DOM.
+    if(tab.payload.analysis?.speciesValue === value && tab.payload.analysis?.speciesIndicator === indicator){
+      project();
+      return true;
     }
-    return true;
+    return api.commitTabPayload(tab, {...tab.payload, analysis}, {
+      reason, origin: 'lifecycle', projectAcceptedOwner: project
+    }) === true;
   }
 
   function renderStringResults(items, limit = 5) {
@@ -8436,7 +8448,13 @@
       if (value === null || typeof value === 'undefined') return;
       node.setAttribute(key, String(value));
     });
-    if (text !== null && typeof text !== 'undefined') node.textContent = String(text);
+    if (text !== null && typeof text !== 'undefined') {
+      if (tagName === 'text') {
+        chartStyle.setSvgMathText(node, String(text));
+      } else {
+        node.textContent = String(text);
+      }
+    }
     return node;
   }
 
@@ -8595,7 +8613,7 @@
       const row = doc.createElement('div');
       const term = result?.term_name || result?.name || 'unknown term';
       const source = result?.source || 'unknown source';
-      row.textContent = `${term} [${source}] (g:SCS-adjusted ${formatSharedPExpression(result?.p_value)})`;
+      chartStyle.setHtmlMathText(row, `${term} [${source}] (g:SCS-adjusted ${formatSharedPExpression(result?.p_value)})`);
       state.ui.goResults.appendChild(row);
     });
     const actions = doc.createElement('div');
@@ -9410,8 +9428,8 @@
           domainScope: options.requestConfig.domainScope || undefined
         }
       : captureVennGoAnalysisOptionsForOwner(callbackOwner);
-    const owner = beginVennAnalysisRequest('go', { owner: callbackOwner, reason: 'venn-go-analysis-start' });
-    if(!owner?.token){
+    const owner = options.requestOwner || beginVennAnalysisRequest('go', { owner: callbackOwner, reason: 'venn-go-analysis-start' });
+    if(!isVennAnalysisRequestCurrent(owner,'go')){
       return;
     }
     try {
@@ -9437,23 +9455,18 @@
         if (isVennAnalysisOwnerActive(owner) && state.ui.goResults) state.ui.goResults.innerHTML = '<div>GO analysis service unavailable.</div>';
         return;
       }
-      commitVennAnalysisPatch(owner, {
+      if(!commitVennAnalysisPatch(owner, {
         goResult: null,
         goFormatted: formatted,
         goOrganism: org,
         goPerformed: true,
         activeResultsTab
-      }, { reason: 'venn-go-analysis-start' });
-      if (isVennAnalysisOwnerActive(owner)) {
-        state.analysis.lastGOFormatted = formatted;
-        state.analysis.lastGOOrganism = org;
-        state.analysis.lastGOResult = null;
-        state.analysis.goPerformed = true;
-        state.analysis.activeResultsTab = activeResultsTab;
+      }, { reason: 'venn-go-analysis-start', project(results){
+        projectVennServiceResultFields('go',results);
         renderGOChart();
         if (state.ui.goResults) state.ui.goResults.innerHTML = '<i>Running GO analysis...</i>';
         updateAnalysisResultsVisibility();
-      }
+      } })) return;
       const background = requestConfig?.background;
       const domainScope = requestConfig?.domainScope;
       try {
@@ -9476,42 +9489,30 @@
           goFormatted: formatted,
           goOrganism: org,
           goPerformed: true,
-          goLimit: Math.min(5, results.length || 5),
-          activeResultsTab
+          goLimit: Math.min(5, results.length || 5)
         };
-        commitVennAnalysisPatch(owner, patch, { reason: 'venn-go-analysis-complete' });
-        if (!isVennAnalysisOwnerActive(owner)) {
-          return;
-        }
-        state.analysis.lastGOResult = results;
-        state.analysis.lastGOFormatted = formatted;
-        state.analysis.lastGOOrganism = org;
-        state.analysis.goPerformed = true;
-        state.analysis.activeResultsTab = activeResultsTab;
-        if (state.analysis.lastGOResult.length) {
-          renderGOResults(5);
-        } else if (state.ui.goResults) {
-          state.ui.goResults.innerHTML = '<div>No GO results</div>';
-        }
-        updateAnalysisResultsVisibility();
+        if(!commitVennAnalysisPatch(owner, patch, { reason: 'venn-go-analysis-complete',project(accepted){
+          projectVennServiceResultFields('go',accepted);
+          if (state.analysis.lastGOResult.length) renderGOResults(5);
+          else if (state.ui.goResults) state.ui.goResults.innerHTML = '<div>No GO results</div>';
+          updateAnalysisResultsVisibility();
+        } })) return;
       } catch (err) {
         console.error('runGOAnalysis error', err);
         if (!isVennAnalysisRequestCurrent(owner, 'go')) {
           debugLog('runGOAnalysis stale error ignored', { organism: org, geneCount: formatted.length });
           return;
         }
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           goResult: null,
           goFormatted: formatted,
           goOrganism: org,
-          goPerformed: true,
-          activeResultsTab
-        }, { reason: 'venn-go-analysis-error' });
-        if (!isVennAnalysisOwnerActive(owner)) {
-          return;
-        }
-        if (state.ui.goResults) state.ui.goResults.innerHTML = '<div>Error fetching GO analysis</div>';
-        updateAnalysisResultsVisibility();
+          goPerformed: true
+        }, { reason: 'venn-go-analysis-error',project(accepted){
+          projectVennServiceResultFields('go',accepted);
+          if (state.ui.goResults) state.ui.goResults.innerHTML = '<div>Error fetching GO analysis</div>';
+          updateAnalysisResultsVisibility();
+        } })) return;
       }
       debugLog('runGOAnalysis invoked', { organism: org, geneCount: formatted.length });
     } finally {
@@ -9531,8 +9532,8 @@
           fallbackCode: options.requestConfig.fallbackCode || ''
         }
       : captureVennStringAnalysisOptionsForOwner(callbackOwner);
-    const owner = beginVennAnalysisRequest('string', { owner: callbackOwner, reason: 'venn-string-analysis-start' });
-    if(!owner?.token){
+    const owner = options.requestOwner || beginVennAnalysisRequest('string', { owner: callbackOwner, reason: 'venn-string-analysis-start' });
+    if(!isVennAnalysisRequestCurrent(owner,'string')){
       return;
     }
     try {
@@ -9558,34 +9559,32 @@
       const service = Shared.stringAnalysis;
       if (!service || typeof service.fetchNetwork !== 'function' || typeof service.fetchEnrichment !== 'function') {
         console.warn('venn: Shared.stringAnalysis helpers unavailable');
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           stringSvg: '',
           stringEnrichment: null,
           stringPerformed: true,
           activeResultsTab
-        }, { reason: 'venn-string-service-unavailable' });
-        if (isVennAnalysisOwnerActive(owner)) {
-          state.analysis.lastStringSVG = null;
+        }, { reason: 'venn-string-service-unavailable',project(accepted){
+          projectVennServiceResultFields('string',accepted);
           if (state.ui.stringNetwork) state.ui.stringNetwork.innerHTML = '<div>STRING services unavailable.</div>';
           if (state.ui.stringResults) state.ui.stringResults.innerHTML = '<div>STRING services unavailable.</div>';
           if (state.ui.stringNetworkExport) state.ui.stringNetworkExport.hidden = true;
-        }
+          updateAnalysisResultsVisibility();
+        } })) return;
         return;
       }
-      commitVennAnalysisPatch(owner, {
+      if(!commitVennAnalysisPatch(owner, {
         stringSvg: '',
         stringEnrichment: null,
         stringPerformed: true,
         activeResultsTab
-      }, { reason: 'venn-string-analysis-start' });
-      if (isVennAnalysisOwnerActive(owner)) {
+      }, { reason: 'venn-string-analysis-start',project(accepted){
+        projectVennServiceResultFields('string',accepted);
         if (state.ui.stringNetwork) state.ui.stringNetwork.innerHTML = '<i>Loading STRING network...</i>';
         if (state.ui.stringResults) state.ui.stringResults.innerHTML = '<i>Running STRING enrichment...</i>';
         if (state.ui.stringNetworkExport) state.ui.stringNetworkExport.hidden = true;
-        state.analysis.stringPerformed = true;
-        state.analysis.activeResultsTab = activeResultsTab;
         updateAnalysisResultsVisibility();
-      }
+      } })) return;
       const networkType = requestConfig?.networkType || 'functional';
       const edgeMeaning = requestConfig?.edgeMeaning || 'evidence';
       const sources = requestConfig?.sources || [];
@@ -9607,36 +9606,29 @@
           debugLog('runStringAnalysis stale network ignored', { organism: org, geneCount: formatted.length });
           return;
         }
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           stringSvg: network.svg,
-          stringPerformed: true,
-          activeResultsTab
-        }, { reason: 'venn-string-network-complete' });
-        if (isVennAnalysisOwnerActive(owner)) {
-          state.analysis.lastStringSVG = network.svg;
-          state.analysis.stringPerformed = true;
-          state.analysis.activeResultsTab = activeResultsTab;
-          renderStringNetwork(network.svg);
+          stringPerformed: true
+        }, { reason: 'venn-string-network-complete',project(accepted){
+          projectVennServiceResultFields('string',accepted);
+          renderStringNetwork(accepted.lastStringSVG);
           updateAnalysisResultsVisibility();
-        }
+        } })) return;
       } catch (err) {
         console.error('runStringAnalysis network error', err);
         if (!isVennAnalysisRequestCurrent(owner, 'string')) {
           debugLog('runStringAnalysis stale network error ignored', { organism: org, geneCount: formatted.length });
           return;
         }
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           stringSvg: '',
-          stringPerformed: true,
-          activeResultsTab
-        }, { reason: 'venn-string-network-error' });
-        if (isVennAnalysisOwnerActive(owner)) {
-          state.analysis.lastStringSVG = null;
-          state.analysis.lastStringEnrichment = null;
+          stringPerformed: true
+        }, { reason: 'venn-string-network-error',project(accepted){
+          projectVennServiceResultFields('string',accepted);
           if (state.ui.stringNetwork) state.ui.stringNetwork.innerHTML = '<div>Error loading STRING network</div>';
           if (state.ui.stringNetworkExport) state.ui.stringNetworkExport.hidden = true;
           updateAnalysisResultsVisibility();
-        }
+        } })) return;
       }
       try {
         const enrichment = await service.fetchEnrichment(requestOptions);
@@ -9645,35 +9637,29 @@
           debugLog('runStringAnalysis stale enrichment ignored', { organism: org, geneCount: formatted.length });
           return;
         }
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           stringEnrichment: items,
           stringPerformed: true,
-          stringLimit: 5,
-          activeResultsTab
-        }, { reason: 'venn-string-enrichment-complete' });
-        if (isVennAnalysisOwnerActive(owner)) {
-          state.analysis.lastStringEnrichment = items;
-          state.analysis.stringPerformed = true;
-          state.analysis.activeResultsTab = activeResultsTab;
-          renderStringResults(items, 5);
+          stringLimit: 5
+        }, { reason: 'venn-string-enrichment-complete',project(accepted){
+          projectVennServiceResultFields('string',accepted);
+          renderStringResults(accepted.lastStringEnrichment, 5);
           updateAnalysisResultsVisibility();
-        }
+        } })) return;
       } catch (err) {
         console.error('runStringAnalysis enrichment error', err);
         if (!isVennAnalysisRequestCurrent(owner, 'string')) {
           debugLog('runStringAnalysis stale enrichment error ignored', { organism: org, geneCount: formatted.length });
           return;
         }
-        commitVennAnalysisPatch(owner, {
+        if(!commitVennAnalysisPatch(owner, {
           stringEnrichment: null,
-          stringPerformed: true,
-          activeResultsTab
-        }, { reason: 'venn-string-enrichment-error' });
-        if (isVennAnalysisOwnerActive(owner)) {
-          state.analysis.lastStringEnrichment = null;
+          stringPerformed: true
+        }, { reason: 'venn-string-enrichment-error',project(accepted){
+          projectVennServiceResultFields('string',accepted);
           if (state.ui.stringResults) state.ui.stringResults.innerHTML = '<div>Error fetching STRING analysis</div>';
           updateAnalysisResultsVisibility();
-        }
+        } })) return;
       }
       debugLog('runStringAnalysis invoked', {
         organism: org,
@@ -10051,6 +10037,17 @@
       )
       : VENN_DIAGRAM_LAYOUT.outerPaddingPx;
     const titleBandBottom = baseTitleBandBottom + (hasVisibleTitle ? titleAdditionalExtent : 0);
+    const titleDistance = Shared.cartesianAxisPresentation?.isTitleDistance?.(state.labelPositions?.title)
+      ? state.labelPositions.title : null;
+    if(titleDistance && hasVisibleTitle){
+      const baseline = Number(absoluteTitleY);
+      const descent = Math.max(0, (displayedTitleBounds
+        ? displayedTitleBounds.y + displayedTitleBounds.height - baseline
+        : fontSizePx * 0.25) + titleAdditionalExtent);
+      const placedY = titleBandBottom - titleDistance.distancePx - descent;
+      titleText.setAttribute('x', String(stageWidth / 2));
+      titleText.setAttribute('y', String(placedY));
+    }
     return { titleText, titleBandBottom, baseTitleBandBottom, titleAdditionalExtent };
   }
 
@@ -10074,7 +10071,7 @@
 
   function fitAndDraw(d, style, labels, counts, drawOptions = {}) {
     const metrics = configureStage(style);
-    if (!metrics) return;
+    if (!metrics) return false;
     const { stage, svgBox, svgBoxRect, stageWidth, stageHeight, fontFamily, textColor } = metrics;
     const { titleBandBottom, titleAdditionalExtent } = renderPlotTitle({
       stageWidth,
@@ -10322,6 +10319,7 @@
     // Content-envelope publication writes the final viewBox. Enforce the
     // rendered-axis lock after that write so it remains authoritative.
     enforceVennLockedViewportRatio(stage, svgBox, 'venn-locked-axis-ratio', 'xMidYMid meet');
+    return true;
   }
 
   function formatCount(value) {
@@ -10602,7 +10600,7 @@
     const titleFontStyles = exportFontStyles('venn') || {};
     const resizePreview = drawOptions?.resizePhase === 'move';
     const metrics = configureStage(style, { preserveContent: true });
-    if (!metrics) return;
+    if (!metrics) return false;
     const { stage, svgBox, svgBoxRect, stageWidth, stageHeight, defaultWidth, defaultHeight, fontFamily, textColor } = metrics;
     const previousRenderParent = activeVennRenderParent;
     const renderGroup = document.createElementNS(NS, 'g');
@@ -10717,7 +10715,7 @@
         preserveAspectRatio: 'xMidYMid meet'
       });
       stage.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-      return;
+      return true;
     }
 
     const sortMode = settings.sort;
@@ -10909,8 +10907,12 @@
     const axisBaseFontPx = (typeof chartStyle.ptToPx === 'function' && Number.isFinite(style.fontPt))
       ? chartStyle.ptToPx(style.fontPt)
       : style.fontSizePx;
+    const axisWidthBase = clampNumber(settings.axisWidth, DEFAULT_UPSET_SETTINGS.axisWidth, 0.25, 10);
+    const axisWidth = typeof chartStyle.scaleStrokeWidth === 'function'
+      ? chartStyle.scaleStrokeWidth(axisWidthBase, style.scaleInfo, { min: 0, max: 8, context: 'upset-axis', exact: true })
+      : axisWidthBase;
     const axisMetrics = typeof chartStyle.createAxisMetrics === 'function'
-      ? chartStyle.createAxisMetrics(axisBaseFontPx, style.scaleInfo)
+      ? chartStyle.createAxisMetrics(axisBaseFontPx, style.scaleInfo, axisWidth)
       : {
           tickLength: 6,
           tickLabelGap: chartStyle.resolveTickLabelGap
@@ -10925,10 +10927,6 @@
       ? chartStyle.resolveTickLabelGap(style.fontSizePx)
       : Math.max(2, Math.round(style.fontSizePx * 0.2)));
     const axisTitleGap = axisMetrics.axisTitleGap ?? Math.max(4, Math.round(style.fontSizePx * 0.75));
-    const axisWidthBase = clampNumber(settings.axisWidth, DEFAULT_UPSET_SETTINGS.axisWidth, 0.25, 10);
-    const axisWidth = typeof chartStyle.scaleStrokeWidth === 'function'
-      ? chartStyle.scaleStrokeWidth(axisWidthBase, style.scaleInfo, { min: 0, max: 8, context: 'upset-axis', exact: true })
-      : axisWidthBase;
     const activeMarkOpacity = clampNumber(style.opacity, 1, 0.05, 1);
     const barBorderColor = sanitizeColor(style.borderColor, axisColor);
     const barBorderWidth = clampNumber(style.borderWidth, Math.max(0.5, axisWidth * 0.75), 0);
@@ -10937,7 +10935,7 @@
     const setAxisLabelFontSize = axisLabelFontSize;
     const setTickBaselineDy = '0.8em';
     const setAxisLabelBaselineDy = '0.8em';
-    const setTickOffset = tickLabelGap;
+    const baselineGap = axisMetrics.baselineTickLabelGap ?? tickLabelGap;
     const setTitleGap = Math.max(2, Math.round((axisTitleGap + 1) * 0.4));
     const setTickTextHeight = Math.max(8, Math.round(setTickFontSize * 0.95));
     const setAxisLabelHeight = Math.max(9, Math.round(setAxisLabelFontSize * 0.95));
@@ -10958,22 +10956,23 @@
       : (chartStyle.resolveXAxisRotationOpticalPadding?.({
           angleDeg: setXAxisLabelAngle,
           fontSize: setTickFontSize,
-          tickLabelGap
+          tickLabelGap: baselineGap
         }) || 0);
     const setTickReserveHeight = Math.max(
       setTickTextHeight,
       setTickProjectedHeight + setRotationOpticalPaddingPx
     );
-    const requiredSetAxisBottomSpace = xMajorTickLength + setTickOffset + setTickReserveHeight + setTitleGap + setAxisLabelHeight + 4;
+    const requiredSetAxisBottomSpace = tickLength + baselineGap + setTickReserveHeight + setTitleGap + setAxisLabelHeight + 4;
     const axisYPreferred = matrixBottom + setAxisHeight * 0.35;
     const axisYMin = matrixBottom + Math.max(2, Math.round(style.fontSizePx * 0.2));
     const axisYMax = layoutStageHeight - requiredSetAxisBottomSpace;
     const axisY = axisYMax >= axisYMin
       ? Math.min(axisYMax, Math.max(axisYMin, axisYPreferred))
       : axisYMin;
-    let setTickLabelY = axisY + xMajorTickLength + setTickOffset;
+    let setTickLabelY = axisY + xMajorTickLength + tickLabelGap;
     let setAxisLabelY = setTickLabelY + setTickReserveHeight + setTitleGap;
-    const maxSetAxisLabelY = layoutStageHeight - setAxisLabelHeight - 2;
+    const labelExtension = Math.max(0, xMajorTickLength + tickLabelGap - tickLength - baselineGap);
+    const maxSetAxisLabelY = layoutStageHeight - setAxisLabelHeight - 2 + labelExtension;
     if (setAxisLabelY > maxSetAxisLabelY) {
       setAxisLabelY = maxSetAxisLabelY;
     }
@@ -11012,7 +11011,7 @@
     const tickValues = buildIntegerTicks(maxIntersection, intersectionTickIntervals);
     const tickLabels = tickValues.map(v => formatCount(v));
     const maxTickLabelWidth = Math.max(...tickLabels.map(lbl => measure(lbl, countFont)), 0);
-    const axisX = Math.max(pad + 6, matrixX - (yMajorTickLength + tickLabelGap + maxTickLabelWidth + 6));
+    const axisX = Math.max(pad + 6, matrixX - (tickLength + baselineGap + maxTickLabelWidth + 6));
     const intersectionLayout = intersections.map((entry, idx) => {
       const columnCenter = matrixX + columnWidth * (idx + 0.5);
       const barWidth = Math.max(0.75, columnWidth * 0.6);
@@ -11056,6 +11055,7 @@
         y2: y,
         stroke: axisColor,
         'stroke-width': axisWidth,
+        'stroke-linecap': 'square',
         'data-upset-axis-tick': 'intersection-y'
       });
       const drawHorizontalGridLine = settings.showGrid
@@ -11133,7 +11133,7 @@
         fill: textColor,
         'data-upset-axis-tick-label': 'intersection-y'
       });
-      tickText.textContent = tickLabels[idx];
+      chartStyle.setSvgMathText(tickText, tickLabels[idx]);
     });
 
     const axisLabelX = Math.max(
@@ -11202,7 +11202,7 @@
           'font-size': valueLabelFontSize,
           fill: textColor
         });
-        valueText.textContent = formatCount(entry.size);
+        chartStyle.setSvgMathText(valueText, formatCount(entry.size));
       }
 
       const activeSetKeys = new Set(entry.sets || []);
@@ -11367,7 +11367,7 @@
           'font-size': valueLabelFontSize,
           fill: textColor
         });
-        valueText.textContent = formatCount(set.size);
+        chartStyle.setSvgMathText(valueText, formatCount(set.size));
       }
     });
 
@@ -11379,6 +11379,7 @@
       y2: axisY,
       stroke: axisColor,
       'stroke-width': axisWidth,
+      'stroke-linecap': 'square',
       'data-upset-axis': 'set-x'
     });
 
@@ -11403,6 +11404,7 @@
         y2: axisY + xMajorTickLength,
         stroke: axisColor,
         'stroke-width': axisWidth,
+        'stroke-linecap': 'square',
         'data-upset-axis-tick': 'set-x'
       });
       const tickText = makeEl('text', {
@@ -11414,7 +11416,7 @@
         fill: textColor,
         'data-upset-axis-tick-label': 'set-x'
       });
-      tickText.textContent = formatCount(value);
+      chartStyle.setSvgMathText(tickText, formatCount(value));
       setTickLabelNodes.push(tickText);
     });
     if(setXAxisLabelAngle !== null){
@@ -11453,6 +11455,7 @@
     // Keep intersection axes in the foreground so bars/dots never hide them.
     const yAxisLine = makeEl('line', {
       ...yAxisLineAttrs,
+      'stroke-linecap': 'square',
       'data-upset-axis': 'intersection-y'
     });
     const xAxisLine = makeEl('line', {
@@ -11520,6 +11523,7 @@
       maxIntersection,
       maxSetSize
     });
+    return true;
     } finally {
       activeVennRenderParent = previousRenderParent;
       if (!frameCommitted && renderGroup.parentNode === stage) {
@@ -11591,13 +11595,18 @@
   function drawFromLists(drawOptions = {}) {
     drawOptions = sanitizeVennScheduleOptions(drawOptions || {}, getActiveVennSessionForState());
     const resizePreview = drawOptions?.resizePhase === 'move';
+    const vennGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('venn', {
+      tabId: drawOptions?.tabId || getVennProjectionTabId() || null
+    }) === true;
     const parsed = ensureParsedLists({ includeRegions: true, reason: 'drawFromLists' });
     const inputs = ensureInputs();
     if (!parsed || !parsed.lists || !parsed.maps) {
       console.warn('Debug: venn drawFromLists skipped - parsed lists unavailable', { hasParsed: !!parsed });
-      clearSVG();
-      renderVennEmptyPlotNotice();
-      return;
+      if(!vennGraphHidden){
+        clearSVG();
+        renderVennEmptyPlotNotice();
+      }
+      return true;
     }
     const mode = parsed.mode;
     const cs = parsed.caseSensitive;
@@ -11654,9 +11663,6 @@
       fontScale: fontInfo?.scaleInfo?.styleScale,
       fontSizePx
     });
-    if (!resizePreview) {
-      chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, fontInfo, input: inputs.fontsize });
-    }
     const labels = getCurrentVennLabelMap();
     const plotType = getActivePlotType();
     if (!resizePreview) {
@@ -11666,25 +11672,32 @@
       }
       updateColorLabels(labels);
     }
-    if (plotType === 'upset') {
+    if(vennGraphHidden){
+      state.analysis.lastUpSetRegionMap = null;
+      state.analysis.lastUpSetIntersections = null;
+    }else if (plotType === 'upset') {
       style.upset = resolveUpSetSettings();
       const upsetData = (resizePreview && getCachedUpSetRenderModel())
         || resolveUpSetTableData(parsed, labels, style);
-      drawUpSet(counts, labels, style, { upsetData, drawOptions });
+      if(!drawUpSet(counts, labels, style, { upsetData, drawOptions })) return false;
     } else {
       ensureVennRegionOptions();
       state.analysis.lastUpSetRegionMap = null;
       state.analysis.lastUpSetIntersections = null;
       const pairs = { nAB: counts.AB + counts.ABC, nAC: counts.AC + counts.ABC, nBC: counts.BC + counts.ABC };
       const L = layoutFromCounts(counts.nA, counts.nB, counts.nC, pairs.nAB, pairs.nAC, pairs.nBC);
-      fitAndDraw(L, style, labels, counts, drawOptions);
+      if(!fitAndDraw(L, style, labels, counts, drawOptions)) return false;
     }
-    renderVennPlotStats(drawOptions, counts);
+    if(!vennGraphHidden){
+      chartStyle.publishPreparedFontSize(fontInfo, resizePreview ? null : inputs.fontsizeVal);
+      renderVennPlotStats(drawOptions, counts);
+    }
     if (!resizePreview) {
       if (state.ui.regionSelect) populateRegion(state.ui.regionSelect.value);
       scheduleSpeciesRecognition('draw-from-lists');
     }
     debugLog('drawFromLists complete', { mode, caseSensitive: cs, counts, cacheSignature: parsed.signature });
+    return true;
   }
 
   function getNumericVennCountsFromInputs(inputs) {
@@ -11710,6 +11723,9 @@
 
   function drawFromNumeric(drawOptions = {}) {
     const resizePreview = drawOptions?.resizePhase === 'move';
+    const vennGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('venn', {
+      tabId: drawOptions?.tabId || getVennProjectionTabId() || null
+    }) === true;
     const inputs = ensureInputs();
     const counts = getNumericVennCountsFromInputs(inputs);
     const { nA, nB, nC, nAB, nAC, nBC } = counts;
@@ -11763,9 +11779,6 @@
       fontScale: fontInfo?.scaleInfo?.styleScale,
       fontSizePx
     });
-    if (!resizePreview) {
-      chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, fontInfo, input: inputs.fontsize });
-    }
     const labels = getCurrentVennLabelMap();
     const plotType = getActivePlotType();
     if (!resizePreview) {
@@ -11775,23 +11788,30 @@
       }
       updateColorLabels(labels);
     }
-    if (plotType === 'upset') {
+    if(vennGraphHidden){
+      state.analysis.lastUpSetRegionMap = null;
+      state.analysis.lastUpSetIntersections = null;
+    }else if (plotType === 'upset') {
       style.upset = resolveUpSetSettings();
       const upsetData = resizePreview ? getCachedUpSetRenderModel() : null;
-      drawUpSet(counts, labels, style, { upsetData, drawOptions });
+      if(!drawUpSet(counts, labels, style, { upsetData, drawOptions })) return false;
     } else {
       ensureVennRegionOptions();
       state.analysis.lastUpSetRegionMap = null;
       state.analysis.lastUpSetIntersections = null;
       const L = layoutFromCounts(nA, nB, nC, nAB, nAC, nBC);
-      fitAndDraw(L, style, labels, counts, drawOptions);
+      if(!fitAndDraw(L, style, labels, counts, drawOptions)) return false;
     }
-    renderVennPlotStats(drawOptions, counts);
+    if(!vennGraphHidden){
+      chartStyle.publishPreparedFontSize(fontInfo, resizePreview ? null : inputs.fontsizeVal);
+      renderVennPlotStats(drawOptions, counts);
+    }
     if (!resizePreview) {
       if (state.ui.regionSelect) populateRegion(state.ui.regionSelect.value);
       cancelPendingSpeciesDetection('draw-from-numeric', { abortActive: true, resetIndicator: true });
     }
     debugLog('drawFromNumeric complete', { counts });
+    return true;
   }
 
   function hasListContent(inputs) {
@@ -11868,7 +11888,7 @@
     getHost: () => state.ui?.svgBox || queryVennRoot('#vennGraphPanel .svgbox') || queryVennRoot('#vennGraphPanel')
   });
 
-  async function refreshDiagram(drawOptions = {}) {
+  async function refreshDiagram(drawOptions = {}, { scheduled = false, explicitMode = null } = {}) {
     const requestedTabId = String(drawOptions?.tabId || '').trim();
     const ownerSession = requestedTabId
       ? getVennSession(requestedTabId, { tabId: requestedTabId, reason: 'venn-refresh-owner' }, { create: false })
@@ -11887,9 +11907,12 @@
     const inputs = state.ui.inputs;
     if (!inputs) {
       console.warn('Debug: venn refreshDiagram called before init');
-      return;
+      return false;
     }
     const drawTabId = drawOptions?.tabId || getVennProjectionTabId() || null;
+    const publication = Shared.componentLifecycle.beginOwnerDrawPublication('venn', drawTabId);
+    const drawGeneration = Number(ownerSession.timers?.drawGeneration) || 0;
+    let status = 'cancelled';
     const execution = Shared.jobs?.createExecutionContext?.({ component: 'venn', tabId: drawTabId || '', kind: 'graph', budgetMs: 10 }) || null;
     const checkpoint = async () => {
       try{ await execution?.checkpoint?.(); }
@@ -11906,7 +11929,9 @@
       let hasLists = false;
       let hasNumeric = false;
       let hasUpSetLists = false;
-      if (resizePreview && (hintedMode === 'lists' || hintedMode === 'numeric')) {
+      if (explicitMode === 'numeric' || explicitMode === 'lists') {
+        mode = explicitMode;
+      } else if (resizePreview && (hintedMode === 'lists' || hintedMode === 'numeric')) {
         mode = hintedMode;
       } else {
         hasLists = hasListContent(inputs);
@@ -11930,8 +11955,13 @@
         }
       }
       if (!mode) {
-        clearSVG();
-        renderVennEmptyPlotNotice();
+        const vennGraphHidden = Shared.componentLifecycle?.isGraphHidden?.('venn', {
+          tabId: drawTabId || drawOptions?.tabId || null
+        }) === true;
+        if(!vennGraphHidden){
+          clearSVG();
+          renderVennEmptyPlotNotice();
+        }
         if (state.ui.regionList) state.ui.regionList.innerHTML = '';
         if (state.ui.copyRegionBtn) state.ui.copyRegionBtn.hidden = true;
         state.analysis.lastRegions = null;
@@ -11956,13 +11986,11 @@
         if(!isProjectingVennSession()){
           captureVennSessionStateFromActive(projectedVennSession, { reason: 'venn-refresh-empty' });
         }
-        return;
+        status = 'complete';
+        return true;
       }
-      if (mode === 'numeric') {
-        drawFromNumeric(drawOptions);
-      } else {
-        drawFromLists(drawOptions);
-      }
+      const frameAccepted = mode === 'numeric' ? drawFromNumeric(drawOptions) : drawFromLists(drawOptions);
+      if(!frameAccepted) return false;
       if(!(await checkpoint())){
         return false;
       }
@@ -11970,8 +11998,22 @@
         captureVennSessionStateFromActive(projectedVennSession, { reason: 'venn-refresh-complete' });
       }
       debugLog('refreshDiagram executed', { mode });
+      status = 'complete';
+      return true;
     } catch (err) {
+      status = 'error';
       console.error('venn refreshDiagram error', err);
+      return false;
+    } finally {
+      const currentOwner = getVennSession(drawTabId, { tabId: drawTabId, reason: 'venn-draw-complete' }, { create: false });
+      if(currentOwner === ownerSession && Number(ownerSession.timers?.drawGeneration) === drawGeneration){
+        if(scheduled) clearVennPendingDrawState(ownerSession, 'venn-draw-complete');
+        vennOverlayController?.resolve({ reason: status, status, tabId: drawTabId });
+      }
+      Shared.componentLifecycle.settleOwnerDrawPublication(publication, {
+        componentKey: 'venn', tabId: drawTabId, action: 'draw-settled', reason: drawOptions.reason || 'venn-draw', phase: status,
+        details: { source: 'venn.draw', renderImpact: resolveVennRenderImpact(drawOptions), viewOnly: isVennPresentationDraw(drawOptions) }
+      });
     }
   }
 
@@ -12482,19 +12524,7 @@
         inputs.borderWidthVal.textContent = formatVennBorderWidthDisplay(inputs.borderWidth.value);
       }
     }
-    if (inputs.fontsize) {
-      if (s.fontsize !== undefined && s.fontsize !== null) {
-        const fontInfo = resolveFontInfo(s.fontsize);
-        inputs.fontsize.value = Number.isFinite(fontInfo?.pt) ? fontInfo.pt : inputs.fontsize.value;
-        chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, fontInfo, input: inputs.fontsize });
-        debug('Debug: venn payload font applied', { saved: s.fontsize, fontInfo });
-      } else {
-        const fontInfo = resolveFontInfo(defaultStyle.fontsize);
-        inputs.fontsize.value = Number.isFinite(fontInfo?.pt) ? fontInfo.pt : inputs.fontsize.value;
-        chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, fontInfo, input: inputs.fontsize });
-        debug('Debug: venn payload font fallback', { fontInfo });
-      }
-    }
+    projectVennFontSize(inputs, s.fontsize ?? defaultStyle.fontsize);
     applyUpSetStyleToActive(s.upset || {});
     // Restore label positions if saved
     if(s.labelPositions){
@@ -12564,7 +12594,9 @@
     const recordUndo = options?.recordUndo ?? false;
     if(!applyVennPayload(payload, { ...options, source: options?.source || 'payload', undoPrevious, recordUndo, undoLabel: options?.undoLabel })){
       console.warn('venn payload application failed', { source: 'payload' });
+      return false;
     }
+    return true;
   };
 
   function handlePlainPaste(e) {
@@ -12586,16 +12618,18 @@
     }
   }
 
+  // Ordinary payload and slider projection must install the requested base
+  // before the shared font resolver consults the previous graph's baseline.
+  function projectVennFontSize(inputs, raw){
+    const input = inputs?.fontsize;
+    if(!input) return;
+    const {pt} = chartStyle.normalizeFontSize(raw);
+    input.value = String(pt);
+    chartStyle.renderFontSizeLabel({ element: inputs.fontsizeVal, pt, input, manual: true });
+  }
+
   function handleFontsizeInput(event) {
-    const raw = state.ui.inputs.fontsize.value;
-    if (state.ui.inputs.fontsize.dataset) {
-      state.ui.inputs.fontsize.dataset.fontBasePt = String(raw);
-      debug('Debug: venn font size base updated', { raw }); // Debug: manual slider update preserved
-    }
-    const fontInfo = resolveFontInfo(raw);
-    state.ui.inputs.fontsize.value = Number.isFinite(fontInfo?.pt) ? fontInfo.pt : state.ui.inputs.fontsize.value;
-    chartStyle.renderFontSizeLabel({ element: state.ui.inputs.fontsizeVal, fontInfo, input: state.ui.inputs.fontsize });
-    debug('Debug: venn fontsize slider change', { raw, fontInfo });
+    projectVennFontSize(state.ui.inputs, state.ui.inputs.fontsize.value);
     refreshDiagram({ renderImpact: 'layout', reason: 'venn-fontsize-change' });
     persistActiveVennUserChange('venn-fontsize-change');
     const target = event?.currentTarget || state.ui.inputs.fontsize;
@@ -12692,11 +12726,10 @@
   }
 
   function handleCaseSensitiveChange(event) {
-    Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', getActiveVennSessionForState());
-    requestScheduledDraw('case-sensitive-toggle', 'lists', { renderImpact: 'analysis' });
-    persistActiveVennUserChange('venn-case-sensitive-change');
-    debug('Debug: venn handleCaseSensitiveChange'); // Debug: case sensitivity toggle
-    commitVennUndo(event?.currentTarget || state.ui.inputs.caseSensitive, 'venn:case-sensitive');
+    const target = event?.currentTarget || event?.target;
+    const owner = getVennCallbackOwner({event, target, reason: 'venn-case-sensitive-change'});
+    runVennOwnedCallback(owner, active => commitVennScientificSettings(active.session,
+      {caseSensitive: !!target.checked}, 'venn-case-sensitive-change'), {event, target});
   }
 
   function handleAnalysisOptionChange(event, callbackOwner = null) {
@@ -12707,19 +12740,77 @@
           target: event?.currentTarget || event?.target || null,
           reason: 'venn-analysis-option-change'
         });
-    persistActiveVennUserChange('venn-analysis-option-change');
-    commitVennUndo(event?.currentTarget || null, 'venn:analysis-option');
     const target = event?.currentTarget || event?.target || null;
     const isGoOption = target === state.ui.goUseAllBackground
       || !!target?.classList?.contains?.('goCategory');
     const isStringOption = target?.name === 'stringNetworkType'
       || target?.name === 'stringEdgeMeaning'
       || !!target?.classList?.contains?.('stringSource');
-    if(isGoOption){
-      scheduleVennAnalysisOptionRefresh('go', owner, 'venn-go-analysis-option-change');
-    }else if(isStringOption){
-      scheduleVennAnalysisOptionRefresh('string', owner, 'venn-string-analysis-option-change');
-    }
+    if(isGoOption||isStringOption) commitVennServiceOptions(owner,isGoOption?'go':'string');
+  }
+
+  function commitVennServiceOptions(callbackOwner,kind){
+    if(!isVennCallbackOwnerActive(callbackOwner)) return false;
+    const owner=callbackOwner.session;
+    const tab=getVennTabById(owner.tabId);
+    if(!tab?.payload) return false;
+    const fields=kind==='go'?['goUseAllBackground','goCategories']
+      :['stringNetworkType','stringEdgeMeaning','stringSources'];
+    const select=config=>Object.fromEntries(fields.filter(key=>Object.hasOwn(config,key)).map(key=>[key,config[key]]));
+    const read=()=>select(tab.payload.config||{});
+    const next=select(captureVennControlConfig());
+    const reason=`venn-${kind}-analysis-option-change`;
+    const current=()=>getVennSession(owner.tabId,{reason},{create:false})===owner
+      && getVennTabById(owner.tabId)===tab && !tab.activationError && !tab.linkedDatasetProjectionPending;
+    // GO/STRING options are independent of the Venn significance policy.
+    // Use the same prepared scientific owner/history command, without
+    // invalidating a different calculation adapter's results.
+    const accepted=Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab,isLive:current,label:`venn:${kind}-analysis-options`,scope:'vennStats',reason,
+      read,next,selectConfig:select,configChange:next,scientificSettings:true,
+      prepareCommit(candidate){
+        const analysis=candidate.analysis||{};
+        const performed=kind==='go'?!!analysis.goPerformed:!!analysis.stringPerformed;
+        const requested=performed||!!owner.cache?.asyncRequests?.[kind];
+        const patch=kind==='go'?{goResult:null,goFormatted:[],goOrganism:'',goPerformed:requested}
+          :{stringSvg:'',stringEnrichment:null,stringPerformed:requested};
+        return {payload:{...candidate,analysis:{...analysis,...patch}},isCurrent:current,
+          install(){
+            for(const request of [kind,`${kind}Species`]) invalidateVennAnalysisRequest(callbackOwner,request,reason);
+            const cache=owner.cache;
+            const timerKey=`${kind}AnalysisOptionRefreshTimer`;
+            if(cache[timerKey]) Shared.componentLifecycle.clearComponentTimeout(venn,cache[timerKey]);
+            cache[timerKey]=null;
+            cache[`${kind}AnalysisOptionRefreshToken`]=null;
+            cache[`${kind}AnalysisOptionRefreshPending`]=requested;
+          }};
+      },
+      project(_value,_phase,prepared){
+        const payload=prepared.payload;
+        owner.results=createDefaultVennResultsState(payload.analysis);
+        owner.state.snapshot={...owner.state.snapshot,payload:cloneVennPayload(payload)};
+        owner.updatedAt=Date.now();
+        if(!isVennSessionActiveForModuleState(owner)) return;
+        applyVennControlConfig(payload.config);
+        projectVennServiceResultFields(kind,owner.results);
+        if(kind==='go'){
+          renderGOChart();
+          if(state.ui.goResults) state.ui.goResults.innerHTML='';
+        }else{
+          if(state.ui.stringNetwork) state.ui.stringNetwork.innerHTML='';
+          if(state.ui.stringResults) state.ui.stringResults.innerHTML='';
+          if(state.ui.stringNetworkExport) state.ui.stringNetworkExport.hidden=true;
+        }
+        updateAnalysisResultsVisibility();
+      },
+      afterCommit(){
+        if(owner.cache[`${kind}AnalysisOptionRefreshPending`]){
+          scheduleVennAnalysisOptionRefresh(kind,getVennCallbackOwner({tabId:owner.tabId,reason}),reason);
+        }
+      }
+    });
+    if(!accepted && isVennSessionActiveForModuleState(owner)) applyVennControlConfig(tab.payload.config);
+    return accepted;
   }
 
   function handlePlotTypeChange(event) {
@@ -12759,14 +12850,13 @@
   function handleVennTotalGenesInput(event){
     const target = event?.currentTarget || event?.target || state.ui.totalGenesInput;
     const owner = getVennCallbackOwner({ event, target, reason: 'venn-universe-size-change' });
-    runVennOwnedCallback(owner, () => {
-      const hadSignificance = !!state.analysis.lastSignificance;
-      Shared.componentLifecycle?.statsCalculation?.settingsChanged('venn', owner.session);
-      syncVennPlotStatsControlAvailability();
-      if(hadSignificance && !hasCurrentVennSignificance()){
-        markVennSignificanceResultsStale('venn-universe-size-change');
+    runVennOwnedCallback(owner, active => {
+      const value = target.value;
+      if(target.validity?.badInput || (value !== '' && (!Number.isSafeInteger(Number(value)) || Number(value) < 1))){
+        projectVennScientificControls(active.session);
+        return false;
       }
-      persistActiveVennUserChange('venn-universe-size-change');
+      return commitVennScientificSettings(active.session, {totalGenes: value}, 'venn-universe-size-change');
     }, { event, target, reason: 'venn-universe-size-change' });
   }
 
@@ -13118,16 +13208,10 @@
       const regionGenes = (getRegionText(state.ui.regionSelect.value) || '').split(/\n/).map(g => g.trim()).filter(Boolean);
       const speciesGenes = getAllGenes();
       const requestConfig = captureVennGoAnalysisOptions();
-      const organism = await resolveVennAnalysisOrganism({
-        owner,
-        genes: speciesGenes,
-        reason: 'venn-go-run-species',
-        requestKind: 'goSpecies',
+      await launchVennServices(owner,[{kind:'go',requestConfig}],regionGenes,speciesGenes,{
+        reason:'venn-go-run',activeResultsTab:'go',
         alertMessage: 'Please select a species before running GO analysis.'
       });
-      if (!organism || !isVennCallbackOwnerCurrent(owner)) { return; }
-      runGOAnalysis(regionGenes, organism, { owner, requestConfig, activeResultsTab: 'go' });
-      debug('Debug: venn handleGoButtonClick', { tabId: owner.tabId, geneCount: regionGenes.length, organism }); // Debug: GO click payload
     } catch (err) { console.error('goBtn error', err); }
   }
 
@@ -13143,16 +13227,10 @@
       const regionGenes = (getRegionText(state.ui.regionSelect.value) || '').split(/\n/).map(g => g.trim()).filter(Boolean);
       const speciesGenes = getAllGenes();
       const requestConfig = captureVennStringAnalysisOptions();
-      const organism = await resolveVennAnalysisOrganism({
-        owner,
-        genes: speciesGenes,
-        reason: 'venn-string-run-species',
-        requestKind: 'stringSpecies',
+      await launchVennServices(owner,[{kind:'string',requestConfig}],regionGenes,speciesGenes,{
+        reason:'venn-string-run',activeResultsTab:'string',
         alertMessage: 'Please select a species before running STRING analysis.'
       });
-      if (!organism || !isVennCallbackOwnerCurrent(owner)) { return; }
-      runStringAnalysis(regionGenes, organism, { owner, requestConfig, activeResultsTab: 'string' });
-      debug('Debug: venn handleStringButtonClick', { tabId: owner.tabId, geneCount: regionGenes.length, organism }); // Debug: STRING click payload
     } catch (err) { console.error('stringBtn error', err); }
   }
 
@@ -13178,7 +13256,7 @@
   function handleUseNumericClick() {
     state.analysis.lastDrawMode = 'numeric';
     cancelPendingSpeciesDetection('manual-numeric', { abortActive: true, resetIndicator: true });
-    drawFromNumeric({ renderImpact: 'structural', reason: 'venn-use-numeric' });
+    refreshDiagram({ renderImpact: 'structural', reason: 'venn-use-numeric' }, { explicitMode: 'numeric' });
     debug('Debug: venn handleUseNumericClick'); // Debug: numeric draw invocation
   }
 
@@ -13351,7 +13429,6 @@
     attachUndoLifecycle(inputs.colorA, 'venn:colorA');
     attachUndoLifecycle(inputs.colorB, 'venn:colorB');
     attachUndoLifecycle(inputs.colorC, 'venn:colorC');
-    attachUndoLifecycle(inputs.caseSensitive, 'venn:case-sensitive');
     attachUndoLifecycle(state.ui.plotType, 'venn:plot-type');
     attachUndoLifecycle(state.ui.showPlotStats, 'venn:show-plot-stats');
     attachUndoLifecycle(state.ui.stringOverlayEnabled, 'venn:string-overlay-enabled');
@@ -13778,34 +13855,7 @@
         ? getVennSession(ownerTabId, { tabId: ownerTabId, reason: 'venn-draw-owner' }, { create: false })
         : getActiveVennSessionForState();
       const normalizedOptions = sanitizeVennScheduleOptions(drawOptions || {}, ownerSession);
-      const drawTabId = normalizeVennSessionTabId(normalizedOptions?.tabId || getVennProjectionTabId() || null, normalizedOptions || {});
-      const drawGeneration = Number(ownerSession?.timers?.drawGeneration) || 0;
-      let status = 'complete';
-      try{
-        const result = await refreshDiagram(normalizedOptions);
-        if(result === false){ status = 'cancelled'; }
-        return result;
-      }catch(error){
-        status = 'error';
-        throw error;
-      }finally{
-        const owner = drawTabId
-          ? getVennSession(drawTabId, { tabId: drawTabId, reason: 'venn-draw-complete' }, { create: false })
-          : getActiveVennSessionForState();
-        const isLatestDraw = !owner || Number(owner.timers?.drawGeneration) === drawGeneration;
-        if(isLatestDraw){
-          clearVennPendingDrawState(owner, 'venn-draw-complete');
-          vennOverlayController?.resolve({ reason: status, status, tabId: drawTabId || getVennProjectionTabId() || null });
-        }
-        Shared.componentLifecycle?.emitLifecycleEvent?.({
-          componentKey: 'venn',
-          tabId: drawTabId || getVennProjectionTabId() || null,
-          action: 'draw-settled',
-          reason: normalizedOptions.reason || 'venn-draw',
-          phase: status,
-          details: { source: 'venn.draw', renderImpact: resolveVennRenderImpact(normalizedOptions), viewOnly: isVennPresentationDraw(normalizedOptions) }
-        });
-      }
+      return refreshDiagram(normalizedOptions, { scheduled: true });
     };
     const scheduleVennBase = Shared.componentLifecycle?.createTabScopedFrameDebouncer
       ? Shared.componentLifecycle.createTabScopedFrameDebouncer(venn, 'venn', runVennDrawCycle, { reason: 'venn-draw-frame' })
@@ -13894,8 +13944,8 @@
     downloadStringPNG,
     downloadStringSVG,
     calculateSignificance,
-    drawFromLists,
-    drawFromNumeric,
+    drawFromLists: options => refreshDiagram(options, { explicitMode: 'lists' }),
+    drawFromNumeric: options => refreshDiagram(options, { explicitMode: 'numeric' }),
     refreshDiagram
   });
 
@@ -13921,14 +13971,10 @@
       // payload-led. Never bind the mounted sibling just to manufacture one.
       return null;
     }
-    const session = bindVennSessionForTab(requestedTabId || meta?.tab || meta?.tabId || getVennProjectionTabId() || null, { ...(meta || {}), reason: meta.reason || 'venn-runtime-capture-bind' }, { apply: false });
-    const snapshot = captureVennRuntimeStateSnapshot(session);
-    if(session){
-      session.state = createDefaultVennDurableState({ ...(session.state || {}), runtime: snapshot, notes: snapshot.notes });
-      session.notes = createDefaultVennNotesState(snapshot.notes);
-      session.results = resolveVennResultsForCapture(session);
-      syncVennSessionManagersFromActive(session);
-    }
+    const session = existingSession;
+    if(!session) return null;
+    captureVennSessionStateFromActive(session, meta);
+    const snapshot = session.state.runtime;
     const ownedSnapshot = Shared.componentLifecycle.rememberComponentRuntimeSnapshot('venn', snapshot, {
       ...(meta || {}),
       reason: meta.reason || 'capture-runtime-state'
@@ -13966,12 +14012,24 @@
       return true;
     }
 
-    applyVennRuntimeStateSnapshot(resolvedSnapshot, session);
     if(session){
       projectedVennSession = session;
       venn.__vennSessionTabId = session.tabId;
       venn.__boundTabId = session.tabId;
-      applyVennSessionStateToActive(session, { restoreEmptyPayload: false });
+      withVennSessionProjection(() => {
+        applyVennRuntimeStateSnapshot(resolvedSnapshot, session);
+        applyVennResultsStateToActive(session.results, session);
+        // Re-establish the region baseline from this owner's current data,
+        // not from the invalidated module mirror or a later fallback draw.
+        // Runtime replay need not reload the table or redraw the graph.
+        if(getActivePlotType() === 'upset'){
+          rebuildUpSetAnalysisStateFromData('venn-runtime-apply');
+        }else if(state.ui.regionSelect?.value){
+          populateRegion(state.ui.regionSelect.value, { skipClear: true, skipAnalysisRefresh: true });
+        }
+      });
+    }else{
+      applyVennRuntimeStateSnapshot(resolvedSnapshot);
     }
     debugLog('runtime state applied', {
       reason: meta.reason || 'apply-runtime-state',
@@ -14366,6 +14424,8 @@
       || owner?.timers?.pendingDrawOptions
       || owner?.cache?.autoAnalysisRefreshTimer
       || owner?.cache?.autoAnalysisRefreshToken
+      || ['go','string'].some(kind=>owner?.cache?.[`${kind}AnalysisOptionRefreshToken`]
+        || (isVennSessionActiveForModuleState(owner) && owner?.cache?.[`${kind}AnalysisOptionRefreshPending`]))
       || asyncRequests.go
       || asyncRequests.string
     );
@@ -14590,11 +14650,7 @@
         await Shared.jobs?.nextFrame?.();
         await Shared.jobs?.nextFrame?.();
       }
-      try{
-          return await refreshDiagram(normalizedMeta);
-      }finally{
-        vennOverlayController?.resolve({ reason: 'complete', tabId: targetTabId || getVennProjectionTabId() || null });
-      }
+      return await refreshDiagram(normalizedMeta);
     } catch (e) {
       console.error('venn.draw error', e);
     }
@@ -14635,6 +14691,19 @@
   venn.getPreviewSvg = function getPreviewSvg(tab){
     return resolveVennPreviewSourceSvg(tab);
   };
+
+  Shared.graphPresentationToolbar?.register?.('venn', {
+    titlePositions(tabId){
+      const owner = vennSessionsByTabId.get(tabId);
+      if(!owner?.state) return null;
+      const positions = normalizeVennLabelPositions(owner.state.labelPositions);
+      return { positions: { title: positions.title || null }, roles: ['title'] };
+    },
+    commitTitlePosition(tabId, role, value){
+      const owner = vennSessionsByTabId.get(tabId);
+      if(owner?.state) commitVennLabelPosition(owner, role, value);
+    }
+  });
 
   venn.executeDesktopCommand = function executeDesktopCommand(command){
     const action = venn.__desktopCommandActions?.[command];

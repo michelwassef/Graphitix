@@ -555,11 +555,21 @@ test.describe('Reopened graph edits invalidate restored render caches', () => {
         const target = page.locator(selector).first();
         await expect(target).toHaveAttribute('data-inline-editable', '1');
         const beforeRedraws = await graphEditEventCount(page, component.type, tabId, 'graph-edit-redraw-requested');
+        const initialText = await target.evaluate(node => node.dataset.titleBlockText ?? node.textContent ?? '');
         await target.dblclick({ force: true });
-        await expect(page.locator('.inline-edit-overlay')).toBeVisible({ timeout: 12_000 });
+        const editor = page.locator('.inline-edit-input');
+        await expect(editor).toBeVisible({ timeout: 12_000 });
+        await expect(editor).toBeFocused();
+        await expect(editor).toHaveValue(initialText);
         expect(await graphEditEventCount(page, component.type, tabId, 'graph-edit-redraw-requested')).toBe(beforeRedraws);
+        // Multiline titles retain their editor on Escape and commit on an
+        // outside pointer, including after archive restoration.
         await page.keyboard.press('Escape');
+        await expect(editor).toBeVisible();
+        await expect(editor).toHaveValue(initialText);
+        await page.mouse.click(3, 3);
         await expect(page.locator('.inline-edit-overlay')).toHaveCount(0, { timeout: 12_000 });
+        await expect.poll(() => target.evaluate(node => node.dataset.titleBlockText ?? node.textContent ?? '')).toBe(initialText);
       };
 
       await assertInlineEditorOpens(titleSelector);

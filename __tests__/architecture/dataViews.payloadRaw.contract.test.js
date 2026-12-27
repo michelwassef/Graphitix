@@ -26,7 +26,22 @@ describe('DataViews Raw payload persistence contract', () => {
     const hot = read('js/shared/hot.js');
     expect(hot).toContain('mergeCapturedDataViewsIntoPayload');
     expect(hot).toContain('Shared.dataViewPersistence?.resolveRawDataForPersistence?.(dataViewsPayload, nextPayload.data)');
-    expect((hot.match(/mergeCapturedDataViewsIntoPayload\(/g) || []).length).toBeGreaterThanOrEqual(5);
+    // Check each publication route, not the number of copies of a helper
+    // invocation: direct and component-adapted cell writes share one finish.
+    const cells = hot.slice(hot.indexOf('const syncOwnerTabPayloadDataChanges ='),
+      hot.indexOf('const syncOwnerTabPayloadFullData ='));
+    expect(cells).toMatch(/const finishPayload = payload => \{[\s\S]*?return mergeCapturedDataViewsIntoPayload\(payload,\s*dataViewsCapture\);/);
+    expect(cells).toContain('candidate = finishPayload(nextPayload);');
+    expect(cells).toContain('session.commitTabPayload(tab, candidate,');
+    expect(cells).toContain('return finishPayload(result);');
+    expect(cells).toContain('return finishPayload(nextPayload);');
+    const fullData = hot.slice(hot.indexOf('const syncOwnerTabPayloadFullData ='),
+      hot.indexOf('const syncActiveTabPayloadDataChanges ='));
+    expect(fullData).toContain('mergeCapturedDataViewsIntoPayload(nextPayload, dataViewsCapture);');
+    expect(fullData).toContain('session.commitTabPayload(tab, nextPayload,');
+    const exclusions = hot.indexOf('captureAttachedDataViewsPayload(hotInstance, { exclusions: normalized })');
+    expect(exclusions).toBeGreaterThan(0);
+    expect(hot.slice(exclusions, exclusions + 250)).toMatch(/mergeCapturedDataViewsIntoPayload\(nextPayload, dataViewsCapture\);\s*return nextPayload;/);
   });
 
   test('both archive builders resolve raw.csv from the shared Raw-view authority', () => {

@@ -121,7 +121,16 @@ function indexOracleResults(results) {
   return map;
 }
 
+function pythonOracleTest(testCase, reason) {
+  const { parseSkipPolicy } = require('../../test-support/skipGovernance');
+  if (parseSkipPolicy(reason)?.removalGate !== 'python-oracle-provisioning') {
+    throw new TypeError('Invalid Python oracle skip policy');
+  }
+  return detectPythonOracleAvailability().available ? testCase : testCase.skip;
+}
+
 module.exports = {
+  pythonOracleTest,
   runPythonOracle,
   indexOracleResults,
   detectPythonOracleAvailability

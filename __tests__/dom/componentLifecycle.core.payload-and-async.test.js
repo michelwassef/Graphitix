@@ -137,6 +137,90 @@ describe('componentLifecycle — createAsyncScope', () => {
     expect(onResolve).not.toHaveBeenCalled();
   });
 
+  test('async result acceptance remains busy until its asynchronous publication finishes', async () => {
+    const scope = lc.createAsyncScope('box');
+    const token = scope.getMeta({tabId:'tab-a'});
+    let publish;
+    const publication = new Promise(resolve => { publish=resolve; });
+    const started = jest.fn(() => publication);
+    const wrapped = scope.runPromise(token,Promise.resolve('result'),started);
+    await Promise.resolve();
+    expect(started).toHaveBeenCalledTimes(1);
+    expect(scope.snapshot('tab-a').idle).toBe(false);
+    expect(scope.snapshot('tab-b').idle).toBe(true);
+    publish('accepted');
+    await expect(wrapped).resolves.toBe('accepted');
+    expect(scope.snapshot('tab-a').idle).toBe(true);
+  });
+
+  test('scheduled asynchronous publication participates in the shared snapshot barrier', async () => {
+    jest.useFakeTimers();
+    const originalRequestAnimationFrame = global.requestAnimationFrame;
+    const originalCancelAnimationFrame = global.cancelAnimationFrame;
+    global.requestAnimationFrame = cb => setTimeout(cb,0);
+    global.cancelAnimationFrame = id => clearTimeout(id);
+    try{
+      const owner={type:'survival',isIdleForSnapshot:()=>true};
+      let finish;
+      const draw = new Promise(resolve=>{finish=resolve;});
+      const schedule=lc.createTabScopedFrameDebouncer(owner,'survival',()=>draw);
+      const meta={componentKey:'survival',tabId:'tab-a'};
+      schedule(meta);
+      expect(lc.isPublicationSettled(owner,meta).ok).toBe(false);
+      jest.runOnlyPendingTimers();
+      expect(lc.isPublicationSettled(owner,meta).ok).toBe(false);
+      expect(lc.isPublicationSettled(owner,{...meta,tabId:'tab-b'}).ok).toBe(true);
+      const ready=lc.awaitReadyForSnapshot(owner,{...meta,settleFrames:0,timeoutMs:1000});
+      finish(true);
+      await expect(ready).resolves.toMatchObject({ok:true,tabId:'tab-a'});
+      expect(lc.isPublicationSettled(owner,meta).ok).toBe(true);
+    }finally{
+      global.requestAnimationFrame=originalRequestAnimationFrame;
+      global.cancelAnimationFrame=originalCancelAnimationFrame;
+      jest.useRealTimers();
+    }
+  });
+
+  test.each(['frame', 'timeout', 'cancel-frame', 'cancel-timeout', 'cancel-owner'])(
+    'snapshot readiness wakes when the last owner %s barrier is released',
+    async operation => {
+      jest.useFakeTimers();
+      try{
+        const scope = lc.createAsyncScope('line');
+        const owner = {type:'line',__asyncScope:scope,isIdleForSnapshot:()=>true};
+        const meta = {componentKey:'line',tabId:'tab-a',reason:'legend-layout'};
+        const peer = {...meta,tabId:'tab-b'};
+        const finishPeer = jest.fn();
+        scope.setTimeout(peer,finishPeer,900);
+        const callback = jest.fn();
+        const frame = operation === 'frame' || operation === 'cancel-frame';
+        const handle = frame
+          ? scope.requestAnimationFrame(meta,callback)
+          : scope.setTimeout(meta,callback,operation === 'timeout' ? 16 : 900);
+        let accept;
+        const publication = scope.runPromise(meta,new Promise(resolve=>{accept=resolve;}));
+        const settled = jest.fn();
+        const ready = lc.awaitReadyForSnapshot(owner,{...meta,timeoutMs:1000,settleFrames:1}).then(settled);
+        accept(true);
+        await publication;
+        expect(scope.snapshot(meta.tabId).idle).toBe(false);
+        expect(settled).not.toHaveBeenCalled();
+        if(operation === 'cancel-frame') scope.cancelAnimationFrame(handle);
+        if(operation === 'cancel-timeout') scope.clearTimeout(handle);
+        if(operation === 'cancel-owner') scope.cancelAllForTab(meta.tabId);
+        await jest.advanceTimersByTimeAsync(80);
+        expect(scope.snapshot(meta.tabId).idle).toBe(true);
+        expect(scope.snapshot(peer.tabId).idle).toBe(false);
+        expect(settled).toHaveBeenCalledWith(expect.objectContaining({ok:true,tabId:meta.tabId}));
+        expect(callback).toHaveBeenCalledTimes(operation.startsWith('cancel') ? 0 : 1);
+        expect(finishPeer).not.toHaveBeenCalled();
+        await ready;
+      }finally{
+        jest.useRealTimers();
+      }
+    }
+  );
+
   test('setTimeout suppresses stale callbacks after tab cancellation', () => {
     jest.useFakeTimers();
     try{

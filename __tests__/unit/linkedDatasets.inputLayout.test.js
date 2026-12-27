@@ -47,6 +47,71 @@ test('cross-component linking admits only existing compatible raw layouts', () =
   assert.throws(() => api.prepareLinkedTargetPayload({...source,config:{tableFormat:'grouped'}},{type:'heatmap'}), /not compatible/);
 });
 
+test.each([['line','xy'],['scatter','xy'],['scatter','xy-labelled']])(
+  'editable %s %s siblings preserve the source lifetime and independent settings', (type,layout)=>{
+  require('../../js/shared/summaryData.js');
+  require('../../js/shared/dataTransforms.js');
+  const inputData={layout,datasets:1,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}};
+  const base=[['X','A','',''],[1,2,.1,4],[2,4,.2,5],[3,6,.3,6]];
+  const matrix=layout==='xy-labelled'?base.map((row,i)=>[i?'p'+i:'Label',...row]):base;
+  const source={id:'source',type,payload:api.sourceAxes.withIndependent(null,{
+    type,data:matrix,config:{inputData,stats:{predictionSettings:{enabled:true}},regression:{regressionMode:'quadratic'}}
+  },{kind:'edit'})};
+  const axes=source.payload.sourceAxes;
+  const defaults={type,data:[],config:{stats:{},regression:{regressionMode:'linear'}}};
+  assert.equal(api.canLinkPayload(source.payload,type),false);
+  assert.equal(api.canLinkEditableSummaryOwner(source,type),true);
+  assert.equal(api.canLinkEditableSummaryOwner(source,type==='line'?'scatter':'line'),false);
+  assert.equal(api.canLinkEditableSummaryOwner({...source,prismBinding:{}},type),false);
+  const target={id:'target',type,payload:api.prepareLinkedSummaryTargetPayload(source.payload,defaults)};
+  assert.deepEqual(target.payload.data,matrix);
+  assert.notStrictEqual(target.payload.data,source.payload.data);
+  assert.deepEqual(target.payload.config.stats,{});
+  assert.deepEqual(target.payload.config.regression,{regressionMode:'linear'});
+  const workspace={tabs:[source,target]};
+  const store=api.createStore(workspace,{admitProjectedSummarySource:true});
+  const mismatch={...target,id:'bad',payload:{...target.payload,data:target.payload.data.map((row,i)=>
+    i===1?row.map((v,j)=>j===row.length-1?99:v):row)}};
+  workspace.tabs.push(mismatch);
+  assert.throws(()=>store.makeSummaryLink(source,mismatch),/differs/);
+  assert.equal(store.datasetCount(),0);
+  assert.equal(source.datasetId,undefined);
+  workspace.tabs.pop();
+  const record=store.makeSummaryLink(source,target);
+  assert.equal(record.id,axes.sourceId);
+  assert.equal(record.revision,axes.revision);
+  assert.deepEqual(record.rowIds,axes.rowIds);
+  assert.deepEqual(record.columnIds,axes.columnIds);
+  assert.equal(target.datasetId,source.datasetId);
+  assert.equal(target.dataBindings[0].computed,undefined);
+  assert.notStrictEqual(target.dataBindings[0].projection,source.dataBindings[0].projection);
+  const sibling={id:'third',type,payload:api.prepareLinkedSummaryTargetPayload(target.payload,defaults)};
+  workspace.tabs.push(sibling);
+  assert.equal(store.makeSummaryLink(target,sibling).id,record.id);
+  assert.equal(store.datasetCount(),1);
+  const editedCol=layout==='xy-labelled'?2:1;
+  const updated=store.commit({datasetId:record.id,expectedRevision:record.revision,originTabId:target.id,
+    changes:[{row:1,col:editedCol,value:7}]});
+  assert.equal(updated.changed,true);
+  const tabs=workspace.tabs.map(tab=>{
+    const payload=api.projectPayload(tab.payload,updated.after.cells,{binding:tab.dataBindings[0],stale:true});
+    return {...tab,payload,linkedSourceData:updated.after.cells,
+      linkedSourceRows:{ids:updated.after.rowIds,nextId:updated.after.nextRowId},
+      linkedSourceColumns:{ids:updated.after.columnIds,nextId:updated.after.nextColumnId},
+      linkedSourceRevision:updated.after.revision};
+  });
+  assert.deepEqual(tabs.map(tab=>tab.payload.data[1][editedCol]),[7,7,7]);
+  assert.equal(tabs[0].payload.config.regression.regressionMode,'quadratic');
+  assert.equal(tabs[1].payload.config.regression.regressionMode,'linear');
+  assert.equal(store.validateTabs(tabs),true);
+  const fork=api.sourceAxes.fromLinked(tabs[1].payload,tabs[1].dataBindings[0],updated.after,{fork:true});
+  assert.notEqual(fork.sourceAxes.sourceId,record.id);
+  assert.deepEqual(fork.data,tabs[1].payload.data);
+  assert.equal(fork.sourceAxes.revision,0);
+  assert.equal(api.canLinkEditableSummaryOwner({...target,dataBindings:[
+    {...target.dataBindings[0],computed:api.summaryXComputation()}]},type),false);
+});
+
 test('unimplemented typed inputs cannot enter the raw linked store', () => {
   const source = {id:'a',type:'box',payload:{type:'box',data:[['A'],[1]],config:{inputData:{kind:'summary'}}}};
   const target = {id:'b',type:'box',payload:{type:'box',data:[['B'],[2]],config:{}}};

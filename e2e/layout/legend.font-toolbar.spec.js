@@ -32,9 +32,17 @@ test('Box legend text opens the extended font toolbar', async ({ page }) => {
     await window.Components.box.draw({ reason: 'e2e-legend-font-toolbar', tabId });
   });
 
-  await expect.poll(() => page.locator('#boxPage:not([hidden]) #boxSvg [data-legend-viewport-content="true"] [data-legend-swatch="1"]').evaluateAll(nodes => (
-    nodes.length > 0 && nodes.every(node => Number(node.getAttribute('stroke-width')) === 0)
-  )), { timeout: 10_000 }).toBe(true);
+  // The legend frame is borderless by default, independently of the
+  // per-dataset swatch borders. Match each swatch's painted body and width.
+  await expect.poll(() => page.locator('#boxPage:not([hidden]) #boxSvg').evaluate(svg => {
+    const swatches = [...svg.querySelectorAll('[data-legend-viewport-content="true"] [data-legend-swatch="1"]')];
+    const bodies = [...svg.querySelectorAll('[data-box-shape="body"]:not([data-summary-line="1"])')];
+    return swatches.length > 0 && swatches.every(swatch => bodies.some(body =>
+      swatch.getAttribute('fill') === body.getAttribute('fill')
+      && swatch.getAttribute('stroke') === body.getAttribute('stroke')
+      && Math.abs(Number(swatch.getAttribute('stroke-width')) - Number(body.getAttribute('data-inner-stroke-width') ?? body.getAttribute('stroke-width'))) < 1e-6));
+  }), { timeout: 10_000 }).toBe(true);
+  await expect(page.locator('#boxSvg [data-font-legend-frame="1"]')).toHaveCount(0);
 
   const legendText = page.locator('#boxPage:not([hidden]) #boxSvg [data-legend-viewport-content="true"] text').first();
   await expect(legendText).toBeVisible();
@@ -42,8 +50,11 @@ test('Box legend text opens the extended font toolbar', async ({ page }) => {
 
   const panel = page.locator('.font-controls-panel');
   await expect(panel).toHaveAttribute('data-open', '1');
-  await expect(panel).toHaveAttribute('data-legend-controls', '1');
-  const scope = panel.locator('select.font-controls-panel__select');
+  const legendPanel = page.locator('.font-toolbar-host--visible [data-presentation-panel="legend"]');
+  await expect(legendPanel).toBeVisible();
+  await expect(legendPanel.locator('.workspace-toolbar__panel-title')).toHaveText('Legend');
+  await expect(legendPanel.locator('.font-controls-panel__field--legend-border')).toBeVisible();
+  const scope = panel.locator('.font-controls-panel__field--scope select');
   await expect(scope).toHaveValue('legend');
   await expect(scope.locator('option[value="legend"]')).toHaveText('Legend');
   const fontFamily = panel.locator('input[aria-label="Font family"]');
@@ -59,10 +70,13 @@ test('Box legend text opens the extended font toolbar', async ({ page }) => {
   ));
   expect(nonLegendFonts.length).toBeGreaterThan(0);
   expect(nonLegendFonts.some(value => value !== 'Georgia')).toBe(true);
-  const widthChip = page.locator('button[aria-label="Legend border color and width"]');
-  const widthInput = page.locator('input[aria-label="Legend border width"]');
+  const widthChip = legendPanel.locator('button[aria-label="Legend border color and width"]');
+  const widthInput = legendPanel.locator('input[aria-label="Legend border width"]');
   await expect(widthChip).toBeVisible();
   await expect(widthInput).toHaveValue('0');
+  await expect(panel.locator('input[aria-label="Legend border width"]')).toHaveCount(0);
+  await expect(panel.locator('select[aria-label="Legend border style"]')).toHaveCount(0);
+  await expect(panel.locator('input[aria-label="Legend border transparency"]')).toHaveCount(0);
   await expect(page.locator('select[aria-label="Legend border style"]')).toBeVisible();
   await expect(page.locator('input[aria-label="Legend border transparency"]')).toBeVisible();
 
@@ -120,7 +134,7 @@ test('Surface scale opens typography controls without categorical legend fields'
 
   const panel = page.locator('.font-controls-panel[data-open="1"]');
   await expect(panel.locator('.font-controls-panel__field--scope select')).toHaveValue('scale');
-  await expect(panel).not.toHaveAttribute('data-legend-controls', '1');
+  await expect(page.locator('.font-toolbar-host--visible [data-presentation-panel="legend"]')).toBeHidden();
   await expect(page.locator('input[aria-label="Legend border width"]')).toBeHidden();
   await expect(page.locator('select[aria-label="Legend border style"]')).toBeHidden();
   await expect(page.locator('input[aria-label="Legend border transparency"]')).toBeHidden();

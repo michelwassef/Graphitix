@@ -5,11 +5,12 @@ const {
   COMPONENT_MATRIX,
   openComponentFromWelcome,
   clickExpectedExampleButton,
-  waitForDocumentOpenComplete
+  openReplacementWorkspaceArchive
 } = require('../helpers/workspaceDriver');
 const { waitForArchiveCheckpoint, waitForRenderCacheOutcome } = require('../helpers/contractWaits');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { buildRenderCacheVariantPayload } = require('../../test-support/renderCacheMutationAdapters');
+const { waitForOwnerReady } = require('../../test-support/readiness');
 
 const DEFAULT_CARTESIAN_CACHE_TYPES = new Set(['box', 'scatter', 'pca', 'line', 'roc', 'survival', 'hist', 'pie']);
 const STATS_CONTROLS = {
@@ -436,8 +437,7 @@ async function reopenAndAudit(page, archivePath) {
   await page.evaluate(() => window.Shared?.renderCacheDiagnostics?.clear?.());
   const cursor = await page.evaluate(() => window.Shared?.renderCacheDiagnostics?.getCursor?.() || 0);
   const lifecycleCursor = await page.evaluate(() => window.Shared?.componentLifecycle?.getLifecycleEvents?.().length || 0);
-  await page.locator('#workspaceSessionInput').setInputFiles(archivePath);
-  await waitForDocumentOpenComplete(page, 120_000);
+  await openReplacementWorkspaceArchive(page, archivePath);
   return auditRestoredTabs(page, cursor, lifecycleCursor);
 }
 
@@ -559,14 +559,12 @@ test('legacy Box archive redraws and replaces its obsolete cache on save', async
   await page.evaluate(() => window.Shared?.renderCacheDiagnostics?.clear?.());
   const diagnosticCursor = await page.evaluate(() => window.Shared?.renderCacheDiagnostics?.getCursor?.() || 0);
   const lifecycleCursor = await page.evaluate(() => window.Shared?.componentLifecycle?.getLifecycleEvents?.().length || 0);
-  page.once('dialog', dialog => dialog.accept());
-  await page.locator('#workspaceSessionInput').setInputFiles(legacyPath);
+  await openReplacementWorkspaceArchive(page, legacyPath);
   await page.waitForFunction(() => {
     const session = window.Main?.session;
     const tab = session?.workspaceState?.tabs?.find(item => item?.id === session?.workspaceState?.activeTabId);
     return tab?.type === 'box' && tab.loadedFromArchive === true && tab.archiveRenderCache == null;
   }, null, { timeout: 120_000 });
-  await waitForDocumentOpenComplete(page, 120_000);
   await page.waitForFunction(() => {
     const session = window.Main?.session;
     const tab = session?.workspaceState?.tabs?.find(item => item?.id === session?.workspaceState?.activeTabId);
@@ -813,6 +811,21 @@ test('DataView-backed components keep payload and Raw matrices aligned through c
       const manager = ownerSession?.managers?.dataViews || hot?.[managerField];
       const raw = manager?.getView?.('raw')?.data;
       if (!Array.isArray(raw) || !raw.length) throw new Error(`${type} Raw DataView matrix unavailable`);
+      if (type === 'roc') {
+        // ROC has no observation-transform command. Its outcome and score
+        // columns require physical source evidence, which an arbitrary legacy
+        // materialized view cannot supply. Preserve such a record without
+        // manufacturing Raw identities for it or expecting a false graph.
+        const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+        const roles = structuredClone(tab.payload.config.rocAnalysisRoles);
+        const derived = manager.createDerivedView({
+          title: 'Historical materialized view', data: raw.map(row => row.slice(0, -1)),
+          sourceViewId: 'raw', transformSpec: { type: 'cache-raw-width-probe' },
+          shareExclusions: false, activate: true, reason: 'cache-raw-width-regression'
+        });
+        if (!derived || !roles) throw new Error('ROC source-role or legacy view fixture unavailable');
+        return { derivedId: derived.id, roles, raw, derivedData: derived.data };
+      }
       const widenedRaw = raw.map(row => Array.isArray(row) ? [...row, ...Array(8).fill('')] : row);
       if (!manager.updateViewData('raw', widenedRaw, { reason: 'cache-raw-width-regression' })) {
         throw new Error(`${type} could not widen its Raw DataView matrix`);
@@ -836,14 +849,55 @@ test('DataView-backed components keep payload and Raw matrices aligned through c
         matches: JSON.stringify(payload?.data) === JSON.stringify(rawView?.data)
       };
     }, { id: tabId, type: componentCase.type, managerField: managerFields[componentCase.type] });
-    if (componentCase.type !== 'scatter') {
-      expect(matrixShape.rawWidth, componentCase.type).toBeGreaterThan(matrixShape.hotWidth);
+    if (componentCase.type === 'roc') {
+      expect(matrixShape.raw[0].length).toBeGreaterThan(matrixShape.derivedData[0].length);
+      await expect.poll(() => page.evaluate(id => {
+        const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+        const config = Components.roc;
+        return config.isIdleForSnapshot({ tab, tabId: id })
+          && !config.hasRenderedGraph({ tab, tabId: id })
+          && !config.isRenderCacheCurrent({ tab, tabId: id });
+      }, tabId), { timeout: 120_000 }).toBe(true);
+      const restoredRaw = await page.evaluate(id => {
+        const owner = Components.roc.__testHooks.getSession(id, { create: false });
+        const manager = owner.managers.dataViews;
+        const unproven = owner.managers.hot.getIncludedDataSnapshot().sourceEvidence;
+        manager.activateView('raw', { reason: 'tab-click' });
+        const payload = Components.roc.getPayload({ tabId: id });
+        return { unproven: !!unproven, raw: payload.data, roles: payload.config.rocAnalysisRoles,
+          activeView: manager.getActiveViewId(), derived: payload.dataViews.views.find(view => view.kind === 'derived') };
+      }, tabId);
+      expect(restoredRaw.unproven).toBe(false);
+      expect(restoredRaw.raw).toEqual(matrixShape.raw);
+      expect(restoredRaw.roles).toEqual(matrixShape.roles);
+      expect(restoredRaw.activeView).toBe('raw');
+      expect(restoredRaw.derived).toMatchObject({ id: matrixShape.derivedId, data: matrixShape.derivedData });
+    } else {
+      if (componentCase.type !== 'scatter') {
+        expect(matrixShape.rawWidth, componentCase.type).toBeGreaterThan(matrixShape.hotWidth);
+      }
+      expect(matrixShape.payloadWidth, componentCase.type).toBe(matrixShape.rawWidth);
+      expect(matrixShape.matches, componentCase.type).toBe(true);
     }
-    expect(matrixShape.payloadWidth, componentCase.type).toBe(matrixShape.rawWidth);
-    expect(matrixShape.matches, componentCase.type).toBe(true);
+    // The derived-view operation schedules a new scientific frame. A visible
+    // previous frame does not establish completion of that operation (notably
+    // ROC's cooperative asynchronous draw). Require the accepted publication
+    // before leaving the owner; never force a draw or capture during save.
+    await waitForOwnerReady(page, { type: componentCase.type, expectedTabId: tabId,
+      requireMountedRoot: true, requireIdle: true, requirePublished: true, timeout: 120_000 });
+    await expect.poll(() => page.evaluate(id => {
+      const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+      const config = Components[tab.type];
+      return Shared.componentLifecycle.canReuseOwnerDrawPublication(tab) !== false
+        && (!config.isRenderCacheCurrent || config.isRenderCacheCurrent({ tab, tabId: id }) === true);
+    }, tabId), { timeout: 120_000, message: `${componentCase.type} derived frame must be current` }).toBe(true);
   }
 
   const expectedCount = Object.keys(managerFields).length;
+  expect(await page.evaluate(() => {
+    const tab = Main.session.workspaceState.tabs.find(item => item.type === 'roc');
+    return !!Main.session.getCurrentRenderCacheCheckpoint(tab) && tab.payload.dataViews.activeViewId === 'raw';
+  })).toBe(true);
   const archive = await buildArchive(page, 'cache-dataview-raw-signature-width');
   assertSavePhase(archive, expectedCount);
   const archiveMatrixMismatches = archive.tabs
@@ -851,10 +905,20 @@ test('DataView-backed components keep payload and Raw matrices aligned through c
     .map(tab => ({ type: tab.type, title: tab.title, dataViewCount: tab.dataViewCount }));
   expect(archiveMatrixMismatches).toEqual([]);
   expect(archive.tabs.some(tab => tab.type === 'line' && tab.dataViewCount > 1)).toBe(true);
+  expect(archive.tabs.find(tab => tab.type === 'roc')).toMatchObject({ dataViewCount: 2, rawDataViewMatchesPayload: true });
   const savedPath = writeArchive(archive.base64, testInfo.outputPath('cache-dataview-raw-signature-width.graph'));
   const result = await reopenAndAudit(page, savedPath);
   assertReopenPhase(result, expectedCount);
   expect(new Set(result.tabs.map(tab => tab.type))).toEqual(new Set(Object.keys(managerFields)));
+  const secondArchive = await buildArchive(page, 'cache-dataview-second-cycle');
+  assertSavePhase(secondArchive, expectedCount);
+  for (const saved of archive.tabs) {
+    const reopened = secondArchive.tabs.find(tab => tab.type === saved.type);
+    expect(reopened.canonicalPayloadSignature, saved.type).toBe(saved.canonicalPayloadSignature);
+    expect(reopened.canonicalLayoutSignature, saved.type).toBe(saved.canonicalLayoutSignature);
+  }
+  const secondResult = await reopenAndAudit(page, writeArchive(secondArchive.base64, testInfo.outputPath('cache-dataview-second-cycle.graph')));
+  assertReopenPhase(secondResult, expectedCount);
 });
 
 test('Heatmap caches restore when first opened from another component, then switched in reverse tab order', async ({ page }, testInfo) => {
@@ -889,8 +953,7 @@ test('Heatmap caches restore when first opened from another component, then swit
 
   const archivePath = writeArchive(archive.base64, testInfo.outputPath('heatmap-reverse-activation.graph'));
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.locator('#workspaceSessionInput').setInputFiles(archivePath);
-  await waitForDocumentOpenComplete(page, 120_000);
+  await openReplacementWorkspaceArchive(page, archivePath);
   const cursor = await page.evaluate(() => window.Shared?.renderCacheDiagnostics?.getCursor?.() || 0);
   const reopenedIds = await page.evaluate(() => window.Main.session.workspaceState.tabs
     .filter(tab => tab.type === 'heatmap')

@@ -98,6 +98,38 @@ async function test(name, fn){
       assert.ok(field.provenance.every(site => site.memberSha256 === view.graph.sourceBinarySha256));
     }
   });
+  await test('verified major spacing authority is independent of manual endpoints', async () => {
+    const automatic = await project('v10/controlled/axis-major-spacing-stale.prism');
+    const fixed = await project('v10/controlled/axis-major-spacing-fixed.prism');
+    for(const { view } of [automatic, fixed]){
+      assert.equal(semantic.validate(view).ok, true);
+      assert.deepEqual(semantic.projectableFields(view), []);
+      const bounds = view.fields.find(field => field.role === 'primaryY.range');
+      assert.deepEqual(bounds.nativeStoredValue, { min: 0, max: 30, majorTickInterval: 2, tickStart: 0 });
+      assert.deepEqual(bounds.effectiveValue, { min: 0, max: 30 });
+      const spacing = view.fields.find(field => field.role === 'primaryY.majorTickSpacing');
+      assert.equal(spacing.readStatus, 'decoded');
+      assert.equal(spacing.authority, 'verified');
+      assert.deepEqual(spacing.nativeStoredValue, { tickInterval: 2, tickStart: 0 });
+      assert.deepEqual(spacing.dependencies, [bounds.id]);
+      assert.equal(spacing.provenance.length, 3);
+      const mode = spacing.provenance.find(site => site.property === 'mode');
+      assert.equal(mode.recordType, '0x00a5');
+      assert.equal(mode.payloadOffset - mode.recordOffset - 6, 6);
+      assert.equal(mode.observedValue, view === automatic.view ? 0 : 1);
+    }
+    const auto = automatic.view.fields.find(field => field.role === 'primaryY.majorTickSpacing');
+    assert.equal(auto.valueMode, 'automatic');
+    assert.equal(auto.effectiveValue, null);
+    assert.deepEqual(auto.displayObservation, { tickInterval: 10, tickStart: 0 });
+    const explicit = fixed.view.fields.find(field => field.role === 'primaryY.majorTickSpacing');
+    assert.equal(explicit.valueMode, 'explicit');
+    assert.deepEqual(explicit.effectiveValue, { tickInterval: 2 });
+    assert.equal(explicit.displayObservation, undefined);
+    const invalid = structuredClone(automatic.view);
+    invalid.fields.find(field => field.role === 'primaryY.majorTickSpacing').displayObservation.tickInterval = -1;
+    assert.ok(semantic.validate(invalid).diagnostics.includes('invalid-automatic-spacing-observation'));
+  });
   await test('plot occurrences remain distinct when the same dataset is plotted twice', () => {
     const uid = box.options.graph.uid;
     const data = 'dataset-same-label';

@@ -58,6 +58,7 @@ async function applySurvivalControls(page, controls) {
       if (!el) return;
       el.value = String(value);
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
     };
     setChecked('survivalShowCI', next.showCI);
     setChecked('survivalShowCensor', next.showCensor);
@@ -94,6 +95,10 @@ async function applySurvivalControls(page, controls) {
     window.Components?.survival?.draw?.({ reason: 'e2e-survival-controls' });
   }, controls);
   await waitForSurvivalRender(page, controls);
+  // Inferential results are explicitly requested, as in the covariate
+  // isolation witness. Drawing a curve alone does not calculate statistics.
+  await page.locator('#survivalPage:not([hidden]) #survivalComputeStats').click();
+  await expect.poll(() => page.evaluate(() => Components.survival.getPayload().stats?.flags?.statisticsCalculated)).toBe(true);
 }
 
 async function readSurvivalState(page) {
@@ -309,4 +314,108 @@ test('survival same-type controls and stats stay isolated across tab switch and 
   expectSurvivalState(await readSurvivalState(page), second);
 
   expect(issues.critical.filter(entry => entry.kind !== 'requestfailed')).toEqual([]);
+});
+
+test('Survival endpoint edit retains independent saved automatic bounds through undo and redo', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  page.once('dialog', dialog => dialog.accept());
+  const fixture = require('path').join(__dirname, '../../__tests__/fixtures/prism-binary/v10/controlled/survival-baseline-20261026.prism');
+  await page.locator('#welcomeGraphFileInput').setInputFiles(fixture);
+  await expect.poll(() => page.evaluate(() => Main.session.getActiveTab()?.type), { timeout: 80_000 }).toBe('survival');
+  const id = await currentTabId(page);
+  const ready = () => require('../helpers/contractWaits').waitForComponentOwnerReady(page, 'survival', {
+    expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
+  });
+  await ready();
+  await require('../helpers/uiDriver').activateToolbarSection(page, 'survival', 'Format');
+  const input = page.locator('#survivalPage:not([hidden]) #survivalTimeMax');
+  const read = () => page.evaluate(id => {
+    const tab = Main.session.workspaceState.tabs.find(item => item.id === id);
+    const owner = Components.survival.__testHooks.getSession(id);
+    const svg = document.querySelector('#survivalPage:not([hidden]) #survivalSvg');
+    return {
+      limit: owner.state.controls.timeMax,
+      savedLimit: tab.payload.config.timeMax,
+      hint: owner.state.axisSettings.x.autoRangeHint,
+      savedHint: tab.payload.config.axis.autoRangeHintX,
+      yHint: owner.state.axisSettings.y.autoRangeHint,
+      savedYHint: tab.payload.config.axis.autoRangeHintY,
+      manualMax: owner.state.axisSettings.x.max,
+      savedManualMax: tab.payload.config.axis.xMax,
+      data: tab.payload.data,
+      ticks: Array.from(svg.querySelectorAll('[data-font-role="xTick"]'), node => node.textContent.trim()),
+      history: Shared.undoManager.getTabHistoryInfo(id)
+    };
+  }, id);
+  const initial = await read();
+  const originalHint = { min: 0, max: 400, tickInterval: 100, tickStart: 0 };
+  expect(initial.hint).toEqual(originalHint);
+  expect(initial.savedHint).toEqual(originalHint);
+  expect(initial.yHint).toEqual({ min: 0, max: 1.1, tickInterval: 0.5, tickStart: 0 });
+  expect(initial.savedYHint).toEqual(initial.yHint);
+  expect(initial.ticks).toEqual(['0', '100', '200', '300', '400']);
+  await expect(input).toHaveValue('');
+  await input.pressSequentially('500');
+  expect(await read()).toEqual(initial);
+  expect(await page.evaluate(() => Components.survival.getPayload().config.timeMax)).toBe('');
+  await input.press('Tab');
+  await ready();
+  const edited = await read();
+  const wanted = { limit: '500', savedLimit: '500', hint: { ...originalHint, max: null },
+    savedHint: { ...originalHint, max: null }, yHint: initial.yHint, savedYHint: initial.savedYHint,
+    manualMax: 500, savedManualMax: 500, data: initial.data };
+  expect.soft(edited).toMatchObject(wanted);
+  expect.soft(edited.hint).toEqual(wanted.hint);
+  expect.soft(edited.savedHint).toEqual(wanted.savedHint);
+  expect.soft(edited.ticks).toEqual(['0', '100', '200', '300', '400', '500']);
+  expect.soft(edited.history.stackLength).toBe(initial.history.stackLength + 1);
+  await input.fill('500.0');
+  await input.press('Tab');
+  expect(await read()).toEqual(edited);
+  await expect(input).toHaveValue('500');
+  await input.fill('600');
+  await input.press('Escape');
+  await input.press('Tab');
+  expect(await read()).toEqual(edited);
+  await expect(input).toHaveValue('500');
+  await page.evaluate(() => {
+    const session = Main.session;
+    const commit = session.commitTabPayload;
+    window.__endpointOriginalCommit = commit;
+    session.commitTabPayload = function(tab, payload, meta){
+      return meta?.reason === 'survival-time-max-change' ? false : commit.call(this, tab, payload, meta);
+    };
+  });
+  try{
+    await input.fill('600');
+    await input.press('Tab');
+    expect(await read()).toEqual(edited);
+    await expect(input).toHaveValue('500');
+    expect(await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id)).toBe(false);
+    expect(await read()).toEqual(edited);
+  }finally{
+    await page.evaluate(() => {
+      Main.session.commitTabPayload = window.__endpointOriginalCommit;
+      delete window.__endpointOriginalCommit;
+    });
+  }
+  const undo = await page.evaluate(id => Shared.undoManager.undo({ tabId: id }), id);
+  await ready();
+  const undone = await read();
+  const { history: _history, ...originalState } = initial;
+  expect.soft(undo).toBe(true);
+  expect.soft(undone).toMatchObject(originalState);
+  expect.soft(undone.hint).toEqual(originalHint);
+  expect.soft(undone.savedHint).toEqual(originalHint);
+  const redo = await page.evaluate(id => Shared.undoManager.redo({ tabId: id }), id);
+  await ready();
+  const redone = await read();
+  await testInfo.attach('endpoint-baseline', { body: JSON.stringify({ initial, edited, undo, undone, redo, redone }, null, 2), contentType: 'application/json' });
+  expect.soft(redo).toBe(true);
+  expect.soft(redone.hint).toEqual(wanted.hint);
+  expect.soft(redone.savedHint).toEqual(wanted.savedHint);
+  expect(redone).toMatchObject(wanted);
 });

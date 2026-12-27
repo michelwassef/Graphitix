@@ -4,6 +4,7 @@ const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { buildWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
 const { clickExampleButton } = require('../helpers/uiDriver');
 const { getComponentByType } = require('../../test-support/componentCatalog.js');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 const EXAMPLE_PALETTE_COMPONENTS = ['venn', 'pca', 'line', 'heatmap', 'surface', 'roc', 'survival', 'hist', 'pie'];
 
@@ -162,6 +163,54 @@ async function expectScatterPalette(page, expected){
 }
 
 test.describe('Data-aware graph defaults', () => {
+  for (const type of ['venn', 'scatter', 'pca', 'heatmap', 'surface', 'roc', 'survival', 'hist', 'pie']) {
+    test(`${type} blank activation publishes its canonical checkpoint`, async ({ page }, testInfo) => {
+      const component = getComponentByType(type);
+      await installLocalCdnOverrides(page);
+      const recordDrawOutcome = type === 'pca' || type === 'surface';
+      if (recordDrawOutcome) {
+        await page.addInitScript(componentType => {
+          window.__blankActivationEvents = [];
+          window.addEventListener('graphitix:lifecycle-event', ({ detail }) => {
+            if (detail.componentKey !== componentType || !['activate-complete', 'draw-settled'].includes(detail.action)) return;
+            const state = window.Main?.session?.workspaceState;
+            const tab = state?.tabs.find(item => item.id === detail.tabId);
+            window.__blankActivationEvents.push({ ...detail, certified: !!state?.loadedWorkspaces[detail.tabId],
+              canonical: !!tab?.payload && !!tab?.layoutState });
+          });
+        }, type);
+      }
+      await page.goto('/index.html');
+      await openComponentFromWelcome(page, component, { first: true });
+      if (recordDrawOutcome) await waitForComponentOwnerReady(page, component, { requireMountedRoot: true, requireIdle: true });
+      const endpoint = await page.evaluate(() => {
+        const tab = Main.session.getActiveTab();
+        const checkpoint = Main.session.workspaceState.loadedWorkspaces[tab.id];
+        return { payloadType: tab.payload?.type, payloadSignature: tab.payloadSignature,
+          actualPayloadSignature: Main.session.serializePayloadSignature(tab.payload),
+          layoutSignature: tab.layoutSignature, actualLayoutSignature: Main.session.serializePayloadSignature(tab.layoutState),
+          checkpoint, owner: tab.id, error: tab.activationError || null };
+      });
+      if (recordDrawOutcome) {
+        const events = await page.evaluate(() => window.__blankActivationEvents);
+        await testInfo.attach('blank-activation-events', { body: JSON.stringify(events), contentType: 'application/json' });
+        if (type === 'surface') {
+          expect(events).toEqual(expect.arrayContaining([expect.objectContaining({ action: 'draw-settled', phase: 'complete' })]));
+          await expect(page.locator('#surfacePage:not([hidden]) #surfaceMessage')).toBeVisible();
+          await expect(page.locator('#surfacePage:not([hidden]) #surfaceSvg .surface-faces polygon')).toHaveCount(0);
+        }
+      }
+      expect(endpoint.error).toBeNull();
+      expect(endpoint.payloadType).toBe(type);
+      expect(endpoint.payloadSignature).toBeTruthy();
+      expect(endpoint.layoutSignature).toBeTruthy();
+      expect(endpoint.payloadSignature).toBe(endpoint.actualPayloadSignature);
+      expect(endpoint.layoutSignature).toBe(endpoint.actualLayoutSignature);
+      expect(endpoint.checkpoint).toMatchObject({ tabId: endpoint.owner, type,
+        payloadSignature: endpoint.payloadSignature, layoutSignature: endpoint.layoutSignature });
+    });
+  }
+
   test('blank Scatter uses Normal and lists it first', async ({ page }) => {
     await openBlankScatter(page);
     await expect.poll(() => page.evaluate(() => {
@@ -251,11 +300,18 @@ test.describe('Data-aware graph defaults', () => {
 
       const select = page.locator(`#${component.pageId}:not([hidden]) select[data-color-scheme-select="1"]`);
       await expect(select).toBeAttached({ timeout: 20_000 });
-      const alternate = type === 'surface' ? 'surface-plasma' : 'scientific';
+      const quantitative = ['heatmap','surface'].includes(type);
+      const alternate = quantitative ? 'surface-plasma' : 'scientific';
       const expected = type === 'surface' ? 'surface-viridis' : 'normal';
-      await select.selectOption(alternate);
+      if(quantitative){
+        const picker = page.locator('#' + component.pageId + ':not([hidden]) .color-scheme-picker');
+        await picker.locator('.color-scheme-picker__button').click();
+        await picker.getByRole('option', {name:'Plasma'}).click();
+      }else{
+        await select.selectOption(alternate);
+      }
       await expect.poll(() => readActivePalette(page, component)).toEqual({
-        schemeId: alternate,
+        schemeId: quantitative ? expected : alternate,
         selected: alternate
       });
 
@@ -591,12 +647,13 @@ test.describe('Data-aware graph defaults', () => {
       control: false
     });
 
-    const schemeSelect = page.locator('#heatmapPage:not([hidden]) select[data-color-scheme-select="1"]');
-    await schemeSelect.selectOption('scientific');
-    await expect.poll(() => page.evaluate(() => window.Main?.session?.getActiveTab?.()?.payload?.config?.colorScheme))
-      .toBe('scientific');
-    await page.locator('#heatmapPage:not([hidden]) #heatmapShowValues').check({ force: true });
-    await page.locator('#heatmapPage:not([hidden]) #heatmapLoadExample').click({ force: true });
+    const picker = page.locator('#heatmapPage:not([hidden]) .color-scheme-picker');
+    await picker.locator('.color-scheme-picker__button').click();
+    await picker.getByRole('option', {name:'Plasma'}).click();
+    await expect.poll(() => page.evaluate(() => window.Main.session.getActiveTab().payload.config.colors.palette))
+      .toBe('plasma');
+    await page.locator('#heatmapPage:not([hidden]) #heatmapShowValues').check();
+    await clickExampleButton(page, 'heatmap');
     await expect.poll(() => page.evaluate(() => {
       const workspace = window.Main?.session?.workspaceState || null;
       const tab = workspace?.tabs?.find(item => item?.id === workspace.activeTabId) || null;

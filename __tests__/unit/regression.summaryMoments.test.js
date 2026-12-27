@@ -35,6 +35,237 @@ for(const [mode, oracle] of Object.entries(fixture.models)){
   });
 }
 
+test('arbitrary-target linear inference is identical for raw, entered moments and serialized fit geometry',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  const x=0.37;
+  const n=raw.length, mx=raw.reduce((sum,p)=>sum+p.x,0)/n, my=raw.reduce((sum,p)=>sum+p.y,0)/n;
+  const sxx=raw.reduce((sum,p)=>sum+(p.x-mx)**2,0);
+  const slope=raw.reduce((sum,p)=>sum+(p.x-mx)*(p.y-my),0)/sxx;
+  const estimate=my+slope*(x-mx);
+  const variance=raw.reduce((sum,p)=>sum+(p.y-my-slope*(p.x-mx))**2,0)/(n-2);
+  const critical=global.jStat.studentt.inv(.975,n-2);
+  const half=critical*Math.sqrt(variance*(1/n+(x-mx)**2/sxx+1/3));
+  for(const fit of [regression.fitRegression(raw,{fitSpec:{curveConfidenceLevel:90}}),
+    regression.fitSummaryRegression(points,{fitSpec:{curveConfidenceLevel:90}})]){
+    for(const model of [fit,JSON.parse(JSON.stringify(regression.createSummary(fit))),
+      JSON.parse(JSON.stringify(regression.createSummary(fit,{runtime:true})))]){
+      const forward=regression.evaluateLinearPrediction(model,{direction:'forward',target:x,interval:'prediction',newObservationCount:3});
+      assert.equal(forward.status,'ok');assert.equal(forward.intervalStatus,'available');
+      close(forward.estimate,estimate,1e-10);
+      close(forward.confidenceSet.intervals[0].lower,estimate-half,1e-8);
+      close(forward.confidenceSet.intervals[0].upper,estimate+half,1e-8);
+      close(forward.confidenceLevel,95);
+      const inverse=regression.evaluateLinearPrediction(model,{direction:'inverse',target:estimate,interval:'prediction',newObservationCount:3});
+      close(inverse.estimate,x,1e-9);
+      assert.equal(inverse.confidenceSet.kind,'bounded');
+      for(const bound of Object.values(inverse.confidenceSet.intervals[0])){
+        const residual=estimate-my-slope*(bound-mx);
+        close(residual**2,critical**2*variance*(1/n+(bound-mx)**2/sxx+1/3),1e-8);
+      }
+      const mean=regression.evaluateLinearPrediction(model,{direction:'forward',target:x,interval:'mean'});
+      assert.ok(mean.confidenceSet.intervals[0].lower>forward.confidenceSet.intervals[0].lower);
+      assert.ok(mean.confidenceSet.intervals[0].upper<forward.confidenceSet.intervals[0].upper);
+      assert.equal(regression.evaluateLinearPrediction(model,{direction:'forward',target:x,interval:'prediction',newObservationCount:0}).reason,'invalid-observation-count');
+    }
+  }
+});
+
+test('shared prediction reports retain explicit identity, unknown roles, independent fit and exact output witnesses',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  const fitA=regression.fitRegression(raw);
+  const fitB=regression.fitSummaryRegression(points);
+  const dataset=(kind,columnIds)=>({datasetId:JSON.stringify(['xy-source-dataset-v1','raw',kind,columnIds]),
+    sourceIdentity:'raw',sourceRevision:7,xColumnIds:[0],columnIds});
+  const a=dataset('raw',[1]),b=dataset('summary',[2,3,4]),failed=dataset('raw',[5]);
+  const series=[
+    {datasetId:a.datasetId,sourceDataset:a,label:'duplicate label',model:fitA,predictionTargets:[{
+      direction:'inverse',target:fitA.predict(0.37),sourceRow:9,sourceColumns:[1],newObservationCount:null,
+      sourceDataset:a,sourceBinding:{rowId:42,xColumnIds:[],columnIds:[1]}}]},
+    {datasetId:b.datasetId,sourceDataset:b,label:'duplicate label',model:fitB,predictionTargets:[]},
+    {datasetId:failed.datasetId,sourceDataset:failed,model:null,predictionTargets:[]}
+  ];
+  const settings={enabled:true,includeUnknowns:true,forwardInterval:'mean',inverseInterval:'prediction',
+    targets:[{id:'one',direction:'forward',target:0.37},{id:'two',direction:'forward',target:0.37}],
+    datasetIds:[a.datasetId,b.datasetId,failed.datasetId]};
+  const input={settings,series,fitSignature:'signed fit',sourceIdentity:'raw',sourceRevision:7};
+  const report=regression.buildXYPredictionReport(input);
+  assert.equal(report.status,'partial');assert.equal(report.outcomes.length,7);
+  assert.deepEqual(report.outcomes.map(row=>[row.datasetId,row.identity.kind]),
+    [[a.datasetId,'explicit'],[a.datasetId,'explicit'],[a.datasetId,'table'],[b.datasetId,'explicit'],[b.datasetId,'explicit'],[failed.datasetId,'explicit'],[failed.datasetId,'explicit']]);
+  assert.equal(report.outcomes[0].identity.id,'one');assert.equal(report.outcomes[1].identity.id,'two');
+  assert.equal(report.outcomes[2].intervalReason,'unknown-observation-count');
+  close(report.outcomes[2].estimate,0.37,1e-8);
+  close(report.outcomes[0].estimate,report.outcomes[3].estimate,1e-9);
+  assert.equal(report.outcomes[5].reason,'unsupported-or-unverified-fit');
+  assert.ok(regression.verifyXYPredictionReport(JSON.parse(JSON.stringify(report)),input));
+  const tampered=JSON.parse(JSON.stringify(report));tampered.outcomes[0].estimate+=1;
+  assert.equal(regression.verifyXYPredictionReport(tampered,input),false);
+  assert.equal(regression.verifyXYPredictionReport(report,{...input,sourceRevision:8}),false);
+  assert.equal(regression.verifyXYPredictionReport(report,{...input,sourceIdentity:'other'}),false);
+  assert.throws(()=>regression.buildXYPredictionReport({...input,sourceRevision:8}),/current physical dataset/);
+  assert.throws(()=>regression.buildXYPredictionReport({...input,sourceIdentity:'other'}),/current physical dataset/);
+  assert.deepEqual(report.outcomes[2].identity,{kind:'table',rowId:42,xColumnIds:[0],columnIds:[1],direction:'inverse'});
+  const relocated={...input,series:[{...series[0],predictionTargets:[{...series[0].predictionTargets[0],sourceRow:99,sourceColumns:[99]}]},...series.slice(1)]};
+  assert.deepEqual(regression.buildXYPredictionReport(relocated),report);
+  const unbound={...series[0],predictionTargets:[{...series[0].predictionTargets[0],sourceBinding:undefined}]};
+  assert.throws(()=>regression.buildXYPredictionReport({...input,series:[unbound,...series.slice(1)]}),/target binding/);
+  const foreign={...series[0],predictionTargets:[{...series[0].predictionTargets[0],sourceDataset:b}]};
+  assert.throws(()=>regression.buildXYPredictionReport({...input,series:[foreign,...series.slice(1)]}),/target source/);
+  assert.equal(regression.verifyXYPredictionReport(report,{...input,fitSignature:'other fit'}),false);
+  const renamed={...input,series:series.map(entry=>({...entry,label:'renamed'}))};
+  assert.ok(regression.verifyXYPredictionReport(report,renamed));
+  const revised=regression.buildXYPredictionReport({...input,settings:{...settings,targets:[{...settings.targets[0],target:0.5}]}});
+  assert.equal(revised.fitSignature,report.fitSignature);assert.notEqual(revised.signature,report.signature);
+  assert.notEqual(revised.outcomes[0].estimate,report.outcomes[0].estimate);
+  const moved=regression.buildXYPredictionReport({...input,series:[series[1],series[0],series[2]]});
+  assert.deepEqual(moved,report);
+  const deleted=regression.buildXYPredictionReport({...input,series:series.slice(1)});
+  assert.deepEqual(deleted.missingDatasetIds,[a.datasetId]);
+  assert.equal(deleted.outcomes[0].reason,'dataset-unavailable');
+  assert.equal(deleted.outcomes[0].datasetId,a.datasetId);
+  const projected=regression.projectXYPredictionRows(report);
+  close(projected[0].lower,report.outcomes[0].confidenceSet.intervals[0].lower);
+  assert.equal(projected[2].lower,null);
+  assert.equal(projected[2].intervalStatus,'unavailable');
+  assert.equal(projected[2].status,'ok');
+  const matrix=regression.projectXYPredictionMatrix(report,series);
+  const records=matrix.slice(1).map(row=>Object.fromEntries(matrix[0].map((key,i)=>[key,row[i]])));
+  assert.equal(matrix.length,8);
+  assert.ok(matrix.every(row=>row.length===matrix[0].length));
+  assert.equal(records[0].Dataset,records[3].Dataset);
+  assert.notEqual(records[0]['Dataset identity'],records[3]['Dataset identity']);
+  assert.notEqual(records[0]['Target identity'],records[1]['Target identity']);
+  assert.equal(records[2]['Estimate status'],'ok');
+  assert.equal(records[2]['Interval status'],'unavailable');
+  assert.equal(records[2]['Lower bound'],null);
+  assert.equal(records[2].Reason,'unknown-observation-count');
+  assert.equal(records[5].Estimate,null);
+  assert.equal(records[5]['Estimate status'],'unavailable');
+  assert.equal(records[5]['Dataset identity'],failed.datasetId);
+  assert.equal(regression.projectXYPredictionMatrix(null).length,1);
+  assert.equal(regression.buildXYPredictionReport({...input,settings:{...settings,enabled:false}}),null);
+  const empty=regression.buildXYPredictionReport({...input,settings:{enabled:true}});
+  assert.equal(empty.status,'empty');
+  assert.throws(()=>regression.buildXYPredictionReport({...input,series:[series[0],series[0]]}),/ambiguous/);
+  assert.throws(()=>regression.buildXYPredictionReport({...input,settings:{...settings,targets:[settings.targets[0],settings.targets[0]]}}),/duplicate/);
+  assert.throws(()=>regression.buildXYPredictionReport({...input,series:[{...series[0],predictionTargets:undefined},...series.slice(1)]}),/Missing opted-in/);
+  assert.throws(()=>regression.buildXYPredictionReport({...input,sourceRevision:null}),/source revision/);
+  assert.throws(()=>regression.normalizeXYPredictionSettings({...settings,version:2}),/Unsupported/);
+  assert.throws(()=>regression.normalizeXYPredictionSettings({...settings,confidenceLevel:'95'}),/confidence level/);
+});
+
+test('missing new-response sample count never implies a single observation',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  const model=regression.fitRegression(raw);
+  const request={direction:'forward',target:0.37,interval:'prediction'};
+  const unknown=regression.evaluateLinearPrediction(model,{...request,newObservationCount:null});
+  assert.equal(unknown.status,'ok');
+  assert.equal(unknown.intervalStatus,'unavailable');
+  assert.equal(unknown.intervalReason,'unknown-observation-count');
+  assert.equal(unknown.confidenceSet,null);
+  assert.equal(regression.evaluateLinearPrediction(model,request).newObservationCount,1);
+  assert.equal(regression.evaluateLinearPrediction(model,{...request,newObservationCount:0}).reason,'invalid-observation-count');
+  assert.equal(regression.evaluateLinearPrediction({...model,linearPredictionGeometry:{...model.linearPredictionGeometry,alpha:'0.05'}},request).reason,'unsupported-or-unverified-fit');
+});
+
+test('linear prediction uses admitted support and refuses unsupported or missing geometry',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  const fit=regression.fitRegression(raw,{fitSpec:{range:{minX:0,maxX:2}}});
+  assert.deepEqual(fit.linearPredictionGeometry.support,{minX:0,maxX:2});
+  const request={direction:'forward',target:3,interval:'mean'};
+  assert.equal(regression.evaluateLinearPrediction(fit,request).reason,'outside-fit-support');
+  assert.equal(regression.evaluateLinearPrediction(fit,{...request,allowExtrapolation:true}).extrapolated,true);
+  const old=regression.createSummary(fit);delete old.linearPredictionGeometry;
+  assert.equal(regression.evaluateLinearPrediction(old,request).reason,'unsupported-or-unverified-fit');
+  assert.equal(regression.evaluateLinearPrediction(regression.fitRegression(raw,{mode:'quadratic'}),request).reason,'unsupported-or-unverified-fit');
+});
+
+test('explicit linear display support samples admitted fit, axis or custom domain without changing inference',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  const opts={mode:'linear',method:'ols',alpha:.05,fitSpec:{range:{minX:0,maxX:2},curveConfidenceLevel:90}};
+  for(const live of [regression.fitRegression(raw,opts),regression.fitSummaryRegression(points,opts)]){
+    for(const model of [live,JSON.parse(JSON.stringify(regression.createSummary(live)))]){
+      const before=JSON.stringify(regression.createSummary(model));
+      const axisDomain={minX:-3,maxX:5};
+      const customDomain={minX:.25,maxX:1.75};
+      for(const [mode,domain] of [['fitted',{minX:0,maxX:2}],['axis',axisDomain],['custom',customDomain]]){
+        const display=regression.sampleLinearDisplaySupport(model,{mode,axisDomain,customDomain,sampleCount:5});
+        assert.deepEqual(display.domain,domain);
+        assert.equal(display.samples.length,5);
+        assert.equal(display.samples[0].x,domain.minX);
+        assert.equal(display.samples.at(-1).x,domain.maxX);
+        for(const sample of display.samples){
+          const request={direction:'forward',target:sample.x,confidenceLevel:90,allowExtrapolation:mode!=='fitted'};
+          const ci=regression.evaluateLinearPrediction(model,{...request,interval:'mean'});
+          const pi=regression.evaluateLinearPrediction(model,{...request,interval:'prediction',newObservationCount:1});
+          close(sample.y,ci.estimate,1e-12);
+          close(sample.ciLow,ci.confidenceSet.intervals[0].lower,1e-12);
+          close(sample.ciHigh,ci.confidenceSet.intervals[0].upper,1e-12);
+          close(sample.piLow,pi.confidenceSet.intervals[0].lower,1e-12);
+          close(sample.piHigh,pi.confidenceSet.intervals[0].upper,1e-12);
+        }
+      }
+      assert.equal(JSON.stringify(regression.createSummary(model)),before);
+      assert.equal(regression.sampleLinearDisplaySupport(model,{mode:'legacy'}),null);
+      assert.equal(regression.sampleLinearDisplaySupport(model,{mode:'custom',customDomain:{minX:2,maxX:1}}),null);
+      assert.equal(regression.sampleLinearDisplaySupport(model,{mode:'fitted',sampleCount:0}),null);
+      const withoutIntervals={...model,intervals:null};
+      assert.ok(regression.sampleLinearDisplaySupport(withoutIntervals,{mode:'fitted',sampleCount:2}).samples
+        .every(sample=>Number.isFinite(sample.y)&&!Object.hasOwn(sample,'ciLow')));
+    }
+  }
+  assert.equal(regression.sampleLinearDisplaySupport(regression.fitRegression(raw,{mode:'quadratic'}),{mode:'fitted'}),null);
+});
+
+test('weak linear inverse confidence sets are unbounded rather than clipped or sorted into false intervals',()=>{
+  const raw=[{x:-2,y:2},{x:-1,y:-2},{x:0,y:1},{x:1,y:-2},{x:2,y:3}];
+  const fit=regression.fitRegression(raw,{mode:'linear'});
+  const request={direction:'inverse',target:fit.predict(0),interval:'mean'};
+  const result=regression.evaluateLinearPrediction(fit,request);
+  assert.equal(result.status,'ok');
+  assert.equal(result.confidenceSet.kind,'all-real');
+  assert.deepEqual(result.confidenceSet.intervals,[{lower:'-infinity',upper:'+infinity'}]);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)),result);
+  const outside=regression.evaluateLinearPrediction(fit,{...request,target:20,allowExtrapolation:true});
+  assert.equal(outside.confidenceSet.kind,'disjoint');
+  assert.equal(outside.confidenceSet.intervals[0].lower,'-infinity');
+  assert.equal(outside.confidenceSet.intervals[1].upper,'+infinity');
+  assert.ok(outside.confidenceSet.intervals[0].upper<outside.confidenceSet.intervals[1].lower);
+  const flat=regression.fitRegression([{x:-1,y:2},{x:0,y:1},{x:1,y:2}],{mode:'linear'});
+  assert.equal(regression.evaluateLinearPrediction(flat,{...request,target:2}).reason,'no-unique-inverse');
+});
+
+test('independent OLS curve confidence preserves coefficient and derived parameter uncertainty in raw and summary fits',()=>{
+  const raw=fixture.groups.flatMap(([x,ys])=>ys.map(y=>({x,y})));
+  for(const mode of ['linear','linearThroughOrigin','quadratic','cubic']){
+    for(const fit of [opts=>regression.fitRegression(raw,opts),opts=>regression.fitSummaryRegression(points,opts)]){
+      const base=fit({mode,fitSpec:{confidenceLevel:95}});
+      const curve=fit({mode,fitSpec:{confidenceLevel:95,curveConfidenceLevel:90}});
+      const coupled=fit({mode,fitSpec:{confidenceLevel:90}});
+      assert.ok(base&&curve&&coupled);
+      assert.deepEqual(curve.coefficients,base.coefficients);
+      assert.deepEqual(curve.coefficientStats,base.coefficientStats);
+      assert.deepEqual(curve.coefficientCovariance,base.coefficientCovariance);
+      assert.deepEqual(curve.intervals.samples,coupled.intervals.samples);
+      close(curve.intervals.alpha,.1);
+      assert.deepEqual(regression.computeDerivedLinearStats(curve),regression.computeDerivedLinearStats(base));
+      const saved=JSON.parse(JSON.stringify(regression.createSummary(curve)));
+      assert.equal(saved.fitSpec.curveConfidenceLevel,90);close(saved.fitSpec.alpha,.05);
+      close(saved.intervals.alpha,.1);
+      assert.deepEqual(regression.computeDerivedLinearStats(saved),regression.computeDerivedLinearStats(regression.createSummary(base)));
+    }
+  }
+  assert.equal(regression.fitRegression(raw,{mode:'linear',method:'huber',fitSpec:{curveConfidenceLevel:90}}),null);
+  for(const value of [0,100,'90',NaN]){
+    assert.equal(regression.fitRegression(raw,{mode:'linear',fitSpec:{curveConfidenceLevel:value}}),null);
+    assert.equal(regression.fitSummaryRegression(points,{mode:'linear',fitSpec:{curveConfidenceLevel:value}}).ok,false);
+  }
+  assert.equal(regression.fitSummaryRegression(points,{mode:'onePhaseDecay',fitSpec:{curveConfidenceLevel:90}}).ok,false);
+  assert.deepEqual(regression.curveConfidenceFitSpec('onePhaseDecay','ols',90),{});
+  assert.deepEqual(regression.curveConfidenceFitSpec('linear','ols',null),{});
+  assert.deepEqual(regression.curveConfidenceFitSpec('linear','ols','90'),{curveConfidenceLevel:90});
+});
+
 test('summary regression fails closed on unsupported estimators, invalid moments, rank and range',()=>{
   for(const opts of [{mode:'exponential'},{mode:'logistic'},{mode:'linear',method:'wls'},{mode:'linear',method:'huber'},{mode:'linear',fitSpec:{parameterConfidenceMethod:'profile-likelihood'}},{mode:'linear',fitSpec:{parameters:{Slope:{fixed:true}}}},{mode:'linear',fitSpec:{globalFit:{enabled:true}}},{mode:'linear',fitSpec:{range:{minX:2,maxX:1}}},{mode:'linear',fitSpec:{range:{minX:50}}},{mode:'cubic',fitSpec:{range:{minX:-2,maxX:0}}}])assert.equal(regression.fitSummaryRegression(points,opts).ok,false,JSON.stringify(opts));
   for(const bad of [{n:1,mean:1,M2:1},{n:0,mean:1,M2:0},{n:2.5,mean:1,M2:0},{n:2,mean:NaN,M2:0},{n:2,mean:1,M2:-1},null])assert.equal(regression.fitSummaryRegression([...points,{x:5,moments:bad}]).ok,false);
@@ -256,7 +487,7 @@ test('5PL legacy named settings preserve the location coordinate; new derived co
   assert.ok(profile);assert.ok(Number.isNaN(profile.coefficientStats.at(-1).ciLow));
   assert.ok(Number.isNaN(profile.coefficientStats.at(-1).ciHigh));
   assert.match(profile.warnings.join('; '),/joint constrained profiling/);
-  assert.equal(regression.resultContractVersion('doseResponse5pl'),'5pl-sigmoid-domain-v11');
+  assert.equal(regression.resultContractVersion('doseResponse5pl'),'5pl-sigmoid-domain-v12');
 });
 
 test('5PL shared raw location constraints count fitted coordinates, never derived rows',()=>{

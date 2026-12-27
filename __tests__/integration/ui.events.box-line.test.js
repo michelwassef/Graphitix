@@ -316,8 +316,8 @@ describe('UI events: Box and Line', () => {
     const groupedExample = window.Shared.exampleDatasets.get('line', 'groupedDoseResponse');
     expect(groupedData[0].slice(0, 7)).toEqual([
       groupedExample.data[0][0],
-      groupedExample.meta.groupLabels[0], '', '',
-      groupedExample.meta.groupLabels[1], '', ''
+      groupedExample.data[0][1], '', '',
+      groupedExample.data[0][4], '', ''
     ]);
     expect(groupedData[1].slice(0, 7)).toEqual(groupedExample.data[1]);
     const replicatesInput = document.getElementById('lineReplicates');
@@ -392,7 +392,9 @@ describe('UI events: Box and Line', () => {
       })
     ]));
 
-    lineComponent.loadFromPayload(payload);
+    const tab=window.Main.session.getActiveTab();
+    window.Main.session.assignTabPayload(tab,payload,{reason:'line-axis-extras-restore'});
+    await lineComponent.loadFromPayload(payload,{tab,tabId:tab.id,source:'line-axis-extras-restore'});
     await flushAsyncWork(10);
     const reloadedPayload = lineComponent.getPayload?.();
     expect(reloadedPayload?.config?.axis?.additionalTicks?.y?.length).toBe(1);
@@ -424,7 +426,7 @@ describe('UI events: Box and Line', () => {
 
       expect(statsStatus.textContent).toBe('Statistics up to date.');
       expect(statsButton.disabled).toBe(false);
-      expect(statsButton.textContent).toBe('Calculate statistics');
+      expect(statsButton.textContent).toBe('Calculate statistics again');
       const renderedTable = statsResults.querySelector('table');
       expect(renderedTable).toBeTruthy();
       expect(statsResults.textContent).toContain('Series');

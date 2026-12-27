@@ -24,7 +24,7 @@ const calls = [];
 global.Shared.applyResizableBoxSize = (_svg, props) => {
   assert.equal(_svg, svgBox);
   calls.push(props);
-  return true;
+  return { baseWidth: props.width, baseHeight: props.height };
 };
 const fit = (target, options = {}) => cartesian.applyAxisLengthTarget({
   owner: ownerA, plan, target, frame, svgBox, reason: 'test-native-axis-target',
@@ -47,8 +47,8 @@ assert.equal(calls.length, 0);
 assert.equal(fit({ x: 440, y: 280 }), 'applied');
 assert.equal(calls.length, 1);
 assert.deepEqual(calls[0], {
-  axis: 'both', width: 540, height: 380, forceExact: true,
-  preserveAspectLock: false, updateAspectRatio: true,
+  axis: 'both', width: 540, height: 380, forceExact: true, requireExactFrame: true,
+  preserveAspectLock: true, updateAspectRatio: true,
   updateDefaults: false, authorityMode: 'transient',
   suppressOnResize: true, reason: 'test-native-axis-target'
 });

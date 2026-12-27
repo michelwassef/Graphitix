@@ -259,6 +259,11 @@ test('survival preserves requested Cox covariates through unavailable inputs and
   await loadSurvivalPayload(page, payload);
   const firstTabId = await currentTabId(page);
   const checkbox = page.locator('#survivalCovariateToggle-4');
+  // This witness exercises explicit invalidation and manual recalculation,
+  // not the independently tested automatic-data-change policy.
+  const automatic = page.locator('#survivalComputeStats').locator('..')
+    .getByRole('checkbox', { name: 'Automatically recalculate when data change' });
+  await automatic.uncheck();
   const select = page.locator('#survivalCovariateControls select[data-column-index="4"]');
   const hint = page.locator('#survivalCovariateControls .survival-covariate-hint-text');
   const readSettings = () => page.evaluate(() => Components.survival.getPayload().config.covariateSettings);
@@ -297,7 +302,17 @@ test('survival preserves requested Cox covariates through unavailable inputs and
   await expectValid();
   await edit(3, false);
   await expectBlocked('require interval starts');
-  await page.evaluate(() => Components.survival.__getState().hot.undo());
+  const undoReceipt = await page.evaluate(() => {
+    const hot=Components.survival.__getState().hot;
+    const tab=Main.session.getActiveTab();
+    const before=Shared.undoManager.getTabHistoryInfo(tab.id);
+    const accepted=hot.undo();
+    return {accepted,before,after:Shared.undoManager.getTabHistoryInfo(tab.id),
+      entries:hot.getSourceData().slice(0,24).map(row=>row[3]),
+      canonical:tab.payload.data.slice(0,24).map(row=>row[3])};
+  });
+  expect(undoReceipt).toMatchObject({accepted:true,entries:data.map(row=>row[3]),canonical:data.map(row=>row[3])});
+  expect(undoReceipt.after.pointer).toBe(undoReceipt.before.pointer-1);
   await expectValid();
   await page.evaluate(() => Components.survival.__getState().hot.redo());
   await expectBlocked('require interval starts');

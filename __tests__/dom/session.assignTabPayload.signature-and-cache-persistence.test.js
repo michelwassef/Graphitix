@@ -109,6 +109,28 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
     expect(parsed.data).toEqual(matrix);
   });
 
+  test('large statistics context strings and source-axis vectors retain full-content cache identity', () => {
+    const data = Array.from({ length: 7359 }, (_, index) => [index, index + 0.125]);
+    const payload = { type: 'scatter', data, config: { stats: {
+      contextSignature: JSON.stringify(data)
+    } }, sourceAxes: { rowIds: data.map((_, index) => index) } };
+    const signature = session.serializePayloadSignature(payload);
+    expect(signature.length).toBeLessThan(1000);
+    expect(session.serializePayloadSignature(JSON.parse(JSON.stringify(payload)))).toBe(signature);
+    const changed = mutate => {
+      const copy = JSON.parse(JSON.stringify(payload));
+      mutate(copy);
+      expect(session.serializePayloadSignature(copy)).not.toBe(signature);
+    };
+    changed(copy => { copy.config.stats.contextSignature = copy.config.stats.contextSignature.replace('1.125', '1.126'); });
+    changed(copy => { copy.sourceAxes.rowIds[7358] = 9000; });
+    changed(copy => { [copy.sourceAxes.rowIds[1], copy.sourceAxes.rowIds[2]] = [copy.sourceAxes.rowIds[2], copy.sourceAxes.rowIds[1]]; });
+    const literal = JSON.parse(signature).config.stats.contextSignature;
+    changed(copy => { copy.config.stats.contextSignature = literal; });
+    expect(payload.config.stats.contextSignature).toBe(JSON.stringify(data));
+    expect(payload.sourceAxes.rowIds).toEqual(data.map((_, index) => index));
+  });
+
   test.each([3, 500, 501])('matrix identity is invariant under runtime stamps and cloning (%i rows)', rows => {
     const data = Array.from({ length: rows }, (_, r) => [r, r + 0.125]);
     const payload = { data, dataViews: { views: [{ id: 'raw', data }] } };
@@ -335,6 +357,162 @@ describe('session.assignTabPayload: signature and cache persistence', () => {
       archiveBacked: true
     }));
     expect(restored.cache.plot.owner).toBe(oldest.id);
+  });
+
+  test.each([true, false])('archive admission rejects obsolete automatic minor geometry and preview (full cache=%s)', async includeCache => {
+    const sig = session.serializePayloadSignature;
+    const create = (index, enabled, count, current) => {
+      const id = 'workspace-' + (100 + index);
+      const payload = { type: 'line', data: [['X', 'Y'], [1, 2]], config: {
+        axis: { minorTicksX: enabled, minorTickSubdivisionsX: count }, stats: { alpha: .05 }
+      } };
+      const layout = { version: 1, component: 'line', width: 320 };
+      const payloadSignature = sig(payload), layoutSignature = sig(layout);
+      const metadata = window.Shared.renderCacheSchema.createMetadata({ component: 'line', tabId: id, complete: true });
+      const previewMeta = { layoutSignature };
+      if (current) previewMeta.minorDensityGeometryVersion = metadata.minorDensityGeometryVersion;
+      else delete metadata.minorDensityGeometryVersion;
+      return { type: 'line', title: 'Line ' + index, archiveRuntimeTabId: id, payload, layout,
+        previewMarkup: '<svg></svg>', previewSignature: payloadSignature, previewMeta,
+        archiveRenderCacheSignature: payloadSignature, archiveRenderCacheLayoutSignature: layoutSignature,
+        archiveRenderCache: { __graphitixRenderCache: metadata, plot: { count: 1 } } };
+    };
+    const old = [create(0, true, 'auto', false), create(1, true, 4, false), create(2, false, 'auto', false), create(3, true, 'auto', true)];
+    if (!includeCache) {
+      for (const tab of old) {
+        delete tab.archiveRenderCache;
+        delete tab.archiveRenderCacheSignature;
+        delete tab.archiveRenderCacheLayoutSignature;
+      }
+    }
+    const original = JSON.parse(JSON.stringify(old));
+    const activateTab = jest.fn(() => {
+      const tabs = session.workspaceState.tabs.filter(tab => tab.type === 'line');
+      expect(tabs.map(tab => !!tab.archiveRenderCache)).toEqual([false, includeCache, includeCache, includeCache]);
+      expect(tabs.map(tab => !!tab.previewMarkup)).toEqual([false, true, true, true]);
+      return true;
+    });
+    await session.applySessionData({ tabs: old, activeIndex: 1 }, { activateTab });
+    expect(activateTab).toHaveBeenCalledTimes(1);
+    expect(old).toEqual(original);
+    const tabs = session.workspaceState.tabs.filter(tab => tab.type === 'line');
+    expect(tabs[0].archiveRenderCacheSignature).toBeNull();
+    expect(tabs[0].previewSignature).toBeNull();
+    expect(tabs[0].previewMeta).toBeNull();
+    for (const [index, tab] of tabs.entries()) {
+      expect(tab.payload).toEqual(original[index].payload);
+      expect(tab.layoutState).toEqual(original[index].layout);
+      expect(tab.userModified).toBe(false);
+      if (index) {
+        expect(tab.previewSignature).toBe(tab.payloadSignature);
+        if (includeCache) {
+          expect(tab.archiveRenderCache.__graphitixRenderCache.tabId).toBe(tab.id);
+          expect(tab.archiveRenderCacheSignature).toBe(tab.payloadSignature);
+        }
+      }
+    }
+  });
+
+  test('cold archive open of a hidden Graph owner drops a stored preview and keeps its render cache', async () => {
+    require('../../js/shared/cartesianLayout.js');
+    const sig = session.serializePayloadSignature;
+    const id = 'workspace-140';
+    const payload = { type: 'line', data: [['X', 'Y'], [1, 2]], config: { stats: { alpha: 0.05 } } };
+    const layout = { version: 1, component: 'line', width: 320 };
+    const payloadSignature = sig(payload);
+    const layoutSignature = sig(layout);
+    const metadata = window.Shared.renderCacheSchema.createMetadata({ component: 'line', tabId: id, complete: true });
+    const old = [
+      { type: 'line', title: 'Hidden legacy', archiveRuntimeTabId: id, payload, layout,
+        previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L1 1"/></svg>',
+        previewSignature: payloadSignature,
+        previewMeta: { layoutSignature, minorDensityGeometryVersion: metadata.minorDensityGeometryVersion },
+        uiState: { toolbarActiveSection: 'format', panelVisibility: { graph: false, statistics: true } },
+        archiveRenderCacheSignature: payloadSignature, archiveRenderCacheLayoutSignature: layoutSignature,
+        archiveRenderCache: { __graphitixRenderCache: metadata, plot: { count: 1 } } },
+      { type: 'line', title: 'Visible peer', archiveRuntimeTabId: 'workspace-141', payload, layout,
+        previewMarkup: '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L2 2"/></svg>',
+        previewSignature: payloadSignature,
+        previewMeta: { layoutSignature, minorDensityGeometryVersion: metadata.minorDensityGeometryVersion } }
+    ];
+    const original = JSON.parse(JSON.stringify(old));
+    const activateTab = jest.fn(() => true);
+    await session.applySessionData({ tabs: old, activeIndex: 0 }, { activateTab });
+    expect(old).toEqual(original);
+    const tabs = session.workspaceState.tabs.filter(tab => tab.type === 'line');
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0].uiState).toEqual({
+      toolbarActiveSection: 'format', panelVisibility: { graph: false, statistics: true }
+    });
+    expect(tabs[0]).toMatchObject({ previewMarkup: null, previewSignature: null, previewMeta: null });
+    expect(tabs[0].archiveRenderCache).toEqual(expect.objectContaining({ plot: { count: 1 } }));
+    expect(tabs[1].previewMarkup).toContain('<path d="M0 0L2 2"');
+    expect(tabs[1].previewSignature).toBe(tabs[1].payloadSignature);
+  });
+
+  test.each([0, 1])('archive admission migrates all Box owners before activation (%i)', async activeIndex => {
+    require('../../js/shared/cartesianLayout.js');
+    const sig = session.serializePayloadSignature;
+    const create = (index, spacing, validCache) => {
+      const id = 'workspace-' + (100 + index);
+      const payload = {type:'box',data:[['A','B'],[1,2]],
+        config:{groupSpacing:spacing,stats:{test:'parametric',alpha:.05}}};
+      const layout = {version:1,component:'box',width:320};
+      const payloadSignature = sig(payload);
+      const layoutSignature = sig(layout);
+      return {
+        type:'box',title:'Box '+index,archiveRuntimeTabId:id,payload,layout,
+        previewMarkup:'<svg></svg>',previewSignature:payloadSignature,
+        previewMeta:{layoutSignature},
+        archiveRenderCacheSignature:validCache ? payloadSignature : 'stale',
+        archiveRenderCacheLayoutSignature:layoutSignature,
+        archiveRenderCache:{__graphitixRenderCache:window.Shared.renderCacheSchema.createMetadata({
+          component:'box',tabId:id,complete:true,extra:{cartesianLayout:{
+            complete:true,owner:{tabId:id,component:'box'},publicationGeneration:1,
+            payloadSignature,layoutSignature
+          }}
+        })}
+      };
+    };
+    const old = [
+      create(0,{betweenClusters:1.75,endInset:.8,adjacentGapPercent:0},true),
+      create(1,{betweenClusters:null,endInset:null,adjacentGapPercent:100},false),
+      create(2,{betweenClusters:null,endInset:null,adjacentGapPercent:50},true)
+    ];
+    const original = JSON.parse(JSON.stringify(old));
+    const expected = [
+      {version:2,additionalGapPercent:75,edgeGapPercent:30,adjacentGapPercent:0},
+      {version:2,additionalGapPercent:null,edgeGapPercent:null,adjacentGapPercent:100,autoGapBasisPercent:100},
+      undefined
+    ];
+    const activateTab = jest.fn(() => {
+      const tabs = session.workspaceState.tabs.filter(tab => tab.type==='box');
+      expect(tabs.map(tab=>tab.payload.config.groupSpacing)).toEqual(expected);
+      return true;
+    });
+    await session.applySessionData({tabs:old,activeIndex},{activateTab});
+    const tabs = session.workspaceState.tabs.filter(tab => tab.type==='box');
+    expect(activateTab).toHaveBeenCalledTimes(1);
+    expect(activateTab.mock.calls[0][0]).toBe(tabs[activeIndex].id);
+    expect(old).toEqual(original);
+    for(const [index,tab] of tabs.entries()){
+      expect(tab.payload.data).toEqual(original[index].payload.data);
+      expect(tab.payload.config.stats).toEqual(original[index].payload.config.stats);
+      expect(tab.payloadSignature).toBe(sig(tab.payload));
+      expect(tab.previewSignature).toBe(tab.payloadSignature);
+      expect(tab.previewMeta.layoutSignature).toBe(tab.layoutSignature);
+      expect(tab.userModified).toBe(false);
+      if(index===1){
+        expect(tab.archiveRenderCache).toBeNull();
+      }else{
+        expect(tab.archiveRenderCacheSignature).toBe(tab.payloadSignature);
+        const cartesian = tab.archiveRenderCache.__graphitixRenderCache.cartesianLayout;
+        expect(cartesian.owner.tabId).toBe(tab.id);
+        expect(cartesian.payloadSignature).toBe(tab.payloadSignature);
+        expect(cartesian.layoutSignature).toBe(tab.layoutSignature);
+      }
+    }
+    expect(session.workspaceState.sessionUserDirty).toBe(false);
   });
 
   test('persistUserModifiedTabState marks user dirty and flushes mounted payload state', () => {

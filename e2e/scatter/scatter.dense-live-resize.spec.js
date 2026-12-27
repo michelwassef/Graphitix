@@ -54,8 +54,8 @@ test('dense Scatter keeps its plotted data visible during a continuous graph res
       const style = svg ? getComputedStyle(svg) : null;
       window.__denseScatterResizeSamples.push({
         frameTime: performance.now(),
-        livePreview: svgBox?.dataset?.resizerLivePreview === 'true',
-        svgPreviewTarget: svg?.dataset?.resizerLivePreviewTarget === 'true',
+        livePreview: svgBox?.closest('.graph-frame')?.hasAttribute('data-graph-resize-active') === true,
+        liveSceneRevision: Number(svg?.dataset?.resizeLiveRevision || 0),
         visible: !!svg && !!rect && rect.width > 20 && rect.height > 20
           && style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0',
         renderMode: layer?.getAttribute('data-render-mode') || '',
@@ -84,7 +84,7 @@ test('dense Scatter keeps its plotted data visible during a continuous graph res
   await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 90_000 });
   await page.waitForFunction(() => {
     const svgBox = document.querySelector('#scatterPage:not([hidden]) #scatterPlot')?.closest('.svgbox');
-    return !!svgBox && svgBox.dataset.resizerLivePreview !== 'true';
+    return !!svgBox && !svgBox.closest('.graph-frame')?.hasAttribute('data-graph-resize-active');
   });
   const settledGraph = await page.evaluate(() => {
     const plot = document.querySelector('#scatterPage:not([hidden]) #scatterPlot');
@@ -93,7 +93,7 @@ test('dense Scatter keeps its plotted data visible during a continuous graph res
     const layer = svg?.querySelector('[data-layer="points"]');
     const bounds = svg?.getBoundingClientRect();
     return {
-      previewCleared: svgBox?.dataset?.resizerLivePreview !== 'true',
+      previewCleared: !svgBox?.closest('.graph-frame')?.hasAttribute('data-graph-resize-active'),
       visible: !!bounds && bounds.width > 20 && bounds.height > 20,
       svgHeight: svg?.getBoundingClientRect?.().height || 0,
       plottedMarks: layer?.querySelectorAll('circle, canvas, foreignObject, image').length || 0
@@ -107,7 +107,8 @@ test('dense Scatter keeps its plotted data visible during a continuous graph res
   expect(samples.length).toBeGreaterThanOrEqual(6);
   const previewSamples = samples.filter(sample => sample.livePreview);
   expect(previewSamples.length / samples.length).toBeGreaterThan(0.5);
-  expect(previewSamples.every(sample => sample.svgPreviewTarget)).toBe(true);
+  expect(previewSamples.every(sample => sample.liveSceneRevision > 0)).toBe(true);
+  expect(new Set(previewSamples.map(sample => sample.liveSceneRevision)).size).toBeGreaterThanOrEqual(4);
   expect(samples.every(sample => sample.visible && sample.plottedMarks > 0)).toBe(true);
   expect(settledGraph).toEqual({ previewCleared: true, visible: true, svgHeight: expect.any(Number), plottedMarks: expect.any(Number) });
   expect(settledGraph.plottedMarks).toBeGreaterThan(0);

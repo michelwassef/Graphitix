@@ -54,6 +54,48 @@ describe('chartStyle.formatAxisValue', () => {
     }))).toEqual(['10⁻¹', '10⁻²', '10⁻³', '10⁻⁷', '10⁻¹⁰']);
   });
 
+  test('formats integer and fractional Powers of 10 with canonical plain notation', () => {
+    const { chartStyle } = window.Shared;
+    const ticks = [2, 4.5, 7, 9.5, -2.5];
+    const format = chartStyle.createAxisTickFormatter(ticks, { notation: 'power10' });
+
+    expect(ticks.map(format)).toEqual(['10²', '10^(4.5)', '10⁷', '10^(9.5)', '10^(-2.5)']);
+    expect(format(4.500000000000001)).toBe('10^(4.5)');
+    expect(format(-8.5)).toBe('10^(-8.5)');
+    expect(format(0)).toBe('10⁰');
+    expect(format(-0)).toBe('10⁰');
+  });
+
+  test('honors exponent precision without rounding tiny nonzero exponents to zero', () => {
+    const { chartStyle } = window.Shared;
+    expect(chartStyle.formatAxisValue(1 / 3, {
+      notation: 'power10',
+      maxDecimals: 2
+    })).toBe('10^(0.33)');
+    expect(chartStyle.formatAxisValue(1 / 3, {
+      notation: 'power10',
+      maxDecimals: 6
+    })).toBe('10^(0.333333)');
+    expect(chartStyle.formatAxisValue(1e-7, {
+      notation: 'power10',
+      maxDecimals: 2
+    })).toBe('10^(0.0000001)');
+    expect(chartStyle.formatAxisValue(1e-20, {
+      notation: 'power10',
+      maxDecimals: 2
+    })).toBe('10^(1e-20)');
+    expect(chartStyle.formatAxisValue(1e-300, {
+      notation: 'power10',
+      maxDecimals: 2
+    })).toBe('10^(1e-300)');
+    expect(chartStyle.formatAxisValue(1e100, {
+      notation: 'power10',
+      maxDecimals: 2
+    })).toBe('10^(1e100)');
+    expect(chartStyle.formatAxisValue(NaN, { notation: 'power10' })).toBe('');
+    expect(chartStyle.formatAxisValue(Infinity, { notation: 'power10' })).toBe('');
+  });
+
   test('keeps ordinary decimal rounding unchanged outside log axes', () => {
     const { chartStyle } = window.Shared;
 

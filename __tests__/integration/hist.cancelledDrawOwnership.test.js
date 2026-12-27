@@ -100,6 +100,17 @@ describe('Histogram cancelled draw ownership', () => {
       releaseCheckpoint();
       const event = await settled;
       expect(event.phase).toBe('cancelled');
+      expect(event.details.publication).toMatchObject({ current: true, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tab)).toBe(false);
+      shared.jobs.createExecutionContext = originalCreateExecutionContext;
+      const recoveryCursor = shared.componentLifecycle.getLifecycleEventCursor();
+      expect(await hist.draw({ tabId: tab.id, reason: 'hist-direct-draw-recovery' })).toBe(true);
+      const recovered = await shared.componentLifecycle.waitForLifecycleEvent({ componentKey: 'hist',
+        tabId: tab.id, action: 'draw-settled', afterCursor: recoveryCursor,
+        predicate: event => event.reason === 'hist-direct-draw-recovery' });
+      expect(recovered.details.publication).toMatchObject({ current: true, accepted: true });
+      expect(recovered.details.publication.id).toBeGreaterThan(event.details.publication.id);
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tab)).toBe(true);
     } finally {
       releaseCheckpoint();
       shared.jobs.createExecutionContext = originalCreateExecutionContext;
@@ -193,6 +204,8 @@ describe('Histogram cancelled draw ownership', () => {
       const event = await settled;
 
       expect(event.phase).toBe('cancelled');
+      expect(event.details.publication).toMatchObject({ current: false, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       expect(JSON.stringify(tabA.payload || null)).toBe(ownerABefore.payload);
       expect(JSON.stringify(hotA.getData?.() || [])).toBe(ownerABefore.table);
       expect(JSON.stringify(tabB.payload || null)).toBe(before.payload);

@@ -38,6 +38,96 @@ describe('shared graph frame publication', () => {
     expect(replacement.style.visibility).toBe('');
   });
 
+  test('hidden Graph staging keeps the live frame and discards the replacement after commit', () => {
+    const markHidden = jest.fn();
+    window.Shared.componentLifecycle = {
+      isGraphHidden: (component, meta) => component === 'test' && meta?.tabId === 'hidden-tab',
+      markOwnerDrawGraphHidden: markHidden
+    };
+    const container = document.createElement('div');
+    const previous = document.createElementNS(NS, 'svg');
+    const replacement = document.createElementNS(NS, 'svg');
+    previous.id = 'graphSvg';
+    previous.appendChild(document.createElementNS(NS, 'path'));
+    container.appendChild(previous);
+    const before = container.innerHTML;
+
+    const publication = window.Shared.framePublication.stage({
+      container,
+      frame: replacement,
+      publishedId: 'graphSvg',
+      component: 'test',
+      tabId: 'hidden-tab',
+      canCommit: () => true
+    });
+
+    expect(replacement.dataset.graphFramePublication).toBe('suppressed');
+    expect(replacement.style.visibility).toBe('hidden');
+    expect(markHidden).toHaveBeenCalledWith('test', 'hidden-tab');
+    expect(window.Shared.framePublication.hasStaged({ component: 'test', tabId: 'hidden-tab', root: container })).toBe(true);
+    expect(window.Shared.framePublication.getStagedCount({ component: 'test', tabId: 'hidden-tab' })).toBe(1);
+    expect(container.querySelector('#graphSvg')).toBe(previous);
+    replacement.appendChild(document.createElementNS(NS, 'rect'));
+    expect(publication.commit()).toBe(true);
+    expect(publication.state).toBe('committed');
+    expect(publication.cleanup()).toBe(true);
+    expect(container.childNodes).toHaveLength(1);
+    expect(container.innerHTML).toBe(before);
+    expect(replacement.parentNode).toBeNull();
+    expect(window.Shared.framePublication.hasStaged({ root: container })).toBe(false);
+    expect(window.Shared.framePublication.getStagedCount({ component: 'test', tabId: 'hidden-tab' })).toBe(0);
+  });
+
+  test('hiding Graph after staging refuses the pending frame and marks its draw hidden', () => {
+    let graphHidden = false;
+    const markHidden = jest.fn();
+    window.Shared.componentLifecycle = {
+      isGraphHidden: (component, meta) => component === 'test' && meta?.tabId === 'pending-hidden-tab' && graphHidden,
+      markOwnerDrawGraphHidden: markHidden
+    };
+    const container = document.createElement('div');
+    const previous = document.createElementNS(NS, 'svg');
+    const replacement = document.createElementNS(NS, 'svg');
+    previous.id = 'graphSvg';
+    previous.appendChild(document.createElementNS(NS, 'path'));
+    container.appendChild(previous);
+    const before = container.innerHTML;
+
+    const publication = window.Shared.framePublication.stage({
+      container,
+      frame: replacement,
+      publishedId: 'graphSvg',
+      component: 'test',
+      tabId: 'pending-hidden-tab',
+      canCommit: () => true
+    });
+    graphHidden = true;
+
+    expect(publication.commit()).toBe(false);
+    expect(markHidden).toHaveBeenCalledWith('test', 'pending-hidden-tab');
+    expect(container.querySelector('#graphSvg')).toBe(previous);
+    expect(publication.cleanup()).toBe(true);
+    expect(container.innerHTML).toBe(before);
+  });
+
+  test('plot notices do not mutate a hidden Graph panel', () => {
+    const page = document.createElement('div');
+    const graphPanel = document.createElement('div');
+    const plot = document.createElement('div');
+    plot.innerHTML = '<svg><path d="M0 0L1 1"/></svg>';
+    graphPanel.setAttribute('data-workspace-graph-hidden', '');
+    graphPanel.appendChild(plot);
+    page.appendChild(graphPanel);
+    document.body.appendChild(page);
+    const before = plot.innerHTML;
+    expect(window.Shared.renderPlotNotice(plot, 'Hidden notice', { show: true })).toBeNull();
+    expect(plot.innerHTML).toBe(before);
+    graphPanel.removeAttribute('data-workspace-graph-hidden');
+    const notice = window.Shared.renderPlotNotice(plot, 'Visible notice', { show: true });
+    expect(notice).not.toBeNull();
+    expect(plot.querySelector('[data-plot-notice="1"]')?.textContent).toBe('Visible notice');
+  });
+
   test('rejects stale publication and discards only the staged frame', () => {
     const container = document.createElement('div');
     const previous = document.createElementNS(NS, 'svg');
@@ -60,6 +150,34 @@ describe('shared graph frame publication', () => {
     expect(container.childNodes).toHaveLength(1);
     expect(container.querySelector('#graphSvg')).toBe(previous);
     expect(replacement.parentNode).toBeNull();
+  });
+
+  test('admits a prepared frame operation only after the stage owner guard', () => {
+    const container = document.createElement('div');
+    const previous = document.createElementNS(NS, 'svg');
+    const replacement = document.createElementNS(NS, 'svg');
+    previous.id = 'graphSvg';
+    container.appendChild(previous);
+    let current = false;
+    const admit = jest.fn(() => false);
+    const publication = window.Shared.framePublication.stage({
+      container, frame: replacement, publishedId: 'graphSvg', canCommit: () => current
+    });
+    expect(publication.commit({ admit })).toBe(false);
+    expect(admit).not.toHaveBeenCalled();
+    current = true;
+    expect(publication.commit({ admit })).toBe(false);
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('#graphSvg')).toBe(previous);
+    expect(publication.state).toBe('staged');
+    admit.mockImplementation(() => {
+      expect(container.querySelector('#graphSvg')).toBe(previous);
+      return true;
+    });
+    expect(publication.commit({ admit })).toBe(true);
+    expect(container.querySelector('#graphSvg')).toBe(replacement);
+    expect(publication.commit({ admit })).toBe(false);
+    expect(admit).toHaveBeenCalledTimes(2);
   });
 
   test('publishes a nested SVG without changing its wrapper layout styles', () => {

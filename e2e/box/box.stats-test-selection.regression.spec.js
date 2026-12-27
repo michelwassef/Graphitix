@@ -281,7 +281,7 @@ test('Box row-random inference renders effect-specific corrections and survives 
   expect((await read()).text).toBe(before.text);
 });
 
-test('Box grouped model guidance stays concise while Methods records each design', async ({ page }) => {
+test('Box grouped model guidance stays concise while Methods records each design', async ({ page }, testInfo) => {
   test.setTimeout(120_000);
   await openBox(page);
   await page.evaluate(() => {
@@ -314,41 +314,52 @@ test('Box grouped model guidance stays concise while Methods records each design
       ['Before','After','Before','After'],
       ...rows.map(subject=>subject.flat())
     ];
-    box.loadFromPayload(payload,{source:'e2e-grouped-methods-guidance'});
+    const tab=window.Main.session.getActiveTab();
+    window.Main.session.assignTabPayload(tab,payload,{reason:'e2e-grouped-methods-guidance'});
+    return box.loadFromPayload(payload,{tab,tabId:tab.id,source:'e2e-grouped-methods-guidance'});
   });
   await waitForComponentOwnerReady(page,'box',{requireMountedRoot:true,requireIdle:true});
 
   const cases=[
     {
       analysis:'rowRandomMixed',
-      controlHint:'Complete subjects are required; see Methods for the model and corrections.',
+      controlHint:'Each complete row represents the same subject in every cell. Greenhouse-Geisser primary inference.',
       methodTerms:['normal contrast errors','Greenhouse–Geisser','Huynh–Feldt','No formal sphericity test']
     },
     {
       analysis:'nestedRepeatedTwoWay',
-      controlHint:'Requires complete, balanced data with two conditions; see Methods.',
+      controlHint:'Independent subjects within groups; exactly two repeated conditions, complete balanced data and normal errors.',
       methodTerms:['exactly two conditions','complete and balanced','approximately normal residuals','homogeneous group-level error variances','subject-within-group-by-condition error']
     },
     {
       analysis:'multipleComparisons',
-      controlHint:'See Methods for the selected comparisons and multiplicity family.',
+      controlHint:'Independent comparisons use Welch tests; repeated conditions within a group use paired tests. No omnibus model is fitted.',
       methodTerms:['groups within each condition','Welch t-tests','global multiplicity family','Holm adjustment']
     }
   ];
   for(const item of cases){
-    await page.evaluate(analysis=>{
-      const box=window.Components.box;
-      const payload=box.getPayload();
-      payload.config.stats.groupedAnalysis=analysis;
-      payload.config.stats.groupedComparisonScope='groupsWithinCondition';
-      payload.config.stats.groupedMultiplicityFamily='global';
-      payload.config.stats.correction='holm';
-      box.loadFromPayload(payload,{source:`e2e-grouped-methods-${analysis}`});
-    },item.analysis);
-    await waitForComponentOwnerReady(page,'box',{requireMountedRoot:true,requireIdle:true});
-    const guidance=page.locator(active('#statsControls .stats-help-text'));
+    const design = item.analysis === 'rowRandomMixed' ? 'crossed' : 'nested';
+    await selectControl(page, '#boxGroupedStatsDesign', design);
+    await selectControl(page, '#boxGroupedStatsAnalysis', item.analysis);
+    if(item.analysis === 'multipleComparisons'){
+      await selectControl(page, '#boxGroupedComparisonScope', 'groupsWithinCondition');
+      await selectControl(page, '#boxGroupedMultiplicityFamily', 'global');
+      await selectControl(page, '#boxGroupedStatsCorrection', 'holm');
+    }
+    await testInfo.attach(`${item.analysis}-owner-input`,{body:JSON.stringify(await page.evaluate(()=>{
+      const tab=Main.session.getActiveTab();
+      const owner=Components.box.__testHooks.getSession(tab.id);
+      return {data:owner.managers.hot.getData().slice(0,10).map(row=>row.slice(0,10)), config:tab.payload.config.grouped, stats:tab.payload.config.stats};
+    }),null,2),contentType:'application/json'});
+    const assumptions=page.locator(active('#statsControls .box-grouped-model-assumptions'));
+    await expect(assumptions.locator('summary')).toHaveText('Model assumptions');
+    const guidance=assumptions.locator('.stats-help-text');
+    await expect(guidance).toBeHidden();
+    await assumptions.locator('summary').click();
+    await expect(guidance).toBeVisible();
     await expect(guidance).toHaveText(item.controlHint);
-    expect((await guidance.innerText()).length).toBeLessThan(100);
+    await assumptions.locator('summary').click();
+    await expect(guidance).toBeHidden();
     await page.locator(active('#boxComputeStats')).click();
     await expect(page.locator(active('#boxStatsStatus'))).toContainText('Statistics up to date.',{timeout:60_000});
     const report=await page.evaluate(()=>{

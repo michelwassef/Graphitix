@@ -85,15 +85,18 @@
 
   function describeSaveResult(result) {
     const changes = Array.isArray(result?.changes) ? result.changes : [];
-    const changedPaths = changes.flatMap(change => Array.isArray(change?.paths) ? change.paths : []).filter(Boolean);
+    const changedPaths = changes.flatMap(change => Array.isArray(change?.displayPaths)
+      ? change.displayPaths : Array.isArray(change?.paths) ? change.paths : []).filter(Boolean);
     const localPaths = changes.flatMap(change => Array.isArray(change?.localPaths) ? change.localPaths : []).filter(Boolean);
     const guidance = [...new Set(changes.map(change => String(change?.guidance || '').trim()).filter(Boolean))];
+    const affectedLabel = changes.some(change => Array.isArray(change?.displayPaths))
+      ? 'Affected settings' : 'Affected native fields';
     const detail = result?.savePolicy === 'no-native-change-with-local-differences'
       ? 'The original Prism file was unchanged. Graphitix-only settings remain unsaved; save a .graph file to keep them.'
       : result?.message || result?.reason || 'The Prism copy could not be exported.';
     const affectedPaths = [...new Set(changedPaths)];
     const affected = affectedPaths.length
-      ? `${detail} Affected native fields: ${affectedPaths.slice(0, 8).join(', ')}${affectedPaths.length > 8 ? `, and ${affectedPaths.length - 8} more` : ''}.`
+      ? `${detail} ${affectedLabel}: ${affectedPaths.slice(0, 8).join(', ')}${affectedPaths.length > 8 ? `, and ${affectedPaths.length - 8} more` : ''}.`
       : detail;
     const local = localPaths.length
       ? `Graphitix-only settings (not export blockers): ${[...new Set(localPaths)].join(', ')}.` : '';

@@ -318,6 +318,18 @@ describe('heatmap.worker — hierarchicalCluster', () => {
     expect(msg.result.summary.finiteCount).toBe(3);
   });
 
+  test('materializes explicit numeric labels and missing result axes with the ordinary number parser',async()=>{
+    const msg=await send(ctx,'declared-roles','materializeDataTransform',{
+      data:[['Condition','1','2'],['1',0,null],['2',null,null],['3','1,5',null]],
+      inputRoles:{rowLabels:true,preserveEmptyAxes:true},
+      settings:{adjust:{logTransform:true,logPlusOne:true}}
+    });
+    expect(msg.ok).toBe(true);
+    expect(msg.result.ok).toBe(true);
+    expect(msg.result.data).toEqual([['Condition','1','2'],['1',0,''],['2','',''],['3',Math.log2(2.5),'']]);
+    expect(msg.result.summary).toMatchObject({rows:3,cols:2,finiteCount:2,columnsRemoved:0,skippedRows:0});
+  });
+
   test('large-offset SD filtering and normalization preserve the actual matrix', async () => {
     const msg = await send(ctx, 'offset-filter', 'materializeDataTransform', {
       data: [['Gene', 'A', 'B', 'C'], ['keep', 1e12 + 1, 1e12 + 2, 1e12 + 3], ['constant', 5, 5, 5]],

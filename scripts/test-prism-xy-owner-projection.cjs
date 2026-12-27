@@ -12,6 +12,7 @@ require('../js/shared/chartStyle.js');
 const projection = require('../js/shared/prismSemanticProjection.js');
 const tableImport = global.Shared.tableImport;
 const chartStyle = global.Shared.chartStyle;
+require('../js/shared/lineOverlayModel.js');
 const fixtures = path.join(__dirname, '..', '__tests__', 'fixtures', 'prism-binary');
 const test = async (name, fn) => {
   await fn();
@@ -128,18 +129,34 @@ const realStyle = async file => {
   await test('one owner can never mutate another owner or the decoded native style', () => {
     const resolved = tableImport.resolvePrismAxisStyle(styles[0]);
     const pristine = structuredClone(resolved);
-    const a = createAxisState('scatter');
-    const b = createAxisState('scatter');
-    const importedA = project('scatter', a, resolved);
-    const importedB = project('scatter', b, resolved);
-    importedA.x.brokenAxis.segments[0].start = 999;
-    importedA.x.autoRangeHint.min = -999;
-    if(importedA.cartesianFrameLayout) importedA.cartesianFrameLayout.baselineMargins.left = -999;
-    assert.equal(a.x.brokenAxis.segments[0].start, 1);
-    assert.equal(b.x.brokenAxis.segments[0].start, 1);
-    assert.equal(importedB.x.brokenAxis.segments[0].start, 1);
-    assert.notEqual(importedB.x.autoRangeHint.min, -999);
-    assert.notEqual(importedB.cartesianFrameLayout?.baselineMargins.left, -999);
+    for(const component of ['line', 'scatter']){
+      const a = createAxisState(component);
+      const b = createAxisState(component);
+      const originalA = structuredClone(a);
+      const originalB = structuredClone(b);
+      // A graph without a native break must clear the former owner's break.
+      assert.equal(resolved.brokenAxis?.x?.enabled === true, false);
+      const unbroken = project(component, a, resolved);
+      assert.deepEqual(unbroken.x.brokenAxis, { enabled: false, segments: [] });
+      // Exercise an authored, decoded-axis input separately from the
+      // unbroken native fixture, so the clone test never relies on stale state.
+      const withBreak = { ...resolved, brokenAxis: {
+        ...resolved.brokenAxis,
+        x: { enabled: true, segments: [{ start: 2, end: 4 }] }
+      } };
+      const originalDecoded = structuredClone(withBreak);
+      const importedA = project(component, a, withBreak);
+      const importedB = project(component, b, withBreak);
+      importedA.x.brokenAxis.segments[0].start = 999;
+      importedA.x.autoRangeHint.min = -999;
+      if(importedA.cartesianFrameLayout) importedA.cartesianFrameLayout.baselineMargins.left = -999;
+      assert.deepEqual(a, originalA);
+      assert.deepEqual(b, originalB);
+      assert.equal(importedB.x.brokenAxis.segments[0].start, 2);
+      assert.notEqual(importedB.x.autoRangeHint.min, -999);
+      assert.notEqual(importedB.cartesianFrameLayout?.baselineMargins.left, -999);
+      assert.deepEqual(withBreak, originalDecoded);
+    }
     assert.deepEqual(resolved, pristine);
   });
 
@@ -195,5 +212,95 @@ const realStyle = async file => {
     assert.deepEqual(source, original);
   });
 
-  console.log('SG04 XY owner projection: 7 tests passed.');
+  await test('regression overlay receipts acknowledge exact owner leaves without default or unknown claims', () => {
+    const style = {
+      regressionTrendAppearance: { color: '#000000', thickness: 2.8744, transparency: 0, colorIntent: 'explicit', pattern: 'solid' },
+      regressionConfidenceAppearance: { boundaryMode: 'curves', boundaryColor: '#000000',
+        boundaryTransparency: 0, boundaryVisible: true, fillVisible: false, thickness: 1.9168, pattern: 'dotted' },
+      regressionDisplaySupport: { mode: 'fitted' }
+    };
+    for(const component of ['line', 'scatter']){
+      const overlayStyles = {
+        trend: { ...style.regressionTrendAppearance },
+        confidence: { ...style.regressionConfidenceAppearance, color: component === 'line' ? 'auto' : '#4daf4a', transparency: 85 },
+        displaySupport: { ...style.regressionDisplaySupport },
+        ...(component === 'line' ? { bySeries: {} } : {})
+      };
+      const before = structuredClone(overlayStyles);
+      const receipt = projection.readXYRegressionOverlayOwner({ style, overlayStyles });
+      assert.equal(receipt.applied.length, 13);
+      assert.deepEqual(receipt.ambiguous, []);
+      const rows = tableImport.buildPrismFieldFidelity(style, {
+        receipt: tableImport.createPrismImportReceipt({ ownerTabId: component, ...receipt }),
+        targetOwnerTabId: component
+      });
+      assert.equal(rows.length, 13);
+      for(const row of rows){
+        assert.equal(row.status, 'applied');
+        assert.equal(row.appliedValue, row.decodedValue);
+        assert.equal(row.targetOwnerTabId, component);
+        assert.match(row.GraphitixConfigPath, /^config[.]overlayStyles[.]/);
+      }
+      assert.deepEqual(overlayStyles, before);
+      const wrong = structuredClone(overlayStyles);
+      wrong.confidence.fillVisible = true;
+      delete wrong.trend.transparency;
+      wrong.displaySupport.mode = 'axis';
+      const rejected = projection.readXYRegressionOverlayOwner({ style, overlayStyles: wrong });
+      assert.equal(rejected.applied.length, 10);
+      assert.equal(rejected.ambiguous.length, 3);
+      assert(rejected.ambiguous.every(field => field.reason === 'owner-state-mismatch'));
+      const unknown = { ...style, regressionTrendAppearance: { ...style.regressionTrendAppearance, unknownField: 1 } };
+      const unknownRows = tableImport.buildPrismFieldFidelity(unknown, {
+        receipt: projection.readXYRegressionOverlayOwner({ style: unknown, overlayStyles })
+      });
+      assert.equal(unknownRows.find(row => row.nativePath.endsWith('.unknownField')).status, 'unsupported');
+      const absent = projection.readXYRegressionOverlayOwner({ style, overlayStyles: {} });
+      assert.equal(absent.applied.length, 0);
+      assert.equal(absent.ambiguous.length, 13);
+      assert.deepEqual(projection.readXYRegressionOverlayOwner({ style: {}, overlayStyles }), { applied: [], ambiguous: [] });
+    }
+  });
+
+  await test('shared regression overlay projection preserves ordinary owner defaults and decoded precedence', () => {
+    const model = global.Shared.lineOverlayModel;
+    const currentStyles = {
+      trend: { color: '#112233', thickness: 3, colorIntent: 'explicit' },
+      confidence: { boundaryColor: '#225588', boundaryVisible: false },
+      bySeries: { A: { trend: { color: '#445566', thickness: 4 } } },
+      displaySupport: { mode: 'axis' }
+    };
+    const before = structuredClone(currentStyles);
+    const projectOverlays = (style, options = {}) => projection.projectXYRegressionOverlayStyles({
+      style, currentStyles,
+      normalizeStyles: model.sanitizeLineOverlayStylesMap,
+      normalizeEntry: model.sanitizeLineOverlayStyleEntry,
+      ...options
+    });
+    assert.equal(projectOverlays({}), null);
+    assert.equal(projectOverlays({ regressionDisplaySupport: { mode: 'custom', minX: 4, maxX: 1 } }), null);
+    const projected = projectOverlays({
+      regressionTrendAppearance: { thickness: 2, pattern: 'solid' },
+      regressionConfidenceAppearance: { boundaryVisible: true, pattern: 'dotted' },
+      regressionDisplaySupport: { mode: 'fitted' }
+    }, { commonFitThickness: 6, legacyTrendAppearance: { color: '#abcdef' } });
+    assert.equal(projected.trend.color, '#112233');
+    assert.equal(projected.trend.thickness, 2);
+    assert.equal(projected.trend.pattern, 'solid');
+    assert.equal(projected.confidence.boundaryColor, '#225588');
+    assert.equal(projected.confidence.boundaryVisible, true);
+    assert.equal(projected.confidence.pattern, 'dotted');
+    assert.deepEqual(projected.bySeries, model.sanitizeLineOverlayStylesMap(currentStyles).bySeries);
+    assert.deepEqual(projected.displaySupport, { mode: 'fitted' });
+    const legacy = projectOverlays({}, {
+      commonFitThickness: 6, legacyTrendAppearance: { color: '#abcdef' }
+    });
+    assert.equal(legacy.trend.color, '#abcdef');
+    assert.equal(legacy.trend.thickness, 3);
+    assert.deepEqual(legacy.displaySupport, { mode: 'axis' });
+    assert.equal(projectOverlays({}, { commonFitThickness: 6 }).trend.thickness, 6);
+    assert.deepEqual(currentStyles, before);
+  });
+
+  console.log('SG04 XY owner projection: 9 tests passed.');
 })().catch(error => { console.error(error); process.exitCode = 1; });

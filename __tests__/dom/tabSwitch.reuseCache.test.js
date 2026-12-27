@@ -3,7 +3,8 @@
 // Covers two distinct activation paths inside Main.domControls.showWorkspaceForTab:
 //   (a) first-time activation after reopen — full apply path with canRestoreRender=true.
 //   (b) re-activation of an already-loaded tab — canReuseWorkspaceForActivation path.
-// Both paths must call config.restoreRenderCache and skip config.draw entirely.
+// First activation restores the cache; a completed live projection is reused
+// on reactivation. Neither path invokes config.draw().
 
 describe('tab switch reuse-cache contract (post-reopen)', () => {
   let session;
@@ -53,7 +54,8 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
       payload: { type, data: [['col']], config: {} },
       payloadSignature,
       layoutState: { component: type },
-      layoutSignature
+      layoutSignature,
+      loadedFromArchive: true
     });
     tab.archiveRenderCache = archiveRenderCache || {
       kind: `${type}-archive-cache`,
@@ -67,9 +69,27 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     return tab;
   }
 
-  function makeWorkspaceConfig(type) {
-    const draw = jest.fn();
-    const restoreRenderCache = jest.fn(() => true);
+  function makeWorkspaceConfig(type, { validator = true } = {}) {
+    let element = document.getElementById(`${type}Page`);
+    if (!element) {
+      element = document.createElement('div');
+      element.id = `${type}Page`;
+      element.setAttribute('data-workspace-component', type);
+      document.getElementById('workspacePages').appendChild(element);
+    }
+    let hydratedOwner = null;
+    const publish = ownerId => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.dataset.owner = ownerId;
+      svg.appendChild(document.createElementNS(svg.namespaceURI, 'path'));
+      element.replaceChildren(svg);
+    };
+    const draw = jest.fn(() => { if (hydratedOwner) publish(hydratedOwner); });
+    const restoreRenderCache = jest.fn((cache, { tabId }) => {
+      if (hydratedOwner !== tabId || cache.__graphitixRenderCache.tabId !== tabId) return false;
+      publish(tabId);
+      return true;
+    });
     const canRestoreRenderCache = jest.fn(() => true);
     const ensure = jest.fn(options => {
       if (options?.skipInitialDraw !== true) {
@@ -78,29 +98,35 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     });
     const config = {
       type,
-      element: document.getElementById(`${type}Page`),
+      element,
       draw,
       ensure,
       restoreRenderCache,
-      canRestoreRenderCache,
-      // No loadFromPayload / loadFromFile so applyWorkspacePayload is a no-op for the test.
+      ...(validator ? { canRestoreRenderCache } : {}),
+      // Activation requires actual owner hydration before cache publication.
+      loadFromPayload: jest.fn((payload, { tabId }) => {
+        if (payload?.type !== type || !tabId) return false;
+        hydratedOwner = tabId;
+        return true;
+      }),
+      hasRenderedGraph: ({ tabId }) => element.querySelector('svg')?.dataset.owner === tabId,
       applyLayoutState: jest.fn()
     };
     return { config, draw, restoreRenderCache, canRestoreRenderCache, ensure };
   }
 
-  test('first-time activation after reopen: archiveRenderCache restored, draw NOT called', () => {
+  test('first-time activation after reopen: archiveRenderCache restored, draw NOT called', async () => {
     const tab = createGraphTab({ id: 'tab-1', type: 'box' });
     const { config, draw, restoreRenderCache } = makeWorkspaceConfig('box');
 
-    domControls.showWorkspaceForTab({
+    expect(await domControls.showWorkspaceForTab({
       tab,
       options: { reason: 'test-first-activation' },
       dom: {},
       workspaces: { box: config },
       session,
       workspaceState: session.workspaceState
-    });
+    })).toBe(config);
 
     expect(restoreRenderCache).toHaveBeenCalledTimes(1);
     expect(restoreRenderCache).toHaveBeenCalledWith(
@@ -122,43 +148,41 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     }));
   });
 
-  test('re-activation after first activation: takes the reuse path, draw NOT called', () => {
+  test('re-activation after first activation: takes the reuse path, draw NOT called', async () => {
     const tab = createGraphTab({ id: 'tab-2', type: 'scatter' });
     const { config, draw, restoreRenderCache } = makeWorkspaceConfig('scatter');
 
-    // First activation primes loadedWorkspaces and renderedWorkspaceByType, consumes the
-    // archive cache, and applies it to the DOM. After this the live renderCache is also
-    // cleared (it has been "spent" on the DOM).
-    domControls.showWorkspaceForTab({
+    // First activation hydrates the owner, restores its graph and records the
+    // completed projection. The promoted cache remains available for later use.
+    expect(await domControls.showWorkspaceForTab({
       tab,
       options: { reason: 'test-first' },
       dom: {},
       workspaces: { scatter: config },
       session,
       workspaceState: session.workspaceState
-    });
+    })).toBe(config);
     expect(restoreRenderCache).toHaveBeenCalledTimes(1);
     expect(draw).not.toHaveBeenCalled();
     // Re-activate: canReuseWorkspaceForActivation should fire and the path returns
-    // without redrawing — the DOM already shows what we'd be re-drawing. With
-    // canRestoreRender=false (cache already spent), neither restore nor draw runs.
+    // without redrawing or overwriting its already-published owner graph.
     restoreRenderCache.mockClear();
     draw.mockClear();
-    domControls.showWorkspaceForTab({
+    expect(await domControls.showWorkspaceForTab({
       tab,
       options: { reason: 'test-reactivate' },
       dom: {},
       workspaces: { scatter: config },
       session,
       workspaceState: session.workspaceState
-    });
+    })).toBe(config);
     expect(draw).not.toHaveBeenCalled();
     // The reuse path returns silently — restore is unnecessary because the DOM is
     // already authoritative. The contract is "no draw"; restore-call count is 0 here.
     expect(restoreRenderCache).not.toHaveBeenCalled();
   });
 
-  test('every tab in a multi-tab reopen restores from cache without draw', () => {
+  test('every tab in a multi-tab reopen restores from cache without draw', async () => {
     const boxTab = createGraphTab({ id: 'tab-1', type: 'box' });
     const scatterTab = createGraphTab({ id: 'tab-2', type: 'scatter' });
     const lineTab = createGraphTab({ id: 'tab-3', type: 'line' });
@@ -167,17 +191,17 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     const line = makeWorkspaceConfig('line');
     const workspaces = { box: box.config, scatter: scatter.config, line: line.config };
 
-    [boxTab, scatterTab, lineTab].forEach(tab => {
+    for (const tab of [boxTab, scatterTab, lineTab]) {
       session.workspaceState.activeTabId = tab.id;
-      domControls.showWorkspaceForTab({
+      expect(await domControls.showWorkspaceForTab({
         tab,
         options: { reason: 'multi-tab-reopen' },
         dom: {},
         workspaces,
         session,
         workspaceState: session.workspaceState
-      });
-    });
+      })).toBe(workspaces[tab.type]);
+    }
 
     expect(box.restoreRenderCache).toHaveBeenCalledTimes(1);
     expect(scatter.restoreRenderCache).toHaveBeenCalledTimes(1);
@@ -187,82 +211,54 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     expect(line.draw).not.toHaveBeenCalled();
   });
 
-  test('component without canRestoreRenderCache validator still restores from cache (regression: only box+scatter used to)', () => {
+  test('component without canRestoreRenderCache validator still restores from cache (regression: only box+scatter used to)', async () => {
     // Reproduces the production bug from the May 5 reopen log: 9 of 11 component
     // types (venn, line, heatmap, surface, pca, pie, hist, roc, survival) bypass
     // their archiveRenderCache and re-draw on every activation because they don't
     // export a canRestoreRenderCache validator. The basic check (cache present +
     // restore hook + signature match) is enough; the validator is opt-in.
     const tab = createGraphTab({ id: 'tab-no-validator', type: 'venn' });
-    const validatorlessConfig = {
-      type: 'venn',
-      element: document.createElement('div'),
-      draw: jest.fn(),
-      ensure: jest.fn(),
-      restoreRenderCache: jest.fn(() => true),
-      // Deliberately NO canRestoreRenderCache — matches venn/line/heatmap/etc.
-      applyLayoutState: jest.fn()
-    };
-    document.getElementById('workspacePages').appendChild(validatorlessConfig.element);
-    validatorlessConfig.element.id = 'vennPage';
-    validatorlessConfig.element.setAttribute('data-workspace-component', 'venn');
+    const { config: validatorlessConfig } = makeWorkspaceConfig('venn', { validator: false });
 
-    domControls.showWorkspaceForTab({
+    expect(await domControls.showWorkspaceForTab({
       tab,
       options: { reason: 'no-validator-restore' },
       dom: {},
       workspaces: { venn: validatorlessConfig },
       session,
       workspaceState: session.workspaceState
-    });
+    })).toBe(validatorlessConfig);
 
     expect(validatorlessConfig.restoreRenderCache).toHaveBeenCalledTimes(1);
     expect(validatorlessConfig.draw).not.toHaveBeenCalled();
   });
 
-  test('all 11 component types restore from archiveRenderCache without drawing', () => {
+  test('all 11 component types restore from archiveRenderCache without drawing', async () => {
     // The full registry coverage that the production bug needed. Every component
     // type the user exposes must hit the cache-restore path on reopen.
     const TYPES = ['box', 'scatter', 'venn', 'line', 'heatmap', 'surface', 'pca', 'pie', 'hist', 'roc', 'survival'];
     const stubs = {};
     const workspaces = {};
     TYPES.forEach(type => {
-      const element = document.createElement('div');
-      element.id = `${type}Page`;
-      element.setAttribute('data-workspace-component', type);
-      document.getElementById('workspacePages').appendChild(element);
-      const draw = jest.fn();
-      const restoreRenderCache = jest.fn(() => true);
-      // Half of these components (venn, line, heatmap, surface, pca, pie, hist,
-      // roc, survival) DO NOT export canRestoreRenderCache in production. Mirror
-      // that here so the test fails the moment the missing-validator gate returns.
-      const config = {
-        type,
-        element,
-        draw,
-        ensure: jest.fn(),
-        restoreRenderCache,
-        applyLayoutState: jest.fn()
-      };
-      if (type === 'box' || type === 'scatter') {
-        config.canRestoreRenderCache = jest.fn(() => true);
-      }
+      const { config, draw, restoreRenderCache } = makeWorkspaceConfig(type, {
+        validator: type === 'box' || type === 'scatter'
+      });
       stubs[type] = { draw, restoreRenderCache };
       workspaces[type] = config;
     });
 
-    TYPES.forEach((type, idx) => {
+    for (const [idx, type] of TYPES.entries()) {
       const tab = createGraphTab({ id: `tab-all-${idx}`, type });
       session.workspaceState.activeTabId = tab.id;
-      domControls.showWorkspaceForTab({
+      expect(await domControls.showWorkspaceForTab({
         tab,
         options: { reason: 'all-types-reopen' },
         dom: {},
         workspaces,
         session,
         workspaceState: session.workspaceState
-      });
-    });
+      })).toBe(workspaces[type]);
+    }
 
     TYPES.forEach(type => {
       expect(stubs[type].restoreRenderCache).toHaveBeenCalledTimes(1);
@@ -281,18 +277,36 @@ describe('tab switch reuse-cache contract (post-reopen)', () => {
     // and draw MUST be the only output path.
     tab.archiveRenderCacheSignature = 'stale-sig';
     const { config, draw, restoreRenderCache } = makeWorkspaceConfig('box');
-    config.hasRenderedGraph = () => draw.mock.calls.length > 0;
-
-    await domControls.showWorkspaceForTab({
+    expect(await domControls.showWorkspaceForTab({
       tab,
       options: { reason: 'mismatched-sig' },
       dom: {},
       workspaces: { box: config },
       session,
       workspaceState: session.workspaceState
-    });
+    })).toBe(config);
 
     expect(restoreRenderCache).not.toHaveBeenCalled();
     expect(draw).toHaveBeenCalledTimes(1);
+  });
+
+  test('an unhydrated owner cannot publish its otherwise matching archive cache', async () => {
+    const tab = createGraphTab({ id: 'tab-unhydrated', type: 'box' });
+    const { config, draw, restoreRenderCache } = makeWorkspaceConfig('box');
+    delete config.loadFromPayload;
+
+    expect(await domControls.showWorkspaceForTab({
+      tab,
+      options: { reason: 'missing-payload-loader' },
+      dom: {},
+      workspaces: { box: config },
+      session,
+      workspaceState: session.workspaceState
+    })).toBe(false);
+
+    expect(tab.activationError?.reason).toBe('workspace-hydration-failed');
+    expect(session.workspaceState.loadedWorkspaces[tab.id]).toBeUndefined();
+    expect(restoreRenderCache).not.toHaveBeenCalled();
+    expect(draw).not.toHaveBeenCalled();
   });
 });

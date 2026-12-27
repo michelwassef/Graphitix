@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
@@ -91,7 +92,7 @@ test('debug scatter second-tab undo path', async ({ page }) => {
 
   const beforeFirst = new Set(await getWorkspaceTabIds(page));
   await openScatterTab(page, { first: true });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   const afterFirst = await getWorkspaceTabIds(page);
   const firstId = afterFirst.find(id => !beforeFirst.has(id));
   expect(firstId).toBeTruthy();
@@ -108,7 +109,7 @@ test('debug scatter second-tab undo path', async ({ page }) => {
 
   const beforeSecond = new Set(afterFirst);
   await openScatterTab(page, { first: false });
-  await page.locator('#scatterLoadExample').click();
+  await clickExampleButton(page, 'scatter');
   const afterSecond = await getWorkspaceTabIds(page);
   const secondId = afterSecond.find(id => !beforeSecond.has(id));
   expect(secondId).toBeTruthy();

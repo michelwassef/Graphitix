@@ -9,6 +9,21 @@
     'summaryStyles'
   ]);
   const typeStyleFields = Object.freeze(['traceShapeStylesByType', 'summaryStylesByType']);
+  // Payload maps whose keys are physical group/condition columns. Palettes
+  // and plot records have different owners and must not be remapped here.
+  const conditionStyleFields = Object.freeze(['shapeStyles', 'pointStyles', 'summaryStyles']);
+
+  function projectConditionStylePath(path, transform) {
+    const parts = path.split('/');
+    if (parts[1] !== 'payload' || parts[2] !== 'config') return path;
+    const slot = conditionStyleFields.includes(parts[3]) ? 4
+      : typeStyleFields.includes(parts[3]) ? 5 : -1;
+    if (slot < 0 || !/^\d+$/.test(parts[slot] || '')) return path;
+    const index = transform.index(Number(parts[slot]));
+    if (index == null) return null;
+    parts[slot] = String(index);
+    return parts.join('/');
+  }
 
   function clonePlainValue(value) {
     if (value == null || typeof value !== 'object') return value;
@@ -231,6 +246,9 @@
 
   const model = Object.freeze({
     fields: indexedStyleFields,
+    conditionStyleFields,
+    typeStyleFields,
+    projectConditionStylePath,
     groupedColumnIndex,
     normalizePayloadConfig,
     projectPrismSeries,

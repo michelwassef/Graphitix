@@ -80,9 +80,9 @@ describe('color scheme custom-color choice', () => {
 
     expect(tab.payload.config.colorScheme).toBe('colorblind');
     expect(tab.payload.config.labelColors).toEqual({
-      'Series 1': '#d55e00',
-      'Series 2': '#0072b2',
-      'Series 3': '#009e73'
+      'group:0': '#d55e00',
+      'group:1': '#0072b2',
+      'group:2': '#009e73'
     });
     expect(select.value).toBe('colorblind');
 
@@ -95,9 +95,9 @@ describe('color scheme custom-color choice', () => {
     choice.querySelector('[data-color-scheme-choice-action="replace"]').click();
 
     expect(tab.payload.config.labelColors).toEqual({
-      'Series 1': '#0072b2',
-      'Series 2': '#d55e00',
-      'Series 3': '#009e73'
+      'group:0': '#0072b2',
+      'group:1': '#d55e00',
+      'group:2': '#009e73'
     });
   });
 
@@ -285,8 +285,8 @@ describe('color scheme custom-color choice', () => {
       })
     }));
     expect(tab.payload.data).toEqual(livePayload.data);
-    expect(tab.payload.config.seriesStyles['Latest series'].opacity).toBe(0.6);
+    expect(tab.payload.config.seriesStyles['group:0'].opacity).toBe(0.6);
     expect(tab.payload.config.customSetting).toBe('keep');
-    expect(tab.payload.config.labelColors['Latest series']).toBeTruthy();
+    expect(tab.payload.config.labelColors['group:0']).toBeTruthy();
   });
 });

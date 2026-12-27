@@ -43,6 +43,66 @@ describe('Box render-impact contract', () => {
     expect(graphConfig.thicknessMin).toBeUndefined();
   });
 
+  test.each([false, true])('flip role preparation reads one independent source snapshot (flipped=%s)', previousFlip => {
+    const valueAxis = previousFlip ? 'x' : 'y';
+    const categoryAxis = previousFlip ? 'y' : 'x';
+    const value = {
+      tickInterval: 2.5, tickStart: 2, autoRangeHint: { min: 2, max: 12, logBase: 0, tickInterval: 2.5 },
+      tickOriginPolicy: 'zero', majorTickLength: 29, minorTicks: true,
+      minorTickSubdivisions: 'auto', minorTickSpacing: 'auto', minorTickExtent: 'full', notation: 'scientific',
+      additionalTicks: [], datasetSpacing: 0.75
+    };
+    const category = {
+      tickStart: null, autoRangeHint: null, tickOriginPolicy: null,
+      majorTickLength: 11, minorTickExtent: null, datasetSpacing: 0.5
+    };
+    const current = { strokeWidth: 2, color: '#123456', [valueAxis]: value, [categoryAxis]: category };
+    const original = JSON.parse(JSON.stringify(current));
+    Object.freeze(value.autoRangeHint);
+    Object.freeze(value);
+    Object.freeze(category);
+    Object.freeze(current);
+    const next = hooks.prepareBoxAxisRoleSettings(current, previousFlip, !previousFlip);
+    expect(next[categoryAxis]).toMatchObject({
+      tickInterval: 2.5, tickStart: 2, autoRangeHint: original[valueAxis].autoRangeHint,
+      tickOriginPolicy: 'zero', majorTickLength: 29, minorTicks: true,
+      minorTickSubdivisions: 'auto', minorTickSpacing: 'auto', minorTickExtent: 'full', notation: 'scientific'
+    });
+    expect(next[valueAxis]).toMatchObject(category);
+    expect(next.strokeWidth).toBe(current.strokeWidth);
+    expect(next.color).toBe(current.color);
+    expect(next[categoryAxis].autoRangeHint).not.toBe(value.autoRangeHint);
+    expect(current).toEqual(original);
+    const restored = hooks.prepareBoxAxisRoleSettings(next, !previousFlip, previousFlip);
+    // Dataset spacing belongs only to the category role. The historical
+    // dormant numeric-axis copy is not an independent spacing preference.
+    expect(restored[valueAxis]).toMatchObject({ ...value, datasetSpacing: category.datasetSpacing });
+    expect(restored[categoryAxis]).toMatchObject(category);
+    expect(hooks.prepareBoxAxisRoleSettings(current, previousFlip, previousFlip)).toEqual(original);
+  });
+
+  test('prepared axis inputs are detached from committed settings and flip targets', () => {
+    const settings = { x: { majorTickLength: 7 }, y: { majorTickLength: 23,
+      autoRangeHint: { min: 2, max: 12, logBase: 0, tickInterval: 2 },
+      brokenAxis: { enabled: true, segments: [{ start: 2, end: 4 }] } } };
+    const target = { targetOrientation: 'horizontal', plotWidthPx: 200.25, plotHeightPx: 125.5 };
+    const flags = { x: false, y: true };
+    const prepared = hooks.prepareBoxAxisRenderInputs(settings, true, { axisSpanTarget: target }, flags);
+    expect(prepared.flipped).toBe(true);
+    expect(prepared.flipTarget).toMatchObject(target);
+    expect(prepared.settings.y.majorTickLength).toBe(23);
+    expect(prepared.settings.y.brokenAxis.segments).toEqual(settings.y.brokenAxis.segments);
+    settings.y.majorTickLength = 9;
+    settings.y.brokenAxis.segments[0].end = 6;
+    target.plotWidthPx = 999;
+    flags.y = false;
+    expect(prepared.settings.y.majorTickLength).toBe(23);
+    expect(prepared.settings.y.brokenAxis.segments[0].end).toBe(4);
+    expect(prepared.flipTarget.plotWidthPx).toBe(200.25);
+    expect(prepared.autoZeroAxes).toEqual({ x: false, y: true });
+    expect(hooks.prepareBoxAxisRenderInputs(settings, false, { axisSpanTarget: target }, flags).flipTarget).toBeNull();
+  });
+
   test('statistics signatures distinguish equal-moment datasets', () => {
     const first = [{ name: 'A', rawY: [0, 1, 2, 3] }];
     const second = [{ name: 'A', rawY: [1.5 - Math.sqrt(1.25), 1.5 - Math.sqrt(1.25), 1.5 + Math.sqrt(1.25), 1.5 + Math.sqrt(1.25)] }];

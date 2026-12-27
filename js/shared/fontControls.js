@@ -687,6 +687,12 @@
   function resolveFontResizeContext(node, options = {}){
     const chartStyleApi = Shared.chartStyle || global.Shared?.chartStyle || null;
     const svgBox = options.svgBox || resolveTextSvgBox(node);
+    const scene = node?.closest?.('svg') || (svgBox?.matches?.('svg') ? svgBox : svgBox?.querySelector?.('svg'));
+    if(scene?.dataset?.graphContentPhysicalUnit === 'css-px'){
+      // The physical scene owns its font units, just as it owns mark geometry.
+      // Fitting the viewport must not resize the authored font a second time.
+      return {enabled:false,scale:1,svgBox};
+    }
     const dataset = svgBox?.dataset || {};
     const width = readDimensionFromElement(svgBox, ['graphWidthPx', 'svgWidth', 'resizerWidth', 'width']);
     const height = readDimensionFromElement(svgBox, ['graphHeightPx', 'svgHeight', 'resizerHeight', 'height']);
@@ -729,22 +735,38 @@
     };
   }
 
-  function resolveStoredFontSizeForNode(fontSize, reference, node, options = {}){
+  function projectStoredFontSize(fontSize, reference, context, displayScaleReference, currentDisplayScale){
     const basePx = fontSizeValueToPx(fontSize);
     if(!Number.isFinite(basePx) || basePx <= 0){
       return fontSize || null;
     }
-    const context = resolveFontResizeContext(node, options);
     const referenceScale = Number(reference);
     const safeReference = Number.isFinite(referenceScale) && referenceScale > 0 ? referenceScale : context.scale;
     let scaledPx = context.enabled ? basePx * (context.scale / safeReference) : basePx;
-    const displayScaleReference = Number(options.displayScaleReference);
-    const currentDisplayScale = Number(node?.dataset?.fontSizeDisplayScale);
-    if(Number.isFinite(displayScaleReference) && displayScaleReference > 0
-      && Number.isFinite(currentDisplayScale) && currentDisplayScale > 0){
-      scaledPx *= displayScaleReference / currentDisplayScale;
+    const displayReference = Number(displayScaleReference);
+    const displayScale = Number(currentDisplayScale);
+    if(Number.isFinite(displayReference) && displayReference > 0
+      && Number.isFinite(displayScale) && displayScale > 0){
+      scaledPx *= displayReference / displayScale;
     }
     return scaledPx === basePx ? fontSize : formatFontSizePx(scaledPx) || fontSize;
+  }
+
+  function resolveStoredFontSizeForNode(fontSize, reference, node, options = {}){
+    return projectStoredFontSize(fontSize, reference, resolveFontResizeContext(node, options),
+      options.displayScaleReference, node?.dataset?.fontSizeDisplayScale);
+  }
+
+  // Measure stored owner styles in the same graph-frame coordinate system
+  // as SVG text projection, not the smaller drawable plot area.
+  function resolveMeasureStyle(styles, { role, collection, svgBox, displayScale } = {}){
+    const collectionToken = fontCollectionStoreToken(collection);
+    const style = mergeStyleSnapshots(mergeStyleSnapshots(styles?.[GRAPH_SCOPE_TOKEN],
+      collectionToken ? styles?.[collectionToken] : null), role ? styles?.[role] : null);
+    if(!style?.fontSize || !svgBox) return style;
+    const context = resolveFontResizeContext(null, { svgBox });
+    return { ...style, fontSize: projectStoredFontSize(style.fontSize, style.fontSizeResizeReference,
+      context, style.fontSizeDisplayScaleReference, displayScale) };
   }
 
   function currentFontResizeReference(node){
@@ -797,6 +819,35 @@
     return normalized;
   }
 
+  // Both measurement and SVG paint consume the same canonical source
+  // offsets. A visual line can omit wrapping whitespace without changing
+  // the ranges of its authored rich-text runs.
+  function resolveInlineTextRuns(text, segments, sourceOffset = 0){
+    const value = String(text ?? '');
+    const end = sourceOffset + value.length;
+    const ranges = normalizeInlineSegments(segments).filter(seg=>seg.end > sourceOffset && seg.start < end);
+    const boundaries = [...new Set([sourceOffset,end,...ranges.flatMap(seg=>[
+      Math.max(sourceOffset,seg.start),Math.min(end,seg.end)
+    ])])].sort((a,b)=>a-b);
+    return boundaries.slice(0,-1).map((start,index)=>{
+      const stop = boundaries[index+1];
+      // The title style-map uses the last matching authored segment.
+      const style = ranges.findLast(seg=>seg.start <= start && seg.end >= stop)?.style || null;
+      return {text:value.slice(start-sourceOffset,stop-sourceOffset),style};
+    });
+  }
+
+  function resolveInlineRunFontSize(style, basePx){
+    const size = style?.fontSize;
+    const relative = typeof size === 'string' && /^([\d.]+)\s*(em|%)$/i.exec(size.trim());
+    if(relative){
+      const factor = Number(relative[1]) / (relative[2] === '%' ? 100 : 1);
+      if(Number.isFinite(factor) && factor > 0) return basePx*factor;
+    }
+    return fontSizeValueToPx(size) || (!supportsSvgBaselineShift()
+      && ['sub','super'].includes(style?.baselineShift) ? basePx*SCRIPT_SCALE : basePx);
+  }
+
   function inlineSegmentsEqual(a, b){
     const normA = normalizeInlineSegments(a);
     const normB = normalizeInlineSegments(b);
@@ -846,7 +897,7 @@
     const textValue = (Shared.textBlock?.isTitleRole(node.dataset?.fontRole)
       && typeof node.dataset?.titleBlockText === 'string'
       ? node.dataset.titleBlockText
-      : node.textContent) || '';
+      : node.dataset?.fontStructureSource ?? node.textContent) || '';
     node.textContent = textValue;
     logDebug('resetInlineSegments', { textLength: textValue.length });
   }
@@ -862,7 +913,7 @@
     const textValue = (Shared.textBlock?.isTitleRole(node.dataset?.fontRole)
       && typeof node.dataset?.titleBlockText === 'string'
       ? node.dataset.titleBlockText
-      : node.textContent) || '';
+      : node.dataset?.fontStructureSource ?? node.textContent) || '';
     if(!textValue){
       resetInlineSegments(node);
       return;
@@ -870,7 +921,6 @@
     const doc = node.ownerDocument || global.document;
     if(!doc){ return; }
     const ns = node.namespaceURI || 'http://www.w3.org/2000/svg';
-    const limit = textValue.length;
     const useFirefoxScriptFallback = !supportsSvgBaselineShift();
     let computedFontSize = null;
     try {
@@ -879,6 +929,35 @@
       computedFontSize = null;
     }
     const baseFontSizeSource = node.getAttribute?.('font-size') || computedFontSize || null;
+    const renderRuns = (target, value, offset=0)=>{
+      const frag = doc.createDocumentFragment();
+      resolveInlineTextRuns(value,sanitized,offset).forEach(run=>{
+        if(!run.style){ frag.appendChild(doc.createTextNode(run.text)); return; }
+        const styled = doc.createElementNS(ns,'tspan');
+        styled.textContent = run.text;
+        STYLE_KEYS.forEach(key=>{
+          const attr = STYLE_ATTR_MAP[key];
+          const value = run.style[key];
+          if(attr && value !== undefined && value !== null && value !== '') styled.setAttribute(attr,value);
+        });
+        if(useFirefoxScriptFallback && ['sub','super'].includes(run.style.baselineShift)){
+          const translate = run.style.baselineShift === 'sub' ? SCRIPT_FALLBACK_SHIFT_EM : -SCRIPT_FALLBACK_SHIFT_EM;
+          const basePx = fontSizeValueToPx(baseFontSizeSource) || 16;
+          const segmentPx = run.style.fontSize ? resolveInlineRunFontSize(run.style,basePx) : basePx;
+          const translatePx = Math.round(segmentPx*translate*1000)/1000;
+          if(!run.style.fontSize) styled.setAttribute('font-size',`${SCRIPT_SCALE}em`);
+          styled.setAttribute('transform',`translate(0 ${translatePx})`);
+          if(styled.style){
+            styled.style.transformBox = 'fill-box';
+            styled.style.transformOrigin = 'center';
+            styled.style.transform = `translate(0px, ${translatePx}px)`;
+          }
+        }
+        frag.appendChild(styled);
+      });
+      while(target.firstChild) target.removeChild(target.firstChild);
+      target.appendChild(frag);
+    };
     const structureParts = node.dataset?.fontPreserveStructure === 'children'
       ? Array.from(node.children || []).filter(child => child?.dataset?.fontStructurePart)
       : [];
@@ -886,37 +965,13 @@
       let structureOffset = 0;
       structureParts.forEach(part => {
         const partText = part.dataset?.fontStructureText ?? part.textContent ?? '';
-        const partEnd = structureOffset + partText.length;
-        const partSegments = sanitized
-          .filter(segment => segment.end > structureOffset && segment.start < partEnd)
-          .map(segment => ({
-            start: Math.max(0, segment.start - structureOffset),
-            end: Math.min(partText.length, segment.end - structureOffset),
-            style: segment.style
-          }));
-        const frag = doc.createDocumentFragment();
-        let partCursor = 0;
-        partSegments.forEach(segment => {
-          if(segment.start > partCursor){
-            frag.appendChild(doc.createTextNode(partText.slice(partCursor, segment.start)));
-          }
-          const styled = doc.createElementNS(ns, 'tspan');
-          styled.textContent = partText.slice(segment.start, segment.end);
-          STYLE_KEYS.forEach(key => {
-            const attr = STYLE_ATTR_MAP[key];
-            const value = segment.style?.[key];
-            if(attr && value !== undefined && value !== null && value !== ''){
-              styled.setAttribute(attr, value);
-            }
-          });
-          frag.appendChild(styled);
-          partCursor = segment.end;
-        });
-        if(partCursor < partText.length){
-          frag.appendChild(doc.createTextNode(partText.slice(partCursor)));
+        // Visual word wrapping omits break whitespace. Source offsets keep
+        // authored inline styles attached to the original label on reflow.
+        if(part.dataset?.fontStructureStart != null){
+          structureOffset = Number(part.dataset.fontStructureStart);
         }
-        while(part.firstChild){ part.removeChild(part.firstChild); }
-        part.appendChild(frag);
+        const partEnd = structureOffset + partText.length;
+        renderRuns(part,partText,structureOffset);
         structureOffset = partEnd;
       });
       node.dataset.fontInlineSegmentsApplied = '1';
@@ -930,73 +985,56 @@
         }
       });
       return Shared.textBlock.renderLines(node, textValue, (row, line) => {
-        row.textContent = line.text;
-        const lineSegments = sanitized
-          .filter(segment => segment.end > line.start && segment.start < line.end)
-          .map(segment => ({
-            start: Math.max(0, segment.start - line.start),
-            end: Math.min(line.text.length, segment.end - line.start),
-            style: segment.style
-          }));
-        if(lineSegments.length){
-          applyInlineSegmentsToNode(row, line.text, lineSegments);
-        }
+        renderRuns(row,line.text,line.start);
       }, { styleMap });
     }
-    const frag = doc.createDocumentFragment();
-    let cursor = 0;
-    sanitized.forEach(segment => {
-      const start = Math.max(0, Math.min(segment.start, limit));
-      const end = Math.max(start, Math.min(segment.end, limit));
-      if(end <= start){ return; }
-      if(start > cursor){
-        frag.appendChild(doc.createTextNode(textValue.slice(cursor, start)));
-      }
-      const segmentText = textValue.slice(start, end);
-      const tspan = doc.createElementNS(ns, 'tspan');
-      tspan.textContent = segmentText;
-      STYLE_KEYS.forEach(key => {
-        const attr = STYLE_ATTR_MAP[key];
-        if(!attr){ return; }
-        const value = segment.style?.[key];
-        if(value !== undefined && value !== null && value !== ''){
-          tspan.setAttribute(attr, value);
-        } else {
-          tspan.removeAttribute(attr);
-        }
-      });
-      if(useFirefoxScriptFallback){
-        const shift = segment?.style?.baselineShift || null;
-        if(shift === 'sub' || shift === 'super'){
-          const translate = shift === 'sub' ? SCRIPT_FALLBACK_SHIFT_EM : -SCRIPT_FALLBACK_SHIFT_EM;
-          const segmentFontSource = segment?.style?.fontSize || baseFontSizeSource || `${SCRIPT_SCALE}em`;
-          const segmentFontPx = fontSizeValueToPx(segmentFontSource)
-            || fontSizeValueToPx(baseFontSizeSource)
-            || 16;
-          const translatePx = Math.round(segmentFontPx * translate * 1000) / 1000;
-          if(!(segment?.style?.fontSize)){
-            tspan.setAttribute('font-size', `${SCRIPT_SCALE}em`);
-          }
-          tspan.setAttribute('transform', `translate(0 ${translatePx})`);
-          if(tspan.style){
-            tspan.style.transformBox = 'fill-box';
-            tspan.style.transformOrigin = 'center';
-            tspan.style.transform = `translate(0px, ${translatePx}px)`;
-          }
-        }
-      }
-      frag.appendChild(tspan);
-      cursor = end;
-    });
-    if(cursor < limit){
-      frag.appendChild(doc.createTextNode(textValue.slice(cursor)));
-    }
-    while(node.firstChild){ node.removeChild(node.firstChild); }
-    node.appendChild(frag);
+    renderRuns(node,textValue);
     logDebug('applyInlineSegmentsToNode', {
       textLength: textValue.length,
       segmentCount: sanitized.length
     });
+  }
+
+  // Script shifts depend on the face and the browser's SVG text engine.
+  // Measure the actual projected runs at a common baseline, using the same
+  // canonical offsets and fallback as the visible text. Only scripted blocks
+  // need this layout measurement; ordinary wrapping remains canvas-based.
+  function measureInlineLineBounds(lines, profile){
+    const doc = global.document;
+    if(!doc?.body || !profile?.inlineSegments?.length) return null;
+    const svg = doc.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('width', '1');
+    svg.setAttribute('height', '1');
+    svg.style.cssText = 'position:absolute;left:-10000px;top:-10000px;visibility:hidden;overflow:visible;pointer-events:none';
+    const nodes = lines.map(line => {
+      const text = doc.createElementNS(SVG_NS, 'text');
+      text.setAttribute('font-family', profile.fontFamily);
+      text.setAttribute('font-size', `${profile.fontSizePx}px`);
+      text.setAttribute('font-style', profile.fontStyle);
+      text.setAttribute('font-weight', profile.fontWeight);
+      text.setAttribute('dominant-baseline', 'middle');
+      text.dataset.fontPreserveStructure = 'children';
+      const span = doc.createElementNS(SVG_NS, 'tspan');
+      span.dataset.fontStructurePart = 'line';
+      span.dataset.fontStructureText = line.text;
+      span.dataset.fontStructureStart = String(line.start);
+      span.textContent = line.text;
+      text.appendChild(span);
+      svg.appendChild(text);
+      return text;
+    });
+    doc.body.appendChild(svg);
+    try{
+      if(nodes.some(node=>typeof node.getBBox !== 'function')) return null;
+      nodes.forEach(node=>applyInlineSegmentsToNode(node, profile.inlineSegments));
+      const bounds = nodes.map(node=>{
+        const box = node.getBBox();
+        return { top: box.y, bottom: box.y + box.height };
+      });
+      return bounds.every(box=>Number.isFinite(box.top) && Number.isFinite(box.bottom)) ? bounds : null;
+    }finally{
+      svg.remove();
+    }
   }
 
   function inlineStylesEqual(a, b){
@@ -1051,7 +1089,23 @@
     } else {
       delete baseSnapshot.inlineSegments;
     }
-    if(stylesAreEqual(previous, baseSnapshot)) return;
+    if(meta?.titleOwner){
+      // Character offsets and text are one owner-local value. Typing only
+      // updates the editor draft; a checkpoint or format action admits both.
+      if(meta.reason==='inline-text-change'||meta.reason==='empty-title-restore') return true;
+      return commitInlineTitle(target,context,meta.titleOwner,inlineState.inlineText,baseSnapshot,
+        ['inlineSegments',...Object.keys(meta.baseStylePatch||{})]);
+    }
+    if(stylesAreEqual(previous, baseSnapshot)) return true;
+    if(meta?.reason === 'inline-style-patch'){
+      const patchKeys = ['inlineSegments', ...Object.keys(meta.baseStylePatch || {})];
+      if(!commitDirectFontStyle(target,baseSnapshot,context,patchKeys)) return false;
+      const accepted = getStoredStyle(context.storeKey,{tabId:context.tabId});
+      recordStyleUndo(target,previous,accepted,{
+        storeContext:context,prevStoreStyle:previous,nextStoreStyle:accepted,patchKeys
+      });
+      return true;
+    }
     storeStyleForNode(target, baseSnapshot, {
       ...context,
       suppressStyleChangedEvent: true
@@ -1062,6 +1116,7 @@
       segments: segments.length,
       reason: meta?.reason || 'inline-change'
     });
+    return true;
   }
 
   function isSvgTextTarget(node){
@@ -1628,11 +1683,140 @@
     }
   }
 
+  function resolveXYFontOwner(context){
+    const owner = global.Main?.session?.workspaceState?.tabs?.find(tab => tab.id === context.tabId);
+    return owner && owner.type === context.scopeId
+      && (owner.type === 'line' || owner.type === 'scatter') ? owner : null;
+  }
+
+  function resolveCanonicalFontOwner(context){
+    const xy=resolveXYFontOwner(context);
+    if(xy) return xy;
+    const owner=global.Main?.session?.workspaceState?.tabs?.find(tab=>tab.id===context.tabId);
+    return context.scopeId==='heatmap' && owner?.type==='heatmap'
+      && (owner.dataBindings?.[0]?.computed?.kind==='grouped-cell-reduction'
+        || owner.payload?.config?.matrixInputRoles==='labelled') ? owner : null;
+  }
+
+  function admitsOwnerFontKeys(owner, keys, {retainExisting=false}={}){
+    const api=Shared.linkedDatasets;
+    const physical=keys.filter(key=>api?.isGroupedRoleFontKey?.(key));
+    if(!physical.length) return true;
+    const record=owner?.datasetId?global.Main.session.linkedDatasetStore.get(owner.datasetId):null;
+    const roles=api.heatmapRoleIdentity(owner,record);
+    if(!roles) return false;
+    const active=new Set(api.groupedRoleFontKeys(roles));
+    // Retired independent axis IDs remain dormant so structural history can
+    // restore their appearance. Only a live role can acquire a new style.
+    return physical.every(key=>active.has(key)||(retainExisting
+      && owner.payload.config.matrixInputRoles==='labelled'
+      && Object.hasOwn(owner.payload.config.fontStyles||{},key)));
+  }
+
+  function commitInlineTitle(node,context,adapter,text,style,patchKeys){
+    const tab=resolveXYFontOwner(context);
+    if(!tab||tab.id!==adapter.tabId||!adapter.isLive()) return false;
+    const token=resolveTokenFromStoreKey(context.storeKey);
+    if(!token) return false;
+    const read=()=>({title:adapter.read(),style:cloneStyleSnapshot(getStoredStyle(context.storeKey,{tabId:tab.id}))});
+    const current=read();
+    const next={title:String(text??''),style:prepareScopeStylePatch(node,style,context,patchKeys).get(context.storeKey)};
+    if(current.title===next.title&&stylesAreEqual(current.style,next.style)) return true;
+    const selectConfig=config=>({...(Object.hasOwn(config,'title')?{title:config.title}:{}),
+      ...(Object.hasOwn(config.fontStyles||{},token)?{fontStyles:{[token]:config.fontStyles[token]}}:{})});
+    const reason=tab.type+'-inline-title';
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab,isLive:adapter.isLive,label:tab.type+':title',scope:inferUndoScopeForNode(node),reason,read,next,
+      selectConfig,configChange:{title:next.title,...(next.style?{fontStyles:{[token]:next.style}}:{})},
+      captureInitialPayload:adapter.captureInitialPayload,
+      project(value){
+        adapter.project(value.title);
+        Shared.workspaceTabs.projectAcceptedFontStyles(tab,tab.payload.config.fontStyles||null,{patchKeys});
+      },
+      afterCommit(phase){
+        adapter.refresh(phase);
+        dispatchStyleChanged({scopeId:context.scopeId,tabId:tab.id,key:context.key,
+          storeKey:context.storeKey,patchKeys,reason,canonicalCommitted:true});
+      }
+    });
+  }
+
+  // The occurrence list edits the very same owner font leaf as the SVG
+  // toolbar. In particular, it does not depend on a painted text node.
+  function readLegendOccurrenceTypography(styles, id, svgBox){
+    const key = Shared.datasetPresentation.legendOccurrences.fontKey(id);
+    const own = styles?.[key];
+    const effective = resolveMeasureStyle(styles,{role:key,collection:'legend',svgBox});
+    const size = fontSizeValueToPx(effective?.fontSize);
+    return {fontSize:own?.fontSize && size>0 ? pxToPt(size) : '',
+      fontWeight:own?.fontWeight || '',fontStyle:own?.fontStyle || '',
+      inheritedSize:!own?.fontSize && size>0 ? pxToPt(size) : null};
+  }
+
+  function commitLegendOccurrenceTypography({tab,id,field,value,svgBox,isLive,canEdit,captureInitialPayload,project,afterCommit}){
+    const model = Shared.datasetPresentation.legendOccurrences;
+    const key = model.fontKey(id);
+    if(!key || !canEdit() || model.hasUnboundXYFonts(tab.payload)) return false;
+    let patch;
+    if(field==='fontSize'){
+      if(value!==null && (!svgBox || !Number.isFinite(value) || value<=0 || !Number.isFinite(ptToPx(value)))) return false;
+      patch={fontSize:value===null?null:`${value}pt`,fontSizeResizeReference:value===null?null:resolveFontResizeContext(null,{svgBox}).scale,
+        fontSizeDisplayScaleReference:null};
+    }else if(field==='fontWeight' && [null,'normal','bold'].includes(value)) patch={fontWeight:value};
+    else if(field==='fontStyle' && [null,'normal','italic'].includes(value)) patch={fontStyle:value};
+    else return false;
+    const read=()=>tab.payload?.config?.fontStyles?.[key] || null;
+    const next=applyStylePatchToSnapshot(read(),patch);
+    const selectConfig=config=>Object.hasOwn(config.fontStyles||{},key)?{fontStyles:{[key]:config.fontStyles[key]}}:{};
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab,isLive,label:tab.type+':legend typography',scope:tab.type+'GraphPanel',reason:'legend-occurrence-typography',
+      read,next,selectConfig,configChange:next?{fontStyles:{[key]:next}}:{},
+      captureInitialPayload,sourceHistory:true,rebaseLinkedAppearance:true,
+      project(){
+        Shared.workspaceTabs.projectAcceptedFontStyles(tab,tab.payload.config.fontStyles||null,{patchKeys:[field]});
+        project();
+      },afterCommit
+    });
+  }
+
+  function scopeStylesEqual(first,second){
+    const left = first || {}, right = second || {};
+    const keys = Object.keys(left);
+    return keys.length === Object.keys(right).length
+      && keys.every(key => Object.hasOwn(right,key) && stylesAreEqual(left[key],right[key]));
+  }
+
+  // Both ordinary authoring and history publish through the same owner
+  // acceptance boundary. All font-store projection and SVG notifications
+  // follow acceptance; neither an obsolete node nor an inactive peer is an
+  // authority for the payload.
+  function commitOwnerFontStyles(receipt,context,styles,patchKeys,reason){
+    const presentation = Shared.undoManager?.presentation;
+    if(!presentation?.current(receipt) || !receipt.payload?.config) return false;
+    const owner = receipt.tab, session = receipt.session;
+    if(!admitsOwnerFontKeys(owner,Object.keys(styles||{}),{retainExisting:true})) return false;
+    if(scopeStylesEqual(receipt.payload.config.fontStyles,styles)) return true;
+    const config = {...receipt.payload.config};
+    if(styles && Object.keys(styles).length) config.fontStyles = styles;
+    else delete config.fontStyles;
+    const projectAcceptedOwner = () => {
+      Shared.workspaceTabs.projectAcceptedFontStyles(owner,config.fontStyles || null,{patchKeys});
+      if(session.workspaceState.activeTabId === owner.id){
+        Shared.workspaceTabs.captureRuntimeState(owner,owner.type,global.Main.components.registry[owner.type],{
+          reason,source:'owner-session-write-through'
+        });
+      }
+    };
+    if(!session.commitTabPayload(owner,{...receipt.payload,config},{reason,origin:'user',projectAcceptedOwner})) return false;
+    dispatchStyleChanged({scopeId:context.scopeId,tabId:owner.id,key:context.key,
+      storeKey:context.storeKey,patchKeys:patchKeys.slice(),reason,canonicalCommitted:true});
+    return true;
+  }
+
   function recordStyleUndo(node, prevSnapshot, nextSnapshot, meta){
     if(!node){ return; }
     const manager = Shared.undoManager || undoManager;
     if(!manager || typeof manager.record !== 'function'){ return; }
-    if(stylesAreEqual(prevSnapshot, nextSnapshot)){ return; }
     const storeContext = meta?.storeContext || resolveStoreContext(node);
     const scope = inferUndoScopeForNode(node);
     const label = `font-controls:${describeUndoTarget(node, meta)}`;
@@ -1647,14 +1831,45 @@
     const isWholeScopeUndo = isBulkScopeUndo || meta?.captureWholeScope === true;
     const prevScopeStyles = isWholeScopeUndo ? cloneScopeStylesSnapshot(meta?.prevScopeStyles) : null;
     const nextScopeStyles = isWholeScopeUndo ? cloneScopeStylesSnapshot(meta?.nextScopeStyles) : null;
+    if(isWholeScopeUndo ? JSON.stringify(prevScopeStyles) === JSON.stringify(nextScopeStyles)
+      : stylesAreEqual(prevStoreClone,nextStoreClone)) return;
+    const occurrenceModel = Shared.datasetPresentation?.legendOccurrences;
+    const isSourceFont=key=>!!occurrenceModel?.parseFontKey(key)||!!Shared.linkedDatasets?.isGroupedRoleFontKey?.(key);
+    const sourceHistory = isWholeScopeUndo
+      ? [...new Set([...Object.keys(prevScopeStyles || {}), ...Object.keys(nextScopeStyles || {})])]
+        .some(key=>isSourceFont(key) && JSON.stringify(prevScopeStyles?.[key]) !== JSON.stringify(nextScopeStyles?.[key]))
+      : isSourceFont(resolveTokenFromStoreKey(storeContext.storeKey));
     if(Shared.textBlock?.isTitleRole(node.dataset?.fontRole) === true){
       const editTabId = storeContext.tabId || normalizeTabId(node.dataset?.fontTabId);
       Shared.checkpointInlineTitleEditForTab?.(editTabId, 'font-command');
     }
-    const applyScopeStyles = styles => {
+    // XY graph font history owns the canonical font map, not a detached SVG
+    // node or a subsequent component-specific dirty capture. Replay only the
+    // recorded leaves on the current accepted owner, then project its store.
+    const session = global.Main?.session;
+    const owner = resolveCanonicalFontOwner(storeContext);
+    const token = resolveTokenFromStoreKey(storeContext.storeKey);
+    const selectionEndpoint = style => style ? {[token]:style} : undefined;
+    const from = isWholeScopeUndo ? prevScopeStyles || undefined : selectionEndpoint(prevStoreClone);
+    const to = isWholeScopeUndo ? nextScopeStyles || undefined : selectionEndpoint(nextStoreClone);
+    const replayOwnerFonts = (before,after) => {
+      const presentation = manager.presentation;
+      const receipt = presentation.captureOwner(owner);
+      if(receipt?.session !== session || !presentation.current(receipt) || !receipt.payload?.config) return manager.BLOCKED;
+      const changedKeys=[...new Set([...Object.keys(before||{}),...Object.keys(after||{})])]
+        .filter(key=>JSON.stringify(before?.[key])!==JSON.stringify(after?.[key]));
+      if(!admitsOwnerFontKeys(owner,changedKeys)) return manager.BLOCKED;
+      const styles = Shared.styleUndo.replayOwnedStyleSnapshot(receipt.payload.config.fontStyles,before,after);
+      if(!commitOwnerFontStyles(receipt,storeContext,styles,patchKeys,'font-style-history')) return manager.BLOCKED;
+      if(node === currentTarget){ syncPanelStateFromTarget(); updatePreviewFromInputs(); }
+      return true;
+    };
+    const applyScopeStyles = (before, after) => {
       if(!isWholeScopeUndo || !storeContext.scopeId){
         return false;
       }
+      const current = exportScopeStyles(storeContext.scopeId, {tabId:storeContext.tabId || null});
+      const styles = Shared.styleUndo.replayOwnedStyleSnapshot(current || undefined,before || undefined,after || undefined);
       importScopeStyles(storeContext.scopeId, styles || null, {
         tabId: storeContext.tabId || null,
         prune: true,
@@ -1679,14 +1894,18 @@
       manager,
       label,
       scope,
+      tabId:storeContext.tabId,
+      sourceHistory,
       undo: () => {
-        if(!applyScopeStyles(prevScopeStyles)){
+        if(owner) return replayOwnerFonts(to,from);
+        if(!applyScopeStyles(nextScopeStyles,prevScopeStyles)){
           applyStyleSnapshot(node, prevClone, { storeContext, storeSnapshot: prevStoreClone, patchKeys });
         }
         logDebug('undo applied for style change', { label, scope });
       },
       redo: () => {
-        if(!applyScopeStyles(nextScopeStyles)){
+        if(owner) return replayOwnerFonts(from,to);
+        if(!applyScopeStyles(prevScopeStyles,nextScopeStyles)){
           applyStyleSnapshot(node, nextClone, { storeContext, storeSnapshot: nextStoreClone, patchKeys });
         }
         logDebug('redo applied for style change', { label, scope });
@@ -3633,6 +3852,7 @@
       manager: Shared.undoManager || undoManager,
       label: `font-controls:legend-border-${label || 'style'}`,
       scope: inferUndoScopeForNode(currentTarget),
+      tabId: context.tabId || undefined,
       from: normalizeLegendFrameStyle(previousStyle),
       to: normalizeLegendFrameStyle(nextStyle),
       equals: legendFrameStylesEqual,
@@ -3667,10 +3887,16 @@
     [legendBorderFieldEl, legendBorderPatternFieldEl, legendBorderTransparencyFieldEl].forEach(field => {
       if(field){ field.hidden = !show; }
     });
-    if(panelEl){
-      if(show){ panelEl.dataset.legendControls = '1'; }
-      else{ delete panelEl.dataset.legendControls; }
-    }
+  }
+
+  // Legend frame controls stay in this module because the frame's style,
+  // color picker, drag, and undo transaction share the legend typography
+  // owner. The Legend presentation panel beside the Font panel owns their
+  // visual placement, ahead of its own layout controls.
+  function mountLegendAppearanceControls(){
+    if(!panelEl){ return; }
+    Shared.graphPresentationToolbar?.mountLegendAppearance?.(panelEl,
+      [legendBorderFieldEl, legendBorderPatternFieldEl, legendBorderTransparencyFieldEl]);
   }
 
   function syncLegendFrameControlsFromTarget(){
@@ -4061,76 +4287,67 @@
     }
   }
 
-  function pruneSelectionStylesForGraphPatch(context, patchKeys){
+  function prepareScopeStylePatch(node,style,context,patchKeys){
     const scope = context?.scopeId || resolveScopeFromStoreKey(context?.storeKey) || null;
-    const graphStoreKey = context?.storeKey || null;
-    const tabToken = resolveTabTokenFromStoreKey(graphStoreKey)
+    const targetKey = context?.storeKey || null;
+    const tabToken = resolveTabTokenFromStoreKey(targetKey)
       || sanitizeTabToken(context?.tabId || null);
-    const keys = Array.isArray(patchKeys) ? patchKeys.filter(Boolean) : [];
-    if(!scope || !graphStoreKey || !keys.length){ return 0; }
-    let pruned = 0;
-    const stale = [];
-    forEachStoredStyle(tabToken, (style, storeKey) => {
-      if(!isStoreKeyInScope(storeKey, scope, tabToken)){ return; }
-      if(storeKey === graphStoreKey || isGraphStoreKey(storeKey)){ return; }
-      const nextStyle = removeStyleProperties(style, keys);
-      if(nextStyle){
-        setStoredStyle(storeKey, nextStyle, { tabId: resolveTabTokenFromStoreKey(storeKey), reason: 'graph-patch-prune-selection' });
-      }else{
-        stale.push(storeKey);
-      }
-      pruned += 1;
-    }, { reason: 'graph-patch-prune-selection-iterate' });
-    stale.forEach(storeKey => {
-      deleteStoredStyle(storeKey, { tabId: resolveTabTokenFromStoreKey(storeKey), reason: 'graph-patch-prune-empty-selection' });
-    });
-    logDebug('graph patch pruned selection overrides', {
-      scope,
-      tabToken: tabToken || null,
-      keys,
-      pruned,
-      removed: stale.length
-    });
-    return pruned;
+    const keys = Array.isArray(patchKeys) ? patchKeys.filter(Boolean) : STYLE_KEYS;
+    const graph = isGraphStoreKey(targetKey);
+    const collection = fontCollectionFromStoreKey(targetKey);
+    const changes = new Map();
+    if(scope && targetKey && keys.length && (graph || collection)){
+      forEachStoredStyle(tabToken,(stored,storeKey)=>{
+        if(!isStoreKeyInScope(storeKey,scope,tabToken) || storeKey === targetKey) return;
+        if(graph ? isGraphStoreKey(storeKey) : isBulkStoreKey(storeKey)) return;
+        if(!graph && !belongsToFontCollection(storeKey,collection)) return;
+        changes.set(storeKey,removeStyleProperties(stored,keys));
+      },{reason:'prepare-scope-style-patch'});
+    }
+    const normalized = cloneStyleSnapshot(style);
+    if(normalized?.fontSize && !Number.isFinite(Number(normalized.fontSizeResizeReference))){
+      normalized.fontSizeResizeReference = currentFontResizeReference(node);
+    }
+    changes.set(targetKey,normalized);
+    return changes;
   }
 
-  function pruneSelectionStylesForCollectionPatch(context, patchKeys, collection){
-    const scope = context?.scopeId || resolveScopeFromStoreKey(context?.storeKey) || null;
-    const collectionStoreKey = context?.storeKey || null;
-    const tabToken = resolveTabTokenFromStoreKey(collectionStoreKey)
-      || sanitizeTabToken(context?.tabId || null);
-    const keys = Array.isArray(patchKeys) ? patchKeys.filter(Boolean) : [];
-    if(!scope || !collectionStoreKey || !keys.length){ return 0; }
-    let pruned = 0;
-    const stale = [];
-    forEachStoredStyle(tabToken, (style, storeKey) => {
-      if(!isStoreKeyInScope(storeKey, scope, tabToken)
-        || storeKey === collectionStoreKey
-        || isBulkStoreKey(storeKey)){
-        return;
-      }
-      const registered = nodeGroupStore.get(storeKey);
-      let isCollectionNode = collection === 'labels'
-        && String(resolveTokenFromStoreKey(storeKey) || '').startsWith('pointLabel:');
-      if(supportsWeakRef){
-        isCollectionNode = isCollectionNode || !!registered?.refs?.some(ref => ref?.deref?.()?.dataset?.fontCollection === collection);
-      }else{
-        isCollectionNode = isCollectionNode || (!!registered?.nodes && Array.from(registered.nodes).some(node => node?.dataset?.fontCollection === collection));
-      }
-      if(!isCollectionNode){ return; }
-      const nextStyle = removeStyleProperties(style, keys);
-      if(nextStyle){
-        setStoredStyle(storeKey, nextStyle, { tabId: resolveTabTokenFromStoreKey(storeKey), reason: `${collection}-patch-prune-selection` });
-      }else{
-        stale.push(storeKey);
-      }
-      pruned += 1;
-    }, { reason: `${collection}-patch-prune-selection-iterate` });
-    stale.forEach(storeKey => deleteStoredStyle(storeKey, {
-      tabId: resolveTabTokenFromStoreKey(storeKey),
-      reason: `${collection}-patch-prune-empty-selection`
-    }));
-    return pruned;
+  function belongsToFontCollection(storeKey,collection){
+    const token = resolveTokenFromStoreKey(storeKey);
+    if(collection === 'labels' && String(token || '').startsWith('pointLabel:')) return true;
+    if(collection === 'legend' && Shared.datasetPresentation?.legendOccurrences.parseFontKey(token)) return true;
+    if(Shared.linkedDatasets?.isGroupedRoleFontKey?.(token)){
+      return Shared.linkedDatasets.groupedRoleFontCollection(token)===collection;
+    }
+    const registered = nodeGroupStore.get(storeKey);
+    return supportsWeakRef
+      ? !!registered?.refs?.some(ref=>ref?.deref?.()?.dataset?.fontCollection === collection)
+      : !!registered?.nodes && Array.from(registered.nodes).some(node=>node?.dataset?.fontCollection === collection);
+  }
+
+  function commitDirectFontStyle(node,style,context,patchKeys,projectLegacy){
+    const owner = resolveCanonicalFontOwner(context);
+    if(!owner){
+      projectLegacy?.();
+      storeStyleForNode(node,style,{...context,patchKeys});
+      return true;
+    }
+    const presentation = Shared.undoManager?.presentation;
+    const receipt = presentation?.captureOwner(owner);
+    if(!presentation?.current(receipt) || receipt.session.workspaceState.activeTabId !== owner.id
+      || !receipt.payload?.config) return false;
+    const current = receipt.payload.config.fontStyles;
+    if(!admitsOwnerFontKeys(owner,[resolveTokenFromStoreKey(context.storeKey)])) return false;
+    const runtime = exportScopeStyles(context.scopeId,{tabId:owner.id,allowLegacyFallback:false});
+    if(!scopeStylesEqual(current,runtime)) return false;
+    const next = new Map(Object.entries(current || {}));
+    for(const [key,value] of prepareScopeStylePatch(node,style,context,patchKeys)){
+      const token = resolveTokenFromStoreKey(key);
+      if(!token) return false;
+      if(value) next.set(token,value);
+      else next.delete(token);
+    }
+    return commitOwnerFontStyles(receipt,context,Object.fromEntries(next),patchKeys,'font-style-change');
   }
 
   function broadcastStyle(storeKey, style, sourceNode, options = {}){
@@ -4198,7 +4415,6 @@
     const key = options?.key ?? dataset.fontKey ?? null;
     const tabId = options?.tabId ?? dataset.fontTabId ?? null;
     const storeKey = options?.storeKey || buildStoreKey(scope, key, { node, tabId });
-    const bulkCollection = fontCollectionFromStoreKey(storeKey);
     const explicitEditable = dataset.fontEditable === '1';
     if(!explicitEditable && !scope && !key){
       logDebug('storeStyleForNode skipped (no scope/key for implicit node)', {
@@ -4207,53 +4423,15 @@
       });
       return;
     }
-    const normalized = cloneStyleSnapshot(style);
-    if(!normalized){
-      if(key === GRAPH_SCOPE_TOKEN || isGraphStoreKey(storeKey)){
-        pruneSelectionStylesForGraphPatch(
-          { scopeId: scope, tabId, storeKey },
-          options?.patchKeys || STYLE_KEYS
-        );
-      }else if(bulkCollection){
-        pruneSelectionStylesForCollectionPatch(
-          { scopeId: scope, tabId, storeKey },
-          options?.patchKeys || STYLE_KEYS,
-          bulkCollection
-        );
-      }
-      deleteStoredStyle(storeKey, { tabId, reason: 'store-style-for-node-clear' });
-      broadcastStyle(storeKey, null, node, { patchKeys: options?.patchKeys });
-      const frameGroup = resolveLegendFrameGroupFromTarget(node);
-      if(frameGroup){ registerLegendFrameGroup(frameGroup); }
-      logDebug('storeStyleForNode cleared', { scope, key, storeKey });
-    } else {
-      if(normalized.fontSize && !Number.isFinite(Number(normalized.fontSizeResizeReference))){
-        normalized.fontSizeResizeReference = currentFontResizeReference(node);
-      }
-      if(key === GRAPH_SCOPE_TOKEN || isGraphStoreKey(storeKey)){
-        pruneSelectionStylesForGraphPatch(
-          { scopeId: scope, tabId, storeKey },
-          options?.patchKeys || STYLE_KEYS
-        );
-      }else if(bulkCollection){
-        pruneSelectionStylesForCollectionPatch(
-          { scopeId: scope, tabId, storeKey },
-          options?.patchKeys || STYLE_KEYS,
-          bulkCollection
-        );
-      }
-      setStoredStyle(storeKey, normalized, { tabId, reason: 'store-style-for-node-save' });
-      broadcastStyle(storeKey, normalized, node, { patchKeys: options?.patchKeys });
-      const frameGroup = resolveLegendFrameGroupFromTarget(node);
-      if(frameGroup){ registerLegendFrameGroup(frameGroup); }
-      logDebug('storeStyleForNode saved', {
-        scope,
-        key,
-        storeKey,
-        style: normalized,
-        hasInlineSegments: styleHasInlineSegments(normalized)
-      });
+    const changes = prepareScopeStylePatch(node,style,{scopeId:scope,tabId,storeKey},options?.patchKeys);
+    for(const [changedKey,snapshot] of changes){
+      if(snapshot) setStoredStyle(changedKey,snapshot,{tabId,reason:'store-style-for-node-save'});
+      else deleteStoredStyle(changedKey,{tabId,reason:'store-style-for-node-clear'});
     }
+    const normalized = changes.get(storeKey);
+    broadcastStyle(storeKey,normalized,node,{patchKeys:options?.patchKeys});
+    const frameGroup = resolveLegendFrameGroupFromTarget(node);
+    if(frameGroup) registerLegendFrameGroup(frameGroup);
     if(options?.suppressStyleChangedEvent === true){
       logDebug('storeStyleForNode styleChanged dispatch suppressed', {
         scope: scope || null,
@@ -4324,7 +4502,7 @@
       count += 1;
     };
     forEachStoredStyle(tabToken, (style, storeKey) => collect(style, storeKey, true), { reason: 'export-scope-styles' });
-    if(!count && tabToken){
+    if(!count && tabToken && opts.allowLegacyFallback !== false){
       forEachStoredStyle(null, (style, storeKey) => collect(style, storeKey, false), { reason: 'export-scope-styles-legacy-fallback' });
     }
     if(!count){
@@ -4343,6 +4521,7 @@
     const legacyPrefix = `${scope}::`;
     const incoming = (styles && typeof styles === 'object') ? styles : null;
     const keep = new Set();
+    const broadcasts = new Map();
     if(incoming){
       Object.keys(incoming).forEach(key => {
         const token = sanitizeStoreToken(key);
@@ -4352,13 +4531,13 @@
         if(snapshot){
           setStoredStyle(storeKey, snapshot, { tabId: tabToken, reason: 'import-scope-styles-set' });
           if(opts.broadcast !== false){
-            broadcastStyle(storeKey, snapshot, null, { patchKeys: opts.patchKeys });
+            broadcasts.set(storeKey,snapshot);
           }
           logDebug('importScopeStyles applied', { scope, token, tabToken: tabToken || null });
         } else {
           deleteStoredStyle(storeKey, { tabId: tabToken, reason: 'import-scope-styles-clear' });
           if(opts.broadcast !== false){
-            broadcastStyle(storeKey, null, null, { patchKeys: opts.patchKeys });
+            broadcasts.set(storeKey,null);
           }
           logDebug('importScopeStyles cleared empty style', { scope, token, tabToken: tabToken || null });
         }
@@ -4380,7 +4559,7 @@
           stale.push(storeKey);
         }
       }, { reason: 'import-scope-styles-prune-current' });
-      if(tabToken){
+      if(tabToken && opts.pruneLegacy !== false){
         forEachStoredStyle(null, (_, storeKey) => {
           if(storeKey && storeKey.startsWith(legacyPrefix) && !isTabbedStoreKey(storeKey, scope)){
             stale.push(storeKey);
@@ -4390,10 +4569,15 @@
       stale.forEach(storeKey => {
         deleteStoredStyle(storeKey, { tabId: resolveTabTokenFromStoreKey(storeKey), reason: 'import-scope-styles-prune' });
         if(opts.broadcast !== false){
-          broadcastStyle(storeKey, null, null, { patchKeys: opts.patchKeys });
+          broadcasts.set(storeKey,null);
         }
         logDebug('importScopeStyles pruned stale style', { scope, storeKey });
       });
+    }
+    // Install every scope entry before projecting effective styles. A bulk
+    // edit must never paint against a half-imported override hierarchy.
+    for(const [storeKey,snapshot] of broadcasts){
+      broadcastStyle(storeKey,snapshot,null,{patchKeys:opts.patchKeys});
     }
     logDebug('importScopeStyles complete', {
       scope,
@@ -4597,6 +4781,11 @@
     updatePreviewText();
     updatePreviewFromInputs();
     syncLegendFrameControlsFromTarget();
+    Shared.graphPresentationToolbar?.sync?.({
+      target: currentTarget,
+      scopeId: currentScope || currentTarget?.dataset?.fontScope || null,
+      legendSelected: !!currentLegendFrameGroup
+    });
     logDebug('syncPanelStateFromTarget', {
       text: currentTarget.textContent,
       fontFamily: fontInput?.value || null,
@@ -5201,7 +5390,6 @@
     legendBorderFieldEl.appendChild(legendBorderLabel);
     legendBorderFieldEl.appendChild(legendBorderWidthInput);
     legendBorderFieldEl.appendChild(legendBorderParts.control);
-    controlsRow.appendChild(legendBorderFieldEl);
 
     const legendPatternParts = toolbarApi.createLinePatternField({
       label: 'Pattern',
@@ -5219,7 +5407,6 @@
     legendBorderPatternSelect = legendPatternParts?.select || null;
     if(legendBorderPatternFieldEl){
       legendBorderPatternFieldEl.hidden = true;
-      controlsRow.appendChild(legendBorderPatternFieldEl);
     }
 
     const legendTransparencyParts = toolbarApi.createTransparencyControl({
@@ -5247,7 +5434,6 @@
     legendBorderTransparencyValueEl = legendTransparencyParts?.value || null;
     if(legendBorderTransparencyFieldEl){
       legendBorderTransparencyFieldEl.hidden = true;
-      controlsRow.appendChild(legendBorderTransparencyFieldEl);
     }
 
     const ensureLegendWidthInteraction = () => {
@@ -5450,6 +5636,9 @@
     logDebug('format toggles initialized', { toggleCount: formatButtonsRow.children.length });
     resolveFormatRowWidth();
 
+    Shared.graphPresentationToolbar?.ensure?.(panelEl);
+    mountLegendAppearanceControls();
+
     footerEl = doc.createElement('div');
     footerEl.className = 'font-controls-panel__footer';
     panelEl.appendChild(footerEl);
@@ -5465,7 +5654,7 @@
       Shared.attachColorPickerNear(colorInput);
     }
 
-    function resolveStorePayloadForPatch(storeContext, nextStyle, patch, options){
+    function resolveStorePayloadForPatch(storeContext, patch){
       const normalizedPatch = (patch && typeof patch === 'object') ? patch : {};
       const existingSnapshot = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: 'font-scope-patch-read' })) || {};
       return applyStylePatchToSnapshot(existingSnapshot, normalizedPatch);
@@ -5483,10 +5672,7 @@
 
     function commitFontFamily(rawValue, meta){
       if(!currentTarget){ return; }
-      const prevStyle = captureStyleSnapshot(currentTarget);
       const storeContext = resolveStoreContext(currentTarget, { scopeId: currentScope, key: currentKey });
-      const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: 'font-family-prev-store' }));
-      const prevScopeStyles = captureScopeStylesForUndo(storeContext);
       const value = (rawValue || '').trim();
       const inlineResult = handleInlineSelectionPatch({ fontFamily: value || null }, {
         source: meta?.source || 'unknown',
@@ -5496,15 +5682,20 @@
         updatePreviewFromInputs();
         return;
       }
-      applyDirectStyleToken(currentTarget, 'font-family', value || null);
-      const nextStyle = captureStyleSnapshot(currentTarget);
+      if(Shared.checkpointInlineTitleEditForTab?.(storeContext.tabId,'before-font-command') === false) return;
+      const prevStyle = captureStyleSnapshot(currentTarget);
+      const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: 'font-family-prev-store' }));
+      const prevScopeStyles = captureScopeStylesForUndo(storeContext);
       const storePayload = resolveStorePayloadForPatch(
         storeContext,
-        nextStyle,
         { fontFamily: value || null }
       );
       const patchKeys = ['fontFamily'];
-      storeStyleForNode(currentTarget, storePayload, { ...storeContext, patchKeys });
+      if(!commitDirectFontStyle(currentTarget,storePayload,storeContext,patchKeys,
+        ()=>applyDirectStyleToken(currentTarget,'font-family',value || null))){
+        syncPanelStateFromTarget();updatePreviewFromInputs();return;
+      }
+      const nextStyle = captureStyleSnapshot(currentTarget);
       const nextScopeStyles = captureScopeStylesForUndo(storeContext);
       if(inlineResult.entire){
         const inlineState = getInlineState(currentTarget);
@@ -5589,10 +5780,7 @@
     colorInput.addEventListener('input', () => {
       syncFontColorIndicator();
       if(!currentTarget) return;
-      const prevStyle = captureStyleSnapshot(currentTarget);
       const storeContext = resolveStoreContext(currentTarget, { scopeId: currentScope, key: currentKey });
-      const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: 'fill-prev-store' }));
-      const prevScopeStyles = captureScopeStylesForUndo(storeContext);
       const val = colorInput.value;
       const inlineResult = handleInlineSelectionPatch({ fill: val }, {
         source: 'color-input',
@@ -5602,15 +5790,20 @@
         updatePreviewFromInputs();
         return;
       }
-      applyDirectStyleToken(currentTarget, 'fill', val);
-      const nextStyle = captureStyleSnapshot(currentTarget);
+      if(Shared.checkpointInlineTitleEditForTab?.(storeContext.tabId,'before-font-command') === false) return;
+      const prevStyle = captureStyleSnapshot(currentTarget);
+      const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: 'fill-prev-store' }));
+      const prevScopeStyles = captureScopeStylesForUndo(storeContext);
       const storePayload = resolveStorePayloadForPatch(
         storeContext,
-        nextStyle,
         { fill: val }
       );
       const patchKeys = ['fill'];
-      storeStyleForNode(currentTarget, storePayload, { ...storeContext, patchKeys });
+      if(!commitDirectFontStyle(currentTarget,storePayload,storeContext,patchKeys,
+        ()=>applyDirectStyleToken(currentTarget,'fill',val))){
+        syncPanelStateFromTarget();updatePreviewFromInputs();return;
+      }
+      const nextStyle = captureStyleSnapshot(currentTarget);
       const nextScopeStyles = captureScopeStylesForUndo(storeContext);
       if(inlineResult.entire){
         const inlineState = getInlineState(currentTarget);
@@ -5651,6 +5844,8 @@
     const captureSizeUndoBaseline = () => {
       if(!currentTarget){ return null; }
       const storeContext = resolveStoreContext(currentTarget, { scopeId: currentScope, key: currentKey });
+      if(!hasActiveInlineSelectionForSize()
+        && Shared.checkpointInlineTitleEditForTab?.(storeContext.tabId,'before-font-command') === false) return null;
       return {
         target: currentTarget,
         prevStyle: captureStyleSnapshot(currentTarget),
@@ -5688,27 +5883,26 @@
         updatePreviewFromInputs();
         return;
       }
-      applyDirectStyleToken(currentTarget, 'font-size', val || null);
-      const nextStyle = captureStyleSnapshot(currentTarget);
       const resizeReference = currentFontResizeReference(currentTarget);
       const storePayload = resolveStorePayloadForPatch(
         storeContext,
-        nextStyle,
         {
           fontSize: val || null,
           fontSizeResizeReference: val ? resizeReference : null,
           fontSizeDisplayScaleReference: val && displayScale !== 1 ? displayScale : null
         }
       );
-      if(currentTarget.dataset){
-        if(val && displayScale !== 1){
-          currentTarget.dataset.fontSizeDisplayScaleReference = String(displayScale);
-        }else{
-          delete currentTarget.dataset.fontSizeDisplayScaleReference;
-        }
-      }
       const patchKeys = ['fontSize'];
-      storeStyleForNode(currentTarget, storePayload, { ...storeContext, patchKeys });
+      if(!commitDirectFontStyle(currentTarget,storePayload,storeContext,patchKeys,()=>{
+        applyDirectStyleToken(currentTarget,'font-size',val || null);
+        if(currentTarget.dataset){
+          if(val && displayScale !== 1) currentTarget.dataset.fontSizeDisplayScaleReference = String(displayScale);
+          else delete currentTarget.dataset.fontSizeDisplayScaleReference;
+        }
+      })){
+        syncPanelStateFromTarget();updatePreviewFromInputs();return;
+      }
+      const nextStyle = captureStyleSnapshot(currentTarget);
       const nextScopeStyles = captureScopeStylesForUndo(storeContext);
       if(inlineResult.entire){
         const inlineState = getInlineState(currentTarget);
@@ -5814,10 +6008,7 @@
       const config = options || {};
       btn.addEventListener('click', () => {
         if(!currentTarget) return;
-        const prevStyle = captureStyleSnapshot(currentTarget);
         const storeContext = resolveStoreContext(currentTarget, { scopeId: currentScope, key: currentKey });
-        const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: `${attr}-prev-store` }));
-        const prevScopeStyles = captureScopeStylesForUndo(storeContext);
         const isActive = btn.dataset.active === '1';
         const nextActive = !isActive;
         setToggleState(btn, nextActive);
@@ -5837,15 +6028,22 @@
           updatePreviewFromInputs();
           return;
         }
-        applyDirectStyleToken(currentTarget, attr, nextActive ? activeValue : null);
-        const nextStyle = captureStyleSnapshot(currentTarget);
+        if(Shared.checkpointInlineTitleEditForTab?.(storeContext.tabId,'before-font-command') === false){
+          syncPanelStateFromTarget();updatePreviewFromInputs();return;
+        }
+        const prevStyle = captureStyleSnapshot(currentTarget);
+        const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, { reason: `${attr}-prev-store` }));
+        const prevScopeStyles = captureScopeStylesForUndo(storeContext);
         const storePayload = resolveStorePayloadForPatch(
           storeContext,
-          nextStyle,
           patch
         );
         const patchKeys = normalizeStylePatchKeys(patch);
-        storeStyleForNode(currentTarget, storePayload, { ...storeContext, patchKeys });
+        if(!commitDirectFontStyle(currentTarget,storePayload,storeContext,patchKeys,
+          ()=>applyDirectStyleToken(currentTarget,attr,nextActive ? activeValue : null))){
+          syncPanelStateFromTarget();updatePreviewFromInputs();return;
+        }
+        const nextStyle = captureStyleSnapshot(currentTarget);
         const nextScopeStyles = captureScopeStylesForUndo(storeContext);
         if(inlineResult.entire && propKey){
           const inlineState = getInlineState(currentTarget);
@@ -5906,6 +6104,7 @@
           key: currentKey,
           mode: scopeMode
         });
+        if(Shared.checkpointInlineTitleEditForTab?.(storeContext.tabId,'before-font-command') === false) return;
         const beforeEffective = resolveEffectiveStyleForNode(target).style || captureStyleSnapshot(target) || {};
         const beforeAlignment = beforeEffective.textAlign || target.dataset?.titleTextAlign || 'center';
         const prevStoreStyle = cloneStyleSnapshot(getStoredStyle(storeContext.storeKey, {
@@ -5925,9 +6124,11 @@
         const captureWholeScope = scopeMode === FONT_SCOPE_GRAPH;
         const prevScopeStyles = captureScopeStylesForUndo(storeContext, { captureWholeScope });
         const patch = { textAlign: alignment };
-        const nextStoreStyle = resolveStorePayloadForPatch(storeContext, null, patch);
+        const nextStoreStyle = resolveStorePayloadForPatch(storeContext, patch);
         const patchKeys = ['textAlign'];
-        storeStyleForNode(target, nextStoreStyle, { ...storeContext, patchKeys });
+        if(!commitDirectFontStyle(target,nextStoreStyle,storeContext,patchKeys)){
+          syncPanelStateFromTarget();updatePreviewFromInputs();return;
+        }
         const nextEffective = resolveEffectiveStyleForNode(target).style || {};
         applyStyleToNode(target, nextEffective, { patchKeys });
         const nextScopeStyles = captureScopeStylesForUndo(storeContext, { captureWholeScope });
@@ -5997,6 +6198,7 @@
     panelEl.dataset.open = '0';
     panelEl.setAttribute('aria-hidden', 'true');
     panelEl.hidden = true;
+    try{ Shared.graphPresentationToolbar?.hide?.(); }catch(_err){}
     exitFloatingMode({ trigger: reason || 'close' });
     if(activeHost && panelEl.parentElement === activeHost){
       const significancePanel = activeHost.querySelector('.significance-controls-panel');
@@ -6058,6 +6260,8 @@
   function openPanelForTarget(target, options){
     if(!target){ return; }
     ensurePanel();
+    Shared.graphPresentationToolbar?.ensure?.(panelEl);
+    mountLegendAppearanceControls();
     let coexistWithComponent = options?.coexistWithComponent === true;
     let coexistComponentClass = typeof options?.coexistComponentClass === 'string' ? options.coexistComponentClass.trim() : '';
     // Ensure axis controls are closed when opening the font (FORMAT) panel.
@@ -6131,7 +6335,8 @@
       const companionPanels = coexistWithComponent
         ? Array.from(host.children).filter(child => child.matches('.significance-controls-panel, .heatmap-palette-controls-panel'))
         : [];
-      Shared.getWorkspaceToolbarApi().mountPanels(host, [...companionPanels, panelEl]);
+      const presentationPanels = Shared.graphPresentationToolbar?.panels?.(panelEl) || [];
+      Shared.getWorkspaceToolbarApi().mountPanels(host, [...companionPanels, panelEl, ...presentationPanels]);
       activeHost = host;
       showToolbarHost(host);
       if(coexistWithComponent){
@@ -6466,6 +6671,12 @@
   fontControls.isTextRegistrationDeferred = node => !!node && deferredTextNodes.has(node);
   fontControls.openForElement = openPanelForTarget;
   fontControls.applySavedStyle = applySavedStyle;
+  fontControls.resolveMeasureStyle = resolveMeasureStyle;
+  fontControls.readLegendOccurrenceTypography = readLegendOccurrenceTypography;
+  fontControls.commitLegendOccurrenceTypography = commitLegendOccurrenceTypography;
+  fontControls.resolveInlineTextRuns = resolveInlineTextRuns;
+  fontControls.resolveInlineRunFontSize = resolveInlineRunFontSize;
+  fontControls.measureInlineLineBounds = measureInlineLineBounds;
   fontControls.setTitleText = setTitleText;
   fontControls.getCollectionStyleToken = fontCollectionStoreToken;
   fontControls.captureInlineState = captureInlineStateForNode;

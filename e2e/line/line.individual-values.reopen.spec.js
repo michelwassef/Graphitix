@@ -21,6 +21,7 @@ async function readLineDisplay(page){
       id: tab.id,
       mode: Components.line.getPayload()?.config?.uncertaintyDisplay,
       markers: markers.length,
+      markerInteractions: markers,
       rawReplicateIndices: [...new Set(markers.map(item => item.point.replicateIndex)
         .filter(Number.isInteger))].sort((a, b) => a - b),
       yValues: markers.map(item => item.point.y),
@@ -104,6 +105,7 @@ test('ordinary grouped Line draws individual replicate tracks and preserves pres
   const after = await readLineDisplay(page);
   expect(after.yValues).toEqual(individual.yValues);
   expect(after.lines).toEqual(individual.lines);
+  expect(after.markerInteractions).toEqual(individual.markerInteractions);
   expect(issues.critical).toEqual([]);
 });
 
@@ -158,6 +160,7 @@ test('ordinary grouped Line draws raw replicate markers with one connected mean 
   const restored = await readLineDisplay(page);
   expect(restored.yValues).toEqual(meanTracks.yValues);
   expect(restored.lines).toEqual(meanTracks.lines);
+  expect(restored.markerInteractions).toEqual(meanTracks.markerInteractions);
   expect(restored.bars).toBe(0);
   expect(issues.critical).toEqual([]);
 });

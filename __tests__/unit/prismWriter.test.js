@@ -1,3 +1,6 @@
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
@@ -152,6 +155,70 @@ function legacyColorEdit(binary, index, rgba, field = 'fillColor') {
 }
 
 describe('Prism source-preserving writer candidate', () => {
+  test('native certification verifies exact declared coverage and both physical graph copies', async () => {
+    const fixtures = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10');
+    const sourceFile = path.join(fixtures, 'controlled', 'xy-individual-values-baseline.prism');
+    const reference = path.join(fixtures, 'saveback', 'xy-strip-outline-baseline-native.prism');
+    const requestedEdits = [
+      { path: '/payload/config/summaryStyles/1/color', value: '#ff0000' },
+      { path: '/payload/config/summaryStyles/1/thickness', value: graphitixPixels(3) }
+    ];
+    const coverage = requestedEdits.map(({ path }) => {
+      const field = window.Shared.prismDocument.classifyPrismWritePath(path);
+      return { path, capabilityId: field.id, baselineReader: field.baselineReader, writer: field.writer };
+    });
+    const base = {
+      file: reference, sourceFile, graphId: '6862DD70-0039-4AB2-A491-CFA61F9A8415',
+      styleOptions: { component: 'box', graphType: 'strip', seriesIndices: [0, 1] }, requestedEdits
+    };
+    const cases = [
+      { component: 'inferred' },
+      { component: 'explicit', writeFieldCoverage: coverage.toReversed() },
+      { component: 'duplicate', writeFieldCoverage: [...coverage, coverage[0]],
+        nativeVerification: { passed: true, verifiedWriteFields: coverage, sha256: 'old-receipt' },
+        nativeUnchangedMembers: ['old-receipt'] },
+      { component: 'missing', writeFieldCoverage: coverage.slice(0, 1) },
+      { component: 'wrong-reader', writeFieldCoverage: [{ ...coverage[0], baselineReader: 'readTextBaseline' }, coverage[1]] },
+      { component: 'null-coverage', writeFieldCoverage: null },
+      { component: 'duplicate-request', requestedEdits: [...requestedEdits, requestedEdits[0]] },
+      { component: 'unchanged-copy', file: sourceFile },
+      { component: 'unchanged-resave' }
+    ].map(item => ({ ...base, ...item }));
+    const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'graphitix-native-coverage-'));
+    try {
+      const manifest = path.join(directory, 'manifest.json');
+      fs.writeFileSync(manifest, JSON.stringify(cases));
+      for (const { component } of cases) {
+        fs.copyFileSync(component === 'unchanged-resave' ? sourceFile : reference,
+          path.join(directory, `${component}-native-resaved.prism`));
+      }
+      require('node:child_process').execFileSync(process.execPath, [
+        path.join(__dirname, '..', '..', 'scripts', 'generate-prism-saveback-candidates.cjs'),
+        '--verify-native', '--report-only', '--output', directory
+      ], { stdio: 'pipe' });
+      const verified = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+      const results = new Map(verified.map(item => [item.component, item.nativeVerification]));
+      for (const name of ['inferred', 'explicit']) {
+        expect(results.get(name)).toMatchObject({ passed: true, verifiedWriteFields: coverage });
+      }
+      for (const name of ['duplicate', 'missing', 'wrong-reader', 'null-coverage']) {
+        expect(results.get(name)).toMatchObject({ passed: false,
+          reason: 'Native graph write coverage must match the requested fields exactly.' });
+      }
+      expect(results.get('duplicate')).not.toHaveProperty('verifiedWriteFields');
+      expect(results.get('duplicate')).not.toHaveProperty('sha256');
+      expect(verified.find(item => item.component === 'duplicate')).not.toHaveProperty('nativeUnchangedMembers');
+      expect(results.get('duplicate-request')).toMatchObject({ passed: false,
+        reason: 'Duplicate requested graph write path.' });
+      expect(results.get('unchanged-copy')).toMatchObject({ passed: false,
+        reason: expect.stringMatching(/^Exported Prism copy failed readback/) });
+      expect(results.get('unchanged-resave')).toMatchObject({ passed: false,
+        reason: expect.stringMatching(/^Native Prism failed readback/) });
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test.each(['means', 'replicates'])('activates the Line individual connection atomically with the observation mode (%s)', async connection => {
     const fixture = new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'fixtures',
       'prism-binary', 'v10', 'saveback', 'line-replicates-exchange-native.prism')));
@@ -514,6 +581,28 @@ describe('Prism source-preserving writer candidate', () => {
     expect(compared.changedPaths).toEqual([]);
   });
 
+  test('ordinary automatic Grouped spacing preserves native proof; explicit geometry edits remain gated', async () => {
+    const doc=window.Shared.prismDocument;
+    const metadata={type:'box'};
+    const original={type:'box',data:[['A','B'],[1,2]],config:{tableFormat:'grouped',graphType:'box',groupLayout:'interleaved'}};
+    const proof=await doc.createSavebackProof(original,{},metadata);
+    const automatic={...original,config:{...original.config,groupSpacing:null}};
+    expect((await doc.compareSavebackProof(proof,automatic,{},metadata)).changedPaths).toEqual([]);
+    const edited={...original,config:{...original.config,groupSpacing:{betweenClusters:1.75,endInset:.8}}};
+    const rejected=await doc.compareSavebackProof(proof,edited,{},metadata);
+    expect(rejected.valid).toBe(false);
+    expect(rejected.unrelatedPaths.some(path=>path.startsWith('/payload/config/groupSpacing'))).toBe(true);
+    const adjacent={...original,config:{...original.config,groupSpacing:{betweenClusters:null,endInset:null,adjacentGapPercent:0}}};
+    const adjacentRejected=await doc.compareSavebackProof(proof,adjacent,{},metadata);
+    expect(adjacentRejected.valid).toBe(false);
+    expect(adjacentRejected.unrelatedPaths.some(path=>path.startsWith('/payload/config/groupSpacing'))).toBe(true);
+    const canonical={...original,config:{...original.config,groupSpacing:{version:2,additionalGapPercent:100,edgeGapPercent:50,adjacentGapPercent:0}}};
+    const canonicalRejected=await doc.compareSavebackProof(proof,canonical,{},metadata);
+    expect(canonicalRejected.valid).toBe(false);
+    expect(canonicalRejected.unrelatedPaths.some(path=>path.startsWith('/payload/config/groupSpacing'))).toBe(true);
+    expect((await doc.compareSavebackProof(proof,original,{},metadata)).valid).toBe(true);
+  });
+
   test('Point plot migration and inactive defaults preserve native proofs but active edits remain protected', async () => {
     const doc = window.Shared.prismDocument;
     const metadata = { type: 'box' };
@@ -727,6 +816,37 @@ describe('Prism source-preserving writer candidate', () => {
     delete window.pako;
   });
 
+
+  test('grouped structural style comparison preserves the physical baseline and detects real appearance edits', async () => {
+    require('../../js/shared/linkedDatasets.js');
+    const doc = window.Shared.prismDocument;
+    const transform = window.Shared.linkedDatasets.columnIdentityTransform([1,2,3,4,5,6],[1,3,7,4,6,8]);
+    const payload = {type:'box',data:[],config:{tableFormat:'grouped',
+      pointStyles:{0:{size:3},1:{size:4},2:{size:5},3:{size:6},4:{size:7},5:{size:8}},
+      summaryStyles:{2:{color:'#123456'},5:{color:'#654321'}},
+      traceShapeStylesByType:{violin:{2:{fill:'#abcdef'},5:{fill:'#fedcba'}}},
+      colors:['#000000','#ffffff']}};
+    const proof = await doc.createSavebackProof(payload,{},{});
+    const savedProof = JSON.stringify(proof);
+    const next = JSON.parse(JSON.stringify(payload));
+    for (const field of ['pointStyles','summaryStyles']) {
+      next.config[field] = transform.indexed(payload.config[field],field);
+    }
+    next.config.traceShapeStylesByType.violin = transform.indexed(payload.config.traceShapeStylesByType.violin,'violin');
+    const compare = () => doc.compareSavebackProof(proof,next,{}, {},{groupedConditionTransform:transform});
+    const structural = await compare();
+    expect(structural.allChangedPaths).toEqual([]);
+    expect(structural.baselineStyleFields['/payload/config/pointStyles/1/size']).toBe(5);
+    expect(structural.baselineStyleFields['/payload/config/pointStyles/2/size']).toBeUndefined();
+    next.config.pointStyles[1].size = 10;
+    next.config.pointStyles[2] = {size:12};
+    next.config.traceShapeStylesByType.violin[4].fill = '#ff0000';
+    const edited = await compare();
+    expect(edited.stylePaths).toEqual(expect.arrayContaining([
+      '/payload/config/pointStyles/1/size','/payload/config/pointStyles/2/size']));
+    expect(edited.localPaths).toContain('/payload/config/traceShapeStylesByType/violin/4/fill');
+    expect(JSON.stringify(proof)).toBe(savedProof);
+  });
 
   test('native source-only authority is independent of graph proof and rejects conflicting or computed owners', async () => {
     require('../../js/shared/linkedDatasets.js');
@@ -956,6 +1076,118 @@ describe('Prism source-preserving writer candidate', () => {
     }
   });
 
+  test('physical numeric source effects distinguish fixed terminal clears from structural or compound edits',()=>{
+    const source=window.Shared.prismSourceModel;
+    const rows=text=>source.parseNativeCsvRecords(text);
+    const classify=(a,b)=>source.classifyFixedShapeNumericSourceEdit(rows(a),rows(b));
+    expect(classify('1\n2\n3','1\n4\n3')).toBe('numeric-replacement');
+    expect(classify('1\n2\n3','1\n2\n""')).toBe('terminal-numeric-clear');
+    expect(classify('1\n2\n3\n','1\n2\n\n')).toBe('terminal-numeric-clear');
+    for(const [a,b] of [
+      ['1\n2\n3','1\n2'],['1\n2\n3','1\n\n3'],
+      ['1\n2\n3','4\n2\n""'],['1\n2\n3','1\n\n\n'],
+      ['1\n\n3','1\n\n""'],['1,2\n3,4','1,2\n3,'],
+      ['1\n2\n3','1\n2\ntext'],['1\n2\n3','1\n2\n ']
+    ]) expect(classify(a,b)).toBeNull();
+  });
+
+  test('native physical exclusion effect is reversible, isolated and distinct from numeric clearing',()=>{
+    const source=window.Shared.prismSourceModel;
+    const model={ '@class':'DataSet',uid:'physical-Y',format:'y_single',title:'A',
+      replicates:[{'@class':'DriverReplicate',valueType:'real',commonAttributes:['NUMERIC'],
+        decimalsLength:3,significantDigitsCount:7,firstRow:0,lastRow:49}]};
+    const original=structuredClone(model);
+    expect(source.readNativeSingleColumnExclusionRows(model)).toEqual([]);
+    const plan=source.planNativeSingleColumnExclusionEffect(model,[1]);
+    expect(plan).toMatchObject({kind:'single-cell-exclusion-toggle',datasetId:'physical-Y',originRows:[],targetRows:[1]});
+    expect(plan.dataset.replicates[0].cellAttributes).toEqual([{rows:'1',attributes:['EXCLUDED']}]);
+    expect(model).toEqual(original);
+    expect(source.classifyNativeSingleColumnExclusionEffect(model,plan.dataset)).toEqual(plan);
+    expect(source.readNativeSingleColumnExclusionRows(plan.dataset)).toEqual([1]);
+    const reverse=source.planNativeSingleColumnExclusionEffect(plan.dataset,[]);
+    expect(reverse.dataset).toEqual(original);
+    expect(source.classifyNativeSingleColumnExclusionEffect(plan.dataset,reverse.dataset)).toEqual(reverse);
+    for(const rows of [[],[1,2],[-1],[50],['1'],[1.2]]){
+      expect(source.planNativeSingleColumnExclusionEffect(model,rows)).toBeNull();
+    }
+    expect(source.planNativeSingleColumnExclusionEffect(plan.dataset,[2])).toBeNull();
+    for(const mutate of [
+      m=>{m.title='different';},m=>{m.uid='other';},
+      m=>{m.replicates[0].lastRow=48;},
+      m=>{m.replicates[0].commonAttributes.push('EXCLUDED');},
+      m=>{m.replicates[0].cellAttributes[0].attributes.push('USER');},
+      m=>{m.replicates[0].cellAttributes[0].rows='1~2';},
+      m=>{m.replicates[0].cellAttributes[0].rows='01';},
+      m=>{m.replicates[0].cellAttributes.push({rows:'1',attributes:['EXCLUDED']});}
+    ]){
+      const changed=structuredClone(plan.dataset);mutate(changed);
+      expect(source.classifyNativeSingleColumnExclusionEffect(model,changed)).toBeNull();
+    }
+    expect(source.parsePrismRowSelectors('0,2~4;7',8)).toEqual({rows:[0,2,3,4,7],invalid:[]});
+    expect(source.parsePrismRowSelectors('3~1 8',8).invalid).toHaveLength(2);
+  });
+
+  test('grouped exclusion metadata preserves replicate identity and compact native ranges on reciprocal toggles',()=>{
+    const source=window.Shared.prismSourceModel;
+    const replicate={'@class':'DriverReplicate',valueType:'real',commonAttributes:['NUMERIC'],
+      maxWidth:123,significantDigitsCount:7,firstRow:0,lastRow:3};
+    const dataset={'@class':'DataSet',uid:'physical-Y',format:'y_replicates',title:'A',
+      'replicate ranges':[{range:'0~7',replicate}]};
+    const original=structuredClone(dataset);
+    const target=[[0],[],[],[],[],[],[],[]];
+    const plan=source.planGroupedReplicateExclusions(dataset,8,4,target);
+    expect(plan).toMatchObject({changed:true,origin:Array.from({length:8},()=>[])});
+    expect(plan.dataset['replicate ranges']).toEqual([
+      {range:'0',replicate:{...replicate,cellAttributes:[{rows:'0',attributes:['EXCLUDED']}]}},
+      {range:'1~7',replicate}
+    ]);
+    expect(dataset).toEqual(original);
+    expect(source.readGroupedReplicateExclusions(plan.dataset,8,4)).toEqual(target);
+    expect(source.planGroupedReplicateExclusions(plan.dataset,8,4,plan.origin).dataset).toEqual(original);
+    expect(source.planGroupedReplicateExclusions(dataset,8,4,plan.origin).changed).toBe(false);
+    expect(source.planGroupedReplicateExclusions(dataset,8,4,[[4],...target.slice(1)])).toBeNull();
+    expect(source.planGroupedReplicateExclusions(dataset,8,4,[[0,0],...target.slice(1)])).toBeNull();
+    const foreign=structuredClone(plan.dataset);
+    foreign['replicate ranges'][0].replicate.cellAttributes[0].attributes.push('USER');
+    expect(source.readGroupedReplicateExclusions(foreign,8,4)).toBeNull();
+  });
+
+  test('grouped structural replicate metadata follows retained rows and excludes physical capacity',()=>{
+    const source=window.Shared.prismSourceModel;
+    const replicate={'@class':'DriverReplicate',valueType:'real',commonAttributes:['NUMERIC'],
+      maxWidth:123,significantDigitsCount:7,firstRow:0,lastRow:3};
+    const dataset={'@class':'DataSet',uid:'physical-Y',format:'y_replicates',title:'A',replicates:[
+      {...replicate,cellAttributes:[{rows:'1,3',attributes:['EXCLUDED']}]},replicate]};
+    const original=structuredClone(dataset);
+    const records=rows=>rows.map(cells=>({cells}));
+    const before=records([['1','2'],['3','4'],['5','6'],['7','8']]);
+    const after=records([['1','2'],['5','6'],['7','8'],['','']]);
+    const options={before,after,sourceRows:[0,2,3,null],start:0,role:'y',targetExclusions:[[2],[]]};
+    const plan=source.planGroupedReplicateStructure(dataset,2,options);
+    expect(plan.origin).toEqual([[1,3],[]]);
+    expect(plan.dataset.replicates).toEqual([
+      {...replicate,lastRow:2,cellAttributes:[{rows:'1',attributes:[]},{rows:'2',attributes:['EXCLUDED']}]},
+      {...replicate,lastRow:2,cellAttributes:[{rows:'1,2',attributes:[]}]}
+    ]);
+    expect(dataset).toEqual(original);
+    expect(source.planGroupedReplicateStructure(dataset,2,{...options,sourceRows:[0,3,2,null]})).toBeNull();
+    expect(source.planGroupedReplicateStructure(dataset,2,{...options,targetExclusions:[[3],[]]})).toBeNull();
+    const unknown=structuredClone(dataset);
+    unknown.replicates[0].cellAttributes[0].attributes.push('USER');
+    expect(source.planGroupedReplicateStructure(unknown,2,options)).toBeNull();
+  });
+
+  test('native dataset title aliases expand by physical ownership, not equal text',()=>{
+    const doc=window.Shared.prismDocument;
+    const binding={tableId:'table',sourceCellMap:{sourceColumns:['label','A','A','B','B'].map((datasetUid,i)=>
+      ({tableUid:'table',datasetUid,sourceColumn:i}))}};
+    const record={cells:[['Category','same','same','same','same'],['row',1,2,3,4]]};
+    expect(doc.expandSourceTitleWrites(binding,record,[{row:0,col:1,value:'new'},{row:1,col:4,value:5}]))
+      .toEqual([{row:0,col:1,value:'new'},{row:1,col:4,value:5},{row:0,col:2,value:'new'}]);
+    expect(doc.expandSourceTitleWrites(binding,record,[{row:0,col:1,value:'A'},{row:0,col:2,value:'B'}])).toBeNull();
+    expect(record.cells[0]).toEqual(['Category','same','same','same','same']);
+  });
+
   test('frequency recipe proof independently validates current source and generated view before a combined edit',async()=>{
     require('../../js/shared/dataTransforms.js');
     require('../../js/shared/dataViewPersistence.js');
@@ -985,6 +1217,13 @@ describe('Prism source-preserving writer candidate', () => {
     expect(proof.verifiedPrimaryViewDefinitionHash).toMatch(/^[a-f0-9]{64}$/);
     const verify=(p,settings=origin,sourceChanged=true,baseline=proof)=>
       doc.verifyFrequencyRecipeTransition(baseline,p,{},metadata,settings,{sourceChanged});
+    const sourceOnly=payload(edited,origin,2);
+    const sourceComparison=await doc.compareSavebackProof(proof,sourceOnly,{},metadata);
+    expect(sourceComparison.verifiedPrimaryViewUnchanged).toBe(true);
+    expect(sourceComparison.derivedPaths).toContain('/payload/dataViews/views');
+    const forgedSource=JSON.parse(JSON.stringify(sourceOnly));
+    forgedSource.dataViews.views[1].data[1][1]=123456;
+    expect((await doc.compareSavebackProof(proof,forgedSource,{},metadata)).verifiedPrimaryViewUnchanged).toBe(false);
     const combined=payload(edited,target,2);
     const valid=await verify(combined);
     expect(valid).toMatchObject({target,domain:model.describeAutoFrequencyDomain(edited),
@@ -1123,6 +1362,194 @@ describe('Prism source-preserving writer candidate', () => {
     delete removed.tab.dataBindings[0].computed;
     await expect(doc.validateSourceTableOwners(descriptor,[original,removed])).rejects.toThrow(/Computed native data/);
     await expect(doc.validateSourceTableOwners(descriptor,[derived])).rejects.toThrow(/no editable source-table owner/);
+  });
+
+  test('native grouped reduction requires canonical observations, physical owner and verified result',async()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/numericMoments.js');
+    require('../../js/shared/boxStatsModel.js');
+    require('../../js/shared/hot.js');
+    const doc=window.Shared.prismDocument,linked=window.Shared.linkedDatasets;
+    const data=[['','A','A','B','B'],['Early',1,9,21,29],['Late',3,7,23,27]];
+    const rowIds=[10,20,30],columnIds=[1,2,3,4,5];
+    const projection={version:1,width:5,sourceRowIds:rowIds,sourceColumnIds:columnIds,
+      cells:[[1,null,3,null],[5,10,5,10],[6,11,8,13],[7,12,9,14]],
+      local:[['','Early','','Early'],['Early','Late','Early','Late'],['','','',''],['','','','']],hasRepeatedCells:true};
+    const payload={type:'box',data:linked.projectData(data,projection),config:{tableFormat:'grouped',
+      grouped:{replicatesPerGroup:2,groups:['A','B'],conditions:['Early','Late']}}};
+    const record={id:'canonical',revision:7,cells:data,rowIds,columnIds};
+    const prepared=linked.prepareGroupedReduction(record,payload,'source-owner',projection);
+    const binding={sourceId:'native',sourceFormat:'prism',tableType:'grouped',dataFormat:'y_replicates',
+      dataSheetId:'sheet',tableId:'table',datasetIds:['a','b'],rowTitlesDatasetId:'rows',
+      sourceProjection:projection,sourceHeader:data[0],sourceRowIds:rowIds};
+    const descriptor={sourceFormat:'prism',baselineHash:await doc.sha256(sourceBytes)};
+    doc.registerSourceTableProof(descriptor,await doc.createSourceTableProof(descriptor,binding,data));
+    const canonical={datasetId:'canonical',linkedSourceData:data,linkedSourceRevision:7,
+      linkedSourceRows:{ids:rowIds},linkedSourceColumns:{ids:columnIds}};
+    const source={binding:{...binding,graphId:'source'},tab:{...canonical,type:'box',payload,
+      dataBindings:[{datasetId:'canonical',projection,groupedReductionOwnerKey:'source-owner'}]}};
+    const result={binding:{...binding,graphId:'heatmap',sourceComputation:prepared.computation},tab:{...canonical,
+      type:'heatmap',payload:{type:'heatmap',data:prepared.data,config:{}},
+      dataBindings:[{datasetId:'canonical',computed:prepared.computation}]}};
+    expect((await doc.validateSourceTableOwners(descriptor,[source,result])).get('table')).toMatchObject({
+      changed:false,editableEntries:[source],verifiedDerivedEntries:[result]});
+    const clone=value=>JSON.parse(JSON.stringify(value));
+    const forged=clone(result);
+    forged.tab.payload.data[1][1]+=100;
+    await expect(doc.validateSourceTableOwners(descriptor,[source,forged])).rejects.toThrow();
+    await expect(doc.validateSourceTableOwners(descriptor,[result])).rejects.toThrow(/canonical source owner/);
+    const foreign=clone(source);foreign.binding.sourceId='foreign';
+    await expect(doc.validateSourceTableOwners(descriptor,[foreign,result])).rejects.toThrow(/canonical source owner/);
+    const wrongVersion=clone(result);wrongVersion.tab.dataBindings[0].computed.version=4;
+    await expect(doc.validateSourceTableOwners(descriptor,[source,wrongVersion])).rejects.toThrow(/canonical source owner/);
+    const stale=clone(result);stale.tab.linkedSourceRevision=6;
+    await expect(doc.validateSourceTableOwners(descriptor,[source,stale])).rejects.toThrow(/canonical source owner/);
+    const wrongRevision=clone(result);wrongRevision.tab.dataBindings[0].computed.sourceRevision=6;
+    await expect(doc.validateSourceTableOwners(descriptor,[source,wrongRevision])).rejects.toThrow(/committed source owner/);
+    const excluded=clone(source);excluded.tab.payload.exclusions={cells:[[2,0]],rows:[],cols:[]};
+    await expect(doc.validateSourceTableOwners(descriptor,[excluded,result])).rejects.toThrow(/committed source owner/);
+    const changedRecipe=clone(result);
+    changedRecipe.tab.dataBindings[0].computed.method='mean';
+    expect(doc.matchesGroupedReductionRecipe(result.binding,changedRecipe.tab)).toBe(false);
+    expect(doc.matchesGroupedReductionRecipe(result.binding,result.tab)).toBe(true);
+    const raw=data=>({id:'raw',kind:'raw',title:'Grouped medians',readOnly:true,data,revision:0});
+    result.tab.payload.dataViews={views:[raw(result.tab.payload.data)],activeViewId:'raw'};
+    result.binding.savebackProof=await doc.createSavebackProof(result.tab.payload,{}, {type:'heatmap'});
+    const transition=clone(result);
+    const next=linked.prepareGroupedReduction(record,payload,'source-owner',projection,{method:'mean',rowLabelMode:'ordinal'});
+    transition.tab.dataBindings[0].computed=next.computation;
+    transition.tab.payload.data=next.data;
+    transition.tab.payload.dataViews.views[0]={...raw(next.data),title:next.computation.title,revision:1};
+    const native={method:'median',rowLabelMode:'source',columnLabelMode:'source'};
+    const verify=(entry,origin=native)=>doc.verifyGroupedReductionRecipeTransition(entry.binding,entry.tab,origin);
+    await doc.validateSourceTableOwners(descriptor,[source,transition]);
+    expect(await verify(transition)).toEqual({edits:[
+      {path:'/dataBindings/0/computed/method',baseline:'median',value:'mean'},
+      {path:'/dataBindings/0/computed/rowLabelMode',baseline:'source',value:'ordinal'}]});
+    expect(await verify(transition,{...native,method:'sd'})).toBeNull();
+    for(const mutate of [
+      t=>t.tab.dataBindings[0].computed.groups.reverse(),
+      t=>t.tab.dataBindings[0].computed.mask.cells.push([20,2]),
+      t=>t.tab.payload.dataViews.views[0].readOnly=false,
+      t=>t.tab.payload.dataViews.views[0].title='Custom title',
+      t=>t.tab.payload.dataViews.views[0].exclusions={rows:[1]},
+      t=>t.tab.payload.dataViews.views.push({id:'foreign',kind:'derived',sourceViewId:'raw',data:[[1]]}),
+      t=>t.binding.savebackProof.fingerprints['/payload/data']='forged'
+    ]){
+      const invalid=clone(transition);mutate(invalid);
+      expect(await verify(invalid)).toBeNull();
+    }
+  });
+
+  test('Heatmap render-cache palette duplicates are derived, not separate native settings',async()=>{
+    const doc=window.Shared.prismDocument;
+    const colors={version:1,palette:'magma-256',scale:{mode:'linear',min:null,max:null,interpolation:'toward-next',outOfRange:'missing'},missingColor:'#ffffff'};
+    const payload={type:'heatmap',data:[['','A'],['1',2]],config:{colors},renderModelCache:{viewOptions:{colors,palette:colors}}};
+    const metadata={type:'heatmap',title:'Grouped Heatmap'};
+    const proof=await doc.createSavebackProof(payload,{},metadata);
+    const edited=JSON.parse(JSON.stringify(payload));
+    edited.config.colors.palette='viridis-256';
+    edited.renderModelCache.viewOptions.colors.palette='viridis-256';
+    edited.renderModelCache.viewOptions.palette.palette='viridis-256';
+    expect(await doc.compareSavebackProof(proof,edited,{},metadata)).toMatchObject({valid:true,changedPaths:['/payload/config/colors/palette']});
+    edited.config.colors.scale.min=0;
+    edited.renderModelCache.viewOptions.valueScale={min:0,max:null};
+    edited.stats={scaleCustomized:true,scaleMin:0,scaleMax:2,min:2,max:2,mean:2,finiteCount:1};
+    expect(await doc.compareSavebackProof(proof,edited,{},metadata)).toMatchObject({valid:true,
+      changedPaths:['/payload/config/colors/palette','/payload/config/colors/scale/min']});
+    edited.config.colors.scale.outOfRange='clip';
+    expect(await doc.compareSavebackProof(proof,edited,{},metadata)).toMatchObject({valid:false,
+      unrelatedPaths:expect.arrayContaining(['/payload/config/colors/scale/outOfRange'])});
+  });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE','file',PRIVATE_WITNESS_REASON)('native grouped Heatmap range endpoints compose against one owned baseline',async()=>{
+    const dir=path.dirname(process.env.GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE);
+    const member='graphs/14AAB5A3-47B4-4AF9-AE05-C5544A2A176A/data.bin';
+    const read=async profile=>(await JSZip.loadAsync(fs.readFileSync(path.join(dir,`discriminating-${profile}.prism`)))).file(member).async('uint8array');
+    const codec=window.Shared.prismCodec;
+    const options={sourceFormat:'prism',component:'heatmap',tableFormat:'grouped',dataFormat:'y_replicates',groupedReductionDomain:{min:-5,max:100.5}};
+    const fields=['min','max'].map(key=>`/payload/config/colors/scale/${key}`);
+    const before=await read('auto-range');
+    expect(fields.map(field=>codec.readGraphStyleBaseline(before,field,options))).toEqual(fields.map(()=>({found:true,value:null})));
+    const edits=fields.map((field,i)=>({path:field,baseline:null,value:[12.125,24.875][i]}));
+    const after=codec.patchGraphStyleFields(before,edits,options).after;
+    expect(codec.patchGraphStyleFields(before,edits.toReversed(),options).after).toEqual(after);
+    expect(fields.map(field=>codec.readGraphStyleBaseline(after,field,options).value)).toEqual([12.125,24.875]);
+    const reciprocal=edits.map(edit=>({...edit,baseline:edit.value,value:null}));
+    expect(codec.patchGraphStyleFields(after,reciprocal,options).after).toEqual(before);
+    expect(()=>codec.patchGraphStyleFields(before,[{...edits[0],baseline:0}],options)).toThrow(/baseline/);
+    expect(()=>codec.patchGraphStyleFields(before,[{...edits[0],value:101}],options)).toThrow(/increasing/);
+    expect(()=>codec.patchGraphStyleFields(before,edits,{...options,groupedReductionDomain:null})).toThrow(/domain/);
+    expect(()=>codec.patchGraphStyleFields(before,[...edits,edits[0]],options)).toThrow(/baseline/);
+    const actual=await read('custom-both');
+    expect(fields.map(field=>codec.readGraphStyleBaseline(actual,field,options).value)).toEqual([12.125,24.875]);
+    const reset=codec.patchGraphStyleFields(actual,reciprocal,options).after;
+    expect(fields.map(field=>codec.readGraphStyleBaseline(reset,field,options).value)).toEqual([null,null]);
+  });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE','file',PRIVATE_WITNESS_REASON)('native grouped Heatmap range writes its verified three-label interval owner',async()=>{
+    const dir=path.dirname(process.env.GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE);
+    const zip=await JSZip.loadAsync(fs.readFileSync(path.join(dir,'discriminating-auto-range.prism')));
+    const before=await zip.file('graphs/14AAB5A3-47B4-4AF9-AE05-C5544A2A176A/data.bin').async('uint8array');
+    const codec=window.Shared.prismCodec,reader=window.Shared.prismBinary;
+    const options={sourceFormat:'prism',component:'heatmap',tableFormat:'grouped',dataFormat:'y_replicates',
+      groupedReductionDomain:{min:0,max:100},heatmapTickCount:3};
+    const field='/payload/config/matrixAppearance/colorBarTickCount';
+    const baseline=codec.readGraphStyleBaseline(before,field,options);
+    expect(baseline).toEqual({found:true,value:3});
+    expect(codec.patchGraphStyleFields(before,[{path:field,baseline:3,value:3}],options).after).toEqual(before);
+    const rangeFields=['min','max'].map(key=>`/payload/config/colors/scale/${key}`);
+    const rangeEdits=rangeFields.map((path,index)=>({path,baseline:null,value:[0,100][index]}));
+    const after=codec.patchGraphStyleFields(before,rangeEdits,options).after;
+    const reduction=reader.extractGraphFamilyEvidence(reader.parseOuter(after)).evidence.heatmapReduction;
+    expect(reduction).toMatchObject({legendTickCount:3,majorTickMode:35,majorTickInterval:50});
+    expect(codec.patchGraphStyleFields(before,rangeEdits.toReversed(),options).after).toEqual(after);
+    const unsupportedCount={...options,heatmapTickCount:4};
+    expect(()=>codec.patchGraphStyleFields(before,rangeEdits,unsupportedCount)).toThrow(/three-label interval profile/);
+    const different=baseline.value===10?9:baseline.value+1;
+    expect(()=>codec.patchGraphStyleFields(before,[{path:field,baseline:baseline.value,value:different}],options))
+      .toThrow(/existing color-bar tick count/);
+  });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE','file',PRIVATE_WITNESS_REASON)('native grouped Heatmap condition geometry retains its physical extent and mirrors',async()=>{
+    const dir=path.dirname(process.env.GRAPHITIX_PRISM_GROUPED_HEATMAP_FIXTURE);
+    const zip=await JSZip.loadAsync(fs.readFileSync(path.join(dir,'authored-both-titles-saved.prism')));
+    const reader=window.Shared.prismBinary,codec=window.Shared.prismCodec;
+    const options={sourceFormat:'prism',component:'heatmap',tableFormat:'grouped',dataFormat:'y_replicates'};
+    const field='/dataBindings/0/computed/conditionCount';
+    const extentField='/payload/config/matrixExtentPt';
+    for(const id of ['49C4D8FE-2914-46E3-B95D-0D36F1DC3DA5','14AAB5A3-47B4-4AF9-AE05-C5544A2A176A']){
+      const before=await zip.file(`graphs/${id}/data.bin`).async('uint8array');
+      expect(reader.locateGroupedHeatmapShape(reader.parseOuter(before))).toMatchObject({rows:4,columns:4,extent:1800,size:450});
+      expect(codec.readGraphStyleBaseline(before,extentField,options)).toEqual({found:true,value:216});
+      const extentEdit={path:extentField,baseline:216,value:240};
+      const resized=codec.patchGraphStyleFields(before,[extentEdit],options).after;
+      expect(reader.locateGroupedHeatmapShape(reader.parseOuter(resized))).toMatchObject({rows:4,columns:4,extent:2000,size:500,extentPt:240});
+      expect(codec.patchGraphStyleFields(resized,[{...extentEdit,baseline:240,value:216}],options).after).toEqual(before);
+      // Seven rows cannot divide the original 1800-unit frame, but the
+      // complete 1750-unit target is exactly representable.
+      const composed=[{path:field,baseline:4,value:7},{path:extentField,baseline:216,value:210}];
+      const changed=codec.patchGraphStyleFields(before,composed,options).after;
+      expect(codec.patchGraphStyleFields(before,composed.toReversed(),options).after).toEqual(changed);
+      expect(reader.locateGroupedHeatmapShape(reader.parseOuter(changed))).toMatchObject({rows:7,columns:4,extent:1750,size:250,extentPt:210,frame:{units:[1000,1750]}});
+      expect(codec.patchGraphStyleFields(changed,composed.map(edit=>({...edit,baseline:edit.value,value:edit.baseline})),options).after).toEqual(before);
+      for(const value of [null,undefined,0,216.01,217.2,Infinity,'240']){
+        expect(()=>codec.patchGraphStyleFields(before,[{...extentEdit,value}],options)).toThrow(/geometry/);
+      }
+      expect(()=>codec.patchGraphStyleFields(before,[extentEdit,extentEdit],options)).toThrow(/baseline/);
+      for(const [rows,size] of [[3,450],[5,360]]){
+        const edit={path:field,baseline:4,value:rows};
+        const after=codec.patchGraphStyleFields(before,[edit],options).after;
+        expect(reader.locateGroupedHeatmapShape(reader.parseOuter(after))).toMatchObject({rows,columns:4,extent:1800,size,frame:{units:[4*size,rows*size]}});
+        expect(codec.patchGraphStyleFields(after,[{...edit,baseline:rows}],options).after).toEqual(after);
+        expect(codec.patchGraphStyleFields(after,[{...edit,baseline:rows,value:4}],options).after).toEqual(before);
+      }
+      for(const value of [1,7,0,3.5]) expect(()=>codec.patchGraphStyleFields(before,[{path:field,baseline:4,value}],options)).toThrow(/geometry/);
+      const damaged=before.slice();
+      const shape=reader.locateGroupedHeatmapShape(reader.parseOuter(damaged));
+      damaged[shape.cellFields[0].offset]^=1;
+      expect(()=>codec.patchGraphStyleFields(damaged,[{path:field,baseline:4,value:3}],options)).toThrow(/geometry/);
+    }
   });
 
   test('shared analysis recipe inverse preserves untouched leaves and rejects unsupported values',()=>{
@@ -1267,7 +1694,7 @@ describe('Prism source-preserving writer candidate', () => {
     }
   });
 
-  (process.env.GRAPHITIX_PRISM_CORRELATION_REPEAT_REFERENCE_DIR ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_CORRELATION_REPEAT_REFERENCE_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
     'native correlation repeat source planner admits only qualified cache-state profiles and exact owners',async()=>{
       const codec=require('../../js/shared/prismAnalyses.js');
       const model=window.Shared.prismSourceModel;
@@ -1354,7 +1781,7 @@ describe('Prism source-preserving writer candidate', () => {
     expect(codec.readAnalysisParameterFields({...analysis,parameters:complete})).toBeNull();
   });
 
-  (process.env.GRAPHITIX_PRISM_ROC_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_ROC_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'ROC native archive candidate isolates each analysis and rejects stale owner proofs', async()=>{
       const source=new Uint8Array(fs.readFileSync(process.env.GRAPHITIX_PRISM_ROC_FIXTURE));
       const zip=await JSZip.loadAsync(source,{checkCRC32:true});
@@ -1514,7 +1941,7 @@ describe('Prism source-preserving writer candidate', () => {
     });
   });
 
-  (process.env.GRAPHITIX_PRISM_MULTI_ANOVA_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MULTI_ANOVA_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'one native source edit invalidates all independently qualified analysis caches atomically',async()=>{
       const source=new Uint8Array(fs.readFileSync(process.env.GRAPHITIX_PRISM_MULTI_ANOVA_FIXTURE));
       const {prismDocument:doc,prismWriter:writer}=window.Shared;
@@ -1559,7 +1986,7 @@ describe('Prism source-preserving writer candidate', () => {
       expect(blocked.plan.patchOperations.filter(op=>op.kind==='analysis-cache')).toHaveLength(0);
     },60000);
 
-  (process.env.GRAPHITIX_PRISM_DEPENDENT_ANOVA_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_DEPENDENT_ANOVA_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'native source-data candidate invalidates only its owned ANOVA cache and preserves literal title', async () => {
       const source = new Uint8Array(fs.readFileSync(process.env.GRAPHITIX_PRISM_DEPENDENT_ANOVA_FIXTURE));
       const zip = await JSZip.loadAsync(source, { checkCRC32: true });
@@ -1661,7 +2088,7 @@ describe('Prism source-preserving writer candidate', () => {
       expect((await writer.preflight(options)).available).toBe(false);
     }, 30000);
 
-  (process.env.GRAPHITIX_PRISM_ANOVA_REPEAT_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_ANOVA_REPEAT_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'repeated native ordinary Dunnett source transaction preserves private report storage',async()=>{
       const source=new Uint8Array(fs.readFileSync(process.env.GRAPHITIX_PRISM_ANOVA_REPEAT_FIXTURE));
       const reference=await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_ANOVA_REPEAT_CANDIDATE),{checkCRC32:true});
@@ -1690,7 +2117,34 @@ describe('Prism source-preserving writer candidate', () => {
         const descriptor={baselineHash:await doc.sha256(bytes)};
         Object.assign(binding,{sourceProjection:projection,sourceHeader:canonical[0]});
         doc.registerSourceTableProof(descriptor,await doc.createSourceTableProof(descriptor,binding,canonical));
-        data[1][0]=(await reference.file(member).async('string')).split(',')[0];
+        // The native repeat oracle must describe this exact source and one
+        // physical value edit. A different observation is not the first row.
+        const referenceDocument=await readJson(reference,'document.json');
+        expect(referenceDocument.sheets.analyses[0]).toBe(analysisId);
+        expect(referenceDocument.sheets.graphs[0]).toBe(graphId);
+        expect(referenceDocument.sheets.data[0]).toBe(dataSheetId);
+        const referenceSheet=await readJson(reference,'data/sheets/'+dataSheetId+'/sheet.json');
+        expect(referenceSheet.table.uid).toBe(tableId);
+        expect(referenceSheet.table.dataSets).toEqual(datasetIds);
+        const referenceRows=(await reference.file(member).async('string')).trimEnd().split(/\r?\n/).map(row=>row.split(','));
+        expect(referenceRows).toHaveLength(data.length-1);
+        const edits=[];
+        referenceRows.forEach((row,index)=>{
+          const previous=data[index+1];
+          expect(row).toHaveLength(previous.length);
+          row.forEach((value,column)=>{
+            if(value!==previous[column]) edits.push({row:index+1,column,previous:previous[column],value});
+          });
+        });
+        expect(edits).toHaveLength(1);
+        const edit=edits[0];
+        expect(edit.column).toBe(0);
+        expect(edit.previous.trim()).not.toBe('');
+        expect(edit.value.trim()).not.toBe('');
+        expect(Number.isFinite(Number(edit.previous))).toBe(true);
+        expect(Number.isFinite(Number(edit.value))).toBe(true);
+        expect(Number(edit.value)).not.toBe(Number(edit.previous));
+        data[edit.row][edit.column]=edit.value;
         Object.assign(tab,{datasetId:'canonical-anova-repeat',linkedSourceData:data,
           dataBindings:[{datasetId:'canonical-anova-repeat',projection}]});
         return {zip,analysisId,member,options:{sourceBytes:bytes,descriptor,bindings:[{tab,binding}]}};
@@ -2052,6 +2506,149 @@ describe('Prism source-preserving writer candidate', () => {
     return new Uint8Array(await zip.file(name).async('uint8array'));
   }
 
+  test('automatic major spacing has a null native setting baseline and refuses an unqualified inverse', async () => {
+    const binary = await readGraphBinary('axis-major-spacing-stale.prism');
+    const { prismBinary, prismCodec } = window.Shared;
+    const options = { component: 'scatter', sourceFormat: 'prism' };
+    const interval = '/payload/config/axis/tickIntervalY';
+    const start = '/payload/config/axis/tickStartY';
+    const max = '/payload/config/yMax';
+    expect(prismCodec.readAxisNumericBaseline(binary, interval, options)).toEqual({ found: true, value: null });
+    expect(prismCodec.readAxisNumericBaseline(binary, start, options)).toEqual({ found: true, value: null });
+    expect(prismCodec.readAxisNumericBaseline(binary, max, options)).toEqual({ found: true, value: 30 });
+    for (const edit of [
+      { path: start, baseline: null, value: 1 },
+      { path: max, baseline: 30, value: 40 }
+    ]) {
+      expect(() => prismCodec.patchAxisNumericFields(binary, [edit], options))
+        .toThrow('automatic major tick spacing requires an independently qualified axis inverse');
+    }
+    const length = '/payload/config/axis/majorTickLengthY';
+    const baseline = prismCodec.readAxisNumericBaseline(binary, length, options);
+    expect(baseline.found).toBe(true);
+    const after = prismCodec.patchAxisNumericFields(binary, [
+      { path: length, baseline: baseline.value, value: 10 }
+    ], options).after;
+    expect(prismBinary.extractAxisSemantics(prismBinary.parseOuter(after)).primaryY.majorTickSpacing)
+      .toEqual({ mode: 'automatic', observation: { tickInterval: 10, tickStart: 0 } });
+    const fixed = await readGraphBinary('axis-major-spacing-fixed.prism');
+    expect(prismCodec.readAxisNumericBaseline(fixed, interval, options)).toEqual({ found: true, value: 2 });
+  });
+
+  test.each([
+    ['stale', 'scatter', 5, 5, 0],
+    ['stale', 'scatter', 7, 7, 0],
+    ['line-visible', 'line', 60, 60, 180],
+    ['box-safe', 'box', 3, 3, 0],
+    ['survival-visible', 'survival', 0.25, 25, 0]
+  ])('independent major interval transition %s %s %s preserves native bounds and flags', async (file, component, step, nativeStep, anchor) => {
+    const raw = await readGraphBinary('axis-major-spacing-' + file + '.prism');
+    const { prismBinary, prismCodec } = window.Shared;
+    const source = prismBinary.parseOuter(raw);
+    const locations = prismBinary.locateAxisNumericFields(source).y.range;
+    const path = component === 'box' ? '/payload/config/axis/tickInterval/y' : '/payload/config/axis/tickIntervalY';
+    const options = { component, sourceFormat: 'prism' };
+    const after = prismCodec.patchAxisNumericFields(raw, [{ path, baseline: null, value: step }], options).after;
+    const parsed = prismBinary.parseOuter(after);
+    expect(prismBinary.extractAxisRanges(parsed).primaryY).toEqual({
+      ...prismBinary.extractAxisRanges(source).primaryY, majorTickInterval: nativeStep, tickStart: anchor
+    });
+    expect(prismBinary.extractAxisSemantics(parsed).primaryY.majorTickSpacing).toEqual({ mode: 'explicit' });
+    expect(prismBinary.locateAxisNumericFields(parsed).y.range.settingsFlags.value).toBe(1);
+    const expected = new Uint8Array(raw);
+    const view = new DataView(expected.buffer);
+    view.setFloat64(locations.interval.offset, nativeStep, true);
+    view.setFloat64(locations.tickStart.offset, anchor, true);
+    view.setUint16(locations.settingsFlags.offset, 1, true);
+    expect(after).toEqual(expected);
+    expect(() => prismCodec.patchAxisNumericFields(raw, [{ path, baseline: nativeStep, value: step }], options))
+      .toThrow('independently qualified axis inverse');
+  });
+
+  test('independent major interval refuses a nonaligned default origin or simultaneous bound edit', async () => {
+    const { prismCodec } = window.Shared;
+    const raw = await readGraphBinary('axis-major-spacing-line-visible.prism');
+    const options = { component: 'line', sourceFormat: 'prism' };
+    const interval = '/payload/config/axis/tickIntervalY';
+    expect(() => prismCodec.patchAxisNumericFields(raw, [{ path: interval, baseline: null, value: 70 }], options))
+      .toThrow('independently qualified axis inverse');
+    expect(() => prismCodec.patchAxisNumericFields(raw, [
+      { path: interval, baseline: null, value: 60 },
+      { path: '/payload/config/yMax', baseline: 420, value: 480 }
+    ], options)).toThrow('independently qualified axis inverse');
+  });
+
+  test.each(['x', 'y'])('independent tick origin on fixed spacing refuses the unqualified %s inverse', async axis => {
+    const raw = await readGraphBinary('axis-major-spacing-fixed.prism');
+    const { prismCodec } = window.Shared;
+    const options = { component: 'scatter', sourceFormat: 'prism' };
+    const path = '/payload/config/axis/tickStart' + axis.toUpperCase();
+    const baseline = prismCodec.readAxisNumericBaseline(raw, path, options);
+    expect(baseline.found).toBe(true);
+    expect(() => prismCodec.patchAxisNumericFields(raw, [{ path, baseline: baseline.value, value: 1 }], options))
+      .toThrow('independent tick origin requires an independently qualified axis inverse');
+  });
+
+  test.each([
+    ['box-visible', 'box', 3],
+    ['stale', 'scatter', 15],
+    ['line-visible', 'line', 90]
+  ])('independent major interval refuses an unqualified automatic minor lattice %s', async (file, component, step) => {
+    const raw = await readGraphBinary('axis-major-spacing-' + file + '.prism');
+    const path = component === 'box' ? '/payload/config/axis/tickInterval/y' : '/payload/config/axis/tickIntervalY';
+    expect(() => window.Shared.prismCodec.patchAxisNumericFields(raw, [{ path, baseline: null, value: step }],
+      { component, sourceFormat: 'prism' })).toThrow('automatic minor tick subdivisions require an independently qualified axis inverse');
+  });
+
+  for (const [name, sourceName, component, step, count] of [
+    ['scatter-four', 'axis-minor-auto-zero', 'scatter', 15, 4],
+    ['scatter-nine', 'axis-minor-auto-zero', 'scatter', 20, 9],
+    ['box-zero', 'axis-minor-auto-four', 'box', 1, 0],
+    ['scatter-width-four', 'axis-minor-mode5-zero-ui-resaved', 'scatter', 15, 4],
+    ['box-width-zero', 'axis-minor-mode5-four-ui-resaved', 'box', 1, 0],
+    ['line-nine', 'axis-minor-lattice-line-aligned-source', 'line', 90, 9]
+  ]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `independent interval inverse recomputes imported automatic minor authority (${name})`, async () => {
+        const read = async file => {
+          const bytes = fs.readFileSync(path.join(process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR, file + '.prism'));
+          const zip = await JSZip.loadAsync(bytes, { checkCRC32: true });
+          const doc = JSON.parse(await zip.file('document.json').async('string'));
+          return zip.file(`graphs/${doc.sheets.graphs[0]}/data.bin`).async('uint8array');
+        };
+        const raw = await read(sourceName);
+        const oracle = await read('axis-minor-lattice-' + name + '-native');
+        const { prismBinary: reader, prismCodec: codec } = window.Shared;
+        const original = reader.parseOuter(raw);
+        const range = reader.extractAxisRanges(original).primaryY;
+        const target = reader.parseOuter(oracle);
+        const expected = new Uint8Array(raw);
+        const view = new DataView(expected.buffer);
+        const locations = reader.locateAxisNumericFields(original).y.range;
+        const minor = reader.locateAxisMinorTickFields(original, 'primaryY');
+        view.setFloat64(locations.interval.offset, step, true);
+        view.setUint16(minor.countOffset, count ? count + 1 : 0, true);
+        const pathName = component === 'box' ? '/payload/config/axis/tickInterval/y' : '/payload/config/axis/tickIntervalY';
+        const options = { component, sourceFormat: 'prism' };
+        const edit = { path: pathName, baseline: range.majorTickInterval, value: step, minorDensityAuthority: 'automatic' };
+        const after = codec.patchAxisNumericFields(raw, [edit], options).after;
+        const parsed = reader.parseOuter(after);
+        expect(after).toEqual(expected);
+        expect(reader.extractAxisRanges(parsed).primaryY).toEqual(reader.extractAxisRanges(target).primaryY);
+        expect(reader.extractAxisSemantics(parsed).primaryY.minorTickDensity)
+          .toEqual({ mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: count });
+        expect(reader.extractAxisSemantics(parsed).primaryY.minorTickDensity)
+          .toEqual(reader.extractAxisSemantics(target).primaryY.minorTickDensity);
+        expect(reader.locateAxisMinorTickFields(parsed, 'primaryY').modeFlags).toBe(minor.modeFlags);
+        expect(codec.patchAxisNumericFields(after, [{ ...edit, baseline: step }], options).after).toEqual(after);
+        expect(() => codec.patchAxisNumericFields(raw, [{ path: pathName, baseline: range.majorTickInterval, value: step }], options))
+          .toThrow('automatic minor tick subdivisions require an independently qualified axis inverse');
+        expect(() => codec.patchAxisNumericFields(raw, [edit, { path: '/payload/config/yMax', baseline: range.max, value: range.max + 1 }], options))
+          .toThrow('independently qualified axis inverse');
+        expect(raw).not.toEqual(after);
+      });
+  }
+
   test.each([
     ['individual-baseline-flipped.prism', 'strip'],
     ['individual-baseline-bar-flipped.prism', 'bar'],
@@ -2342,6 +2939,11 @@ describe('Prism source-preserving writer candidate', () => {
     expect(classify('/payload/config/prismXYPresentation/0')).toMatchObject({
       id: 'graph-style', writer: 'patchGraphStyleFields'
     });
+    expect(classify('/payload/config/legendText/occurrence')).toMatchObject({
+      id:'legend-text',writer:'patchLegendTextFields',baselineReader:'readLegendTextBaseline'
+    });
+    expect(classify('/payload/config/legendText/occurrence/mode')).toBeNull();
+    expect(classify('/payload/config/legendText/occurrence/text')).toBeNull();
     expect(classify('/payload/config/seriesStyles/Control/markerFill')).toMatchObject({
       id: 'graph-style', baselineReader: 'readGraphStyleBaseline'
     });
@@ -2989,6 +3591,37 @@ describe('Prism source-preserving writer candidate', () => {
     const edited = await window.Shared.prismWriter.preflight(options);
     expect(edited.available).toBe(false);
     expect(edited.changes[0].paths).toContain('/payload/config/fill');
+  });
+
+  test('preflight validates each archive once and preserves the exact original for a no-op',async()=>{
+    const item=await makeBinding(sourceBytes);
+    const doc=window.Shared.prismDocument,writer=window.Shared.prismWriter;
+    const original=sourceBytes.slice();
+    const options={sourceBytes,descriptor:{baselineHash:await doc.sha256(sourceBytes)},
+      bindings:[{tab:{id:'box-archive-validation',title:item.metadata.title,type:'box',
+        payload:item.payload,layout:item.layout,uiState:null},binding:item.binding}]};
+    const spy=jest.spyOn(JSZip,'loadAsync');
+    try{
+      const noChange=await writer.preflight(options);
+      expect(noChange).toMatchObject({available:true,status:'no-change'});
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][1]).toMatchObject({checkCRC32:true,createFolders:false});
+      expect(noChange.candidateBytes).toEqual(original);
+      spy.mockClear();
+      item.payload.config.axis.strokeWidth=graphitixPixels(3);
+      const candidate=await writer.preflight(options);
+      expect(candidate).toMatchObject({available:true,status:'candidate'});
+      expect(spy).toHaveBeenCalledTimes(2);
+      expect(spy.mock.calls.every(([,opts])=>opts.checkCRC32===true&&opts.createFolders===false)).toBe(true);
+      expect(sourceBytes).toEqual(original);
+      const output=await JSZip.loadAsync(candidate.candidateBytes,{checkCRC32:true});
+      const names=z=>Object.keys(z.files).filter(n=>!z.files[n].dir).sort();
+      expect(names(output)).toEqual(names(item.zip));
+      const changed=new Set(candidate.patches.map(p=>p.name));
+      for(const name of names(output).filter(n=>!changed.has(n))){
+        expect((await output.file(name).async('nodebuffer')).equals(await item.zip.file(name).async('nodebuffer'))).toBe(true);
+      }
+    }finally{spy.mockRestore();}
   });
 
   test('extrapolates the Prism axis-width equation for fractional widths', async () => {
@@ -4352,8 +4985,9 @@ describe('Prism source-preserving writer candidate', () => {
     expect(mirrors(patched)).toEqual(mirrors(native.graphBinary));
   });
 
-  async function graphStyleFixture(name, component, graphType = component) {
-    const source = new Uint8Array(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled', `${name}.prism`)));
+  async function graphStyleFixture(name, component, graphType = component,
+    directory = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled')) {
+    const source = new Uint8Array(fs.readFileSync(path.join(directory, `${name}.prism`)));
     const item = await makeBinding(source);
     const reader = window.Shared.prismBinary;
     const info = await reader.inspect(item.graphBinary, bytes => pako.inflate(bytes));
@@ -4443,6 +5077,825 @@ describe('Prism source-preserving writer candidate', () => {
     const info = await window.Shared.prismBinary.inspect(binary, bytes => pako.inflate(bytes));
     return { info, result, binary, zip };
   }
+
+  test.each([
+    ['axis-major-spacing-stale','scatter',false],
+    ['individual-baseline-boxplot','box',true]
+  ])('native preflight refuses unqualified ordinary minor policies in %s', async (name,component,nested) => {
+    const item = await graphStyleFixture(name,component);
+    const {prismDocument,prismWriter}=window.Shared;
+    const original=JSON.parse(JSON.stringify(item.payload));
+    const hash=await prismDocument.sha256(item.source);
+    const preflight=payload=>prismWriter.preflight({sourceBytes:item.source,descriptor:{baselineHash:hash},
+      bindings:[{tab:{id:'minor-policy-owner',title:item.metadata.title,type:component,payload,layout:item.layout,uiState:null},binding:item.binding}]});
+    for(const [field,value] of [['minorTickSubdivisions','auto'],['minorTickExtent','full']]){
+      const payload=JSON.parse(JSON.stringify(original));
+      const axis=payload.config.axis;
+      if(nested){
+        axis.minorTicks={...axis.minorTicks,y:true};
+        axis[field]={...axis[field],y:value};
+      }else{
+        axis.minorTicksY=true;
+        axis[field+'Y']=value;
+      }
+      const result=await preflight(payload);
+      expect(result.available).toBe(false);
+      expect(result.candidateBytes).toBeUndefined();
+      expect(result.changes.some(change=>change.guidance?.includes('Automatic minor tick count and partial edge intervals')
+        &&change.paths.includes('/payload/config/axis/'+field+(nested?'/y':'Y')))).toBe(true);
+    }
+    expect(await prismDocument.sha256(item.source)).toBe(hash);
+  });
+
+  test('native preflight refuses unqualified ordinary minor appearance', async () => {
+    const item = await graphStyleFixture('axis-major-spacing-stale', 'scatter');
+    const {prismDocument, prismWriter} = window.Shared;
+    const hash = await prismDocument.sha256(item.source);
+    for(const [field, value] of [['minorTickLengthPercentX', 55], ['minorTickStrokeX', 'axis'], ['tickLengthReferenceX', 'edge']]) {
+      const payload = JSON.parse(JSON.stringify(item.payload));
+      payload.config.axis[field] = value;
+      const result = await prismWriter.preflight({sourceBytes: item.source, descriptor: {baselineHash: hash},
+        bindings: [{tab: {id: 'minor-appearance-owner', title: item.metadata.title, type: 'scatter',
+          payload, layout: item.layout, uiState: null}, binding: item.binding}]});
+      expect(result.available).toBe(false);
+      expect(result.candidateBytes).toBeUndefined();
+      expect(result.changes.some(change => change.paths.includes('/payload/config/axis/' + field))).toBe(true);
+    }
+    expect(await prismDocument.sha256(item.source)).toBe(hash);
+  });
+
+  test.each([
+    ['axis-major-spacing-stale','scatter',false],
+    ['individual-baseline-boxplot','box',true]
+  ])('native preflight refuses unqualified automatic origin policies in %s', async (name,component,nested)=>{
+    const item=await graphStyleFixture(name,component);
+    const {prismDocument,prismWriter}=window.Shared;
+    const hash=await prismDocument.sha256(item.source);
+    for(const policy of ['zero','frame']){
+      const payload=JSON.parse(JSON.stringify(item.payload));
+      const axis=payload.config.axis;
+      if(nested) axis.tickOriginPolicy={y:policy};
+      else axis.tickOriginPolicyY=policy;
+      const result=await prismWriter.preflight({sourceBytes:item.source,descriptor:{baselineHash:hash},
+        bindings:[{tab:{id:'origin-policy-owner',title:item.metadata.title,type:component,payload,layout:item.layout,uiState:null},binding:item.binding}]});
+      expect(result.available).toBe(false);
+      expect(result.candidateBytes).toBeUndefined();
+      expect(result.changes.some(change=>change.guidance?.includes('Automatic tick alignment requires a verified native inverse')
+        &&change.paths.includes('/payload/config/axis/tickOriginPolicy'+(nested?'/y':'Y')))).toBe(true);
+    }
+    expect(await prismDocument.sha256(item.source)).toBe(hash);
+  });
+
+  // The baseline models the ordinary import projection of a verified native
+  // automatic policy. It is not a request to encode a new native policy.
+  for (const [name, component, expectedCount] of [
+    ['axis-minor-auto-zero', 'scatter', 0], ['axis-minor-auto-nine', 'line', 9]
+  ]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `native preflight retains unchanged imported automatic minor policy (${name})`, async () => {
+        const item = await graphStyleFixture(name, component, component, process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+        const { prismBinary: reader, prismDocument, prismWriter } = window.Shared;
+        const source = reader.parseOuter(item.graphBinary);
+        const range = reader.extractAxisRanges(source).primaryY;
+        Object.assign(item.payload.config, { yMin: String(range.min), yMax: String(range.max) });
+        Object.assign(item.payload.config.axis, {
+          tickIntervalY: range.majorTickInterval, tickStartY: range.tickStart,
+          minorTicksY: true, minorTickSubdivisionsY: 'auto', minorTickSpacingY: 'equal', minorTickExtentY: 'full'
+        });
+        item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+        item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+        const hash = await prismDocument.sha256(item.source);
+        const baseline = JSON.parse(JSON.stringify(item.payload));
+        const preflight = payload => prismWriter.preflight({ sourceBytes: item.source, descriptor: { baselineHash: hash },
+          bindings: [{ tab: { id: 'imported-minor-owner', title: item.metadata.title,
+            type: component, payload, layout: item.layout, uiState: null }, binding: item.binding }] });
+        const unchanged = await preflight(baseline);
+        expect(unchanged.available).toBe(true);
+        expect(unchanged.candidateBytes).toEqual(item.source);
+        const title = JSON.parse(JSON.stringify(baseline));
+        title.config.title = 'Edited title';
+        const saved = await preflight(title);
+        expect(saved.available).toBe(true);
+        const zip = await JSZip.loadAsync(saved.candidateBytes);
+        const raw = await zip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        expect(reader.extractAxisSemantics(reader.parseOuter(raw)).primaryY.minorTickDensity)
+          .toEqual({ mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: expectedCount });
+        for (const edit of [
+          payload => { payload.config.axis.minorTicksY = false; },
+          payload => { delete payload.config.axis.minorTickExtentY; },
+          payload => { payload.config.axis.minorTickSpacingY = 'logarithmic'; },
+          payload => { payload.config.yMax = String(range.max + 1); },
+          payload => { payload.config.axis.manualMaxY = range.max + 1; },
+          payload => { payload.config.axis.logEnabledY = true; },
+          payload => { payload.config.axis.logBaseY = 2; },
+
+          payload => { payload.config.axis.tickStartY = range.tickStart + 1; }
+        ]) {
+          const changed = JSON.parse(JSON.stringify(baseline));
+          edit(changed);
+          const result = await preflight(changed);
+          expect(result.available).toBe(false);
+          expect(result.candidateBytes).toBeUndefined();
+        }
+        const width = JSON.parse(JSON.stringify(baseline));
+        width.config.axis.strokeWidth = graphitixPixels(2);
+        const changedWidth = await preflight(width);
+        expect(changedWidth.available).toBe(true);
+        const widthZip = await JSZip.loadAsync(changedWidth.candidateBytes);
+        const widthRaw = await widthZip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        const widthOuter = reader.parseOuter(widthRaw);
+        expect(reader.extractAxisThickness(widthOuter).points).toBe(2);
+        expect(reader.locateAxisMinorTickFields(widthOuter, 'primaryY').modeFlags).toBe(5);
+        expect(reader.extractAxisSemantics(widthOuter).primaryY.minorTickDensity)
+          .toEqual({ mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: expectedCount });
+        // Choosing the currently observed count still changes authority.
+        const fixed = JSON.parse(JSON.stringify(baseline));
+        fixed.config.axis.minorTickSubdivisionsY = expectedCount || 3;
+        const fixedResult = await preflight(fixed);
+        expect(fixedResult.available).toBe(true);
+        const fixedZip = await JSZip.loadAsync(fixedResult.candidateBytes);
+        const fixedRaw = await fixedZip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        expect(reader.extractAxisSemantics(reader.parseOuter(fixedRaw)).primaryY.minorTickDensity)
+          .toEqual({ mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: expectedCount || 3 });
+        for (const invalid of [0, 10, 12]) {
+          const rejected = JSON.parse(JSON.stringify(baseline));
+          rejected.config.axis.minorTickSubdivisionsY = invalid;
+          const rejection = await preflight(rejected);
+          expect(rejection.available).toBe(false);
+          expect(rejection.candidateBytes).toBeUndefined();
+        }
+        if (expectedCount === 0) {
+          for (const [step, count] of [[15, 4], [20, 9]]) {
+            const sparse = JSON.parse(JSON.stringify(baseline));
+            sparse.config.axis.tickIntervalY = step;
+            const result = await preflight(sparse);
+            expect(result.available).toBe(true);
+            const candidate = await JSZip.loadAsync(result.candidateBytes);
+            const graph = await candidate.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+            expect(reader.extractAxisSemantics(reader.parseOuter(graph)).primaryY.minorTickDensity)
+              .toEqual({ mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: count });
+          }
+        }
+        const interval = JSON.parse(JSON.stringify(baseline));
+        interval.config.axis.tickIntervalY = expectedCount === 0 ? 2 : 60;
+        const changedInterval = await preflight(interval);
+        if (expectedCount === 0) {
+          // Existing independent interval inverse: dense, aligned, zero minors.
+          expect(changedInterval.available).toBe(true);
+          const candidate = await JSZip.loadAsync(changedInterval.candidateBytes);
+          const graph = await candidate.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+          expect(reader.extractAxisSemantics(reader.parseOuter(graph)).primaryY.minorTickDensity)
+            .toEqual({ mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: 0 });
+        } else {
+          expect(changedInterval.available).toBe(false);
+        }
+        expect(await prismDocument.sha256(item.source)).toBe(hash);
+      });
+  }
+
+  for (const [name, component, count] of [['scatter', 'scatter', 9], ['line', 'line', 9], ['box-width', 'box', 4]]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `native preflight switches full-edge minor count authority both ways (${name})`, async () => {
+        const { prismBinary: reader, prismDocument, prismWriter } = window.Shared;
+        const directory = process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR;
+        for (const [variant, sourceCount, next, observed] of [['auto-resaved', 'auto', 3, 3], ['explicit-resaved', 3, 'auto', count]]) {
+          const item = await graphStyleFixture(`axis-minor-policy-${name}-${variant}`, component, component, directory);
+          const original = reader.parseOuter(item.graphBinary);
+          const range = reader.extractAxisRanges(original).primaryY;
+          const fields = { tickInterval: range.majorTickInterval, tickStart: range.tickStart, minorTicks: true,
+            minorTickSubdivisions: sourceCount, minorTickSpacing: 'equal', minorTickExtent: 'full' };
+          Object.assign(item.payload.config, { yMin: String(range.min), yMax: String(range.max) });
+          for (const [key, value] of Object.entries(fields)) {
+            if (component === 'box') (item.payload.config.axis[key] ||= {}).y = value;
+            else item.payload.config.axis[key + 'Y'] = value;
+          }
+          item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+          item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+          const hash = await prismDocument.sha256(item.source);
+          const preflight = payload => prismWriter.preflight({ sourceBytes: item.source, descriptor: { baselineHash: hash },
+            bindings: [{ tab: { id: 'minor-policy-owner', title: item.metadata.title, type: component, payload, layout: item.layout, uiState: null }, binding: item.binding }] });
+          const baseline = JSON.parse(JSON.stringify(item.payload));
+          const unchanged = await preflight(baseline);
+          expect(unchanged.available).toBe(true);
+          expect(unchanged.candidateBytes).toEqual(item.source);
+          const changed = JSON.parse(JSON.stringify(baseline));
+          if (component === 'box') changed.config.axis.minorTickSubdivisions.y = next;
+          else changed.config.axis.minorTickSubdivisionsY = next;
+          const result = await preflight(changed);
+          if (!result.available) throw Error(JSON.stringify(result));
+          const candidate = await JSZip.loadAsync(result.candidateBytes, { checkCRC32: true });
+          const raw = await candidate.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+          const parsed = reader.parseOuter(raw);
+          expect(reader.extractAxisSemantics(parsed).primaryY.minorTickDensity).toEqual(next === 'auto'
+            ? { mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: observed }
+            : { mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: observed });
+          const location = reader.locateAxisMinorTickFields(original, 'primaryY');
+          const expected = new Uint8Array(item.graphBinary);
+          const view = new DataView(expected.buffer);
+          view.setUint32(location.modeOffset, next === 'auto' ? location.modeFlags | 1 : location.modeFlags & ~1, true);
+          view.setUint16(location.countOffset, observed ? observed + 1 : 0, true);
+          expect(raw).toEqual(expected);
+          expect(reader.extractAxisRanges(parsed).primaryY).toEqual(range);
+          const removedExtent = JSON.parse(JSON.stringify(baseline));
+          if (component === 'box') delete removedExtent.config.axis.minorTickExtent.y;
+          else delete removedExtent.config.axis.minorTickExtentY;
+          expect((await preflight(removedExtent)).available).toBe(false);
+          expect(await prismDocument.sha256(item.source)).toBe(hash);
+        }
+      });
+  }
+
+  for (const [name, component, stored] of [['policy-scatter-count-12', 'scatter', 12], ['effective-line-y-10', 'line', 10], ['effective-box-y-12', 'box', 12]]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `native preflight preserves clipped stored minor count until an ordinary edit (${name})`, async () => {
+        const { prismBinary: reader, prismDocument, prismWriter, prismCodec } = window.Shared;
+        const item = await graphStyleFixture(`axis-minor-${name}-resaved`, component, component, process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+        const original = reader.parseOuter(item.graphBinary);
+        const range = reader.extractAxisRanges(original).primaryY;
+        const fields = { tickInterval: range.majorTickInterval, tickStart: range.tickStart, minorTicks: true,
+          minorTickSubdivisions: 9, minorTickSpacing: 'equal', minorTickExtent: 'full' };
+        Object.assign(item.payload.config, { yMin: String(range.min), yMax: String(range.max) });
+        const setField = (payload, key, value) => {
+          if (component === 'box') (payload.config.axis[key] ||= {}).y = value;
+          else payload.config.axis[key + 'Y'] = value;
+        };
+        for (const [key, value] of Object.entries(fields)) setField(item.payload, key, value);
+        item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+        item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+        const hash = await prismDocument.sha256(item.source);
+        const preflight = payload => prismWriter.preflight({ sourceBytes: item.source, descriptor: { baselineHash: hash },
+          bindings: [{ tab: { id: 'minor-effective-owner', title: item.metadata.title, type: component, payload, layout: item.layout, uiState: null }, binding: item.binding }] });
+        const baseline = JSON.parse(JSON.stringify(item.payload));
+        const unchanged = await preflight(baseline);
+        expect(unchanged.available).toBe(true);
+        expect(unchanged.candidateBytes).toEqual(item.source);
+        const width = JSON.parse(JSON.stringify(baseline));
+        width.config.axis.strokeWidth = graphitixPixels(3);
+        const widthResult = await preflight(width);
+        if (!widthResult.available) throw Error(JSON.stringify(widthResult));
+        const widthZip = await JSZip.loadAsync(widthResult.candidateBytes);
+        const widthRaw = await widthZip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        const widthOuter = reader.parseOuter(widthRaw);
+        expect(reader.extractAxisThickness(widthOuter).points).toBe(3);
+        expect(reader.extractAxisSemantics(widthOuter).primaryY.minorTickDensity)
+          .toEqual({ mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: 9, storedSubdivisions: stored });
+        const changed = JSON.parse(JSON.stringify(baseline));
+        setField(changed, 'minorTickSubdivisions', 3);
+        const result = await preflight(changed);
+        if (!result.available) throw Error(JSON.stringify(result));
+        const candidate = await JSZip.loadAsync(result.candidateBytes, { checkCRC32: true });
+        const raw = await candidate.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        const expected = new Uint8Array(item.graphBinary);
+        new DataView(expected.buffer).setUint16(reader.locateAxisMinorTickFields(original, 'primaryY').countOffset, 4, true);
+        expect(raw).toEqual(expected);
+        expect(reader.extractAxisSemantics(reader.parseOuter(raw)).primaryY.minorTickDensity)
+          .toEqual({ mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: 3 });
+        // The legacy inverse must not newly author a visually clipped count
+        // in a now-recognized native profile, even without the full-edge owner.
+        const pathName = '/payload/config/axis/minorTickSubdivisions' + (component === 'box' ? '/y' : 'Y');
+        expect(() => prismCodec.patchAxisNumericFields(raw, [{ path: pathName, baseline: 3, value: 12 }], { component }))
+          .toThrow('not visually representable');
+        expect(await prismDocument.sha256(item.source)).toBe(hash);
+      });
+  }
+
+  for (const [name, component, xCount, yCount] of [['scatter-x-fixed', 'scatter', 9, 3], ['line-x', 'line', 3, 3], ['scatter-width-xy', 'scatter', 3, 3], ['scatter-x-high', 'scatter', 9, 3]]) {
+    privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+      `native preflight composes independent full-edge XY count edits (${name})`, async () => {
+        const { prismBinary: reader, prismDocument, prismWriter } = window.Shared;
+        const item = await graphStyleFixture(`axis-minor-x-${name}-native`, component, component, process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+        const original = reader.parseOuter(item.graphBinary);
+        const ranges = reader.extractAxisRanges(original);
+        for (const [axis, role, count] of [['X', 'x', xCount], ['Y', 'primaryY', yCount]]) {
+          const range = ranges[role];
+          item.payload.config[axis.toLowerCase() + 'Min'] = String(range.min);
+          item.payload.config[axis.toLowerCase() + 'Max'] = String(range.max);
+          for (const [key, value] of Object.entries({ tickInterval: range.majorTickInterval, tickStart: range.tickStart,
+            minorTicks: true, minorTickSubdivisions: count, minorTickSpacing: 'equal', minorTickExtent: 'full' })) {
+            item.payload.config.axis[key + axis] = value;
+          }
+        }
+        item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+        item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+        const hash = await prismDocument.sha256(item.source);
+        const preflight = payload => prismWriter.preflight({ sourceBytes: item.source, descriptor: { baselineHash: hash },
+          bindings: [{ tab: { id: 'xy-minor-owner', title: item.metadata.title, type: component, payload, layout: item.layout, uiState: null }, binding: item.binding }] });
+        const baseline = JSON.parse(JSON.stringify(item.payload));
+        const unchanged = await preflight(baseline);
+        expect(unchanged.available).toBe(true);
+        expect(unchanged.candidateBytes).toEqual(item.source);
+        for (const changes of [{ X: 4 }, { Y: 5 }, { X: 4, Y: 5 }]) {
+          const payload = JSON.parse(JSON.stringify(baseline));
+          const expected = new Uint8Array(item.graphBinary);
+          for (const [axis, count] of Object.entries(changes)) {
+            payload.config.axis['minorTickSubdivisions' + axis] = count;
+            const loc = reader.locateAxisMinorTickFields(original, axis === 'X' ? 'x' : 'primaryY');
+            new DataView(expected.buffer).setUint16(loc.countOffset, count + 1, true);
+          }
+          const result = await preflight(payload);
+          if (!result.available) throw Error(JSON.stringify(result));
+          const zip = await JSZip.loadAsync(result.candidateBytes, { checkCRC32: true });
+          const raw = await zip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+          expect(raw).toEqual(expected);
+        }
+        const width = JSON.parse(JSON.stringify(baseline));
+        width.config.axis.strokeWidth = graphitixPixels(3);
+        const widthResult = await preflight(width);
+        if (!widthResult.available) throw Error(JSON.stringify(widthResult));
+        const widthZip = await JSZip.loadAsync(widthResult.candidateBytes);
+        const widthRaw = await widthZip.file(`graphs/${item.binding.graphId}/data.bin`).async('uint8array');
+        const after = reader.extractAxisSemantics(reader.parseOuter(widthRaw));
+        const before = reader.extractAxisSemantics(original);
+        expect(after.x.minorTickDensity).toEqual(before.x.minorTickDensity);
+        expect(after.primaryY.minorTickDensity).toEqual(before.primaryY.minorTickDensity);
+        for (const invalid of ['auto', 12]) {
+          const payload = JSON.parse(JSON.stringify(baseline));
+          payload.config.axis.minorTickSubdivisionsX = invalid;
+          expect((await preflight(payload)).available).toBe(false);
+        }
+        const rangeEdit = JSON.parse(JSON.stringify(baseline));
+        rangeEdit.config.xMax = String(ranges.x.max + 1);
+        expect((await preflight(rangeEdit)).available).toBe(false);
+      });
+  }
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'native automatic minor geometry refuses unqualified final length and stale cached density', async () => {
+      const { prismBinary: reader, prismCodec: codec } = window.Shared;
+      const read = async name => {
+        const source = fs.readFileSync(path.join(process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR, name + '.prism'));
+        const zip = await JSZip.loadAsync(source, { checkCRC32: true });
+        const doc = JSON.parse(await zip.file('document.json').async('string'));
+        return zip.file(`graphs/${doc.sheets.graphs[0]}/data.bin`).async('uint8array');
+      };
+      const raw = await read('axis-minor-lattice-scatter-nine-native');
+      const original = reader.parseOuter(raw);
+      const length = reader.extractAxisGeometry(original).y.cssPixelsAt96Dpi;
+      expect(() => codec.patchAxisNumericFields(raw, [{ path: '/layout/svgBox/dataset/cartesianAxisLengthY', value: length + 96 }],
+        { component: 'scatter' })).toThrow('qualified final-geometry transaction');
+      const stale = await read('axis-minor-auto-geometry-scatter-y-1800');
+      expect(reader.extractAxisSemantics(reader.parseOuter(stale)).primaryY.minorTickDensity.storedSubdivisions).toBe(0);
+      expect(() => codec.patchAxisNumericFields(stale, [{ path: '/payload/config/axis/minorTickSubdivisionsY',
+        baseline: 'auto', value: 3, minorDensityAuthority: 'full' }], { component: 'scatter' }))
+        .toThrow('stale automatic minor tick cache requires an independently qualified inverse');
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'native automatic X minor policy retains source authority without granting unqualified writes', async () => {
+      const { prismBinary: reader, prismDocument, prismWriter, prismCodec: codec } = window.Shared;
+      const item = await graphStyleFixture('axis-minor-auto-geometry-scatter-x-1800', 'scatter', 'scatter', process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+      const original = reader.parseOuter(item.graphBinary);
+      const ranges = reader.extractAxisRanges(original);
+      for (const [axis, role] of [['X', 'x'], ['Y', 'primaryY']]) {
+        const range = ranges[role];
+        item.payload.config[axis.toLowerCase() + 'Min'] = String(range.min);
+        item.payload.config[axis.toLowerCase() + 'Max'] = String(range.max);
+        for (const [key, value] of Object.entries({ tickInterval: range.majorTickInterval, tickStart: range.tickStart,
+          minorTicks: true, minorTickSubdivisions: 'auto', minorTickSpacing: 'equal', minorTickExtent: 'full' })) {
+          item.payload.config.axis[key + axis] = value;
+        }
+      }
+      item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+      item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+      const hash = await prismDocument.sha256(item.source);
+      const preflight = payload => prismWriter.preflight({ sourceBytes: item.source, descriptor: { baselineHash: hash },
+        bindings: [{ tab: { id: 'xy-auto-owner', title: item.metadata.title, type: 'scatter', payload,
+          layout: item.layout, uiState: null }, binding: item.binding }] });
+      const unchanged = await preflight(item.payload);
+      expect(unchanged.available).toBe(true);
+      expect(unchanged.candidateBytes).toEqual(item.source);
+      // A width-only edit in this exact geometry-dependent profile already
+      // has a native path. Future physical tick projection must preserve it.
+      const wider = JSON.parse(JSON.stringify(item.payload));
+      wider.config.axis.strokeWidth = 2.8744;
+      const widthCopy = await preflight(wider);
+      expect(widthCopy.available).toBe(true);
+      const saved = await JSZip.loadAsync(widthCopy.candidateBytes, { checkCRC32: true });
+      const member = `graphs/${item.binding.graphId}/data.bin`;
+      const after = reader.parseOuter(await saved.file(member).async('uint8array'));
+      expect(reader.extractAxisThickness(after).points).toBe(2);
+      expect(reader.extractAxisTickLengths(after)).toEqual(reader.extractAxisTickLengths(original));
+      expect(reader.extractAxisGeometry(after)).toEqual(reader.extractAxisGeometry(original));
+      for(const role of ['x', 'primaryY']) {
+        expect(reader.extractAxisSemantics(after)[role].minorTickDensity)
+          .toEqual(reader.extractAxisSemantics(original)[role].minorTickDensity);
+      }
+      for(const [name, file] of Object.entries(item.zip.files)) {
+        if(!file.dir && name !== member) expect(await saved.file(name).async('uint8array')).toEqual(await file.async('uint8array'));
+      }
+      for (const edit of [
+        payload => { payload.config.axis.minorTickSubdivisionsX = 4; },
+        payload => { payload.config.axis.tickIntervalX = 10; },
+        payload => { payload.config.xMax = '16'; }
+      ]) {
+        const payload = JSON.parse(JSON.stringify(item.payload));
+        edit(payload);
+        const result = await preflight(payload);
+        expect(result.available).toBe(false);
+        expect(result.candidateBytes).toBeUndefined();
+      }
+      expect(() => codec.patchAxisNumericFields(item.graphBinary, [{ path: '/layout/svgBox/dataset/cartesianAxisLengthX', value: 192 }],
+        { component: 'scatter' })).toThrow('qualified final-geometry transaction');
+      expect(() => codec.patchAxisNumericFields(item.graphBinary, [{ path: '/payload/config/axis/minorTickSubdivisionsX',
+        baseline: 'auto', value: 4, minorDensityAuthority: 'full' }], { component: 'scatter' })).toThrow('full-edge minor policy is not qualified');
+      expect(await prismDocument.sha256(item.source)).toBe(hash);
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'physical Scatter marker saveback requires one exact manual owner size and preserves historical nominal proofs', async () => {
+      const {prismBinary: reader, prismDocument, prismWriter} = window.Shared;
+      const item = await graphStyleFixture('scatter-6-resaved','scatter','scatter',process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+      const original = reader.parseOuter(item.graphBinary);
+      expect(reader.extractCalibratedXYMarkerProfile(original)?.component).toBe('scatter');
+      expect(item.labels).toHaveLength(1);
+      const label = item.labels[0];
+      const config = item.payload.config;
+      item.binding.sourceFormat = 'prism';
+      delete config.labelStyles[label].size;
+      Object.assign(config,{markerSizePolicy:'fixed',dotSize:'5.76',dotSizeOverrideEnabled:true,dotSizeOverrideRaw:5.76});
+      const prove = async () => {
+        item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload,item.layout,item.metadata);
+        item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+      };
+      await prove();
+      const hash = await prismDocument.sha256(item.source);
+      const preflight = async change => {
+        const payload = JSON.parse(JSON.stringify(item.payload));
+        change(payload.config);
+        return prismWriter.preflight({sourceBytes:item.source,descriptor:{baselineHash:hash},bindings:[{
+          tab:{id:'physical-scatter',title:item.metadata.title,type:'scatter',payload,layout:item.layout,uiState:null},binding:item.binding
+        }]});
+      };
+      const changeSize = (c,size) => Object.assign(c,{dotSize:String(size),dotSizeOverrideRaw:size});
+      const accepted = await preflight(c=>changeSize(c,9.6));
+      if(!accepted.available) throw new Error(JSON.stringify(accepted.changes));
+      const zip = await JSZip.loadAsync(accepted.candidateBytes,{checkCRC32:true});
+      const member = `graphs/${item.binding.graphId}/data.bin`;
+      const expected = original.bytes.slice();
+      const view = new DataView(expected.buffer,expected.byteOffset,expected.byteLength);
+      for(const field of Object.values(reader.locateSeriesStyleFields(original))){
+        view.setUint8(field.symbolSize.offset,10);
+        view.setUint8(field.plotRecordStart+62,10);
+        view.setFloat32(field.explicitSymbolSize.offset,10,true);
+      }
+      expect(await zip.file(member).async('uint8array')).toEqual(expected);
+      for(const [name,file] of Object.entries(item.zip.files)){
+        if(!file.dir && name!==member) expect(await zip.file(name).async('uint8array')).toEqual(await file.async('uint8array'));
+      }
+      for(const change of [
+        c=>changeSize(c,9.61),
+        c=>{c.dotSizeOverrideRaw=9.6;},
+        c=>{c.dotSize='9.6';},
+        c=>{changeSize(c,9.6);c.dotSizeOverrideEnabled=false;},
+        c=>{changeSize(c,9.6);c.labelStyles[label].size=2.88;},
+        c=>{c.labelStyles[label].size=9.6;},
+        c=>{delete c.markerSizePolicy;changeSize(c,9.6);}
+      ]){
+        const rejected=await preflight(change);
+        expect(rejected.available).toBe(false);
+        expect(rejected.candidateBytes).toBeUndefined();
+      }
+      delete config.markerSizePolicy;
+      delete config.dotSizeOverrideEnabled;
+      delete config.dotSizeOverrideRaw;
+      config.dotSize='6';
+      config.labelStyles[label].size=6;
+      await prove();
+      const legacy=await preflight(c=>{c.labelStyles[label].size=7;});
+      if(!legacy.available) throw new Error(JSON.stringify(legacy.changes));
+      const legacyZip=await JSZip.loadAsync(legacy.candidateBytes,{checkCRC32:true});
+      const legacyOuter=reader.parseOuter(await legacyZip.file(member).async('uint8array'));
+      expect(reader.extractSeriesStyles(legacyOuter,null)[0].symbolSize).toBe(7);
+      expect(reader.extractCalibratedXYMarkerProfile(legacyOuter)).toBeNull();
+      const unqualified=await preflight(c=>{c.dotSizeOverrideRaw=7;});
+      expect(unqualified.available).toBe(false);
+      expect(await prismDocument.sha256(item.source)).toBe(hash);
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'calibrated native marker recognition rejects automatic width, size, mismatched mirrors and unsupported nominal choices', async () => {
+      const {prismBinary: reader, prismCapabilities: capabilities} = window.Shared;
+      for(const type of ['line','scatter']){
+        const item=await graphStyleFixture(type+'-3-resaved',type,type,process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+        const outer=reader.parseOuter(item.graphBinary);
+        const profile=reader.extractCalibratedXYMarkerProfile(outer);
+        expect(profile.component).toBe(type);
+        expect(profile.series.every(s=>s.nominal===3)).toBe(true);
+        const field=Object.values(reader.locateSeriesStyleFields(outer))[0];
+        for(const modify of [
+          d=>d.setFloat32(field.explicitSymbolSize.offset,-3,true),
+          d=>d.setUint8(field.symbolSize.offset,6),
+          d=>d.setUint8(field.plotRecordStart+62,6),
+          d=>{d.setFloat32(field.explicitSymbolSize.offset,7,true);d.setUint8(field.symbolSize.offset,7);d.setUint8(field.plotRecordStart+62,7);},
+          ...(type==='line'?[d=>d.setFloat32(field.styleRecordStart+261,-12,true)]:[])
+        ]){
+          const bytes=outer.bytes.slice();
+          modify(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength));
+          expect(reader.extractCalibratedXYMarkerProfile(reader.parseOuter(bytes))).toBeNull();
+        }
+      }
+      for(const [nominal,radius] of [[3,2.88],[6,5.76],[10,9.6]]){
+        expect(capabilities.projectCalibratedXYMarkerRadius(nominal)).toBe(radius);
+        expect(capabilities.invertCalibratedXYMarkerRadius(radius)).toBe(nominal);
+      }
+      expect(capabilities.projectCalibratedXYMarkerRadius(7)).toBeNull();
+      expect(capabilities.invertCalibratedXYMarkerRadius(9.61)).toBeNull();
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'calibrated physical XY tick paint retains the native width inverse and rejects unqualified edits', async () => {
+      const {prismBinary: reader, prismCapabilities: capabilities, prismDocument, prismWriter} = window.Shared;
+      const item = await graphStyleFixture('axis-minor-auto-geometry-scatter-x-1800', 'scatter', 'scatter', process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+      const original = reader.parseOuter(item.graphBinary);
+      const profile = reader.extractCalibratedXYTickPaintProfile(original);
+      expect(profile).toEqual({strokeUnits: 12, codes: {x: 3, y: 3}});
+      const paint = capabilities.projectCalibratedXYTickPaint(profile);
+      expect(paint.strokeWidth).toBe(1.92);
+      for(const [axis, role] of [['x', 'x'], ['y', 'primaryY']]){
+        const suffix = axis.toUpperCase();
+        const range = reader.extractAxisRanges(original)[role];
+        Object.assign(item.payload.config, {[axis + 'Min']: String(range.min), [axis + 'Max']: String(range.max)});
+        Object.assign(item.payload.config.axis, Object.fromEntries(Object.entries({
+          tickInterval: range.majorTickInterval, tickStart: range.tickStart, minorTicks: true,
+          minorTickSubdivisions: 'auto', minorTickSpacing: 'equal', minorTickExtent: 'full', ...paint[axis]
+        }).map(([key, value]) => [key + suffix, value])));
+      }
+      item.payload.config.axis.strokeWidth = paint.strokeWidth;
+      require('../../js/shared/cartesianAxisPresentation.js');
+      item.payload.config.axisPresentation2d = window.Shared.cartesianAxisPresentation.normalize(reader.extractCartesianAxisPresentation(original));
+      item.payload.config.axisPresentation2d.scaleBars.endCaps = false;
+      item.binding.sourceFormat = 'prism';
+      item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+      item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+      const hash = await prismDocument.sha256(item.source);
+      const preflight = payload => prismWriter.preflight({sourceBytes: item.source, descriptor: {baselineHash: hash},
+        bindings: [{tab: {id: 'xy-physical-owner', title: item.metadata.title, type: 'scatter', payload,
+          layout: item.layout, uiState: null}, binding: item.binding}]});
+      const unchanged = await preflight(item.payload);
+      if(!unchanged.available) throw new Error(JSON.stringify(unchanged.changes));
+      expect(unchanged.available).toBe(true);
+      expect(unchanged.candidateBytes).toEqual(item.source);
+      const wider = JSON.parse(JSON.stringify(item.payload));
+      wider.config.axis.strokeWidth = 2.88;
+      const result = await preflight(wider);
+      expect(result.available).toBe(true);
+      const zip = await JSZip.loadAsync(result.candidateBytes, {checkCRC32: true});
+      const member = `graphs/${item.binding.graphId}/data.bin`;
+      const after = reader.parseOuter(await zip.file(member).async('uint8array'));
+      expect(reader.extractCalibratedXYTickPaintProfile(after)).toEqual({strokeUnits: 18, codes: {x: 3, y: 3}});
+      expect(reader.extractAxisThickness(after).points).toBe(2);
+      expect(reader.extractAxisGeometry(after)).toEqual(reader.extractAxisGeometry(original));
+      expect(reader.extractAxisTickLengths(after)).toEqual(reader.extractAxisTickLengths(original));
+      for(const role of ['x', 'primaryY']){
+        expect(reader.extractAxisSemantics(after)[role].minorTickDensity).toEqual(reader.extractAxisSemantics(original)[role].minorTickDensity);
+      }
+      for(const [name, file] of Object.entries(item.zip.files)){
+        if(!file.dir && name !== member) expect(await zip.file(name).async('uint8array')).toEqual(await file.async('uint8array'));
+      }
+      for(const [edit, check] of [
+        [p => Object.assign(p.config.axis,{majorTickLengthX:9.6,minorTickLengthPercentX:50}),
+          o => expect(reader.extractCalibratedXYTickPaintProfile(o)).toEqual({strokeUnits:12,codes:{x:4,y:3}})],
+        [p => {p.config.axis.minorTickSubdivisionsY=3;},
+          o => expect(reader.extractAxisSemantics(o).primaryY.minorTickDensity).toEqual({mode:'explicit',spacing:'equal',extent:'full',subdivisions:3})],
+        [p => {p.config.axis.tickIntervalY=10;},
+          o => expect(reader.extractAxisRanges(o).primaryY.majorTickInterval).toBe(10)],
+        ...['plain','mirrored','inward'].map(frame => [p => {p.config.axisPresentation2d.frameStyle=frame; p.config.showFrame=true;},
+          o => expect(reader.extractCartesianAxisPresentation(o).frameStyle).toBe(frame)]),
+        ...['x','y','neither'].map(visibility => [p => {p.config.axisPresentation2d.axisVisibility=visibility;},
+          o => expect(reader.extractCartesianAxisPresentation(o).axisVisibility).toBe(visibility)])
+      ]){
+        const payload=JSON.parse(JSON.stringify(item.payload));
+        edit(payload);
+        const candidate=await preflight(payload);
+        if(!candidate.available) throw new Error(JSON.stringify(candidate.changes || candidate.reason));
+        const copy=await JSZip.loadAsync(candidate.candidateBytes,{checkCRC32:true});
+        const outer=reader.parseOuter(await copy.file(member).async('uint8array'));
+        expect(reader.extractCalibratedXYTickPaintProfile(outer)).not.toBeNull();
+        check(outer);
+        for(const [name,file] of Object.entries(item.zip.files)){
+          if(!file.dir && name!==member) expect(await copy.file(name).async('uint8array')).toEqual(await file.async('uint8array'));
+        }
+      }
+      for(const patch of [{strokeWidth: 1.44}, {strokeWidth: 2.8744}, {majorTickLengthX: 9.6},
+        {minorTickLengthPercentX: 50}, {tickLengthReferenceX: null}, {minorTickStrokeX: null}]){
+        const payload = JSON.parse(JSON.stringify(item.payload));
+        Object.assign(payload.config.axis, patch);
+        const refused = await preflight(payload);
+        expect(refused.available).toBe(false);
+        expect(refused.candidateBytes).toBeUndefined();
+      }
+      // Independent native scale-bar bits are meaningful with both axes hidden.
+      const {prismCodec: codec} = window.Shared;
+      const barPath = '/payload/config/axisPresentation2d/scaleBars/';
+      const visibilityPath = '/payload/config/axisPresentation2d/axisVisibility';
+      const options = { component: 'scatter', sourceFormat: 'prism' };
+      const base = [{path:visibilityPath,baseline:'both',value:'neither'},
+        {path:barPath+'enabled',baseline:false,value:true}];
+      for(const axis of ['x','y']){
+        const payload=JSON.parse(JSON.stringify(item.payload));
+        payload.config.axisPresentation2d.axisVisibility='neither';
+        payload.config.axisPresentation2d.scaleBars={enabled:true,axes:axis,endCaps:false};
+        const result=await preflight(payload);
+        if(!result.available) throw new Error(JSON.stringify(result.changes));
+        const archive=await JSZip.loadAsync(result.candidateBytes,{checkCRC32:true});
+        const bytes=await archive.file(member).async('uint8array');
+        expect(reader.extractCartesianAxisPresentation(reader.parseOuter(bytes)))
+          .toEqual({frameStyle:'none',axisVisibility:'neither',scaleBars:{enabled:true,axes:axis}});
+        const header=original.records.find(r=>r.type===0x0013&&r.size===48&&r.depth===2);
+        expect([...bytes.keys()].filter(i=>bytes[i]!==item.graphBinary[i])).toEqual([header.start+29]);
+        expect(codec.readAxisNumericBaseline(bytes,barPath+'axes',options)).toEqual({found:true,value:axis});
+        const both=codec.patchAxisNumericFields(bytes,[{path:barPath+'axes',baseline:axis,value:null}],options).after;
+        expect(reader.extractCartesianAxisPresentation(reader.parseOuter(both)).scaleBars).toEqual({enabled:true});
+        expect(()=>codec.patchAxisNumericFields(item.graphBinary,[...base,{path:barPath+'axes',value:axis}],{...options,sourceFormat:'pzfx'})).toThrow('qualified continuous XY');
+        delete payload.config.axisPresentation2d.scaleBars.endCaps;
+        expect((await preflight(payload)).available).toBe(false);
+      }
+      expect(await prismDocument.sha256(item.source)).toBe(hash);
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'physical axis title references use a signed native lattice and refuse unsupported appearance changes', async () => {
+      const {prismBinary: reader, prismCodec: codec, prismDocument, prismWriter} = window.Shared;
+      const item=await graphStyleFixture('axis-title-distance-source','scatter','scatter',process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR);
+      const options={component:'scatter',sourceFormat:'prism',formatVersion:'1-2-0'};
+      const outer=reader.parseOuter(item.graphBinary);
+      const fields=['xLabel','yLabel'].map(role=>({role,path:`/payload/config/labelPositions/${role}`,located:reader.locateAxisTitleDistance(outer,role)}));
+      const original=Object.fromEntries(fields.map(({role,located})=>[role,located.value]));
+      expect(original).toEqual({xLabel:{mode:'distance',reference:'outer-edge',distancePx:32.64},yLabel:{mode:'distance',reference:'center',distancePx:34.08}});
+      const edits=fields.map(({role,path,located},i)=>({path,baseline:located.value,value:{...located.value,distancePx:[38.56,40.96][i]}}));
+      const result=codec.patchNativeFieldContracts(item.graphBinary,edits,options);
+      for(const edit of edits) expect(codec.readNativeFieldBaseline(result.after,edit.path,options)).toEqual({found:true,value:edit.value});
+      const permitted=new Set(fields.flatMap(({located})=>[located.field.offset,located.field.offset+1]));
+      expect([...result.after.keys()].filter(i=>result.after[i]!==item.graphBinary[i]).every(i=>permitted.has(i))).toBe(true);
+      const x=edits[0];
+      for(const value of [null,{...x.value,reference:'center'},{...x.value,distancePx:38.57},{...x.value,distancePx:Infinity},{...x.value,extra:true}]){
+        expect(()=>codec.patchNativeFieldContracts(item.graphBinary,[{...x,value}],options)).toThrow('verified physical reference');
+      }
+      expect(()=>codec.patchNativeFieldContracts(item.graphBinary,[x],{...options,sourceFormat:'pzfx'})).toThrow('profile');
+      expect(()=>codec.patchNativeFieldContracts(item.graphBinary,[x],{...options,formatVersion:'1-1-0'})).toThrow('profile');
+      expect(()=>codec.patchNativeFieldContracts(item.graphBinary,[x],{...options,component:'box'})).toThrow('profile');
+      item.binding.sourceFormat='prism';
+      item.payload.config.labelPositions=original;
+      require('../../js/shared/cartesianAxisPresentation.js');
+      item.payload.config.axisPresentation2d=window.Shared.cartesianAxisPresentation.normalize(reader.extractCartesianAxisPresentation(outer));
+      item.binding.savebackProof=await prismDocument.createSavebackProof(item.payload,item.layout,item.metadata);
+      item.binding.savebackProof.prismGraphBinaryHash=await prismDocument.sha256(item.graphBinary);
+      const hash=await prismDocument.sha256(item.source);
+      const preflight=payload=>prismWriter.preflight({sourceBytes:item.source,descriptor:{baselineHash:hash},bindings:[{tab:{id:'title-owner',title:item.metadata.title,type:'scatter',payload,layout:item.layout,uiState:null},binding:item.binding}]});
+      for(const change of [payload=>{payload.config.labelPositions.xLabel=null;},payload=>{payload.config.labelPositions.xLabel={...original.xLabel,distancePx:38.57};},payload=>{payload.config.axisPresentation2d.scaleBars.position={xPx:-24,yPx:20};}]){
+        const payload=JSON.parse(JSON.stringify(item.payload)); change(payload);
+        const refused=await preflight(payload); expect(refused.available).toBe(false); expect(refused.candidateBytes).toBeUndefined();
+      }
+      expect(await prismDocument.sha256(item.source)).toBe(hash);
+    });
+
+  privateWitnessTest(test,'GRAPHITIX_PRISM_SCALE_BAR_AUTHORITY_DIR','directory',DIRECTORY_WITNESS_REASON)(
+    'scale-bar transactions preserve source-owned objects, reject forged mirrors and retain interval authority', async()=>{
+      const {prismBinary:reader,prismCodec:codec}=window.Shared;
+      const directory=process.env.GRAPHITIX_PRISM_SCALE_BAR_AUTHORITY_DIR;
+      const field='/payload/config/axisPresentation2d/scaleBars/bars';
+      const options={component:'scatter',sourceFormat:'prism',formatVersion:'1-2-0'};
+      const raw=name=>new Uint8Array(fs.readFileSync(path.join(directory,name+'.bin')));
+      const inspect=bytes=>{
+        const outer=reader.parseOuter(bytes),tree=reader.parsePropertyTree(pako.inflate(reader.extractZvalFrame(outer).payload));
+        return {outer,tree,located:reader.locateCartesianScaleBarPlacement(outer,tree)};
+      };
+      const source=raw('prism-c02-text-geometry-20261214-bars-scatter-short-resaved');
+      const original=source.slice(),before=inspect(source);
+      expect(before.located.manualBars).toEqual({});
+      const value=inspect(raw('short-explicit-xy-moved')).located.manualBars;
+      const patch=codec.patchNativeFieldContracts(source,[{path:field,baseline:{},value}],options);
+      const after=inspect(patch.after);
+      expect(after.located.manualBars).toEqual(value);
+      expect(after.located.properties.slice(0,-2)).toEqual(before.located.properties);
+      expect(after.located.properties).toHaveLength(before.located.properties.length+2);
+      const mutable=new Set(before.located.spines.map(spine=>spine.recordOffset));
+      const objects=reader.extractGraphObjectTree(before.outer).objects;
+      const resultObjects=reader.extractGraphObjectTree(after.outer).objects;
+      const objectBytes=(outer,object)=>{
+        const start=object.recordOffset,close=outer.records.find(record=>record.offset>start&&record.type===0x4020&&record.depth===3);
+        return outer.bytes.slice(start,close.start);
+      };
+      for(const [index,object] of objects.entries())if(!mutable.has(object.recordOffset)){
+        expect(objectBytes(after.outer,resultObjects[index])).toEqual(objectBytes(before.outer,object));
+      }
+      expect(codec.patchNativeFieldContracts(patch.after,[{path:field,baseline:value,value}],options).after).toEqual(patch.after);
+      expect(source).toEqual(original);
+      // Creating explicit bars and changing the frame is one final-state
+      // transaction. The old implicit profile already owns its axis lattice;
+      // newly created geometry must use the final frame and intervals.
+      const implicitResize=codec.patchGraphGeometryFields(source,[{
+        path:'/layout/svgBox/dataset/cartesianAxisLengthY',value:208
+      }],[{path:field,baseline:{},value}],options);
+      const implicitState=inspect(implicitResize.after);
+      expect(implicitState.located.manualBars).toEqual(value);
+      expect(reader.extractAxisGeometry(implicitState.outer).y.cssPixelsAt96Dpi).toBe(208);
+      expect(reader.extractAxisSemantics(implicitState.outer)).toEqual(reader.extractAxisSemantics(before.outer));
+      expect(reader.extractAxisRanges(implicitState.outer)).toEqual(reader.extractAxisRanges(before.outer));
+      for(const [index,axis] of ['x','y'].entries()){
+        const range=reader.extractAxisRanges(implicitState.outer)[index?'primaryY':'x'];
+        const rect=implicitState.located.owners[axis].object.rectTuple[2];
+        expect(rect[index+2]-rect[index]).toBe(Math.floor(implicitState.located.frame.units[index]*range.majorTickInterval/(range.max-range.min)));
+      }
+      expect(()=>codec.patchGraphGeometryFields(source,[{path:'/layout/svgBox/dataset/cartesianAxisLengthY',value:384}],
+        [{path:field,baseline:{},value}],options)).toThrow('qualified final-geometry transaction');
+      expect(source).toEqual(original);
+      const moved=raw('short-explicit-x-moved'),baseline=inspect(moved).located.manualBars;
+      const forward=codec.patchNativeFieldContracts(moved,[{path:field,baseline,value}],options);
+      expect(codec.patchNativeFieldContracts(forward.after,[{path:field,baseline:value,value:baseline}],options).after).toEqual(moved);
+      const interval=inspect(raw('interval-witness-xy-interval-3-2-resaved'));
+      expect(interval.located.manualBars).toEqual(inspect(raw('interval-witness-xy-translation-resaved')).located.manualBars);
+      expect(reader.extractAxisRanges(interval.outer).x.majorTickInterval).toBe(3);
+      expect(reader.extractAxisRanges(interval.outer).primaryY.majorTickInterval).toBe(2);
+      // Changing shared axis paint must update its dependent, explicitly
+      // positioned scale-bar strokes without touching their cached lengths.
+      const strokePath='/payload/config/axis/strokeWidth';
+      const width=window.Shared.prismCapabilities.strokeWidthToCssPixels;
+      const strokeEdit={path:strokePath,baseline:width(1),value:width(2)};
+      const composed=codec.patchGraphGeometryFields(moved,[strokeEdit],[{path:field,baseline,value}],options);
+      const composedState=inspect(composed.after);
+      expect(composedState.located.manualBars).toEqual(value);
+      expect(reader.extractAxisThickness(composedState.outer).points).toBe(2);
+      expect(reader.extractAxisSemantics(composedState.outer)).toEqual(reader.extractAxisSemantics(inspect(moved).outer));
+      for(const axis of ['x','y']){
+        const owner=composedState.located.owners[axis],previous=inspect(moved).located.owners[axis];
+        const extent=rect=>rect[2]-rect[0]+rect[3]-rect[1];
+        expect(extent(owner.object.rectTuple[2])).toBe(extent(previous.object.rectTuple[2]));
+        expect(owner.strokeLocation.encodedValue).toBe(18);
+      }
+      const reverse=codec.patchGraphGeometryFields(composed.after,[{...strokeEdit,baseline:width(2),value:width(1)}],
+        [{path:field,baseline:value,value:baseline}],options);
+      // An authored thickness edit deliberately retires automatic stroke
+      // authority. The inverse must preserve every other original byte.
+      const expectedReverse=moved.slice(),reverseView=new DataView(expectedReverse.buffer);
+      for(const mode of reader.locateAxisThicknessModeRecords(inspect(moved).outer)){
+        reverseView.setUint32(mode.offset,mode.flags & ~2,true);
+      }
+      expect(reverse.after).toEqual(expectedReverse);
+      const resizePath='/layout/svgBox/dataset/cartesianAxisLengthY';
+      const resized=codec.patchGraphGeometryFields(moved,[{path:resizePath,value:208}],
+        [{path:field,baseline,value}],options);
+      const resizedState=inspect(resized.after);
+      expect(resizedState.located.manualBars).toEqual(value);
+      expect(reader.extractAxisGeometry(resizedState.outer).y.cssPixelsAt96Dpi).toBe(208);
+      expect(reader.extractAxisRanges(resizedState.outer)).toEqual(reader.extractAxisRanges(inspect(moved).outer));
+      expect(reader.extractAxisSemantics(resizedState.outer)).toEqual(reader.extractAxisSemantics(inspect(moved).outer));
+      const resizeReverse=codec.patchGraphGeometryFields(resized.after,[{path:resizePath,value:192}],
+        [{path:field,baseline:value,value:baseline}],options);
+      expect(resizeReverse.after).toEqual(moved);
+      expect(()=>codec.patchGraphGeometryFields(moved,[{path:resizePath,value:384}],[],options))
+        .toThrow('qualified final-geometry transaction');
+      for(const mutate of [
+        (view,owner)=>view.setUint16(owner.parent.start+26,0,true),
+        (view,owner)=>view.setInt32(owner.layout.start+48,123,true),
+        (view,owner)=>view.setInt32(owner.layout.start+76,123,true),
+        (view,owner)=>view.setUint8(owner.stroke.start+12,0)
+      ]){
+        const forged=patch.after.slice(),owner=after.located.owners.y;
+        mutate(new DataView(forged.buffer),owner);
+        expect(codec.readNativeFieldBaseline(forged,field,options)).toEqual({found:false});
+        expect(()=>codec.patchNativeFieldContracts(forged,[{path:field,value}],options)).toThrow('profile');
+        expect(()=>codec.patchGraphGeometryFields(forged,[strokeEdit],[],options)).toThrow('ownership');
+      }
+      const swapped=new Map(after.tree),rows=after.located.properties.slice();
+      [rows[rows.length-2],rows[rows.length-1]]=[rows[rows.length-1],rows[rows.length-2]];
+      swapped.set('SEDObject_Array',rows);
+      expect(codec.readNativeFieldBaseline(codec.replacePropertyTree(patch.after,swapped).after,field,options)).toEqual({found:false});
+      expect(()=>codec.patchNativeFieldContracts(source,[{path:field,baseline:value,value}],options)).toThrow('baseline');
+      for(const invalid of [{x:{length:5}},{x:{anchor:{xPx:-67.51,yPx:65.28}}},{z:{anchor:{xPx:0,yPx:0}}}]){
+        expect(()=>codec.patchNativeFieldContracts(source,[{path:field,baseline:{},value:invalid}],options)).toThrow();
+      }
+    });
+
+  test('native preflight refuses a retired automatic major spacing observation', async () => {
+    const item = await graphStyleFixture('axis-major-spacing-stale', 'scatter');
+    Object.assign(item.payload.config, { yMin: '0', yMax: '30' });
+    Object.assign(item.payload.config.axis, {
+      tickIntervalY: null, tickStartY: null,
+      autoRangeHintY: { min: null, max: null, logBase: 0, tickInterval: 10, tickStart: 0 }
+    });
+    const { prismDocument, prismWriter } = window.Shared;
+    item.binding.savebackProof = await prismDocument.createSavebackProof(item.payload, item.layout, item.metadata);
+    item.binding.savebackProof.prismGraphBinaryHash = await prismDocument.sha256(item.graphBinary);
+    const preflight = async () => prismWriter.preflight({ sourceBytes: item.source,
+      descriptor: { baselineHash: await prismDocument.sha256(item.source) },
+      bindings: [{ tab: { id: 'spacing-owner', title: item.metadata.title,
+        type: 'scatter', payload: item.payload, layout: item.layout, uiState: null }, binding: item.binding }] });
+    const unchanged = await preflight();
+    expect(unchanged.available).toBe(true);
+    expect(unchanged.candidateBytes).toEqual(item.source);
+    item.payload.config.axis.autoRangeHintY = null;
+    const retired = await preflight();
+    expect(retired.available).toBe(false);
+    expect(JSON.stringify(retired)).toContain('The original automatic major tick observation changed');
+    item.payload.config.axis.tickIntervalY = 5;
+    const explicit = await preflight();
+    expect(explicit.available).toBe(true);
+    const zip = await JSZip.loadAsync(explicit.candidateBytes);
+    const raw = await zip.file('graphs/' + item.binding.graphId + '/data.bin').async('uint8array');
+    expect(window.Shared.prismBinary.extractAxisSemantics(window.Shared.prismBinary.parseOuter(raw)).primaryY.majorTickSpacing)
+      .toEqual({ mode: 'explicit' });
+  });
 
   test('redundant sheet input references do not redirect a native series edit',async()=>{
     const item=await graphStyleFixture('scatter-graph','scatter');
@@ -4534,7 +5987,7 @@ describe('Prism source-preserving writer candidate', () => {
     ['GRAPHITIX_PRISM_CTG_FIXTURE', '21712ED9-0772-4576-BF76-83838543ACC8', null]
   ];
   for (const [environment, graphId, expected] of privateSeparatorFixtures) {
-    (process.env[environment] ? test : test.skip)(`categorical separator: native witness ${environment}`, async () => {
+    privateWitnessTest(test, environment, 'file', PRIVATE_WITNESS_REASON)(`categorical separator: native witness ${environment}`, async () => {
       const source = new Uint8Array(fs.readFileSync(process.env[environment]));
       const zip = await JSZip.loadAsync(source);
       const document = await readJson(zip, 'document.json');
@@ -4853,6 +6306,124 @@ describe('Prism source-preserving writer candidate', () => {
     expect(saved.info.axisPresentation.primaryY.textColor.hex).toBe('#336688');
   });
 
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
+    'writes every physical uniform connected Point style and refuses partial or contradictory targets', async()=>{
+      const zip=await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE));
+      const {prismBinary:reader,prismCodec:codec,prismCapabilities:capabilities}=window.Shared;
+      const color='/payload/config/pointPlot/connectionStyle/color';
+      const thickness='/payload/config/pointPlot/connectionStyle/thickness';
+      const ids=['D8941807-95F0-4DEC-B93A-BED478853BC4','EA14BB46-C64F-406C-8713-72CB226CF886'];
+      const read=id=>zip.file('graphs/'+id+'/data.bin').async('uint8array');
+      const inspect=bytes=>reader.inspect(bytes, data=>pako.inflate(data));
+      for(const path of [color,thickness]) expect(capabilities.classifySavePath(path).kind).toBe('native-candidate');
+      for(const id of ids){
+        const binary=await read(id),source=await inspect(binary);
+        const sheet=await readJson(zip,'graphs/'+id+'/sheet.json');
+        const options={sourceFormat:'prism',component:'box',tableFormat:'grouped',graphType:'point',
+          seriesIndices:source.seriesPlotModes.map(m=>m.dataSetIndex),graphDatasetIds:sheet.inputDataSets};
+        expect(options.seriesIndices).toHaveLength(4);
+        const edits=[{path:color,baseline:'#000000',value:'#c00000'},
+          {path:thickness,baseline:graphitixPixels(1),value:graphitixPixels(3)}];
+        for(const edit of edits) expect(codec.readGraphStyleBaseline(binary,edit.path,options)).toEqual({found:true,value:edit.baseline});
+        const patched=codec.patchGraphStyleFields(binary,edits,options).after;
+        const actual=await inspect(patched);
+        expect(actual.columnSummaryConnectionStyle).toEqual({color:'#c00000',points:3,opacity:1,pattern:'solid'});
+        expect(actual.seriesConnections).toEqual(source.seriesConnections);
+        expect(actual.seriesPlotModes).toEqual(source.seriesPlotModes);
+        const unchanged=({lineColor,plotLineThickness,plotLineThicknessCode,...rest})=>rest;
+        expect(actual.seriesStyles.map(unchanged)).toEqual(source.seriesStyles.map(unchanged));
+        for(const style of actual.seriesStyles){
+          expect(style.lineColor.hex).toBe('#c00000');
+          expect(style.plotLineThickness.points).toBe(3);
+        }
+        const records=Object.values(reader.locateSeriesStyleFields(reader.parseOuter(patched)));
+        const view=new DataView(patched.buffer,patched.byteOffset,patched.byteLength);
+        for(const record of records){
+          expect(record.lineThicknessCode.value).toBe(11);
+          expect(view.getUint8(record.styleRecordStart+145)).toBe(11);
+          expect(view.getFloat32(record.styleRecordStart+261,true)).toBe(24);
+        }
+        for(const edit of edits) expect(codec.readGraphStyleBaseline(patched,edit.path,options)).toEqual({found:true,value:edit.value});
+        expect(codec.patchGraphStyleFields(patched,edits.map(e=>({...e,baseline:e.value})),options).after).toEqual(patched);
+        expect(()=>codec.patchGraphStyleFields(binary,[{...edits[0],value:'#c0000080'}],options)).toThrow();
+        expect(()=>codec.patchGraphStyleFields(binary,[{...edits[0],baseline:'#ff0000'}],options)).toThrow();
+        const conflicted=new Uint8Array(binary);
+        const raw=Object.values(reader.locateSeriesStyleFields(reader.parseOuter(binary)))[0];
+        conflicted[raw.styleRecordStart+145]=12;
+        expect(codec.readGraphStyleBaseline(conflicted,thickness,options).found).toBe(false);
+        expect(()=>codec.patchGraphStyleFields(conflicted,edits,options)).toThrow();
+        for(const invalid of [{...options,seriesIndices:options.seriesIndices.slice(1)},
+          {...options,sourceFormat:'pzfx'},{...options,graphType:'strip'}]){
+          expect(codec.readGraphStyleBaseline(binary,color,invalid).found).toBe(false);
+          expect(()=>codec.patchGraphStyleFields(binary,edits,invalid)).toThrow();
+        }
+        const disconnected=await read('3AFE9185-8632-416D-A9D7-EC820D33EF63');
+        expect(codec.readGraphStyleBaseline(disconnected,color,options)).toEqual({found:true,value:'#000000'});
+        expect(await read(id)).toEqual(binary);
+      }
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
+    'writes bidirectional Point summary visibility and dormant style through all native mirrors',async()=>{
+      const zip=await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE));
+      const {prismBinary:reader,prismCodec:codec,prismCapabilities:capabilities}=window.Shared;
+      const path='/payload/config/pointPlot/connectSummaries';
+      const color='/payload/config/pointPlot/connectionStyle/color';
+      const width='/payload/config/pointPlot/connectionStyle/thickness';
+      expect(capabilities.classifySavePath(path).kind).toBe('native-candidate');
+      const cases=[
+        ['3AFE9185-8632-416D-A9D7-EC820D33EF63',47,false],
+        ['D8941807-95F0-4DEC-B93A-BED478853BC4',49,true],
+        ['077547E7-2227-4461-B3EC-57DC776D9867',48,false],
+        ['EA14BB46-C64F-406C-8713-72CB226CF886',50,true]
+      ];
+      const inspect=bytes=>reader.inspect(bytes,data=>pako.inflate(data));
+      const locate=bytes=>{
+        const outer=reader.parseOuter(bytes),frame=reader.extractZvalFrame(outer);
+        return reader.locateSummaryConnectionVisibility(outer,reader.parsePropertyTree(pako.inflate(frame.payload)));
+      };
+      for(const [id,subtype,enabled] of cases){
+        const binary=await zip.file('graphs/'+id+'/data.bin').async('uint8array');
+        const source=await inspect(binary),sheet=await readJson(zip,'graphs/'+id+'/sheet.json');
+        const options={sourceFormat:'prism',component:'box',tableFormat:'grouped',graphType:'point',
+          seriesIndices:source.seriesPlotModes.map(m=>m.dataSetIndex),graphDatasetIds:sheet.inputDataSets};
+        expect(source.columnSummaryConnectionEnabled).toBe(enabled);
+        expect(source.columnSummaryConnectionStyle).toEqual({color:'#000000',points:1,opacity:1,pattern:'solid'});
+        expect(codec.readGraphStyleBaseline(binary,path,options)).toEqual({found:true,value:enabled});
+        const fields=locate(binary),edit={path,baseline:enabled,value:!enabled};
+        expect(fields.plots).toHaveLength(4);
+        expect(fields.subtypeOffsets).toHaveLength(4);
+        const patched=codec.patchGraphStyleFields(binary,[edit],options).after;
+        const actual=await inspect(patched),v=new DataView(patched.buffer,patched.byteOffset,patched.byteLength);
+        for(const offset of fields.subtypeOffsets) expect(v.getUint16(offset,true)).toBe(subtype+(enabled?-2:2));
+        for(const plot of fields.plots){
+          expect(v.getUint8(plot.plotOffset)).toBe(Number(!enabled));
+          expect(v.getUint32(plot.styleOffset,true)).toBe(Number(!enabled));
+        }
+        expect(actual.columnSummaryConnectionEnabled).toBe(!enabled);
+        expect(actual.columnSummaryConnectionStyle).toEqual(source.columnSummaryConnectionStyle);
+        expect(actual.seriesStyles).toEqual(source.seriesStyles);
+        expect(actual.seriesPlotModes).toEqual(source.seriesPlotModes);
+        expect(actual.seriesConnections).toEqual(source.seriesConnections.map(c=>({...c,connectLines:!enabled})));
+        expect(codec.patchGraphStyleFields(patched,[{path,baseline:!enabled,value:enabled}],options).after).toEqual(binary);
+        const edits=[edit,{path:color,baseline:'#000000',value:'#c00000'},
+          {path:width,baseline:graphitixPixels(1),value:graphitixPixels(3)}];
+        const mixed=codec.patchGraphStyleFields(binary,edits,options).after;
+        expect(codec.patchGraphStyleFields(binary,edits.slice().reverse(),options).after).toEqual(mixed);
+        const styled=await inspect(mixed);
+        expect(styled.columnSummaryConnectionEnabled).toBe(!enabled);
+        expect(styled.columnSummaryConnectionStyle).toEqual({color:'#c00000',points:3,opacity:1,pattern:'solid'});
+        for(const offset of [...fields.subtypeOffsets,...fields.plots.flatMap(p=>[p.plotOffset,p.styleOffset])]){
+          const corrupt=new Uint8Array(binary);corrupt[offset]^=1;
+          expect(codec.readGraphStyleBaseline(corrupt,path,options).found).toBe(false);
+          expect(()=>codec.patchGraphStyleFields(corrupt,[edit],options)).toThrow();
+        }
+        expect(()=>codec.patchGraphStyleFields(binary,[{...edit,value:'true'}],options)).toThrow();
+        expect(()=>codec.patchGraphStyleFields(binary,[{...edit,baseline:!enabled}],options)).toThrow();
+        expect(()=>codec.patchGraphStyleFields(binary,[edit],{...options,seriesIndices:options.seriesIndices.slice(1)})).toThrow();
+      }
+    });
+
   test.each(['prism', 'pzfx'])('writes owned XY uncertainty width in both summary graph families (%s)', async sourceFormat => {
     const bytes=fs.readFileSync(path.join(__dirname,'..','fixtures','prism-binary','v10',
       'summary','XY-summary-baseline.'+sourceFormat));
@@ -4903,7 +6474,7 @@ describe('Prism source-preserving writer candidate', () => {
     }
   });
 
-  (process.env.GRAPHITIX_PRISM_APPEARANCE_XY_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_APPEARANCE_XY_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'writes uniform XY error widths through plot and exact style records and rejects a conflicting native mirror', async () => {
       const source = fs.readFileSync(process.env.GRAPHITIX_PRISM_APPEARANCE_XY_FIXTURE);
       const zip = await JSZip.loadAsync(source, { checkCRC32: true });
@@ -4931,7 +6502,7 @@ describe('Prism source-preserving writer candidate', () => {
       expect(() => codec.patchGraphStyleFields(binary, [{ ...edit, value: '0' }], options)).toThrow();
     });
 
-  (process.env.GRAPHITIX_PRISM_MITOTIC_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MITOTIC_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'preserves elapsed-time marks while composing width, paint, shade and generated-label typography', async () => {
       const zip = await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_MITOTIC_FIXTURE), { checkCRC32: true });
       const document = await readJson(zip, 'document.json');
@@ -4975,7 +6546,7 @@ describe('Prism source-preserving writer candidate', () => {
         .toThrow(/generated tick-label/);
     });
 
-  (process.env.GRAPHITIX_PRISM_MITOTIC_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MITOTIC_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'composes axis resize and legend placement against the same immutable source geometry', async () => {
       const zip = await JSZip.loadAsync(fs.readFileSync(process.env.GRAPHITIX_PRISM_MITOTIC_FIXTURE), {checkCRC32:true});
       const doc = await readJson(zip, 'document.json');
@@ -5005,6 +6576,67 @@ describe('Prism source-preserving writer candidate', () => {
       expect(() => codec.patchGraphGeometryFields(raw,axisEdits,[{...legend,value:{...requested,plotWidth:100}}],opts))
         .toThrow(/verified native plot frame/);
       expect(raw).toEqual(source);
+    });
+
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR', 'directory', DIRECTORY_WITNESS_REASON)(
+    'connected Line legend manual translation composes with resize and refuses inconsistent native mirrors', async () => {
+      const directory = process.env.GRAPHITIX_PRISM_MINOR_AUTHORITY_DIR;
+      const source = path.join(directory, '..', 'prism-t13-native-lut-20261216',
+        'manual-anchor-native-desktop', 'legend-anchor-chromium.prism');
+      const zip = await JSZip.loadAsync(fs.readFileSync(source), {checkCRC32: true});
+      const doc = await readJson(zip, 'document.json');
+      const graphId = '6F17C452-2A15-4927-A826-2FA3DABF89EB';
+      expect(doc.sheets.graphs).toContain(graphId);
+      const raw = await zip.file(`graphs/${graphId}/data.bin`).async('uint8array');
+      const original = raw.slice();
+      const {prismBinary: reader, prismCodec: codec} = window.Shared;
+      const options = {component:'line', sourceFormat:'prism', formatVersion:doc.formatVersion};
+      const field = '/payload/config/labelPositions/legend';
+      const placement = bytes => reader.locateLegendPlacement(reader.parseOuter(bytes));
+      const native = placement(raw);
+      expect(native.value.anchor).toBe('sample-start');
+      const sourceFrame=reader.locateCartesianFrameResize(reader.parseOuter(raw));
+      // The retained drawing cache is 5 native units taller than the axis.
+      // Axis extent and legend translation use the physical axis record,
+      // while reciprocal frame patches preserve the cache's actual tuple.
+      expect(sourceFrame.units).toEqual([2700,1800]);
+      expect(sourceFrame.rectTuple[2][3]-sourceFrame.rectTuple[2][1]).toBe(1805);
+      expect(native.value).toMatchObject({plotWidth:432,plotHeight:288});
+      expect(native.manualTranslation).toHaveLength(3);
+      expect(native.manualTranslation.every(row => row.mode === 0)).toBe(true);
+      const delta = [75, -50];
+      const requested = {...native.value, offsetX:Number((native.value.offsetX + delta[0]*native.unit).toFixed(4)),
+        offsetY:Number((native.value.offsetY + delta[1]*native.unit).toFixed(4))};
+      const edit = {path:field, baseline:native.value, value:requested};
+      const moved = codec.patchNativeFieldContracts(raw, [edit], options).after;
+      const movedNative = placement(moved);
+      expect(movedNative.value).toEqual(requested);
+      expect(movedNative.manualTranslation.map(row=>row.translation)).toEqual(
+        native.manualTranslation.map(row=>row.translation.map((value,axis)=>value+delta[axis])));
+      expect(codec.patchNativeFieldContracts(moved,[{path:field,baseline:movedNative.value,value:native.value}],options).after).toEqual(raw);
+
+      const width = native.value.plotWidth + 32;
+      const resize = [{path:'/layout/svgBox/dataset/cartesianAxisLengthX',value:width}];
+      const composed = codec.patchGraphGeometryFields(raw,resize,[{...edit,value:{...requested,plotWidth:width}}],options).after;
+      const final = placement(composed);
+      expect(final.value).toEqual({...requested,plotWidth:width});
+      expect(reader.locateCartesianFrameResize(reader.parseOuter(composed)).rectTuple).toEqual(
+        sourceFrame.rectTuple.map(rect=>[rect[0],rect[1],rect[2]+200,rect[3]]));
+      expect(final.manualTranslation.map(row=>row.translation)).toEqual(movedNative.manualTranslation.map(row=>row.translation));
+
+      // Alter only a redundant native mirror. The drawing remains readable,
+      // but it is no longer sufficient authority for a placement write.
+      for(const field of [native.manualTranslation[0].displacementFields[2].field,
+        native.manualTranslation[0].cornerFields[0].field]){
+        const malformed = raw.slice();
+        const view = new DataView(malformed.buffer,malformed.byteOffset,malformed.byteLength);
+        view.setInt32(field.offset,view.getInt32(field.offset,true)+1,true);
+        const inconsistent = placement(malformed);
+        expect(inconsistent.value).toEqual(native.value);
+        expect(inconsistent.manualTranslation).toBeNull();
+        expect(()=>codec.patchNativeFieldContracts(malformed,[edit],options)).toThrow(/verified shared manual placement profile/);
+      }
+      expect(raw).toEqual(original);
     });
 
   test('writes X tick font family through the resolved document font table', async () => {
@@ -5434,7 +7066,7 @@ describe('Prism source-preserving writer candidate', () => {
     }
   });
 
-  (process.env.GRAPHITIX_PRISM_GEL_PH_FIXTURE ? test : test.skip)(
+  privateWitnessTest(test, 'GRAPHITIX_PRISM_GEL_PH_FIXTURE', 'file', PRIVATE_WITNESS_REASON)(
     'GelComponent marker codec preserves peer plots and native writer respects container admission', async () => {
       const source = new Uint8Array(fs.readFileSync(process.env.GRAPHITIX_PRISM_GEL_PH_FIXTURE));
       const graphId = 'B267185B-5B4C-4F9F-829B-7D3F71A1F95A';
@@ -5993,6 +7625,58 @@ describe('Prism source-preserving writer candidate', () => {
       sourceDatasetIds: item.binding.datasetIds,
       seriesIndices: [0, 1]
     }).found).toBe(false);
+  });
+
+  test.each([
+    ['line-graph','line','seriesStyles','markerFill'],
+    ['scatter-graph','scatter','labelStyles','fill']
+  ])('%s writes physical group styles through their verified native plot association',async(name,component,collection,field)=>{
+    const item=await graphStyleFixture(name,component);
+    const {prismBinary,prismCodec,prismDocument}=window.Shared;
+    const original=await prismBinary.inspect(item.graphBinary,bytes=>pako.inflate(bytes));
+    const graph=await readJson(item.zip,'graphs/'+item.binding.graphId+'/sheet.json');
+    const sourceIds=(item.binding.viewDatasetIds?.length?item.binding.viewDatasetIds:item.binding.datasetIds).map(String);
+    const graphIds=graph.inputDataSets.map(String);
+    const dataSets=await Promise.all(sourceIds.map(id=>readJson(item.zip,'data/sets/'+id+'.json')));
+    const plotted=await Promise.all(graphIds.map(id=>readJson(item.zip,'data/sets/'+id+'.json')));
+    const stylesByGroup=new Map();
+    const nativeIndices=[];
+    const records=sourceIds.map((sourceId,index)=>{
+      const direct=graphIds.indexOf(sourceId);
+      const matches=plotted.map((set,n)=>String(set.title||'').trim()===String(dataSets[index].title||'').trim()?n:-1)
+        .filter(n=>n>=0);
+      const nativeIndex=direct>=0?direct:matches.length===1?matches[0]:-1;
+      const native=original.seriesStyles.find(style=>style.dataSetIndex===nativeIndex);
+      expect(native).toBeTruthy();
+      nativeIndices.push(nativeIndex);
+      stylesByGroup.set(index,item.payload.config[collection][item.labels[index]]);
+      return {role:'dataset-series',sourceId,plotObjectId:String(native.plotObjectId),order:index,index};
+    });
+    const config=item.payload.config;
+    config.prismDatasetIds=sourceIds;
+    config.prismDatasetPresentation=records;
+    config[collection]=Object.fromEntries([...stylesByGroup].map(([index,style])=>['group:'+index,style]));
+    item.binding.savebackProof=await prismDocument.createSavebackProof(item.payload,item.layout,item.metadata);
+    item.binding.savebackProof.prismGraphBinaryHash=await prismDocument.sha256(item.graphBinary);
+    const targetGroup=1,targetRecord=records[targetGroup];
+    const styleOptions={sourceFormat:'prism',component,tableFormat:'xy',dataFormat:item.binding.dataFormat,
+      sourceDatasetIds:sourceIds,graphDatasetIds:graphIds,seriesIndices:nativeIndices,
+      plotOccurrences:records,xyGroupTargets:records.map((record,sourceIndex)=>({groupIndex:sourceIndex,
+        sourceIndex,nativeIndex:nativeIndices[sourceIndex],sourceId:sourceIds[sourceIndex],plotObjectId:record.plotObjectId}))};
+    const stylePath=`/payload/config/${collection}/group:${targetGroup}/${field}`;
+    const nativeBaseline=original.seriesStyles.find(style=>style.dataSetIndex===nativeIndices[targetGroup]).symbolColor.hex;
+    expect(prismCodec.readGraphStyleBaseline(item.graphBinary,stylePath,styleOptions))
+      .toEqual({found:true,value:nativeBaseline});
+    const wrongTarget={...styleOptions,xyGroupTargets:styleOptions.xyGroupTargets.map((target,index)=>
+      index===targetGroup?{...target,plotObjectId:'unrelated-plot'}:target)};
+    expect(prismCodec.readGraphStyleBaseline(item.graphBinary,stylePath,wrongTarget).found).toBe(false);
+    const saved=await saveStyleFixture(item,edited=>{edited[collection]['group:'+targetGroup][field]='#008000';});
+    const expected=new Map(original.seriesStyles.map(style=>[style.dataSetIndex,style.symbolColor.hex]));
+    const nativeIndex=graphIds.indexOf(String(targetRecord.sourceId))>=0
+      ? graphIds.indexOf(String(targetRecord.sourceId))
+      : original.seriesStyles.find(style=>String(style.plotObjectId)===targetRecord.plotObjectId).dataSetIndex;
+    expected.set(nativeIndex,'#008000');
+    expect(new Map(saved.info.seriesStyles.map(style=>[style.dataSetIndex,style.symbolColor.hex]))).toEqual(expected);
   });
 
   test.each([['line-graph', 'line'], ['scatter-graph', 'scatter']])(

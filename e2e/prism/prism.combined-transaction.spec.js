@@ -9,6 +9,7 @@ const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { installPrismCopyProbe, exportPrismCopy } = require('../helpers/prismCopyDriver');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 const { privateWitnessUnavailable, externalFixtureUnavailable } = require('../helpers/privateWitness');
+const { legendEntriesControls } = require('../helpers/graphPresentationToolbar');
 
 const root = path.resolve(__dirname, '../../__tests__/fixtures/prism-binary/v10');
 const cases = [
@@ -81,7 +82,8 @@ async function legendAppearance(page, owner, size, color) {
   await expect(label).toBeVisible();
   await label.dispatchEvent('click');
   const controls=page.locator('.font-controls-panel[data-open="1"]');
-  await expect(controls).toHaveAttribute('data-legend-controls','1');
+  await expect(controls).toBeVisible();
+  await expect(page.locator('.font-toolbar-host--visible [data-presentation-panel="legend"]')).toBeVisible();
   const input=controls.getByRole('combobox',{name:'Font size'});
   await input.fill(String(size));
   await input.dispatchEvent('change');
@@ -645,6 +647,23 @@ for(const sourceFormat of ['prism','pzfx']){
   });
 }
 
+async function selectScatterGroupedPresentation(page, mode){
+  const controls=page.locator('#scatterPage:not([hidden]) [data-xy-uncertainty-controls]');
+  const display=controls.getByRole('combobox',{name:'Uncertainty display',exact:true});
+  await expect(display).toBeVisible();
+  if(mode==='mean'||mode==='individual'){
+    await display.selectOption(mode==='mean'?'none':'individual');
+    await expect(display).toHaveValue(mode==='mean'?'none':'individual');
+  }else{
+    await display.selectOption('bars');
+    const metric=controls.getByRole('combobox',{name:'Uncertainty type',exact:true});
+    await expect(metric).toBeVisible();
+    const value=mode==='errorbars'?'sd':mode.slice(5);
+    await metric.selectOption(value);
+    await expect(metric).toHaveValue(value);
+  }
+}
+
 for(const name of ['saveback/scatter-mixed-sem-native.prism','saveback/scatter-mixed-individual-native.prism']){
  for(const mode of ['mean','errorbars','mean-sem','mean-ci','mean-range','individual']){
   test('native Scatter grouped display '+mode+' '+name,async({page},testInfo)=>{
@@ -655,17 +674,23 @@ for(const name of ['saveback/scatter-mixed-sem-native.prism','saveback/scatter-m
     expect(owner).toBeTruthy();await activate(page,owner);
     const capture=()=>page.evaluate(()=>{const t=Main.session.getActiveTab(),c=t.payload.config;return {data:t.payload.data,showErrorBars:c.showErrorBars,showGroupedReplicatePoints:c.showGroupedReplicatePoints,presentation:c.prismDatasetPresentation,aliases:c.prismXYPresentation};});
     const before=await capture();
-    await page.locator('#scatterPlot [data-scatter-point-interaction]').first().dispatchEvent('click');
-    const select=page.locator('.scatter-grouped-mode-select:visible');
-    await expect(select).toBeVisible();
-    const previous=await select.inputValue();
-    expect(previous).not.toBe(mode);
-    await select.selectOption(mode);
     const metric=mode==='errorbars'?'mean-sd':mode;
-    await expect.poll(async()=> (await capture()).presentation.map(x=>x.xyPresentation)).toEqual(before.presentation.map(()=>metric));
+    expect(before.presentation.some(record=>record.xyPresentation!==metric)).toBe(true);
+    const hideMixedMetrics=mode==='mean'&&name==='saveback/scatter-mixed-sem-native.prism';
+    const expectedModes=hideMixedMetrics?['mean-sd','mean-sem']:before.presentation.map(()=>metric);
+    if(hideMixedMetrics){
+      expect(before.presentation.map(x=>x.xyPresentation)).toEqual(expectedModes);
+      expect(before.presentation.map(x=>x.uncertaintyVisible)).toEqual([true,true]);
+    }
+    await selectScatterGroupedPresentation(page,mode);
+    await expect.poll(async()=> (await capture()).presentation.map(x=>x.xyPresentation)).toEqual(expectedModes);
     await waitForComponentOwnerReady(page,'scatter',{expectedTabId:owner.id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
     const after=await capture();expect(after.data).toEqual(before.data);
     expect(after.presentation.map(x=>x.dataSetId||x.sourceId||x.index)).toEqual(before.presentation.map(x=>x.dataSetId||x.sourceId||x.index));
+    if(hideMixedMetrics){
+      expect(after.presentation).toEqual(before.presentation.map(record=>({...record,uncertaintyVisible:false})));
+      expect(after.aliases).toEqual(expectedModes);
+    }
     const checked=await preflight(page);
 
     expect(after.showErrorBars).toBe(!['mean','individual'].includes(metric));
@@ -688,9 +713,20 @@ for(const name of ['saveback/scatter-mixed-sem-native.prism','saveback/scatter-m
     const decoded=await page.evaluate(value=> {
       const reader=Shared.prismBinary;
       return reader.extractSeriesPlotModes(reader.parseOuter(Uint8Array.from(atob(value),c=>c.charCodeAt(0))))
-        .map(x=>x.xyPresentation);
+        .map(x=>({index:x.dataSetIndex,id:String(x.plotObjectId),mode:x.xyPresentation,visible:x.xyUncertaintyVisible}));
     },graph);
-    expect(decoded).toEqual(before.presentation.map(()=>metric));
+    if(hideMixedMetrics){
+      const originalGraph=await a.file(member).async('base64');
+      const nativeBefore=await page.evaluate(value=>{
+        const reader=Shared.prismBinary;
+        return reader.extractSeriesPlotModes(reader.parseOuter(Uint8Array.from(atob(value),c=>c.charCodeAt(0))))
+          .map(x=>({index:x.dataSetIndex,id:String(x.plotObjectId),mode:x.xyPresentation,visible:x.xyUncertaintyVisible}));
+      },originalGraph);
+      expect(nativeBefore.toSorted((x,y)=>x.index-y.index).map(x=>x.mode)).toEqual(expectedModes);
+      expect(decoded).toEqual(nativeBefore.map(record=>({...record,visible:false})));
+    }else{
+      expect(decoded.map(x=>x.mode)).toEqual(expectedModes);
+    }
     expect(await fs.readFile(file)).toEqual(original);
   });
  }
@@ -970,6 +1006,20 @@ for(const sourceFormat of ['prism','pzfx']){
     await expect(spacing).toBeVisible();
     if(!(await toggle.isChecked()))await toggle.check();
     await expect(spacing).toBeEnabled();
+    const extent=page.getByRole('combobox',{name:'Minor tick extent'});
+    await count.fill('');
+    await count.press('Tab');
+    await expect.poll(async()=> (await capture()).ticks.count).toBe('auto');
+    const refusedAuto=await preflight(page);
+    expect(refusedAuto.status).not.toBe('ready');
+    expect(JSON.stringify(refusedAuto.result)).toContain('Automatic minor tick count and partial edge intervals');
+    await count.fill(String(before.ticks.count));
+    await count.press('Tab');
+    await extent.selectOption('full');
+    const refusedExtent=await preflight(page);
+    expect(refusedExtent.status).not.toBe('ready');
+    expect(JSON.stringify(refusedExtent.result)).toContain('Automatic minor tick count and partial edge intervals');
+    await extent.selectOption('');
     const requested={enabled:true,count:before.ticks.count===8?4:8,spacing:before.ticks.spacing==='logarithmic'?'equal':'logarithmic'};
     await count.fill(String(requested.count));
     await count.dispatchEvent('change');
@@ -1043,10 +1093,8 @@ for(const sourceFormat of ['prism']){
     expect(before.tableFormat).toBe('grouped');
     expect(before.records?.length).toBeGreaterThan(0);
     expect(before.records.every(record=>record.xyPresentation==='individual')).toBe(true);
-    await panel.locator('[data-scatter-point-interaction]').first().click();
-    const select=page.locator('.scatter-grouped-mode-select:visible').last();
-    await expect(select).toHaveValue('individual');
-    await select.selectOption(selection);
+    await expect(panel.locator('[data-xy-uncertainty-controls]').getByRole('combobox',{name:'Uncertainty display',exact:true})).toHaveValue('individual');
+    await selectScatterGroupedPresentation(page,selection);
     await expect.poll(async()=> (await capture()).modes).toEqual(before.records.map(()=>mode));
     await page.keyboard.press('Escape');
     await page.keyboard.press('Escape');
@@ -1105,7 +1153,7 @@ for(const target of ['individual','individual-means']){
     expect(before.presentation.every(x=>x.xyPresentation==='mean-sd'&&x.connectLines===true&&x.uncertaintyVisible===true)).toBe(true);
     await panel.locator('path[data-line-style-role="line"]').first().dispatchEvent('click');
     const mode=page.locator('select[aria-label="Uncertainty display"]:visible');
-    await expect(mode).toHaveValue('source');await mode.selectOption(target);
+    await expect(mode).toHaveValue('bars');await mode.selectOption(target);
     const connection=target==='individual'?'replicates':'means';
     await expect.poll(async()=> (await capture()).presentation.map(x=>x.individualConnection)).toEqual(before.presentation.map(()=>connection));
     await waitForComponentOwnerReady(page,'line',{expectedTabId:owner.id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
@@ -2010,6 +2058,978 @@ test('native Histogram publishes its editable source and render without import t
 });
 
 
+test('native Histogram shorter X retains every category without data edits',async({page})=>{
+  const key='GRAPHITIX_PRISM_FREQUENCY_SOURCE_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native frequency source witness');
+  const file=process.env[key],original=await fs.readFile(file);
+  await load(page,file);
+  const source=(await owners(page)).find(t=>t.graphId==='9AD3A56D-AD19-4036-982C-5840E4D6A808');
+  await activate(page,source);
+  const panel=page.locator('#histPage');
+  const lengths=()=>panel.locator('#histPlot svg[data-cartesian-axis-length-x]').evaluate(svg=>
+    [Number(svg.dataset.cartesianAxisLengthX),Number(svg.dataset.cartesianAxisLengthY)]);
+  const before=await lengths();
+  const grip=panel.locator('#histGraphPanel .svgbox .resizer-corner');
+  await grip.hover();
+  const box=await grip.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width/2-70,box.y+box.height/2+46,{steps:10});
+  await page.mouse.up();
+  await expect.poll(async()=> (await lengths())[0]<before[0]).toBe(true);
+  const resized=await lengths();
+  const alone=await preflight(page);
+  expect(alone.status).toBe('ready');
+  expect(alone.patches.some(p=>p.kind==='graph')).toBe(true);
+  await installPrismCopyProbe(page,'shortCopy',original.toString('base64'),path.basename(file));
+  await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+  const candidate=await exportPrismCopy(page,'shortCopy');
+  const zip=await JSZip.loadAsync(candidate);
+  const reader=require('../../js/shared/prismBinary');
+  const graph=reader.parseOuter(await zip.file('graphs/'+source.graphId+'/data.bin').async('uint8array'));
+  const units=Math.round(resized[0]*600/96);
+  expect(reader.extractAxisGeometry(graph).x.storedUnits).toBe(units);
+  const doc=JSON.parse(await zip.file('document.json').async('string'));
+  expect(zip.file('analyses/'+doc.sheets.analyses[0]+'/results.json')).toBeNull();
+  const csv='data/tables/'+source.tableId+'/data.csv';
+  expect(await zip.file(csv).async('string')).toEqual(await (await JSZip.loadAsync(original)).file(csv).async('string'));
+  const out=process.env.GRAPHITIX_PRISM_FREQUENCY_MOUNTED_OUTPUT;
+  if(out) await fs.writeFile(path.join(out,'short.prism'),candidate);
+});
+
+test('native Histogram corner resize and linked observation save together',async({page},testInfo)=>{
+  const key='GRAPHITIX_PRISM_FREQUENCY_SOURCE_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native frequency source witness');
+  const file=process.env[key],original=await fs.readFile(file);
+  await load(page,file);
+  const source=(await owners(page)).find(t=>t.graphId==='9AD3A56D-AD19-4036-982C-5840E4D6A808');
+  await activate(page,source);
+  const panel=page.locator('#histPage');
+  const lengths=()=>panel.locator('#histPlot svg[data-cartesian-axis-length-x]').evaluate(svg=>
+    [Number(svg.dataset.cartesianAxisLengthX),Number(svg.dataset.cartesianAxisLengthY)]);
+  const before=await lengths();
+  const grip=panel.locator('#histGraphPanel .svgbox .resizer-corner');
+  await grip.hover();
+  const box=await grip.boundingBox();
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width/2+68,box.y+box.height/2+46,{steps:10});
+  await page.mouse.up();
+  await expect.poll(async()=> (await lengths()).every((v,i)=>v>before[i])).toBe(true);
+  const resized=await lengths();
+  const alone=await preflight(page);
+  expect(alone.status).toBe('ready');
+  expect(alone.patches.some(p=>p.kind==='graph')).toBe(true);
+  const cell=panel.locator('#histHot .ag-center-cols-container .ag-row[row-index="5"] .ag-cell[col-id="c0"]');
+  await expect(cell).toHaveText('17');
+  await cell.dblclick();
+  await cell.locator('input').fill('30');
+  await cell.locator('input').press('Enter');
+  await expect.poll(()=>page.evaluate(()=>Number(Main.session.getActiveTab().payload.data[6][0]))).toBe(30);
+  const combined=await preflight(page);
+  expect(combined.status).toBe('ready');
+  expect(await lengths()).toEqual(resized);
+  const out=process.env.GRAPHITIX_PRISM_FREQUENCY_MOUNTED_OUTPUT;
+  if(out){
+    await page.evaluate(()=>{window.showSaveFilePicker=undefined;});
+    const controls=panel.locator('#histExportControls');
+    await controls.getByRole('button',{name:'Download',exact:true}).click();
+    const download=page.waitForEvent('download');
+    await controls.getByRole('menuitem',{name:'PNG',exact:true}).click();
+    await (await download).saveAs(path.join(out,'edited.png'));
+  }
+  await installPrismCopyProbe(page,'frequencyResize',original.toString('base64'),path.basename(file));
+  await panel.getByRole('tab',{name:'General',exact:true}).click();
+  await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+  const candidate=await exportPrismCopy(page,'frequencyResize');
+  const zip=await JSZip.loadAsync(candidate,{checkCRC32:true});
+  const csv=await zip.file('data/tables/'+source.tableId+'/data.csv').async('string');
+  expect(Number(csv.split(/\r?\n/)[5])).toBe(30);
+  const reader=require('../../js/shared/prismBinary');
+  const bytes=await zip.file('graphs/'+source.graphId+'/data.bin').async('uint8array');
+  const geometry=reader.extractAxisGeometry(reader.parseOuter(bytes));
+  expect([geometry.x.storedUnits,geometry.y.storedUnits]).toEqual(resized.map(px=>Math.round(px*600/96)));
+  expect(geometry.secondaryY.storedUnits).toBe(geometry.y.storedUnits);
+  const other='graphs/879EC059-EB7A-4DEA-9664-9A5C5B48B202/data.bin';
+  expect(await zip.file(other).async('nodebuffer')).toEqual(await (await JSZip.loadAsync(original)).file(other).async('nodebuffer'));
+  const copy=out ? path.join(out,'resize.prism') : testInfo.outputPath('resize.prism');
+  await fs.writeFile(copy,candidate);
+  const ticks=()=>panel.locator('#histSvg text').allTextContents();
+  expect((await ticks()).slice(-8,-4)).toEqual(['0','5','10','15']);
+  const fresh=await page.context().newPage();
+  await load(fresh,copy);
+  const restored=(await owners(fresh)).find(t=>t.graphId===source.graphId);
+  expect(Number(restored.data[6][0])).toBe(30);
+  await activate(fresh,restored);
+  const svg=fresh.locator('#histSvg');
+  expect(await svg.locator('text').allTextContents()).toEqual(await ticks());
+  expect(await svg.evaluate(s=>[Number(s.dataset.cartesianAxisLengthX),Number(s.dataset.cartesianAxisLengthY)]))
+    .toEqual([geometry.x.cssPixelsAt96Dpi,geometry.y.cssPixelsAt96Dpi]);
+  await fresh.close();
+});
+
+// D-01: clearing the final occupied observation is not row deletion.
+// This witness retains the original physical extent, recipe and graph IDs.
+for(const terminal of [true,false]){
+  test('native Histogram fixed-shape '+(terminal?'terminal clear':'interior clear refusal'),async({page,browser,baseURL},testInfo)=>{
+    const key='GRAPHITIX_PRISM_FREQUENCY_SOURCE_FIXTURE',refKey='GRAPHITIX_PRISM_FREQUENCY_TERMINAL_CLEAR_REFERENCE';
+    test.skip(privateWitnessUnavailable(key,refKey),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native terminal-clear reference');
+    test.setTimeout(120000);
+    const file=process.env[key],original=await fs.readFile(file);
+    const a=await JSZip.loadAsync(original,{checkCRC32:true});
+    const reference=await JSZip.loadAsync(await fs.readFile(process.env[refKey]),{checkCRC32:true});
+    const read=async(z,n)=>JSON.parse(await z.file(n).async('string'));
+    const document=await read(a,'document.json'),aid=document.sheets.analyses[0],prefix='analyses/'+aid+'/';
+    const analysis=await read(a,prefix+'sheet.json');
+    const sourceSheet=await read(a,'data/sheets/'+analysis.inputSheets[0].uid+'/sheet.json');
+    const table=sourceSheet.table,csv='data/tables/'+table.uid+'/data.csv',dataset='data/sets/'+table.dataSets[0]+'.json';
+    const initialRows=(await a.file(csv).async('string')).trimEnd().split(/\r?\n/);
+    expect(initialRows).toHaveLength(50);
+    const row=terminal?50:2;
+    await load(page,file);
+    const source=(await owners(page)).find(t=>t.graphId==='9AD3A56D-AD19-4036-982C-5840E4D6A808');
+    expect(source?.type).toBe('hist');await activate(page,source);
+    const bodyRow=await page.evaluate(row=>row-Number(Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSettings().fixedRowsTop||0),row);
+    // Scroll the actual grid to its virtualized body row before editing.
+    await page.evaluate(bodyRow=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).gridApi.ensureIndexVisible(bodyRow),bodyRow);
+    const cell=page.locator('#histHot .ag-center-cols-container .ag-row[row-index="'+bodyRow+'"] .ag-cell[col-id="c0"]');
+    await expect(cell).toHaveText(initialRows[row-1]);
+    await cell.dblclick();await expect(cell).toHaveClass(/ag-cell-inline-editing/);
+    const editor=cell.locator('input');await editor.fill('');await editor.press('Enter');
+    await expect.poll(()=>page.evaluate(row=>{
+      const t=Main.session.getActiveTab(),d=Main.session.linkedDatasetStore.get(t.datasetId);
+      return [String(t.payload.data[row]?.[0]??''),String(d.cells[row]?.[0]??'')];
+    },row)).toEqual(['','']);
+    await activate(page,source);
+    await expect.poll(()=>page.evaluate(()=>{
+      const t=Main.session.getActiveTab();return Shared.histFrequencyModel.verifySavedRawFrequencyViews(t.payload,t.uiState?.table).length;
+    }),{timeout:10000}).toBe(1);
+    const checked=await preflight(page);
+    if(!terminal){
+      expect(checked.status).not.toBe('ready');expect(checked.patches??[]).toEqual([]);return;
+    }
+    expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+    const removed=[prefix+'results.json'];
+    for(const ref of analysis.resultSheets){
+      const view=await read(a,prefix+'result_sheets/'+ref.uid+'.json');
+      const ds=await read(a,'data/sheets/'+view.dataSheet+'/sheet.json');
+      for(const member of ['content.json','data.csv','data.dt']) removed.push('data/tables/'+ds.table.uid+'/'+member);
+      if(ref.title==='Frequency distribution'){
+        const nativeView=await read(reference,prefix+'result_sheets/'+ref.uid+'.json');
+        const nativeTable=(await read(reference,'data/sheets/'+nativeView.dataSheet+'/sheet.json')).table;
+        const expected=(await reference.file('data/tables/'+nativeTable.uid+'/data.csv').async('string')).trim().split(/\r?\n/).map(row=>row.split(',').slice(1).map(Number));
+        const actual=await page.evaluate(()=>Main.session.getActiveTab().payload.dataViews.views.find(v=>v.computationKey==='hist:frequency-table').data.slice(1).map(row=>row.map(Number)));
+        expect(actual).toEqual(expected);
+      }
+    }
+    expect(checked.patches.map(p=>p.name).sort()).toEqual([...removed,csv,dataset].sort());
+    await installPrismCopyProbe(page,'frequencyTerminalClear',original.toString('base64'),path.basename(file));
+    const panel=page.locator('#histPage');await panel.getByRole('tab',{name:'General',exact:true}).click();
+    await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+    const candidate=await exportPrismCopy(page,'frequencyTerminalClear');
+    const b=await JSZip.loadAsync(candidate,{checkCRC32:true});
+    const members=z=>Object.keys(z.files).filter(n=>!z.files[n].dir).sort();
+    expect(members(b)).toEqual(members(a).filter(n=>!removed.includes(n)));
+    for(const n of members(b).filter(n=>n!==csv&&n!==dataset)){
+      expect((await b.file(n).async('nodebuffer')).equals(await a.file(n).async('nodebuffer')),n).toBe(true);
+    }
+    expect(await read(b,dataset)).toEqual(await read(reference,dataset));
+    const changed=await b.file(csv).async('string');
+    // Keep the terminal blank physical record, including an unterminated
+    // quoted empty record. Do not trim the CSV before counting rows.
+    const decoded=await page.evaluate(text=>Shared.prismSourceModel.parseNativeCsvRows(text),changed);
+    expect(decoded).toEqual([...initialRows.slice(0,-1).map(value=>[value]),['']]);
+    const out=process.env.GRAPHITIX_PRISM_FREQUENCY_MOUNTED_OUTPUT||testInfo.outputPath('frequency-terminal-clear');
+    await fs.mkdir(out,{recursive:true});await fs.writeFile(path.join(out,'terminal-clear.prism'),candidate);
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    const context=await browser.newContext({baseURL});
+    try{
+      const restored=await context.newPage();await installLocalCdnOverrides(restored);await restored.goto('/index.html');
+      await openWorkspaceArchiveBuffer(restored,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'hist'});
+      await waitForDocumentOpenComplete(restored);
+      const owner=(await owners(restored)).find(t=>t.graphId===source.graphId);await activate(restored,owner);
+      const replay=await preflight(restored);
+      expect(replay.status,JSON.stringify(replay.result)).toBe('ready');
+      expect(replay.patches.map(p=>p.name).sort()).toEqual(checked.patches.map(p=>p.name).sort());
+    }finally{await context.close();}
+    expect(await fs.readFile(file)).toEqual(original);
+  });
+}
+
+// D-01: an ordinary linked source-label edit must not acquire native write
+// authority until automatic graph-title and dependent cache closure is proven.
+// D-01: shared physical label edits must retain both graph owners and
+// their independent styles. This fixture has two admitted native graphs.
+test('native XY summary D01 linked source label owner history',async({page,browser,baseURL},testInfo)=>{
+  test.setTimeout(120000);
+  const file=path.join(root,'summary/XY-summary-baseline.prism');
+  const original=await fs.readFile(file);
+  await load(page,file);
+  const baseline=await owners(page);
+  const scatter=baseline.find(t=>t.type==='scatter'&&t.proof);
+  const line=baseline.find(t=>t.type==='line'&&t.proof);
+  expect(baseline).toHaveLength(2);expect(scatter).toBeDefined();expect(line).toBeDefined();
+  expect(scatter.datasetId).toBe(line.datasetId);
+  const readOwners=async p=>{
+    // Inactive linked owners intentionally project on activation. Assert
+    // against each current owner, not its deliberately deferred payload.
+    for(const owner of await owners(p)) await activate(p,owner);
+    return p.evaluate(()=>Main.session.workspaceState.tabs.filter(t=>t.prismBinding?.graphId).map(t=>({
+      graphId:t.prismBinding.graphId,datasetId:t.datasetId,tableId:t.prismBinding.tableId,
+      nativeDatasetIds:t.prismBinding.datasetIds,projection:t.dataBindings[0].projection,
+      data:t.payload.data,source:Main.session.linkedDatasetStore.snapshot(t.datasetId).data
+    })));
+  };
+  const legends=async(p)=>{
+    const result=[];
+    for(const owner of await owners(p)){
+      await activate(p,owner);
+      const labels=await p.locator('#'+owner.type+'Page [data-legend-viewport-content="true"] text').allTextContents();
+      result.push({graphId:owner.graphId,labels});
+    }
+    return result;
+  };
+  const markerPaint=async p=>{
+    const result=[];
+    for(const owner of await owners(p)){
+      await activate(p,owner);
+      const selector=owner.type==='line'?'[data-legend-marker]':'[data-legend-swatch]';
+      const markers=await p.locator('#'+owner.type+'Page '+selector).evaluateAll(nodes=>nodes.map(node=>({
+        key:node.dataset.legendKey,shape:node.tagName,fill:node.getAttribute('fill'),stroke:node.getAttribute('stroke'),
+        strokeWidth:node.getAttribute('stroke-width'),fillOpacity:node.getAttribute('fill-opacity'),d:node.getAttribute('d')
+      })));
+      expect(markers).toHaveLength(2);
+      result.push({graphId:owner.graphId,markers});
+    }
+    return result;
+  };
+  // Give one owner independent visible appearance; a shared rename is
+  // not authorization to overwrite it on either owner.
+  await activate(page,scatter);
+  await legendAppearance(page,scatter,17,'#C00000');
+  const appearances=p=>p.evaluate(()=>Main.session.workspaceState.tabs.filter(t=>t.prismBinding?.graphId).map(t=>({
+    graphId:t.prismBinding.graphId,style:t.payload.config.fontStyles?.__legend__,
+    showLegend:t.payload.config.showLegend
+  })));
+  const before=await readOwners(page),beforeAppearance=await appearances(page);
+  const beforePaint=await markerPaint(page);
+  expect((await legends(page)).every(x=>x.labels.includes('Treated'))).toBe(true);
+  await activate(page,scatter);
+  const headerCell=page.locator('#scatterHot .ag-row-pinned .ag-cell').filter({hasText:/^Treated$/});
+  await expect(headerCell).toHaveCount(1,{timeout:10000});
+  const address=await headerCell.evaluate(node=>({
+    column:node.getAttribute('col-id'),row:node.closest('.ag-row-pinned').getAttribute('row-index')
+  }));
+  expect(address.column).toMatch(/^c\d+$/);
+  expect(address.row).not.toBeNull();
+  const cell=page.locator('#scatterHot .ag-row-pinned[row-index="'+address.row+'"] .ag-cell[col-id="'+address.column+'"]');
+  await expect(cell).toHaveText('Treated');
+  await cell.dblclick({timeout:10000});
+  await expect(cell).toHaveClass(/ag-cell-inline-editing/);
+  const editor=cell.locator('input');await editor.fill('RenamedControl');await editor.press('Enter');
+  const renameMatrix=rows=>rows.map((row,index)=>index===0?row.map(v=>v==='Treated'?'RenamedControl':v):row);
+  const expected=before.map(t=>({...t,data:renameMatrix(t.data),source:renameMatrix(t.source)}));
+  // A logical series label may be represented in a projection metadata
+  // field; compare source/visible data independently of metadata evolution.
+  const sourceState=rows=>rows.map(({projection,...t})=>t);
+  await expect.poll(async()=>sourceState(await readOwners(page)),{timeout:10000}).toEqual(sourceState(expected));
+  expect(await appearances(page)).toEqual(beforeAppearance);
+  const renamedLegends=await legends(page);
+  expect(renamedLegends.every(x=>x.labels.includes('RenamedControl')&&!x.labels.includes('Treated'))).toBe(true);
+  expect(await markerPaint(page)).toEqual(beforePaint);
+  await activate(page,scatter);
+  await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).undo());
+  await expect.poll(async()=>sourceState(await readOwners(page)),{timeout:10000}).toEqual(sourceState(before));
+  expect((await legends(page)).every(x=>x.labels.includes('Treated'))).toBe(true);
+  expect(await markerPaint(page)).toEqual(beforePaint);
+  await activate(page,scatter);
+  await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).redo());
+  await expect.poll(async()=>sourceState(await readOwners(page)),{timeout:10000}).toEqual(sourceState(expected));
+  expect(await appearances(page)).toEqual(beforeAppearance);
+  const after=await readOwners(page);
+  const checked=await preflight(page);
+  expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+  const graphMembers=baseline.map(t=>'graphs/'+t.graphId+'/data.bin');
+  expect(checked.patches.map(p=>p.name).sort()).toEqual([...graphMembers,
+    'data/sets/F1EB8F81-A791-4A41-99F7-BF481A07164F.json'].sort());
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+  const context=await browser.newContext({baseURL});
+  try{
+    const reopened=await context.newPage();await installLocalCdnOverrides(reopened);
+    await reopened.goto('/index.html');
+    await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'scatter'});
+    await waitForDocumentOpenComplete(reopened);
+    expect(await readOwners(reopened)).toEqual(after);
+    expect(await appearances(reopened)).toEqual(beforeAppearance);
+    expect(await legends(reopened)).toEqual(renamedLegends);
+    expect(await markerPaint(reopened)).toEqual(beforePaint);
+    const restored=(await owners(reopened)).find(t=>t.graphId===scatter.graphId);
+    await activate(reopened,restored);
+    const replay=await preflight(reopened);
+    expect(replay.status).toEqual(checked.status);
+    expect(replay.patches).toEqual(checked.patches);
+    expect(replay.hash).toEqual(checked.hash);
+  }finally{await context.close();}
+  expect(await fs.readFile(file)).toEqual(original);
+  await fs.writeFile(testInfo.outputPath('label-receipt.json'),JSON.stringify({after,renamedLegends,checked},null,2));
+});
+
+for (const profile of [
+  {file:'controlled/line-graph.prism',type:'line'},
+  {file:'controlled/scatter-graph.prism',type:'scatter'}
+]) {
+  test(`native raw XY source label ${profile.type} edit preserves physical identity`,async({page,browser,baseURL},testInfo)=>{
+    test.setTimeout(150000);
+    page.setDefaultTimeout(15000);
+    const file=path.join(root,profile.file),original=await fs.readFile(file);
+    const native=await JSZip.loadAsync(original,{checkCRC32:true});
+    const document=JSON.parse(await native.file('document.json').async('string'));
+    expect(document.sheets.graphs).toHaveLength(1);
+    const graphId=document.sheets.graphs[0];
+    const nativeGraphMember=`graphs/${graphId}/data.bin`;
+    const nativeGraph=await native.file(nativeGraphMember).async('uint8array');
+    const reader=require('../../js/shared/prismBinary.js');
+    const nativeLabels=reader.extractSeriesLegendLabels(reader.parseOuter(nativeGraph));
+    expect(nativeLabels.length).toBeGreaterThan(0);
+    expect(nativeLabels.every(item=>item.labelIntent==='source')).toBe(true);
+
+    await load(page,file);
+    const baseline=await owners(page);
+    expect(baseline).toHaveLength(1);
+    const owner=baseline[0];
+    expect(owner).toMatchObject({type:profile.type,graphId,proof:true});
+    const binding=await page.evaluate(id=>{
+      const tab=Main.session.workspaceState.tabs.find(item=>item.id===id);
+      return {tableId:tab.prismBinding.tableId,datasetIds:tab.prismBinding.datasetIds,
+        graphDatasetIds:tab.prismBinding.graphDatasetIds,tableType:tab.prismBinding.tableType,
+        dataFormat:tab.prismBinding.dataFormat,groupLabels:tab.payload.config.groupLabels,
+        prismDatasetIds:tab.payload.config.prismDatasetIds,replicates:tab.payload.config.replicates};
+    },owner.id);
+    expect(binding.tableId).toBe(owner.tableId);
+    expect(binding.datasetIds.length).toBeGreaterThan(0);
+
+    const labelRecord=nativeLabels[0];
+    const beforeLabel=labelRecord.label;
+    const changedIndex=owner.data[0].findIndex(value=>String(value)===beforeLabel);
+    expect(changedIndex).toBeGreaterThanOrEqual(0);
+    const sourceSet=binding.graphDatasetIds[labelRecord.dataSetIndex];
+    expect(sourceSet).toBeTruthy();
+    const sourceTitleMember=`data/sets/${sourceSet}.json`;
+    expect(JSON.parse(await native.file(sourceTitleMember).async('string')).title).toBe(beforeLabel);
+    const renamedLabel=`${profile.type} source revised`;
+
+    await activate(page,owner);
+    const pinned=page.locator(`#${profile.type}Hot .ag-row-pinned .ag-cell`);
+    const cellIndex=await pinned.evaluateAll((nodes,label)=>nodes.findIndex(node=>node.textContent.trim()===label),beforeLabel);
+    expect(cellIndex).toBeGreaterThanOrEqual(0);
+    const labelCell=pinned.nth(cellIndex);
+    await labelCell.dblclick();
+    await expect(labelCell).toHaveClass(/ag-cell-inline-editing/);
+    const editor=labelCell.locator('input');
+    await editor.fill(renamedLabel);
+    await editor.press('Enter');
+    await expect.poll(async()=> (await owners(page)).find(item=>item.graphId===graphId)?.data[0][changedIndex])
+      .toBe(renamedLabel);
+    await waitForComponentOwnerReady(page,profile.type,{expectedTabId:owner.id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
+    const plot=page.locator(profile.type==='line'?'#linePlot svg':'#scatterPlot svg');
+    await expect(plot.locator('[data-legend-viewport-content="true"] text').filter({hasText:renamedLabel})).toBeVisible();
+
+    await page.keyboard.press('Control+z');
+    await expect.poll(async()=> (await owners(page)).find(item=>item.graphId===graphId)?.data[0][changedIndex])
+      .toBe(beforeLabel);
+    await page.keyboard.press('Control+y');
+    await expect.poll(async()=> (await owners(page)).find(item=>item.graphId===graphId)?.data[0][changedIndex])
+      .toBe(renamedLabel);
+    await expect(plot.locator('[data-legend-viewport-content="true"] text').filter({hasText:renamedLabel})).toBeVisible();
+
+    const checked=await preflight(page);
+    const liveLabelState=await page.evaluate(id=>{
+      const tab=Main.session.workspaceState.tabs.find(item=>item.id===id);
+      return {groupLabels:tab.payload.config.groupLabels,dataHeader:tab.payload.data?.[0],
+        dataFormat:tab.prismBinding.dataFormat,tableType:tab.prismBinding.tableType,
+        replicates:tab.payload.config.replicates,prismDatasetIds:tab.payload.config.prismDatasetIds};
+    },owner.id);
+    await fs.writeFile(testInfo.outputPath('label-state-review.json'),JSON.stringify({binding,liveLabelState,checked},null,2));
+    expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+    const edited=await owners(page);
+    const graphitixPng=testInfo.outputPath(`r24-${profile.type}-graphitix-edited.png`);
+    const exportControls=page.locator(`#${profile.type}Page #${profile.type}ExportControls`);
+    await page.evaluate(()=>{window.showSaveFilePicker=undefined;});
+    await exportControls.getByRole('button',{name:'Download',exact:true}).click();
+    const downloadPending=page.waitForEvent('download');
+    await exportControls.getByRole('menuitem',{name:'PNG',exact:true}).click();
+    const graphitixDownload=await downloadPending;
+    expect(graphitixDownload.suggestedFilename()).toMatch(/\.png$/i);
+    await graphitixDownload.saveAs(graphitixPng);
+    const graphitixPngBytes=await fs.readFile(graphitixPng);
+    const graphitixPngSha256=require('node:crypto').createHash('sha256').update(graphitixPngBytes).digest('hex');
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    await installPrismCopyProbe(page,'r24RawXYLabel',original.toString('base64'),path.basename(file));
+    const panel=page.locator(`#${profile.type}Page`);
+    await panel.getByRole('tab',{name:'General',exact:true}).click();
+    await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+    const candidate=await exportPrismCopy(page,'r24RawXYLabel');
+    const copy=testInfo.outputPath(`r24-${profile.type}-source-label.prism`);
+    await fs.writeFile(copy,candidate);
+    expect(await fs.readFile(file)).toEqual(original);
+
+    const output=await JSZip.loadAsync(candidate,{checkCRC32:true});
+    const changedMembers=[];
+    for(const name of Object.keys(native.files).filter(name=>!native.files[name].dir).sort()){
+      expect(output.file(name),`missing native member ${name}`).toBeTruthy();
+      if(!Buffer.from(await native.file(name).async('nodebuffer')).equals(await output.file(name).async('nodebuffer'))) changedMembers.push(name);
+    }
+    expect(changedMembers).toEqual([sourceTitleMember]);
+    expect(JSON.parse(await output.file(sourceTitleMember).async('string')).title).toBe(renamedLabel);
+    const writtenLabels=reader.extractSeriesLegendLabels(reader.parseOuter(await output.file(nativeGraphMember).async('uint8array')));
+    expect(writtenLabels.map(({dataSetIndex,label,plotObjectId,labelIntent})=>({dataSetIndex,label,plotObjectId,labelIntent})))
+      .toEqual(nativeLabels.map(({dataSetIndex,label,plotObjectId,labelIntent})=>({dataSetIndex,label,plotObjectId,labelIntent})));
+
+    const fresh=await browser.newContext({baseURL});
+    try{
+      const reopened=await fresh.newPage();
+      await installLocalCdnOverrides(reopened);
+      await reopened.goto('/index.html');
+      await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:profile.type});
+      await waitForDocumentOpenComplete(reopened);
+      const restored=(await owners(reopened)).find(item=>item.graphId===graphId);
+      expect(restored).toMatchObject({tableId:owner.tableId,datasetId:owner.datasetId});
+      await activate(reopened,restored);
+      expect((await owners(reopened)).find(item=>item.graphId===graphId).data).toEqual(edited[0].data);
+      const replay=await preflight(reopened);
+      expect(replay.status).toBe(checked.status);
+      expect(replay.hash).toBe(checked.hash);
+      const imported=await fresh.newPage();
+      await load(imported,copy);
+      const reimported=(await owners(imported)).find(item=>item.graphId===graphId);
+      expect(reimported).toBeTruthy();
+      await activate(imported,reimported);
+      expect(reimported.data[0][changedIndex]).toBe(renamedLabel);
+      const importedPlot=imported.locator(profile.type==='line'?'#linePlot svg':'#scatterPlot svg');
+      await expect(importedPlot.locator('[data-legend-viewport-content="true"] text').filter({hasText:renamedLabel})).toBeVisible();
+    }finally{await fresh.close();}
+
+    await fs.writeFile(testInfo.outputPath('r24-source-label-receipt.json'),JSON.stringify({
+      source:file,graphId,tableId:owner.tableId,datasetId:sourceSet,graphDatasetIds:binding.graphDatasetIds,
+      sourceTitleMember,nativeLabels,writtenLabels,changedMembers,renamedLabel,checked,
+      candidate:copy,graphitixPng,graphitixPngSha256,binding,liveLabelState,archiveReopen:true,copyReimport:true
+    },null,2));
+  });
+}
+
+for(const mode of ['automatic','custom-equal','custom-different']){
+  test('native XY summary D01 production rename '+mode,async({page,browser,baseURL},testInfo)=>{
+    test.setTimeout(120000);
+    const key='GRAPHITIX_D01_'+mode.toUpperCase().replace('-','_')+'_XY_SOURCE';
+    if(mode!=='automatic') test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires independently authored custom legend');
+    const file=mode==='automatic'?path.join(root,'summary/XY-summary-baseline.prism'):process.env[key];
+    const original=await fs.readFile(file);
+    const native=await JSZip.loadAsync(original,{checkCRC32:true});
+    const decoder=require('../../js/shared/prismBinary.js');
+    const document=JSON.parse(await native.file('document.json').async('string'));
+    const graphIds=document.sheets.graphs;
+    expect(graphIds).toEqual(['3867FAFE-B1D4-4D82-9905-1CBDF647D9C0','DD04F65F-0AF0-4358-8597-D649A549D683']);
+    const expected=[];
+    for(const graphId of graphIds){
+      const before=decoder.extractSeriesLegendLabels(decoder.parseOuter(await native.file('graphs/'+graphId+'/data.bin').async('uint8array')));
+      expect(before).toHaveLength(2);
+      const target=before.find(item=>item.dataSetIndex===1);
+      expect(target).toBeTruthy();
+      const custom=graphId===graphIds[0]&&mode!=='automatic';
+      expect(target.labelIntent).toBe(custom?'custom':'source');
+      expect(target.label).toBe(custom&&mode==='custom-different'?'Explicit legend':'Treated');
+      expect(before.find(item=>item.dataSetIndex===0)).toMatchObject({label:'Control',labelIntent:'source'});
+      expected.push({graphId,labels:before.map(item=>item===target&&item.labelIntent==='source'? 'RenamedTreated':item.label),
+        records:before.map(item=>({plotObjectId:item.plotObjectId,label:item===target&&item.labelIntent==='source'?'RenamedTreated':item.label,labelIntent:item.labelIntent}))});
+    }
+    await load(page,file);
+    const source=(await owners(page)).find(item=>item.type==='scatter');
+    expect(source).toBeTruthy();await activate(page,source);
+    const out=process.env.GRAPHITIX_D01_XY_OUTPUT||testInfo.outputPath('rename-copy');
+    await fs.mkdir(out,{recursive:true});
+    const capture=async(p,stem)=>{
+      const result=[];
+      for(const graphId of graphIds){
+        const owner=(await owners(p)).find(item=>item.graphId===graphId);
+        expect(owner).toBeTruthy();await activate(p,owner);
+        const plot=p.locator('#'+owner.type+'Plot svg').first();
+        await expect(plot).toBeVisible();
+        await plot.screenshot({path:path.join(out,mode+'-'+stem+'-g'+(graphIds.indexOf(graphId)+1)+'.png')});
+        result.push({graphId,labels:await p.locator('#'+owner.type+'Page [data-legend-viewport-content="true"] text').allTextContents()});
+      }
+      return result;
+    };
+    await capture(page,'before');await activate(page,source);
+    const header=page.locator('#scatterHot .ag-row-pinned .ag-cell').filter({hasText:/^Treated$/});
+    await expect(header).toHaveCount(1);
+    const address=await header.evaluate(node=>({column:node.getAttribute('col-id'),row:node.closest('.ag-row-pinned').getAttribute('row-index')}));
+    expect(address.column).toMatch(/^c\d+$/);expect(address.row).not.toBeNull();
+    const cell=page.locator(`#scatterHot .ag-row-pinned[row-index="${address.row}"] .ag-cell[col-id="${address.column}"]`);
+    await cell.dblclick();await expect(cell).toHaveClass(/ag-cell-inline-editing/);
+    await cell.locator('input').fill('RenamedTreated');await cell.locator('input').press('Enter');
+    const visible=await capture(page,'mounted');
+    expect(visible).toEqual(expected.map(({records,...entry})=>entry));
+    await activate(page,source);
+    const checked=await preflight(page);
+    expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+    const changedMembers=[
+      'data/sets/F1EB8F81-A791-4A41-99F7-BF481A07164F.json',
+      'graphs/'+graphIds[1]+'/data.bin',
+      ...(mode==='automatic'?['graphs/'+graphIds[0]+'/data.bin']:[])
+    ].sort();
+    expect(checked.patches.map(p=>p.name).sort()).toEqual(changedMembers);
+    await installPrismCopyProbe(page,'xyRenameCopy',original.toString('base64'),path.basename(file));
+    const panel=page.locator('#scatterPage');await panel.getByRole('tab',{name:'General',exact:true}).click();
+    await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+    const candidate=await exportPrismCopy(page,'xyRenameCopy');
+    const copy=path.join(out,mode+'-mounted.prism');await fs.writeFile(copy,candidate);
+    const zip=await JSZip.loadAsync(candidate,{checkCRC32:true});
+    expect(Object.keys(zip.files).sort()).toEqual(Object.keys(native.files).sort());
+    const changed=[];
+    for(const [name,entry] of Object.entries(zip.files))if(!entry.dir&&!(await entry.async('nodebuffer')).equals(await native.file(name).async('nodebuffer')))changed.push(name);
+    expect(changed.sort()).toEqual(changedMembers);
+    for(const entry of expected){
+      const actual=decoder.extractSeriesLegendLabels(decoder.parseOuter(await zip.file('graphs/'+entry.graphId+'/data.bin').async('uint8array')));
+      expect(actual.map(({plotObjectId,label,labelIntent})=>({plotObjectId,label,labelIntent}))).toEqual(entry.records);
+    }
+    const context=await browser.newContext({baseURL});
+    try{
+      const reopened=await context.newPage();await load(reopened,copy);
+      expect(await capture(reopened,'reimport')).toEqual(visible);
+    }finally{await context.close();}
+    expect(await fs.readFile(file)).toEqual(original);
+    await fs.writeFile(path.join(out,mode+'-receipt.json'),JSON.stringify({expected,visible,checked},null,2));
+  });
+}
+
+for(const [mode,beforeText,afterText] of [['custom-equal','Treated','Explicit legend'],['custom-different','Explicit legend','Treated']]){
+  test('native XY summary D01 retained custom text edit '+mode,async({page,browser,baseURL},testInfo)=>{
+    test.setTimeout(120000);
+    const key='GRAPHITIX_D01_'+mode.toUpperCase().replace('-','_')+'_XY_SOURCE';
+    test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires independently authored custom legend');
+    const file=process.env[key],original=await fs.readFile(file);
+    const native=await JSZip.loadAsync(original,{checkCRC32:true});
+    const decoder=require('../../js/shared/prismBinary.js');
+    await load(page,file);
+    const members=await owners(page),target=members.find(t=>t.type==='scatter'),peer=members.find(t=>t.type==='line');
+    expect(members).toHaveLength(2);
+    expect(target.datasetId).toBe(peer.datasetId);
+    const capture=async p=>{
+      const state=[];
+      for(const owner of await owners(p)){
+        await activate(p,owner);
+        state.push(await p.evaluate(()=>{
+          const tab=Main.session.getActiveTab();
+          return {graphId:tab.prismBinding.graphId,data:tab.payload.data,source:Main.session.linkedDatasetStore.snapshot(tab.datasetId).data,
+            text:tab.payload.config.legendText??null,live:Components[tab.type].getPayload({tabId:tab.id}).config.legendText??null,
+            labels:[...document.querySelectorAll(`#${tab.type}Page [data-legend-viewport-content="true"] text`)].map(node=>node.textContent)};
+        }));
+      }
+      return state;
+    };
+    const before=await capture(page);
+    expect(before.find(t=>t.graphId===target.graphId).labels).toEqual(['Control',beforeText]);
+    await activate(page,target);
+    const legendEntries=await legendEntriesControls(page,target.type);
+    const row=legendEntries.details.locator('[data-legend-text-occurrence]').nth(1);
+    const occurrence=await row.getAttribute('data-legend-text-occurrence');
+    expect(occurrence).toBeTruthy();
+    await row.locator('[data-legend-text-mode]').selectOption('source');
+    await activate(page,target);
+    const refused=await preflight(page);
+    expect(refused.status).not.toBe('ready');
+    expect(refused.patches??[]).toEqual([]);
+    expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),target.id)).toBe(true);
+    expect(await capture(page)).toEqual(before);
+    await activate(page,target);
+    await legendEntriesControls(page,target.type);
+    await row.locator('[data-legend-text-mode]').selectOption('custom');
+    await activate(page,target);
+    await legendEntriesControls(page,target.type);
+    await row.locator('input').fill(afterText);
+    await row.locator('input').press('Tab');
+    await activate(page,target);
+    const expected=before.map(t=>t.graphId===target.graphId?{...t,text:{[occurrence]:{mode:'custom',text:afterText}},
+      live:{[occurrence]:{mode:'custom',text:afterText}},labels:['Control',afterText]}:t);
+    expect(await capture(page)).toEqual(expected);
+    expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),target.id)).toBe(true);
+    await activate(page,target);
+    expect(await page.locator('#scatterPage [data-legend-viewport-content="true"] text').allTextContents()).toEqual(['Control',beforeText]);
+    expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),target.id)).toBe(true);
+    expect(await capture(page)).toEqual(expected);
+    await activate(page,target);
+    const checked=await preflight(page);
+    expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+    const graphMember='graphs/'+target.graphId+'/data.bin';
+    expect(checked.patches.map(p=>p.name)).toEqual([graphMember]);
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    const context=await browser.newContext({baseURL});
+    try{
+      const reopened=await context.newPage();await installLocalCdnOverrides(reopened);await reopened.goto('/index.html');
+      await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'scatter'});
+      await waitForDocumentOpenComplete(reopened);
+      expect(await capture(reopened)).toEqual(expected);
+      await activate(reopened,(await owners(reopened)).find(t=>t.graphId===target.graphId));
+      expect((await preflight(reopened)).hash).toEqual(checked.hash);
+    }finally{await context.close();}
+    await installPrismCopyProbe(page,'xyCustomTextCopy',original.toString('base64'),path.basename(file));
+    const panel=page.locator('#scatterPage');await panel.getByRole('tab',{name:'General',exact:true}).click();
+    await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+    const candidate=await exportPrismCopy(page,'xyCustomTextCopy');
+    const zip=await JSZip.loadAsync(candidate,{checkCRC32:true});
+    expect(Object.keys(zip.files).sort()).toEqual(Object.keys(native.files).sort());
+    const changed=[];
+    for(const [name,entry] of Object.entries(zip.files))if(!entry.dir&&!(await entry.async('nodebuffer')).equals(await native.file(name).async('nodebuffer')))changed.push(name);
+    expect(changed).toEqual([graphMember]);
+    const labels=decoder.extractSeriesLegendLabels(decoder.parseOuter(await zip.file(graphMember).async('uint8array')));
+    expect(labels).toEqual([{dataSetIndex:0,label:'Control',plotObjectId:'0',labelIntent:'source'},
+      {dataSetIndex:1,label:afterText,plotObjectId:'1',labelIntent:'custom'}]);
+    const out=process.env.GRAPHITIX_D01_CUSTOM_TEXT_OUTPUT||testInfo.outputPath('custom-copy');
+    await fs.mkdir(out,{recursive:true});
+    const copy=path.join(out,mode+'-mounted.prism');await fs.writeFile(copy,candidate);
+    const fresh=await browser.newContext({baseURL});
+    try{
+      const reopened=await fresh.newPage();await load(reopened,copy);
+      expect((await capture(reopened)).map(({text,live,...rest})=>rest)).toEqual(expected.map(({text,live,...rest})=>rest));
+    }finally{await fresh.close();}
+    expect(await fs.readFile(file)).toEqual(original);
+  });
+}
+
+test('native XY Individual Values desktop-resaved summary width retains graph and owner data',async({page,browser,baseURL},testInfo)=>{
+  test.setTimeout(120000);
+  const key='GRAPHITIX_BOX_SUMMARY_WIDTH_DIR';
+  test.skip(externalFixtureUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Requires actual desktop-resaved production copy');
+  const directory=process.env[key];
+  const capture=async (p,stage)=>{
+    const members=await owners(p);
+    expect(members).toHaveLength(1);
+    const owner=members[0];
+    expect(owner.type).toBe('box');
+    await activate(p,owner);
+    const state=await p.evaluate(()=>{
+      const tab=Main.session.getActiveTab(),config=tab.payload.config;
+      return {graphId:tab.prismBinding.graphId,tableId:tab.prismBinding.tableId,
+        nativeDatasetIds:tab.prismBinding.datasetIds,data:tab.payload.data,graphType:config.graphType,
+        summaryStyles:config.summaryStyles,live:Components.box.getPayload({tabId:tab.id}).config.summaryStyles,
+        axis:config.axis,liveAxis:Components.box.getPayload({tabId:tab.id}).config.axis};
+    });
+    expect(state.graphType).toBe('strip');
+    expect(state.summaryStyles[1]).toMatchObject({color:'#ff0000',thickness:3.832});
+    expect(state.summaryStyles[0]).toMatchObject({color:'#000000',thickness:1.9168});
+    expect(state.live).toEqual(state.summaryStyles);
+    const median=p.locator('#boxPlot g[data-summary][data-trace="1"] [data-summary-line="1"]').first();
+    await expect(median).toHaveAttribute('stroke','#ff0000');
+    expect(Number(await median.getAttribute('stroke-width'))).toBeCloseTo(3.832,4);
+    const titleGeometry=await p.locator('#boxPlot svg').first().evaluate(svg=>{
+      const title=svg.querySelector('text[data-font-role="graphTitle"]');
+      const b=title.getBBox(),m=svg.getScreenCTM().inverse().multiply(title.getScreenCTM());
+      const corners=[[b.x,b.y],[b.x+b.width,b.y],[b.x,b.y+b.height],[b.x+b.width,b.y+b.height]]
+        .map(([x,y])=>new DOMPoint(x,y).matrixTransform(m));
+      const bounds={minX:Math.min(...corners.map(p=>p.x)),minY:Math.min(...corners.map(p=>p.y)),
+        maxX:Math.max(...corners.map(p=>p.x)),maxY:Math.max(...corners.map(p=>p.y))};
+      const v=svg.viewBox.baseVal;
+      const ancestors=[];
+      for(let n=title;n;n=n.parentElement){
+        const r=n.getBoundingClientRect(),s=getComputedStyle(n);
+        ancestors.push({tag:n.tagName,id:n.id,transform:n.getAttribute('transform'),
+          x:r.x,y:r.y,width:r.width,height:r.height,overflow:s.overflow,visibility:s.visibility});
+        if(n.id==='boxPage') break;
+      }
+      return {bounds,viewBox:{x:v.x,y:v.y,width:v.width,height:v.height},ancestors,svgData:{...svg.dataset},
+        title:title.outerHTML};
+    });
+    await fs.writeFile(testInfo.outputPath(stage+'-title-geometry.json'),JSON.stringify(titleGeometry,null,2));
+    expect(titleGeometry.bounds.minX).toBeGreaterThanOrEqual(titleGeometry.viewBox.x-0.5);
+    expect(titleGeometry.bounds.minY).toBeGreaterThanOrEqual(titleGeometry.viewBox.y-0.5);
+    expect(titleGeometry.bounds.maxX).toBeLessThanOrEqual(titleGeometry.viewBox.x+titleGeometry.viewBox.width+0.5);
+    expect(titleGeometry.bounds.maxY).toBeLessThanOrEqual(titleGeometry.viewBox.y+titleGeometry.viewBox.height+0.5);
+    const ticks = await p.locator('#boxPlot svg text[data-box-axis-tick="y"]').allTextContents();
+    const png = await p.locator('#boxPlot svg').first().screenshot();
+    await fs.writeFile(testInfo.outputPath(stage+'-svg.png'), png);
+    await fs.writeFile(testInfo.outputPath(stage+'-range.json'), JSON.stringify({
+      axis: state.axis, liveAxis: state.liveAxis, ticks
+    }, null, 2));
+    expect(ticks.map(Number).sort((a,b)=>a-b)).toEqual([0,50,100,150]);
+    return {state,png};
+  };
+  await load(page,path.join(directory,'box-mounted.prism'));
+  const expected=await capture(page,'candidate');
+  const context=await browser.newContext({baseURL});
+  try{
+    const reopened=await context.newPage();
+    await load(reopened,path.join(directory,'box-native-resaved.prism'));
+    const actual=await capture(reopened,'desktop');
+    expect(actual.state).toEqual(expected.state);
+    expect(actual.png).toEqual(expected.png);
+    const archive=await buildWorkspaceArchive(reopened,{scope:'workspace',useWorker:false});
+    const restored=await context.newPage();
+    await installLocalCdnOverrides(restored);
+    await restored.setViewportSize({width:1920,height:1080});
+    await restored.goto('/index.html');
+    await openWorkspaceArchiveBuffer(restored,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'box'});
+    await waitForDocumentOpenComplete(restored);
+    const cold=await capture(restored,'archive');
+    expect(cold.state).toEqual(actual.state);
+    expect(cold.png).toEqual(actual.png);
+  }finally{await context.close();}
+});
+
+for(const transition of ['source rename','custom text edit']){
+test('native XY summary D01 desktop-resaved '+transition+' copies retain physical owners and rendered appearance',async({page,browser,baseURL},testInfo)=>{
+  test.setTimeout(180000);
+  const customEdit=transition==='custom text edit';
+  const key=customEdit?'GRAPHITIX_D01_CUSTOM_TEXT_OUTPUT':'GRAPHITIX_D01_DESKTOP_OUTPUT';
+  test.skip(externalFixtureUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Requires actual desktop-resaved production copies');
+  const directory=process.env[key];
+  const graphIds=['3867FAFE-B1D4-4D82-9905-1CBDF647D9C0','DD04F65F-0AF0-4358-8597-D649A549D683'];
+  const capture=async (p,stage,mode)=>{
+    const members=await owners(p);
+    expect(members.map(owner=>owner.graphId)).toEqual(graphIds);
+    expect(members[0].datasetId).toBe(members[1].datasetId);
+    await p.evaluate(()=>{window.showSaveFilePicker=undefined;});
+    const result=[];
+    for(let index=0;index<members.length;index++){
+      const owner=members[index];
+      await activate(p,owner);
+      const state=await p.evaluate(()=>{
+        const tab=Main.session.getActiveTab(),config=tab.payload.config;
+        const presentation=config.prismDatasetPresentation.map(record=>{
+          const [kind,source,format,columns]=JSON.parse(record.sourceDatasetId);
+          if(source!==tab.datasetId || kind!=='xy-source-dataset-v1' || format!=='summary') throw new Error('Unbound physical plot owner');
+          return {...record,sourceDatasetId:[kind,format,columns]};
+        });
+        return {graphId:tab.prismBinding.graphId,tableId:tab.prismBinding.tableId,
+          nativeDatasetIds:tab.prismBinding.datasetIds,projection:tab.dataBindings[0].projection,
+          data:tab.payload.data,inputData:config.inputData,legendText:config.legendText,
+          presentation,labels:[...document.querySelectorAll('#'+tab.type+'Page [data-legend-viewport-content="true"] text')].map(n=>n.textContent)};
+      });
+      const png=await p.locator('#'+owner.type+'Plot svg').first().screenshot();
+      const controls=p.locator(`#${owner.type}Page #${owner.type}ExportControls [data-action-key="download"]`);
+      await controls.locator('button.export-select').click();
+      const downloadPromise=p.waitForEvent('download');
+      await controls.locator('[data-format="png"]').click();
+      const download=await downloadPromise;
+      expect(download.suggestedFilename().toLowerCase()).toMatch(/\.png$/);
+      const visualDirectory=path.join(directory,'visual-download');
+      await fs.mkdir(visualDirectory,{recursive:true});
+      const visualPath=path.join(visualDirectory,`${mode}-${stage}-g${index+1}.png`);
+      await download.saveAs(visualPath);
+      result.push({state,png,downloadPng:await fs.readFile(visualPath)});
+    }
+    return result;
+  };
+  for(const mode of customEdit?['custom-equal','custom-different']:['automatic','custom-equal','custom-different']){
+    const copy=path.join(directory,mode+'-mounted.prism');
+    const resaved=path.join(directory,mode+'-desktop-resaved.prism');
+    await load(page,copy);
+    const expected=await capture(page,'candidate',mode);
+    expect(expected.map(entry=>entry.state.labels)).toEqual(customEdit?[
+      ['Control',mode==='custom-equal'?'Explicit legend':'Treated'],['Control','Treated']
+    ]:[
+      ['Control',mode==='automatic'?'RenamedTreated':mode==='custom-equal'?'Treated':'Explicit legend'],
+      ['Control','RenamedTreated']
+    ]);
+    const context=await browser.newContext({baseURL});
+    try{
+      const reopened=await context.newPage();await load(reopened,resaved);
+      const actual=await capture(reopened,'native-resaved-reopen',mode);
+      expect(actual.map(entry=>entry.state)).toEqual(expected.map(entry=>entry.state));
+      for(let index=0;index<actual.length;index++){
+        await fs.writeFile(testInfo.outputPath(mode+'-desktop-reimport-g'+(index+1)+'.png'),actual[index].png);
+        expect(actual[index].png).toEqual(expected[index].png);
+        expect(actual[index].downloadPng).toEqual(expected[index].downloadPng);
+      }
+    }finally{await context.close();}
+  }
+});
+}
+
+test('native XY summary D01 explicitly authored linked source and custom label intents',async({page,browser,baseURL})=>{
+  test.setTimeout(120000);
+  const file=path.join(root,'summary/XY-summary-baseline.prism');
+  const original=await fs.readFile(file);
+  await load(page,file);
+  const members=await owners(page),scatter=members.find(t=>t.type==='scatter'),line=members.find(t=>t.type==='line');
+  expect(members).toHaveLength(2);
+  expect(scatter.datasetId).toBe(line.datasetId);
+  const keys={};
+  for(const [owner,mode] of [[scatter,'custom'],[line,'source']]){
+    await activate(page,owner);
+    const {details}=await legendEntriesControls(page,owner.type);
+    const rows=details.locator('[data-legend-text-occurrence]');
+    const index=await rows.evaluateAll(items=>items.findIndex(row=>row.querySelector('input')?.value==='Treated'));
+    expect(index).toBeGreaterThanOrEqual(0);
+    keys[owner.type]=await rows.nth(index).getAttribute('data-legend-text-occurrence');
+    await rows.nth(index).locator('[data-legend-text-mode]').selectOption(mode);
+  }
+  const read=async p=>{
+    const result={};
+    for(const owner of await owners(p)){
+      await activate(p,owner);
+      result[owner.type]=await p.evaluate(({type,key})=>{
+        const tab=Main.session.getActiveTab(),grid=Shared.hot.getOwnedTable(tab);
+        return {intent:tab.payload.config.legendText?.[key],labels:[...document.querySelectorAll(`#${type}Page [data-legend-viewport-content="true"] > text`)].map(node=>node.textContent),
+          source:Main.session.linkedDatasetStore.get(tab.datasetId).cells[0],header:grid.getSourceData()[0],
+          payload:tab.payload.data[0],fonts:tab.payload.config.fontStyles,
+          groups:tab.payload.config.groupLabels,liveGroups:Components[type].getPayload({tabId:tab.id}).config.groupLabels};
+      },{type:owner.type,key:keys[owner.type]});
+    }
+    return result;
+  };
+  const before=await read(page);
+  expect(before.scatter.intent).toEqual({mode:'custom',text:'Treated'});
+  expect(before.line.intent).toEqual({mode:'source'});
+  expect(before.scatter.labels).toContain('Treated');expect(before.line.labels).toContain('Treated');
+  await activate(page,scatter);
+  const headerCell=page.locator('#scatterHot .ag-row-pinned .ag-cell').filter({hasText:/^Treated$/});
+  await expect(headerCell).toHaveCount(1);
+  const address=await headerCell.evaluate(node=>({column:node.getAttribute('col-id'),row:node.closest('.ag-row-pinned').getAttribute('row-index')}));
+  expect(address.column).toMatch(/^c\d+$/);expect(address.row).not.toBeNull();
+  const cell=page.locator(`#scatterHot .ag-row-pinned[row-index="${address.row}"] .ag-cell[col-id="${address.column}"]`);
+  await cell.dblclick();
+  await expect(cell).toHaveClass(/ag-cell-inline-editing/);
+  const editor=cell.locator('input');await editor.fill('RenamedControl');await editor.press('Enter');
+  const renamed=await read(page);
+  expect(renamed.scatter.labels).toEqual(before.scatter.labels);
+  expect(renamed.line.labels).toEqual(before.line.labels.map(value=>value==='Treated'?'RenamedControl':value));
+  for(const type of ['scatter','line']){
+    expect(renamed[type].intent).toEqual(before[type].intent);
+    expect(renamed[type].fonts).toEqual(before[type].fonts);
+    expect(renamed[type].groups).toEqual(before[type].groups.map(value=>value==='Treated'?'RenamedControl':value));
+    expect(renamed[type].liveGroups).toEqual(renamed[type].groups);
+    for(const field of ['source','header','payload']) expect(renamed[type][field]).toEqual(before[type][field].map(value=>value==='Treated'?'RenamedControl':value));
+  }
+  await activate(page,scatter);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  expect(await read(page)).toEqual(before);
+  await activate(page,line);
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  expect(await read(page)).toEqual(renamed);
+  const checked=await preflight(page);
+  expect(checked.status).not.toBe('ready');
+  expect(checked.patches??[]).toEqual([]);
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+  const context=await browser.newContext({baseURL});
+  try{
+    const reopened=await context.newPage();await installLocalCdnOverrides(reopened);await reopened.goto('/index.html');
+    await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'scatter'});
+    await waitForDocumentOpenComplete(reopened);
+    expect(await read(reopened)).toEqual(renamed);
+  }finally{await context.close();}
+  expect(await fs.readFile(file)).toEqual(original);
+});
+
+test('native Histogram D01 row bars and frequency share a source while unqualified label writes remain refused',async({page})=>{
+  const key='GRAPHITIX_PRISM_FREQUENCY_SOURCE_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native linked source-label witness');
+  test.setTimeout(120000);
+  const file=process.env[key],original=await fs.readFile(file);
+  await load(page,file);
+  const entries=await owners(page);
+  const source=entries.find(t=>t.graphId==='9AD3A56D-AD19-4036-982C-5840E4D6A808');
+  expect(source?.type).toBe('hist');
+  const sourceGraph='879EC059-EB7A-4DEA-9664-9A5C5B48B202';
+  const zip=await JSZip.loadAsync(original,{checkCRC32:true});
+  const native=JSON.parse(await zip.file('document.json').async('string'));
+  expect(native.sheets.graphs).toContain(sourceGraph);
+  expect(zip.file('graphs/'+sourceGraph+'/data.bin')).not.toBeNull();
+  const inventory=await page.evaluate(async base64=>{
+    const bytes=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+    const input=new File([bytes],'histogram.prism');
+    const result=await Shared.tableImport.openFile({files:[input],dataset:{}},{
+      inspectPrismOnly:true,suppressPrismBatch:true,onRows:rows=>({count:rows.length})
+    });
+    return result.prismImportViews.map(v=>({graphId:v.graphId,supported:v.prismMeta.supported,reason:v.prismMeta.unsupportedReason}));
+  },original.toString('base64'));
+  expect(inventory.find(v=>v.graphId===sourceGraph)?.supported).toBe(true);
+  const raw=entries.find(t=>t.graphId===sourceGraph);
+  expect(raw?.type).toBe('hist');
+  const scene=async owner=>{
+    await activate(page,owner);
+    return page.locator('#histPage:not([hidden])').evaluate(root=>{
+      const fill=root.querySelector('#histSvg .hist-trace-fill');
+      return {id:Main.session.getActiveTab().datasetId, mode:root.querySelector('#histBarBasis').value,
+        bars:fill.getAttribute('d').split('M').length-1, color:fill.getAttribute('fill'),
+        labels:Array.from(root.querySelectorAll('#histSvg text'),n=>n.textContent)};
+    });
+  };
+  const observations=await scene(raw), counts=await scene(source);
+  expect(observations.id).toBeTruthy();
+  expect(observations).toMatchObject({mode:'rows',bars:50,color:'#000000'});
+  expect(counts).toMatchObject({id:observations.id,mode:'centers',bars:9,color:'#000000'});
+  expect(counts.labels).toEqual(expect.arrayContaining(['# values','0','10','20','30','40','50','60','70','80']));
+  expect(counts.labels).toHaveLength(18);
+  const readOwner=()=>page.evaluate(()=>{
+    const t=Main.session.getActiveTab(),d=Main.session.linkedDatasetStore.get(t.datasetId);
+    return {id:t.id,datasetId:t.datasetId,header:t.payload.data[0],linkedHeader:d?.cells?.[0],
+      observations:t.payload.data.slice(1),yLabel:t.payload.config.yLabel,
+      renderedYTitle:Array.from(document.querySelectorAll('#'+t.type+'Page:not([hidden]) text[data-font-role="yTitle"]')).map(n=>n.textContent),
+      views:t.payload.dataViews?.views?.map(v=>({id:v.id,kind:v.kind,computationKey:v.computationKey,title:v.title,header:v.data?.[0]}))};
+  });
+  await activate(page,source);const before=await readOwner();
+  expect(before.header[0]).toBe('Frequency');
+  const cell=page.locator('#histHot .ag-row-pinned .ag-cell[col-id="c0"]');
+  await expect(cell).toHaveText('Frequency',{timeout:10000});
+  await cell.dblclick({timeout:10000});
+  await expect(cell).toHaveClass(/ag-cell-inline-editing/);
+  const editor=cell.locator('input');await editor.fill('Renamed');await editor.press('Enter');
+  await expect.poll(async()=>{const s=await readOwner();return [s.header[0],s.linkedHeader?.[0]];},{timeout:10000}).toEqual(['Renamed','Renamed']);
+  await activate(page,source);
+  const after=await readOwner();
+  expect(after.datasetId).toBe(before.datasetId);
+  expect(after.observations).toEqual(before.observations);
+  console.log('D01_LINKED_LABEL',JSON.stringify({before:{...before,observations:undefined},after:{...after,observations:undefined}}));
+  await activate(page,source);
+  const checked=await preflight(page);
+  expect(checked.status).not.toBe('ready');
+  expect(checked.patches??[]).toEqual([]);
+  expect(await fs.readFile(file)).toEqual(original);
+});
+
+test('native Histogram terminal-clear fresh reimport retains physical rows and recomputes frequency',async({page})=>{
+  const key='GRAPHITIX_PRISM_FREQUENCY_TERMINAL_REOPEN';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires desktop-reopened terminal-clear production copy');
+  test.setTimeout(120000);
+  const file=process.env[key],original=await fs.readFile(file);
+  const zip=await JSZip.loadAsync(original,{checkCRC32:true});
+  const read=async n=>JSON.parse(await zip.file(n).async('string'));
+  const document=await read('document.json'),aid=document.sheets.analyses[0],prefix='analyses/'+aid+'/';
+  const analysis=await read(prefix+'sheet.json'),sheetId=analysis.inputSheets[0].uid;
+  const table=(await read('data/sheets/'+sheetId+'/sheet.json')).table;
+  const storage=await read('data/tables/'+table.uid+'/content.json');
+  expect(storage.numberOfRows).toBe(50);
+  expect((await read('data/sets/'+table.dataSets[0]+'.json')).replicates[0].lastRow).toBe(48);
+  const csv=await zip.file('data/tables/'+table.uid+'/data.csv').async('string');
+  const resultRef=analysis.resultSheets.find(v=>v.title==='Frequency distribution');
+  const resultView=await read(prefix+'result_sheets/'+resultRef.uid+'.json');
+  const resultTable=(await read('data/sheets/'+resultView.dataSheet+'/sheet.json')).table;
+  const expected=(await zip.file('data/tables/'+resultTable.uid+'/data.csv').async('string')).trim().split(/\r?\n/).map(row=>row.split(',').slice(1).map(Number));
+  await load(page,file);
+  const source=(await owners(page)).find(t=>t.graphId==='9AD3A56D-AD19-4036-982C-5840E4D6A808');
+  expect(source?.type).toBe('hist');await activate(page,source);
+  const actual=await page.evaluate(({csv,id})=>{
+    const t=Main.session.workspaceState.tabs.find(tab=>tab.id===id),p=t.payload;
+    const d=Main.session.linkedDatasetStore.get(t.datasetId);
+    return {decoded:Shared.prismSourceModel.parseNativeCsvRows(csv),
+      rows:d.cells.slice(1).map(row=>row.map(v=>String(v??''))),
+      rowIds:t.dataBindings[0].projection.sourceRowIds,
+      tableId:t.prismBinding.tableId,sheetId:t.prismBinding.dataSheetId,
+      datasetIds:t.prismBinding.datasetIds,analysisId:t.prismBinding.derivedFrequency.analysisId,
+      settings:Shared.histFrequencyModel.effectiveFrequencyRecipe(p.config.frequency),
+      defaultSettings:Shared.histFrequencyModel.createDefaultHistFrequencySettings(),
+      verified:Shared.histFrequencyModel.verifySavedRawFrequencyViews(p,t.uiState?.table),
+      data:p.dataViews.views.find(v=>v.computationKey==='hist:frequency-table').data.slice(1).map(row=>row.map(Number))};
+  },{csv,id:source.id});
+  expect(actual).toMatchObject({tableId:table.uid,sheetId,datasetIds:table.dataSets,analysisId:aid,data:expected});
+  expect(actual.decoded).toHaveLength(50);
+  expect(actual.decoded.at(-1)).toEqual(['']);
+  expect(actual.rows).toEqual(actual.decoded);
+  expect(actual.rowIds).toHaveLength(51);
+  expect(new Set(actual.rowIds).size).toBe(51);
+  expect(actual.settings).toEqual(actual.defaultSettings);
+  expect(actual.verified).toHaveLength(1);
+  expect(await fs.readFile(file)).toEqual(original);
+});
+
 // Native recipe transitions use ordinary controls and independent native
 // result tables. Each case runs in an isolated browser context.
 const frequencyRecipeCases=[
@@ -2503,12 +3523,12 @@ test(qualifiedRepeat?'native Column Statistics qualified '+profile+' source copy
 });
 }
 
-test('native Grouped disconnected mean SD points render in both layouts and orientations',async({page})=>{
+test('native Grouped disconnected mean SD points render in three layouts and both orientations',async({page})=>{
   const key='GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE';
   test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native Grouped point witness');
   test.setTimeout(150000);
   await load(page,process.env[key]);
-  for(const [id,flipAxes,groupLayout] of [["183620EC-C26A-4A53-964D-1618D7CBA9CD", false, "interleaved"], ["D2A30AE6-75FB-4761-9543-0FB6D51143CF", false, "separated"], ["544A1195-4C9B-4812-B76A-E0527282DA51", true, "interleaved"], ["FE8D4B0C-9237-445D-90B3-B09BAC697525", true, "separated"]]){
+  for(const [id,flipAxes,groupLayout] of [["183620EC-C26A-4A53-964D-1618D7CBA9CD", false, "interleaved"], ["D2A30AE6-75FB-4761-9543-0FB6D51143CF", false, "separated"], ["544A1195-4C9B-4812-B76A-E0527282DA51", true, "interleaved"], ["FE8D4B0C-9237-445D-90B3-B09BAC697525", true, "separated"], ["3AFE9185-8632-416D-A9D7-EC820D33EF63", false, "superimposed"], ["077547E7-2227-4461-B3EC-57DC776D9867", true, "superimposed"]]){
     const owner=(await owners(page)).find(item=>item.graphId===id);
     expect(owner).toBeTruthy();
     await activate(page,owner);
@@ -2531,25 +3551,55 @@ test('native Grouped disconnected mean SD points render in both layouts and orie
 
 for(const spec of [
   {kind:'column',key:'GRAPHITIX_PRISM_COLUMN_POINT_FIXTURE',ids:['EB986608-6FE6-4E16-BEDE-B86129444A5D','E0B5D430-B4DB-439E-898F-9C5F60E755F5']},
-  {kind:'grouped',key:'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE',ids:['183620EC-C26A-4A53-964D-1618D7CBA9CD','D2A30AE6-75FB-4761-9543-0FB6D51143CF','544A1195-4C9B-4812-B76A-E0527282DA51','FE8D4B0C-9237-445D-90B3-B09BAC697525']}
+  {kind:'grouped',key:'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE',ids:['183620EC-C26A-4A53-964D-1618D7CBA9CD','D2A30AE6-75FB-4761-9543-0FB6D51143CF','544A1195-4C9B-4812-B76A-E0527282DA51','FE8D4B0C-9237-445D-90B3-B09BAC697525']},
+  {kind:'grouped-superimposed',key:'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE',ids:['3AFE9185-8632-416D-A9D7-EC820D33EF63','077547E7-2227-4461-B3EC-57DC776D9867']},
+  {kind:'grouped-connected',key:'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE',ids:['D8941807-95F0-4DEC-B93A-BED478853BC4','EA14BB46-C64F-406C-8713-72CB226CF886']},
+  {kind:'grouped-connected-style',connection:true,key:'GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE',ids:['D8941807-95F0-4DEC-B93A-BED478853BC4','EA14BB46-C64F-406C-8713-72CB226CF886']},
+  {kind:'grouped-raw-superimposed',raw:true,key:'GRAPHITIX_PRISM_GROUPED_STRIP_FIXTURE',ids:['EC3042B2-D81E-4AAC-AA08-0EC7F0D69A2D']}
 ]){
-  test('native Point interval combined copy '+spec.kind,async({page,browser,baseURL})=>{
+  test((spec.raw?'native Strip median':'native Point '+(spec.connection?'connection':'interval'))+' combined copy '+spec.kind,async({page,browser,baseURL})=>{
     test.skip(privateWitnessUnavailable(spec.key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native Point witness');
     test.setTimeout(120000);
     page.setDefaultTimeout(12000);
     const file=process.env[spec.key],original=await fs.readFile(file);
     await load(page,file);
     const baseline=await owners(page),edits=[];
+    const summaryGroupSelector='#boxPage g[data-summary="'+(spec.raw?'median-point':'mean-sd')+'"][data-trace]';
+    const intervalSelector=summaryGroupSelector+' [data-summary-line="1"]';
+    const selector=spec.connection?'#boxPlot [data-box-summary-connections="1"]':intervalSelector;
+    const styleMarks=(page,selector)=>page.locator(selector).evaluateAll(nodes=>nodes.map(n=>({
+      stroke:n.getAttribute('stroke').toLowerCase(),width:Number(n.getAttribute('stroke-width'))
+    })));
     for(const id of spec.ids){
       const owner=baseline.find(t=>t.graphId===id);
       expect(owner?.proof).toBe(true);
       await activate(page,owner);
-      const mark=page.locator('#boxPage g[data-summary="mean-sd"][data-trace] [data-summary-line="1"]').first();
+      const mark=page.locator(selector).first();
       await expect(mark).toBeAttached();
-      await expect(page.locator('#boxPage g[data-summary="mean-sd"][data-trace]').first()).toBeVisible();
+      const intervals=spec.connection?await styleMarks(page,intervalSelector):null;
+      if(spec.connection) await expect(page.locator(selector)).toHaveCount(4);
+      // A horizontal SVG median line has a zero-height geometric bounding
+      // box; Playwright visibility is not a painted-stroke assertion.
+      if(spec.raw){
+        expect(await mark.evaluate(n=>({display:getComputedStyle(n).display,
+          visibility:getComputedStyle(n).visibility,stroke:getComputedStyle(n).stroke,
+          width:parseFloat(getComputedStyle(n).strokeWidth)}))).toMatchObject({
+          display:'inline',visibility:'visible',stroke:'rgb(0, 0, 0)'});
+        expect(await mark.evaluate(n=>parseFloat(getComputedStyle(n).strokeWidth))).toBeGreaterThan(0);
+      }else await expect(page.locator(summaryGroupSelector).first()).toBeVisible();
+      if(spec.raw){
+        const config=await page.evaluate(()=>Main.session.getActiveTab().payload.config);
+        expect(config.graphType).toBe('strip');
+        expect(config.groupLayout).toBe('superimposed');
+        expect(config.stripObservations).toBe(true);
+        expect(config.summaryCenter).toBe('line');
+        await expect(page.locator(summaryGroupSelector)).toHaveCount(16);
+        await expect(page.locator('#boxPlot [data-box-point-interaction][data-point-cx][data-point-cy]')).toHaveCount(128);
+      }
       expect(await mark.evaluate(n=>n.getTotalLength())).toBeGreaterThan(0);
       const before=await mark.evaluate(n=>({stroke:n.getAttribute('stroke'),width:Number(n.getAttribute('stroke-width'))}));
-      const color=before.stroke.toLowerCase()==='#c00000'?'#0070C0':'#C00000';
+      const color=spec.connection?(id===spec.ids[0]?'#C00000':'#0070C0')
+        :before.stroke.toLowerCase()==='#c00000'?'#0070C0':'#C00000';
       const width=await page.evaluate(old=>{
         const px=Shared.prismCapabilities.strokeWidthToCssPixels;
         return Math.abs(old-px(2))<0.001?px(3):px(2);
@@ -2566,7 +3616,11 @@ for(const spec of [
       await page.keyboard.press('Escape');
       await expect.poll(()=>mark.evaluate(n=>n.getAttribute('stroke').toLowerCase())).toBe(color.toLowerCase());
       await expect.poll(()=>mark.evaluate(n=>Number(n.getAttribute('stroke-width')))).toBeCloseTo(width,5);
-      edits.push({id,color,width});
+      if(spec.connection){
+        expect(await styleMarks(page,selector)).toEqual(Array(4).fill({stroke:color.toLowerCase(),width}));
+        expect(await styleMarks(page,intervalSelector)).toEqual(intervals);
+      }
+      edits.push({id,color,width,...(spec.connection?{intervals}:{})});
     }
     const source=baseline.find(t=>t.graphId===spec.ids[0]);
     await activate(page,source);
@@ -2596,11 +3650,528 @@ for(const spec of [
       for(const edit of edits){
         const owner=(await owners(imported)).find(t=>t.graphId===edit.id);
         await activate(imported,owner);
-        const mark=imported.locator('#boxPage g[data-summary="mean-sd"][data-trace] [data-summary-line="1"]').first();
+        const mark=imported.locator(selector).first();
         expect(await mark.evaluate(n=>n.getAttribute('stroke').toLowerCase())).toBe(edit.color.toLowerCase());
         expect(await mark.evaluate(n=>Number(n.getAttribute('stroke-width')))).toBeCloseTo(edit.width,3);
+        if(spec.connection){
+          expect(await styleMarks(imported,selector)).toEqual(Array(4).fill({stroke:edit.color.toLowerCase(),width:edit.width}));
+          expect(await styleMarks(imported,intervalSelector)).toEqual(edit.intervals);
+        }
       }
     }finally{await context.close();}
+    if(spec.connection||spec.raw){
+      // Archives persist the canonical source rather than incidental blank
+      // editor rows. Assert every admitted row and physical binding exactly,
+      // and independently verify the mounted grid's extent on cold reopen.
+      const readPointOwners=page=>page.evaluate(ids=>{
+        const usedRows=matrix=>{
+          let end=matrix.length;
+          while(end&&matrix[end-1].every(value=>value==='')) end--;
+          return matrix.slice(0,end);
+        };
+        return Main.session.workspaceState.tabs.filter(t=>ids.includes(t.prismBinding?.graphId)).map(t=>({
+          graphId:t.prismBinding.graphId,data:usedRows(t.payload.data),
+          projection:t.dataBindings?.[0]?.projection,
+          pointPlot:t.payload.config.pointPlot,graphType:t.payload.config.graphType,
+          stripObservations:t.payload.config.stripObservations,summaryCenter:t.payload.config.summaryCenter,
+          layout:t.payload.config.groupLayout,flip:t.payload.config.flipAxes
+        })).sort((a,b)=>a.graphId.localeCompare(b.graphId));
+      },spec.ids);
+      const gridExtent=async(page,owner)=>{
+        await activate(page,owner);
+        return page.evaluate(()=>{
+          const grid=Shared.hot.getOwnedTable(Main.session.getActiveTab());
+          return {rows:grid.countRows(),columns:grid.countCols()};
+        });
+      };
+      const extents=new Map();
+      for(const id of spec.ids) extents.set(id,await gridExtent(page,baseline.find(t=>t.graphId===id)));
+      const edited=await readPointOwners(page);
+      const editedStyles=await styleMarks(page,selector);
+      const rawGeometry=page=>page.locator('#boxPlot [data-box-point-interaction][data-point-cx][data-point-cy]').evaluateAll(nodes=>nodes.map(n=>[n.getAttribute('data-point-cx'),n.getAttribute('data-point-cy'),n.getAttribute('fill'),n.getAttribute('stroke')]));
+      const editedRaw=spec.raw?await rawGeometry(page):null;
+      const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+      const cold=await browser.newContext({baseURL});
+      try{
+        const reopened=await cold.newPage();
+        await installLocalCdnOverrides(reopened);
+        await reopened.setViewportSize({width:1920,height:1080});
+        await reopened.goto('/index.html');
+        await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'box'});
+        await waitForDocumentOpenComplete(reopened);
+        const restored=await owners(reopened);
+        expect(restored.map(t=>t.graphId).sort()).toEqual(baseline.map(t=>t.graphId).sort());
+        for(const edit of edits){
+          expect(await gridExtent(reopened,restored.find(t=>t.graphId===edit.id))).toEqual(extents.get(edit.id));
+          expect(await styleMarks(reopened,selector)).toEqual(spec.raw?editedStyles:Array(4).fill({stroke:edit.color.toLowerCase(),width:edit.width}));
+          if(spec.raw) expect(await rawGeometry(reopened)).toEqual(editedRaw);
+          else expect(await styleMarks(reopened,intervalSelector)).toEqual(edit.intervals);
+        }
+        expect(await readPointOwners(reopened)).toEqual(edited);
+        const reopenedPlan=await preflight(reopened);
+        expect(reopenedPlan.status,JSON.stringify(reopenedPlan.result)).toBe('ready');
+        expect(reopenedPlan.hash).toBe(checked.hash);
+      }finally{await cold.close();}
+      const desktopFile=spec.raw?process.env.GRAPHITIX_PRISM_GROUPED_STRIP_STYLE_REOPEN:process.env.GRAPHITIX_PRISM_GROUPED_CONNECTED_STYLE_REOPEN;
+      if(desktopFile){
+        const desktop=await browser.newContext({baseURL});
+        try{
+          const imported=await desktop.newPage();
+          await load(imported,desktopFile);
+          const restored=await owners(imported);
+          expect(restored.map(t=>t.graphId).sort()).toEqual(baseline.map(t=>t.graphId).sort());
+          for(const edit of edits){
+            await activate(imported,restored.find(t=>t.graphId===edit.id));
+            expect(await styleMarks(imported,selector)).toEqual(spec.raw?editedStyles:Array(4).fill({stroke:edit.color.toLowerCase(),width:edit.width}));
+            if(spec.raw) await expect(imported.locator('#boxPlot [data-box-point-interaction][data-point-cx][data-point-cy]')).toHaveCount(128);
+            else expect(await styleMarks(imported,intervalSelector)).toEqual(edit.intervals);
+          }
+          expect(await readPointOwners(imported)).toEqual(edited);
+        }finally{await desktop.close();}
+      }
+    }
     await fs.writeFile(path.join(process.env.GRAPHITIX_POINT_MOUNTED_OUTPUT,spec.kind+'-edits.json'),JSON.stringify(edits));
   });
 }
+
+// A physical inclusion change is not a value edit. Verify the actual
+// exported archive and independent native frequency results in both directions.
+for(const include of [false,true]){
+  const mode=include?'include':'exclude';
+  test('native Histogram D01 single observation '+mode,async({page,browser,baseURL},testInfo)=>{
+    const key='GRAPHITIX_D01_'+mode.toUpperCase()+'_SOURCE',refKey='GRAPHITIX_D01_'+mode.toUpperCase()+'_REFERENCE';
+    test.skip(privateWitnessUnavailable(key,refKey),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native exclusion witness');
+    test.setTimeout(120000);
+    const file=process.env[key],original=await fs.readFile(file);
+    const a=await JSZip.loadAsync(original,{checkCRC32:true});
+    const reference=await JSZip.loadAsync(await fs.readFile(process.env[refKey]),{checkCRC32:true});
+    const read=async(z,n)=>JSON.parse(await z.file(n).async('string'));
+    const document=await read(a,'document.json'),aid=document.sheets.analyses[0],prefix='analyses/'+aid+'/';
+    const analysis=await read(a,prefix+'sheet.json');
+    const table=(await read(a,'data/sheets/'+analysis.inputSheets[0].uid+'/sheet.json')).table;
+    const dataset='data/sets/'+table.dataSets[0]+'.json';
+    await load(page,file);
+    const source=(await owners(page)).find(t=>t.type==='hist'&&t.tableId===table.uid);
+    expect(source).toBeTruthy();await activate(page,source);
+    const snapshot=()=>page.evaluate(()=>{
+      const t=Main.session.getActiveTab(),p=t.payload;
+      return {data:p.data,exclusions:p.exclusions,raw:p.dataViews.views.find(v=>v.id==='raw').exclusions,
+        shared:p.dataViews.sharedExclusions,rows:t.dataBindings[0].projection.sourceRowIds,
+        verified:Shared.histFrequencyModel.verifySavedRawFrequencyViews(p,t.uiState?.table),
+        result:p.dataViews.views.find(v=>v.computationKey==='hist:frequency-table').data.slice(1).map(row=>row.map(Number))};
+    });
+    const before=await snapshot(),mask=cells=>({rows:[],cols:[],cells});
+    expect(before.exclusions).toEqual(mask(include?[[2,0]]:[]));
+    const bodyRow=await page.evaluate(()=>2-Number(Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSettings().fixedRowsTop||0));
+    await page.evaluate(row=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).gridApi.ensureIndexVisible(row),bodyRow);
+    const cell=page.locator('#histHot .ag-center-cols-container .ag-row[row-index="'+bodyRow+'"] .ag-cell[col-id="c0"]');
+    await expect(cell).toHaveText('17');
+    await cell.click();await cell.click({button:'right'});
+    await page.getByText(include?'Include selection in analysis':'Exclude selection from analysis',{exact:true}).filter({visible:true}).click();
+    await activate(page,source);
+    await expect.poll(async()=>(await snapshot()).verified.length).toBe(1);
+    const after=await snapshot(),target=mask(include?[]:[[2,0]]);
+    expect(after).toMatchObject({data:before.data,rows:before.rows,exclusions:target,raw:target,shared:target});
+    expect(after.result).not.toEqual(before.result);
+    const checked=await preflight(page);
+    expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+    const removed=[prefix+'results.json'];
+    for(const ref of analysis.resultSheets){
+      const view=await read(a,prefix+'result_sheets/'+ref.uid+'.json');
+      const ds=await read(a,'data/sheets/'+view.dataSheet+'/sheet.json');
+      for(const member of ['content.json','data.csv','data.dt']) removed.push('data/tables/'+ds.table.uid+'/'+member);
+      if(ref.title==='Frequency distribution'){
+        const nativeView=await read(reference,prefix+'result_sheets/'+ref.uid+'.json');
+        const nativeTable=(await read(reference,'data/sheets/'+nativeView.dataSheet+'/sheet.json')).table;
+        const expected=(await reference.file('data/tables/'+nativeTable.uid+'/data.csv').async('string')).trim().split(/\r?\n/).map(row=>row.split(',').slice(1).map(Number));
+        expect(after.result).toEqual(expected);
+      }
+    }
+    expect(checked.patches.map(p=>p.name).sort()).toEqual([...removed,dataset].sort());
+    await installPrismCopyProbe(page,'frequencyExclusionCopy',original.toString('base64'),path.basename(file));
+    const panel=page.locator('#histPage');await panel.getByRole('tab',{name:'General',exact:true}).click();
+    await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+    const candidate=await exportPrismCopy(page,'frequencyExclusionCopy');
+    const b=await JSZip.loadAsync(candidate,{checkCRC32:true});
+    const members=z=>Object.keys(z.files).filter(n=>!z.files[n].dir).sort();
+    expect(members(b)).toEqual(members(a).filter(n=>!removed.includes(n)));
+    for(const n of members(b).filter(n=>n!==dataset)){
+      expect((await b.file(n).async('nodebuffer')).equals(await a.file(n).async('nodebuffer')),n).toBe(true);
+    }
+    expect(await read(b,dataset)).toEqual(await read(reference,dataset));
+    const out=process.env.GRAPHITIX_D01_EXCLUSION_OUTPUT||testInfo.outputPath('exclusion-copy');
+    await fs.mkdir(out,{recursive:true});await fs.writeFile(path.join(out,mode+'-mounted.prism'),candidate);
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    const context=await browser.newContext({baseURL});
+    try{
+      const restored=await context.newPage();await installLocalCdnOverrides(restored);await restored.goto('/index.html');
+      await openWorkspaceArchiveBuffer(restored,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'hist'});
+      await waitForDocumentOpenComplete(restored);
+      const owner=(await owners(restored)).find(t=>t.graphId===source.graphId);await activate(restored,owner);
+      const replay=await preflight(restored);
+      expect(replay.status,JSON.stringify(replay.result)).toBe('ready');
+      expect(replay.hash).toBe(checked.hash);
+    }finally{await context.close();}
+    expect(await fs.readFile(file)).toEqual(original);
+  });
+}
+
+for(const include of [false,true]){
+  const mode=include?'include':'exclude';
+  test('native Histogram D01 fresh reimport '+mode,async({page})=>{
+    const key='GRAPHITIX_D01_'+mode.toUpperCase()+'_REOPEN';
+    test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires desktop-reopened production copy');
+    const file=process.env[key],original=await fs.readFile(file);
+    const zip=await JSZip.loadAsync(original,{checkCRC32:true});
+    const read=async n=>JSON.parse(await zip.file(n).async('string'));
+    const document=await read('document.json'),aid=document.sheets.analyses[0],prefix='analyses/'+aid+'/';
+    const analysis=await read(prefix+'sheet.json');
+    const table=(await read('data/sheets/'+analysis.inputSheets[0].uid+'/sheet.json')).table;
+    const csv=await zip.file('data/tables/'+table.uid+'/data.csv').async('string');
+    const ref=analysis.resultSheets.find(v=>v.title==='Frequency distribution');
+    const view=await read(prefix+'result_sheets/'+ref.uid+'.json');
+    const result=(await read('data/sheets/'+view.dataSheet+'/sheet.json')).table;
+    const expected=(await zip.file('data/tables/'+result.uid+'/data.csv').async('string')).trim().split(/\r?\n/).map(row=>row.split(',').slice(1).map(Number));
+    await load(page,file);
+    const source=(await owners(page)).find(t=>t.type==='hist'&&t.tableId===table.uid);
+    expect(source).toBeTruthy();await activate(page,source);
+    const actual=await page.evaluate(csv=>{
+      const t=Main.session.getActiveTab(),p=t.payload;
+      const d=Main.session.linkedDatasetStore.get(t.datasetId);
+      return {data:d.cells.slice(1).map(row=>row.map(String)),decoded:Shared.prismSourceModel.parseNativeCsvRows(csv),
+        exclusions:p.exclusions,raw:p.dataViews.views.find(v=>v.id==='raw').exclusions,shared:p.dataViews.sharedExclusions,
+        verified:Shared.histFrequencyModel.verifySavedRawFrequencyViews(p,t.uiState?.table),
+        result:p.dataViews.views.find(v=>v.computationKey==='hist:frequency-table').data.slice(1).map(row=>row.map(Number))};
+    },csv);
+    const mask={rows:[],cols:[],cells:include?[]:[[2,0]]};
+    expect(actual).toMatchObject({exclusions:mask,raw:mask,shared:mask,result:expected});
+    expect(actual.data).toEqual(actual.decoded);
+    expect(actual.data).toHaveLength(50);
+    expect(actual.data[1]).toEqual(['17']);
+    expect(actual.verified).toHaveLength(1);
+    expect(await fs.readFile(file)).toEqual(original);
+  });
+}
+test('native Histogram D01 multiple and range-changing exclusions remain refused',async({page})=>{
+  const key='GRAPHITIX_D01_EXCLUDE_SOURCE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native exclusion witness');
+  const file=process.env[key],original=await fs.readFile(file);
+  await load(page,file);
+  const source=(await owners(page)).find(t=>t.type==='hist');
+  await activate(page,source);
+  const vals=source.data.slice(1,51).map(row=>Number(row[0]));
+  const extreme=[Math.min(...vals),Math.max(...vals)].find(v=>vals.filter(x=>x===v).length===1);
+  expect(extreme).toBeDefined();
+  const toggle=async(row,include)=>{
+    const body=await page.evaluate(r=>r-Number(Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSettings().fixedRowsTop||0),row);
+    await page.evaluate(r=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).gridApi.ensureIndexVisible(r),body);
+    const cell=page.locator('#histHot .ag-center-cols-container .ag-row[row-index="'+body+'"] .ag-cell[col-id="c0"]');
+    await cell.click();await cell.click({button:'right'});
+    await page.getByText(include?'Include selection in analysis':'Exclude selection from analysis',{exact:true}).filter({visible:true}).click();
+    await activate(page,source);
+  };
+  const refuse=async()=>{
+    const checked=await preflight(page);
+    expect(checked.status).not.toBe('ready');
+    expect(checked.patches??[]).toEqual([]);
+  };
+  await toggle(vals.indexOf(extreme)+1,false);await refuse();
+  await toggle(vals.indexOf(extreme)+1,true);
+  await toggle(2,false);await toggle(3,false);
+  await refuse();
+  expect(await fs.readFile(file)).toEqual(original);
+});
+
+test('native Grouped Point bidirectional summary connection visibility and cold copy',async({page,browser,baseURL})=>{
+  const key='GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native Grouped point witness');
+  test.setTimeout(180000);
+  page.setDefaultTimeout(12000);
+  const cases=[
+    ['3AFE9185-8632-416D-A9D7-EC820D33EF63',false],
+    ['D8941807-95F0-4DEC-B93A-BED478853BC4',true],
+    ['077547E7-2227-4461-B3EC-57DC776D9867',false],
+    ['EA14BB46-C64F-406C-8713-72CB226CF886',true]
+  ];
+  const file=process.env[key],original=await fs.readFile(file);
+  const control=page=>page.locator('#boxConnectSummaries');
+  const snapshot=async(page,owner,enabled)=>{
+    await activate(page,owner);
+    await expect(control(page)).toBeChecked({checked:enabled});
+    return page.evaluate(()=>{
+      const t=Main.session.getActiveTab(),c=t.payload.config;
+      const svg=document.querySelector('#boxPlot svg:not([data-box-pending-render="1"]):not([aria-hidden="true"])');
+      const marks=[...svg.querySelectorAll('g[data-summary="mean-sd"][data-trace]')];
+      const axes=Object.fromEntries(['x','y'].map(axis=>[axis,
+        [...svg.querySelectorAll('text[data-box-axis-tick="'+axis+'"]')]
+          .map(n=>({label:n.textContent,pos:Number(n.getAttribute(axis))})).sort((a,b)=>a.pos-b.pos)]));
+      const project=(axis,value)=>{
+        const ticks=axes[axis],span=ticks.at(-1)?.pos-ticks[0]?.pos;
+        if(!Number.isFinite(span)||span<=0) throw new Error('Missing native coordinate scale');
+        return Number(((Number(value)-ticks[0].pos)/span).toFixed(8));
+      };
+      const markAttributes=node=>Object.fromEntries([...node.attributes].map(({name,value})=>{
+        const coordinate=/^(?:c)?([xy])(?:[12])?$/.exec(name);
+        return [name,coordinate?project(coordinate[1],value):value];
+      }));
+      const connections=[...svg.querySelectorAll('[data-box-summary-connections="1"]')];
+      const semantic={
+        marks:marks.map(g=>({
+          symbol:markAttributes(g.querySelector('[data-box-summary-symbol="1"]')),
+          lines:[...g.querySelectorAll('[data-summary-line="1"]')].map(markAttributes)
+        })),
+        paths:connections.map(n=>({
+          group:Number(n.dataset.seriesGroup),
+          points:[...n.getAttribute('d').matchAll(/([ML])\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g)]
+            .map(([,command,x,y])=>[command,project('x',x),project('y',y)]),
+          stroke:n.getAttribute('stroke').toLowerCase(),width:Number(n.getAttribute('stroke-width')),
+          opacity:Number(n.getAttribute('stroke-opacity')||1)
+        }))
+      };
+      const data=t.payload.data;
+      let rows=data.length;
+      while(rows&&data[rows-1].every(v=>v==='')) rows--;
+      const grid=Shared.hot.getOwnedTable(t);
+      return {data:data.slice(0,rows),projection:t.dataBindings?.[0]?.projection,
+        extent:{rows:grid.countRows(),columns:grid.countCols()},point:c.pointPlot,
+        enabled:c.pointPlot.connectSummaries===true,layout:c.groupLayout,flip:c.flipAxes,axes,semantic,
+        marks:marks.map(g=>({
+          symbol:g.querySelector('[data-box-summary-symbol="1"]')?.outerHTML,
+          lines:[...g.querySelectorAll('[data-summary-line="1"]')].map(n=>n.outerHTML)
+        })),
+        paths:[...svg.querySelectorAll('[data-box-summary-connections="1"]')].map(n=>({
+          group:Number(n.dataset.seriesGroup),d:n.getAttribute('d'),stroke:n.getAttribute('stroke').toLowerCase(),
+          width:Number(n.getAttribute('stroke-width')),opacity:Number(n.getAttribute('stroke-opacity')||1)
+        }))
+      };
+    });
+  };
+  const initial=new Map(),edited=new Map();
+  await load(page,file);
+  const sourceOwners=await owners(page);
+  for(const [id,on] of cases){
+    const owner=sourceOwners.find(t=>t.graphId===id);
+    expect(owner?.proof).toBe(true);
+    const before=await snapshot(page,owner,on);
+    initial.set(id,before);
+    expect(before.layout).toBe('superimposed');
+    expect(before.point.connectionStyle).toMatchObject({color:'#000000',pattern:'solid',opacity:1});
+    expect(before.paths).toHaveLength(on?4:0);
+    expect(before.marks).toHaveLength(16);
+    await control(page).setChecked(!on);
+    const after=await snapshot(page,owner,!on);
+    expect(after.point.connectionStyle).toEqual(before.point.connectionStyle);
+    expect(after.paths).toHaveLength(on?0:4);
+    for(const line of after.paths){
+      expect(line.stroke).toBe('#000000');
+      expect(line.width).toBeCloseTo(before.point.connectionStyle.thickness,5);
+      expect(line.opacity).toBe(1);
+      expect([...line.d.matchAll(/[ML]/g)]).toHaveLength(4);
+    }
+    const withoutConnection=({paths,enabled,point,semantic,...rest})=>({...rest,semanticMarks:semantic.marks});
+    expect(withoutConnection(after)).toEqual(withoutConnection(before));
+    edited.set(id,after);
+  }
+  const first=sourceOwners.find(t=>t.graphId===cases[0][0]);
+  // Undo the inactive owner's toggle without touching any sibling.
+  expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),first.id)).toBe(true);
+  expect(await snapshot(page,first,false)).toEqual(initial.get(first.graphId));
+  for(const [id,on] of cases.slice(1)) expect(await snapshot(page,sourceOwners.find(t=>t.graphId===id),!on)).toEqual(edited.get(id));
+  expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),first.id)).toBe(true);
+  expect(await snapshot(page,first,true)).toEqual(edited.get(first.graphId));
+  const checked=await preflight(page);
+  expect(checked.status,JSON.stringify(checked.result)).toBe('ready');
+  expect(checked.plan.patchOperations.map(op=>({kind:op.kind,graphId:op.graphId})))
+    .toEqual(expect.arrayContaining(cases.map(([graphId])=>({kind:'graph',graphId}))));
+  expect(checked.plan.patchOperations).toHaveLength(4);
+  await installPrismCopyProbe(page,'pointToggle',original.toString('base64'),path.basename(file));
+  const panel=page.locator('#boxPage');
+  await panel.getByRole('tab',{name:'General',exact:true}).click();
+  await panel.getByRole('button',{name:'Save changes',exact:true}).click();
+  const candidate=await exportPrismCopy(page,'pointToggle');
+  const a=await JSZip.loadAsync(original,{checkCRC32:true}),b=await JSZip.loadAsync(candidate,{checkCRC32:true});
+  expect(Object.keys(b.files).sort()).toEqual(Object.keys(a.files).sort());
+  const changes=[];
+  for(const [name,entry] of Object.entries(b.files)){
+    if(!entry.dir&&!(await entry.async('nodebuffer')).equals(await a.file(name).async('nodebuffer'))) changes.push(name);
+  }
+  expect(changes.sort()).toEqual(cases.map(([id])=>'graphs/'+id+'/data.bin').sort());
+  expect(await fs.readFile(file)).toEqual(original);
+  const copy=path.join(process.env.GRAPHITIX_POINT_MOUNTED_OUTPUT,'grouped-connected-toggle-mounted.prism');
+  await fs.writeFile(copy,candidate);
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+  const verify=async(page,{nativeImport=false}={})=>{
+    const actualOwners=await owners(page);
+    expect(actualOwners.map(o=>o.graphId).sort()).toEqual(sourceOwners.map(o=>o.graphId).sort());
+    for(const [id,on] of cases){
+      const restored=await snapshot(page,actualOwners.find(t=>t.graphId===id),!on);
+      const expected=edited.get(id);
+      if(!nativeImport){
+        // A cold Graphitix archive must restore exact rendered coordinates.
+        expect(restored).toEqual(expected);
+        continue;
+      }
+      // A fresh Prism import independently solves integer CSS frame size;
+      // each solve accepts 0.75 px axis-length residual (GTX-001/P0-06).
+      // The binary witness establishes exact native geometry. Compare all
+      // physical coordinates in their measured axes, all visual attributes,
+      // and the independent bounded pixel extent rather than raw SVG strings.
+      const nativeState=({marks,paths,axes,...rest})=>rest;
+      expect(nativeState(restored)).toEqual(nativeState(expected));
+      for(const axis of ['x','y']){
+        const before=expected.axes[axis],after=restored.axes[axis];
+        expect(after.map(t=>t.label)).toEqual(before.map(t=>t.label));
+        for(const [i,tick] of after.entries()){
+          expect(Math.abs(tick.pos-before[i].pos)).toBeLessThanOrEqual(1.5);
+        }
+      }
+    }
+  };
+  const cold=await browser.newContext({baseURL});
+  try{
+    const reopened=await cold.newPage();
+    await installLocalCdnOverrides(reopened);
+    await reopened.setViewportSize({width:1920,height:1080});
+    await reopened.goto('/index.html');
+    await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'box'});
+    await waitForDocumentOpenComplete(reopened);
+    await verify(reopened);
+    const repeat=await preflight(reopened);
+    expect(repeat.status,JSON.stringify(repeat.result)).toBe('ready');
+    expect(repeat.hash).toBe(checked.hash);
+  }finally{await cold.close();}
+  for(const input of [copy,process.env.GRAPHITIX_PRISM_GROUPED_CONNECTED_TOGGLE_REOPEN].filter(Boolean)){
+    const context=await browser.newContext({baseURL});
+    try{
+      const imported=await context.newPage();await load(imported,input);
+      await verify(imported,{nativeImport:true});
+    }finally{await context.close();}
+  }
+});
+
+async function assertGroupedSuperimposedPointGeometry(page,file,expectedEdits=null,connected=false){
+  const original=await fs.readFile(file);
+  const native=await JSZip.loadAsync(original,{checkCRC32:true});
+  const csv=(await native.file('data/tables/0E1142BB-3677-4E40-A3AB-EC8D3B4C3835/data.csv').async('string')).trim().split(/\r?\n/).map(row=>row.split(','));
+  expect(csv).toHaveLength(4);
+  expect(csv.every(row=>row.length===33)).toBe(true);
+  await load(page,file);
+  const baseline=await owners(page);
+  for(const [id,flip,startPlot] of (connected?[['D8941807-95F0-4DEC-B93A-BED478853BC4',false,362],['EA14BB46-C64F-406C-8713-72CB226CF886',true,458]]:[['3AFE9185-8632-416D-A9D7-EC820D33EF63',false,338],['077547E7-2227-4461-B3EC-57DC776D9867',true,434]])){
+    const owner=baseline.find(t=>t.graphId===id);expect(owner?.proof).toBe(true);
+    await activate(page,owner);
+    await expect(page.locator('#boxLayoutMode')).toHaveValue('superimposed');
+    await expect(page.locator('#boxConnectSummaries')).toBeChecked({checked:connected});
+    const g=await page.evaluate(flip=>{
+      const t=Main.session.getActiveTab(),svg=document.querySelector('#boxPlot svg:not([data-box-pending-render="1"]):not([aria-hidden="true"])');
+      const categorical=flip?'y':'x',numeric=flip?'x':'y';
+      const ticks=axis=>[...svg.querySelectorAll('text[data-box-axis-tick="'+axis+'"]')].map(n=>({label:n.textContent,pos:Number(n.getAttribute(axis))})).sort((a,b)=>a.pos-b.pos);
+      return {data:t.payload.data,layout:t.payload.config.groupLayout,bottomUp:t.payload.config.axis.categoriesBottomUp,
+        categories:ticks(categorical),numeric:ticks(numeric),
+        nativeWidth:Shared.prismCapabilities.strokeWidthToCssPixels(1),
+        connection:t.payload.config.pointPlot?.connectionStyle,
+        paths:[...svg.querySelectorAll('[data-box-summary-connections="1"]')].map(n=>({
+          group:Number(n.dataset.seriesGroup),d:n.getAttribute('d'),stroke:n.getAttribute('stroke'),
+          width:Number(n.getAttribute('stroke-width')),opacity:Number(n.getAttribute('stroke-opacity')||1)
+        })),
+        marks:[...svg.querySelectorAll('g[data-summary="mean-sd"][data-trace]')].map(group=>{
+          const mark=group.querySelector('[data-box-summary-symbol="1"]');
+          const line=[...group.querySelectorAll('line[data-summary-line="1"]')].find(n=>Math.abs(Number(n.getAttribute(numeric+'1'))-Number(n.getAttribute(numeric+'2')))>0.01);
+          return {plot:Number(mark?.getAttribute('data-plot-object-id')||group.getAttribute('data-plot-object-id')),
+            category:Number(mark?.getAttribute('c'+categorical)),value:Number(mark?.getAttribute('c'+numeric)),
+            interval:line?[Number(line.getAttribute(numeric+'1')),Number(line.getAttribute(numeric+'2'))].sort((a,b)=>a-b):null,
+            stroke:line?.getAttribute('stroke'),width:Number(line?.getAttribute('stroke-width'))};
+        })};
+    },flip);
+    expect(g.layout).toBe('superimposed');
+    expect(g.bottomUp).toBe(flip);
+    const expectedLabels=csv.map(row=>row[0]);
+    expect(g.categories.map(t=>t.label)).toEqual(flip?expectedLabels.slice().reverse():expectedLabels);
+    expect(g.marks).toHaveLength(16);
+    expect(g.paths).toHaveLength(connected?4:0);
+    if(connected){
+      expect(g.connection).toMatchObject({color:'#000000',pattern:'solid',opacity:1});
+      expect(g.connection.thickness).toBeCloseTo(g.nativeWidth,5);
+      for(let j=0;j<4;j++){
+        const line=g.paths.find(p=>p.group===j);
+        expect(line).toBeTruthy();
+        expect(line.stroke.toLowerCase()).toBe('#000000');
+        expect(line.width).toBeCloseTo(g.nativeWidth,5);
+        expect(line.opacity).toBe(1);
+        const parts=[...line.d.matchAll(/([ML])\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g)];
+        expect(parts).toHaveLength(4);
+        for(let i=0;i<4;i++){
+          const cat=g.categories.find(t=>t.label===csv[i][0]);
+          const mark=g.marks.find(m=>m.plot===startPlot+j&&Math.abs(m.category-cat.pos)<0.02);
+          expect(mark).toBeTruthy();
+          expect(parts[i][1]).toBe(i===0?'M':'L');
+          expect(Number(parts[i][2])).toBeCloseTo(flip?mark.value:mark.category,2);
+          expect(Number(parts[i][3])).toBeCloseTo(flip?mark.category:mark.value,2);
+        }
+      }
+    }
+    if(expectedEdits){
+      const edit=expectedEdits.find(x=>x.id===id);
+      expect(edit).toBeTruthy();
+      for(const m of g.marks.filter(m=>m.plot===startPlot)){
+        expect(m.stroke.toLowerCase()).toBe(edit.color.toLowerCase());
+        expect(m.width).toBeCloseTo(edit.width,3);
+      }
+    }
+    const [lo,hi]=[g.numeric[0],g.numeric.at(-1)];
+    const scale=(hi.pos-lo.pos)/(Number(hi.label)-Number(lo.label));
+    expect(Number.isFinite(scale)&&scale!==0).toBe(true);
+    const pixel=value=>lo.pos+(value-Number(lo.label))*scale;
+    for(let i=0;i<4;i++){
+      const cat=g.categories.find(t=>t.label===csv[i][0]);
+      const marks=g.marks.filter(m=>Math.abs(m.category-cat.pos)<0.02);
+      expect(marks).toHaveLength(4);
+      for(let j=0;j<4;j++){
+        const values=csv[i].slice(1+j*8,1+(j+1)*8).map(Number);
+        const mean=values.reduce((a,b)=>a+b,0)/values.length;
+        const sd=Math.sqrt(values.reduce((sum,v)=>sum+(v-mean)**2,0)/(values.length-1));
+        const m=marks.find(m=>m.plot===startPlot+j);
+        expect(m).toBeTruthy();
+        expect(m.value).toBeCloseTo(pixel(mean),2);
+        expect(m.interval).not.toBeNull();
+        const endpoints=[pixel(mean-sd),pixel(mean+sd)].sort((a,b)=>a-b);
+        expect(m.interval[0]).toBeCloseTo(endpoints[0],2);
+        expect(m.interval[1]).toBeCloseTo(endpoints[1],2);
+      }
+    }
+  }
+  expect(baseline.filter(t=>['D8941807-95F0-4DEC-B93A-BED478853BC4','EA14BB46-C64F-406C-8713-72CB226CF886'].includes(t.graphId))).toHaveLength(2);
+  expect(await fs.readFile(file)).toEqual(original);
+}
+
+test('native Grouped superimposed Point exact source, marker/interval geometry and native category direction',async({page})=>{
+  const key='GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native Grouped point witness');
+  test.setTimeout(150000);
+  await assertGroupedSuperimposedPointGeometry(page,process.env[key]);
+});
+
+test('native Grouped superimposed Point fresh desktop reimport preserves geometry and interval edits',async({page})=>{
+  const key='GRAPHITIX_PRISM_GROUPED_POINT_REOPEN',editsKey='GRAPHITIX_PRISM_GROUPED_POINT_EDITS';
+  test.skip(privateWitnessUnavailable(key,editsKey),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires actual desktop-reopened Grouped copy');
+  test.setTimeout(150000);
+  const edits=JSON.parse(await fs.readFile(process.env[editsKey],'utf8'));
+  expect(edits).toHaveLength(2);
+  await assertGroupedSuperimposedPointGeometry(page,process.env[key],edits);
+});
+
+test('native Grouped connected Point exact source, solid summary paths and geometry',async({page})=>{
+  const key='GRAPHITIX_PRISM_GROUPED_POINT_FIXTURE';
+  test.skip(privateWitnessUnavailable(key),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires native connected Grouped point witness');
+  test.setTimeout(150000);
+  await assertGroupedSuperimposedPointGeometry(page,process.env[key],null,true);
+});
+
+test('native Grouped connected Point desktop reimport preserves paths and interval edits',async({page})=>{
+  const key='GRAPHITIX_PRISM_GROUPED_CONNECTED_REOPEN',editsKey='GRAPHITIX_PRISM_GROUPED_CONNECTED_EDITS';
+  test.skip(privateWitnessUnavailable(key,editsKey),'[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Requires desktop-reopened connected Grouped copy');
+  test.setTimeout(150000);
+  const edits=JSON.parse(await fs.readFile(process.env[editsKey],'utf8'));
+  expect(edits).toHaveLength(2);
+  await assertGroupedSuperimposedPointGeometry(page,process.env[key],edits,true);
+});

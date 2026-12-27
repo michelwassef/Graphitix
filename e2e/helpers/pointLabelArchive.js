@@ -123,4 +123,14 @@ async function assertPointLabelCacheArchiveRebind(page, componentType, labelText
   }
 }
 
-module.exports = { assertPointLabelCacheArchiveRebind };
+async function readPointLabelFontSizes(page, selector){
+  return page.locator(selector).evaluateAll(nodes => Object.fromEntries(nodes.map(node => {
+    const value = node.getAttribute('font-size');
+    const match = /^([\d.]+)(pt|px)?$/.exec(value || '');
+    if(!match) throw new Error(`Unexpected point label font size: ${value}`);
+    const px = Number(match[1]) * (match[2] === 'pt' ? 96 / 72 : 1);
+    return [String(node.textContent || '').trim(), px];
+  })));
+}
+
+module.exports = { assertPointLabelCacheArchiveRebind, readPointLabelFontSizes };

@@ -274,7 +274,9 @@ describe('Line view — owner-scoped statistics and overlays', () => {
       const settled = await settledPromise;
       expect(settled.phase).toBe('cancelled');
       expect(rootA.querySelector('#lineSvg path[data-line-style-role="line"][data-series]')?.getAttribute('d')).toBe(originalPath);
-      expect(main.session.workspaceState.loadedWorkspaces[tabA.id]).toBeUndefined();
+      expect(main.session.workspaceState.loadedWorkspaces[tabA.id]?.tabId).toBe(tabA.id);
+      expect(settled.details.publication).toMatchObject({ current: false, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       expect(sessionB?.state?.autoDrawState?.drawPending).not.toBe(true);
       expect(JSON.stringify(tabB.payload || null)).toBe(payloadBBefore);
       expect(JSON.stringify(sessionB?.managers?.hot?.getData?.() || [])).toBe(hotBBefore);
@@ -292,13 +294,31 @@ describe('Line view — owner-scoped statistics and overlays', () => {
         timeoutMs: 10_000
       });
       expect(redrawn.phase).toBe('complete');
+      expect(redrawn.details.publication).toMatchObject({ current: true, accepted: true });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(true);
       const restoredRoot = shared.workspaceTabs.getMountedRoot(tabA.id, 'line');
       const restoredPath = restoredRoot?.querySelector('#lineSvg path[data-line-style-role="line"][data-series]');
       expect(restoredPath?.getAttribute('d')).not.toBe(originalPath);
       expect(hotA.getDataAtCell(1, 1)).toBe(String(oldValue + 1000));
       expect(line.getHot()).toBe(hotA);
       expect(line.getHot().getDataAtCell(1, 1)).toBe(String(oldValue + 1000));
-      expect(JSON.stringify(tabA.payload || null)).toBe(payloadAAfterEdit);
+      // The successful owner redraw must keep every payload field from the
+      // cancelled-draw snapshot except the recomputed statistics stamp, which
+      // now reflects the edited cell.
+      const finalPayload = tabA.payload || null;
+      const beforePayload = JSON.parse(payloadAAfterEdit);
+      const withoutDerivedStatsStamp = value => {
+        const clone = JSON.parse(JSON.stringify(value));
+        if (clone?.config?.stats) {
+          delete clone.config.stats.signature;
+          delete clone.config.stats.version;
+        }
+        return clone;
+      };
+      expect(withoutDerivedStatsStamp(finalPayload)).toEqual(withoutDerivedStatsStamp(beforePayload));
+      expect(finalPayload.config.stats.version).toBeGreaterThan(beforePayload.config.stats.version);
+      expect(finalPayload.config.stats.signature).not.toBe(beforePayload.config.stats.signature);
+      expect(finalPayload.data).toEqual(beforePayload.data);
     }finally{
       releaseCheckpoint();
       shared.jobs.createYieldController = originalCreateYieldController;
@@ -472,7 +492,7 @@ describe('Line view — owner-scoped statistics and overlays', () => {
     let drawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
     showStatsA.checked = true;
     showStatsA.dispatchEvent(new window.Event('change', { bubbles: true }));
-    await waitForLineLifecycle(drawCursor, { tabId: tabA.id, reason: 'line-show-plot-stats' });
+    await waitForLineLifecycle(drawCursor, { tabId: tabA.id, reason: 'xy-overlay-visibility' });
     expect(document.querySelectorAll('#lineSvg [data-plot-stats-annotation="1"]').length).toBeGreaterThan(0);
     expect(lineComponent.captureRuntimeState?.({ tabId: tabA.id, reason: 'test-line-stats-annotation-a' })?.last2d?.showPlotStats).toBe(true);
 

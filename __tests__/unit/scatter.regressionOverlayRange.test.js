@@ -224,6 +224,43 @@ describe('Scatter regression overlay range', () => {
     expect(hooks.collectRegressionOverlayYBounds({groupedSeriesStats:[group]},{...options,seriesStyles:{'group:1':{fitCurveVisible:false}}})).toEqual(visible);
   });
 
+  test('shared sampled support clips to the viewport without extrapolating or mutating the fit', () => {
+    const samples = Object.freeze([
+      Object.freeze({x:1,y:2,ciLow:1,ciHigh:3}),
+      Object.freeze({x:3,y:6,ciLow:4,ciHigh:8})
+    ]);
+    const project = window.Shared.chartStyle.projectXYRegressionSamplesToView;
+    expect(project(samples,0,4)).toEqual(samples);
+    expect(project(samples,2,4)).toEqual([
+      {x:2,y:4,ciLow:2.5,ciHigh:5.5},samples[1]
+    ]);
+    expect(project(samples,4,5)).toEqual([]);
+    expect(window.Components.scatter.__testHooks.projectCurveSamplesToView(samples,2,4))
+      .toEqual(project(samples,2,4));
+    expect(samples[0]).toEqual({x:1,y:2,ciLow:1,ciHigh:3});
+  });
+
+  test('fitted trends do not bridge an unsampled broken log Y axis', () => {
+    const build = window.Components.scatter.__testHooks.buildRegressionTrendPath;
+    const points = [2,4,32,64].map((y,i) => ({x:i+1,y}));
+    const project = {logY:true,logBaseY:2,projectX:x=>x,projectY:y=>y};
+    const scale = {isBroken:true,segments:[{start:0,end:2},{start:5,end:7}]};
+    expect(build(points,project).d).toBe('M1,1 L2,2 L3,5 L4,6');
+    expect(build(points,{...project,brokenYScale:scale})).toEqual({
+      d:'M1,1 L2,2 M3,5 L4,6',commandCount:4,segmentCount:2
+    });
+  });
+
+  test('shared interval geometry respects log policies and never bridges an invalid sample',()=>{
+    const build=window.Shared.chartStyle.buildXYRegressionIntervalPaths;
+    const samples=[{x:1,lo:1,hi:4},{x:2,lo:2,hi:8},{x:4,lo:0,hi:16},
+      {x:8,lo:4,hi:16},{x:16,lo:8,hi:32}];
+    const result=build(samples,{lowerKey:'lo',upperKey:'hi',logX:true,logY:true,logBaseX:2,logBaseY:2,
+      projectX:x=>x,projectY:y=>y});
+    expect(result).toEqual({fill:'M0,2 L1,3 L1,1 L0,0 Z M3,4 L4,5 L4,3 L3,2 Z',
+      lower:'M0,0 L1,1 M3,2 L4,3',upper:'M0,2 L1,3 M3,4 L4,5',segmentCount:2});
+  });
+
   test('trend projection never turns out-of-range samples into a flat axis-edge plateau', () => {
     const hooks = window.Components.scatter.__testHooks;
     const path = hooks.buildRegressionTrendPath([
@@ -327,10 +364,11 @@ describe('Scatter regression overlay range', () => {
       {sourceDatasetId:'A',initialValues:{Y0:10,Plateau:1,K:0.2}},
       {sourceDatasetId:'B',initialValues:{Y0:20,Plateau:2,K:0.5}}
     ]};
-    let activeView = {id:'raw',readOnly:false};
+    let analysisView = {id:'raw',readOnly:false};
+    let selectedView = analysisView;
     const owner = {tabId:'owner-A',state:{prismDatasetIds:['A','B'],
       analysisSettings:hooks.normalizeAnalysisSettings({regressionMode:recipe.modelId,...hooks.fitInputsFromRecipe(recipe)})},
-      managers:{dataViews:{getActiveView:()=>activeView}}};
+      managers:{dataViews:{getActiveView:()=>selectedView,getAnalysisView:()=>analysisView}}};
     const before = hooks.buildFitSpec(owner);
     expect(before.initialValuesBySourceId).toEqual({A:recipe.series[0].initialValues,B:recipe.series[1].initialValues});
     expect(owner.state.analysisSettings.comparisonIntent).toBe('none');
@@ -338,9 +376,14 @@ describe('Scatter regression overlay range', () => {
     const legacy={...owner,state:{...owner.state,analysisSettings:{...owner.state.analysisSettings,comparisonIntent:'legacy'}}};
     expect(hooks.buildFitSpec(legacy).globalFit).toEqual(expect.objectContaining({enabled:false,compareCommonCurve:false}));
     expect(hooks.buildFitSpec({tabId:'owner-B',state:{analysisSettings:hooks.normalizeAnalysisSettings()}}).initialValuesBySourceId).toBeUndefined();
-    activeView = {id:'another-view',readOnly:false};
+    // Selecting a terminal report must not change its scientific source.
+    selectedView = {id:'result',readOnly:true,sourceViewId:'raw'};
+    expect(hooks.buildFitSpec(owner).initialValuesBySourceId).toEqual(before.initialValuesBySourceId);
+    analysisView = {id:'another-view',readOnly:false};
+    selectedView = analysisView;
     expect(hooks.buildFitSpec(owner).initialValuesBySourceId).toBeUndefined();
-    activeView = {id:'raw',readOnly:false};
+    analysisView = {id:'raw',readOnly:false};
+    selectedView = analysisView;
     const stored = JSON.parse(JSON.stringify({regression:{fitInputs:owner.state.analysisSettings}}));
     expect(hooks.fitInputsFromPayload(stored,recipe.modelId,recipe).initialValuesJson).toBe(owner.state.analysisSettings.initialValuesJson);
     owner.state.analysisSettings.initialValuesJson = '{"Y0":8,"Plateau":0,"K":0.1}';

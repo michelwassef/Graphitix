@@ -335,7 +335,9 @@ test('workspace tab context menu opens from the keyboard and restores its tab fo
   await page.keyboard.press('ArrowDown');
   await expect(items.nth(1)).toBeFocused();
   await page.keyboard.press('End');
-  await expect(items.nth(3)).toBeFocused();
+  const deleteTab = menu.getByRole('menuitem', { name: 'Delete tab', exact: true });
+  await expect(deleteTab).toBeEnabled();
+  await expect(deleteTab).toBeFocused();
   await page.keyboard.press('Home');
   await expect(items.nth(0)).toBeFocused();
   await page.keyboard.press('Escape');
@@ -835,7 +837,7 @@ test('DataViews keyboard switching retains focus and moves it to the active view
       ['A', 1],
       ['B', 2]
     ]);
-    manager.createDerivedView({
+    const derived = manager.createDerivedView({
       title: 'log2(x+1)',
       data: [
         ['Gene', 'Value'],
@@ -844,6 +846,7 @@ test('DataViews keyboard switching retains focus and moves it to the active view
       ],
       activate: false
     });
+    if (!derived) throw new Error('Keyboard fixture must admit its derived view');
     const wrapper = document.createElement('div');
     const tableContainer = document.createElement('div');
     wrapper.id = 'e2eDataViewSwitcherHost';
@@ -853,7 +856,7 @@ test('DataViews keyboard switching retains focus and moves it to the active view
 
   const group = page.getByRole('group', { name: 'Input data views' });
   const raw = group.getByRole('button', { name: 'Raw', exact: true });
-  const derived = group.getByRole('button', { name: 'log2(x+1)', exact: true });
+  const derived = group.getByRole('button', { name: 'log2(x+1), computed read-only data', exact: true });
   await expect(raw).toHaveAttribute('aria-pressed', 'true');
   await expect(derived).toHaveAttribute('aria-pressed', 'false');
 

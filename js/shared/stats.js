@@ -990,32 +990,6 @@
     }
   }
 
-  function resolveComponentStatsTabId(target){
-    const targetId = typeof target?.id === 'string' ? target.id : '';
-    if(!targetId){
-      return '';
-    }
-    const componentKeyByPanelId = {
-      statsResults: 'box',
-      scatterStatsResults: 'scatter',
-      lineStatsResults: 'line',
-      heatmapStatsContent: 'heatmap',
-      heatmapStats: 'heatmap',
-      rocStatsResults: 'roc',
-      histStatsResults: 'hist',
-      pieStatsResults: 'pie',
-      pcaStatsResults: 'pca',
-      surfaceStatsSummary: 'surface',
-      survivalStatsSummary: 'survival',
-      survivalStatsLogRank: 'survival',
-      survivalStatsHazardRatios: 'survival',
-      survivalStatsCox: 'survival',
-      significanceResults: 'venn'
-    };
-    const key = componentKeyByPanelId[targetId] || '';
-    return key ? normalizeStatsTabId(global.Components?.[key]?.__boundTabId) : '';
-  }
-
   function resolveTargetStatsTabId(target, options = {}){
     const explicit = normalizeStatsTabId(options?.tabId || options?.tab?.id);
     if(explicit){
@@ -1030,15 +1004,13 @@
     if(closestId){
       return closestId;
     }
-    const componentTabId = resolveComponentStatsTabId(target);
-    if(componentTabId){
-      return componentTabId;
+    // A projected panel records its owner on the panel itself. Detached or
+    // background panels keep that owner instead of borrowing the active tab.
+    const stamped = normalizeStatsTabId(target?.dataset?.statsPvalueTabId || target?.__statsPValueTabId);
+    if(stamped){
+      return stamped;
     }
-    const activeTabId = resolveActiveStatsTabId();
-    if(activeTabId){
-      return activeTabId;
-    }
-    return normalizeStatsTabId(target?.dataset?.statsPvalueTabId || target?.__statsPValueTabId);
+    return resolveActiveStatsTabId();
   }
 
   function ensurePanelPValueTabId(target, options = {}){
@@ -1068,6 +1040,18 @@
       return tabPValueScientificState.get(key) === true;
     }
     return DEFAULT_PVALUE_FORMAT_SCIENTIFIC;
+  }
+
+  // These two historical component configurations predate shared reporting
+  // preferences. They remain effective when no explicit shared value exists,
+  // but reading them must not author a new shared setting.
+  function readEffectivePValueScientificForTab(tabId){
+    if(hasStoredPValueScientificForTab(tabId)) return readStoredPValueScientificForTab(tabId);
+    const owner = global.Main?.session?.workspaceState?.tabs?.find(tab => tab.id === tabId);
+    const config = owner?.payload?.config;
+    const legacy = owner?.type === 'box' ? config?.stats?.reportPScientific
+      : owner?.type === 'survival' ? config?.statsReportPScientific : undefined;
+    return sanitizePValueScientific(legacy, DEFAULT_PVALUE_FORMAT_SCIENTIFIC);
   }
 
   function hasStoredPValueScientificForTab(tabId){
@@ -1169,7 +1153,7 @@
   function getPanelPValueScientific(target, options = {}){
     const tabId = resolveTargetStatsTabId(target, options);
     if(tabId){
-      return readStoredPValueScientificForTab(tabId);
+      return readEffectivePValueScientificForTab(tabId);
     }
     if(target && target.nodeType === 1){
       if(panelPValueScientificState.has(target)){
@@ -3018,7 +3002,7 @@
       const pre = documentRef.createElement('pre');
       pre.dataset.statsReportBlock = blockName;
       pre.dataset.statsReportStructured = '1';
-      pre.textContent = normalizedText;
+      setStatsRichText(pre, normalizedText);
       panel.appendChild(pre);
     };
 
@@ -3101,12 +3085,12 @@
     descriptive: 5
   });
 
-  function readStatsSection(node){
-    if(!node || node.nodeType !== 1){
-      return 'summary';
-    }
-    const section = String(node.getAttribute('data-stats-section') || '').trim().toLowerCase();
+  function normalizeStatsSection(value){
+    const section = String(value || '').trim().toLowerCase();
     return Object.prototype.hasOwnProperty.call(STATS_SECTION_ORDER, section) ? section : 'summary';
+  }
+  function readStatsSection(node){
+    return normalizeStatsSection(node?.nodeType === 1 ? node.getAttribute('data-stats-section') : null);
   }
   const panelEnhancerState = new WeakMap();
   const enhancedStatsPanels = new Set();
@@ -3581,6 +3565,32 @@
 
   reporting.hasFigureSummaryReport = hasFigureSummaryReport;
 
+  function readStatsPlainText(node){
+    if(!node){
+      return '';
+    }
+    const chartStyle = global.Shared?.chartStyle || Shared.chartStyle;
+    if(chartStyle && typeof chartStyle.readMathText === 'function'){
+      try {
+        return chartStyle.readMathText(node);
+      }catch(_err){}
+    }
+    return String(node.textContent || '');
+  }
+
+  function setStatsRichText(element, value){
+    if(!element){
+      return element;
+    }
+    const text = value == null ? '' : String(value);
+    const chartStyle = global.Shared?.chartStyle || Shared.chartStyle;
+    if(element.nodeType === 1 && chartStyle && typeof chartStyle.setHtmlMathText === 'function'){
+      return chartStyle.setHtmlMathText(element, text);
+    }
+    element.textContent = text;
+    return element;
+  }
+
   function setReportBlockCopyText(panel, blockName, text){
     if(!panel || typeof panel.querySelector !== 'function'){
       return;
@@ -3610,12 +3620,12 @@
       || Array.from(panel.querySelectorAll(':scope > pre'))[1];
     if(methodsBlock){
       methodsBlock.dataset.statsReportStructured = '1';
-      methodsBlock.textContent = methodsText;
+      setStatsRichText(methodsBlock, methodsText);
       setReportBlockCopyText(panel, 'methods', methodsText);
     }
     if(resultsBlock){
       resultsBlock.dataset.statsReportStructured = '1';
-      resultsBlock.textContent = resultsText;
+      setStatsRichText(resultsBlock, resultsText);
       setReportBlockCopyText(panel, 'results', resultsText);
     }
     panel.__statsReportModel = cloneStatsReportingValue(model);
@@ -3652,19 +3662,19 @@
       const structuredParts = Array.isArray(element.__statsTextParts) ? element.__statsTextParts : null;
       if(structuredParts){
         const rendered = renderStatsReportTextParts(structuredParts, { scientific });
-        if(rendered !== element.textContent){
-          element.textContent = rendered;
+        if(rendered !== readStatsPlainText(element)){
+          setStatsRichText(element, rendered);
         }
         return;
       }
       const storedSource = element.dataset.statsPvalueSourceText;
-      const source = storedSource || element.textContent || '';
+      const source = storedSource || readStatsPlainText(element);
       const replaced = replaceInlinePValueText(source, { scientific });
       if(!storedSource && replaced !== source){
         element.dataset.statsPvalueSourceText = source;
       }
-      if(replaced !== element.textContent){
-        element.textContent = replaced;
+      if(replaced !== readStatsPlainText(element)){
+        setStatsRichText(element, replaced);
       }
     });
   }
@@ -3688,7 +3698,7 @@
   }
 
   function parseElementPValue(element, options){
-    return getElementStoredPValueInfo(element) || parsePValue(element?.textContent, options);
+    return getElementStoredPValueInfo(element) || parsePValue(readStatsPlainText(element), options);
   }
 
   function rewriteTablePValueCells(table, target){
@@ -3705,7 +3715,7 @@
     }
     const pColumnIndexes = [];
     headerCells.forEach((cell, index) => {
-      if(isPLabel(cell?.textContent || '')){
+      if(isPLabel(readStatsPlainText(cell))){
         pColumnIndexes.push(index);
       }
     });
@@ -3725,7 +3735,7 @@
       const stored = getElementStoredPValueInfo(cell);
       let parsed = stored;
       if(!parsed){
-        const source = cell.dataset.statsPvalueSourceText || cell.textContent || '';
+        const source = cell.dataset.statsPvalueSourceText || readStatsPlainText(cell);
         if(!cell.dataset.statsPvalueSourceText){
           cell.dataset.statsPvalueSourceText = source;
         }
@@ -3733,7 +3743,7 @@
       }
       const formatted = formatPValueFromParsedInfo(parsed, { scientific });
       if(formatted != null){
-        cell.textContent = String(formatted);
+        setStatsRichText(cell, String(formatted));
       }
     };
     bodyRows.forEach(row => {
@@ -3744,7 +3754,7 @@
       pColumnIndexes.forEach(index => {
         rewriteBareCell(cells[index]);
       });
-      if(cells.length >= 2 && isPLabel(cells[0]?.textContent || '')){
+      if(cells.length >= 2 && isPLabel(readStatsPlainText(cells[0]))){
         rewriteBareCell(cells[cells.length - 1]);
       }
     });
@@ -4062,6 +4072,7 @@
       ready: 'Calculate statistics',
       invalidated: 'Recalculate statistics',
       current: 'Calculate statistics again',
+      'outputs-pending': 'Update predictions',
       calculating: 'Calculating…',
       recalculating: 'Recalculating…',
       preparing: 'Preparing…'
@@ -4092,7 +4103,8 @@
         status.textContent = options.statusMessage;
       }else if(status && projection.pendingData){
         status.textContent = 'Updating statistics following data changes.';
-      }else if(status && options.phase === 'invalidated'){
+      }else if(status && (phase==='outputs-pending' || options.phase === 'invalidated'
+        || (options.phase === 'current' && phase !== 'current'))){
         status.textContent = policy.invalidationMessage(options.component, options.owner);
       }
     }
@@ -4100,17 +4112,18 @@
   };
 
   const STATS_MODEL_ALLOWED_TAGS = new Set([
-    'div', 'p', 'span', 'strong', 'em', 'i', 'b', 'small',
+    'div', 'p', 'span', 'strong', 'em', 'i', 'b', 'small', 'sup',
     'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption',
     'ul', 'ol', 'li', 'details', 'summary', 'pre', 'br'
   ]);
   const STATS_MODEL_ALLOWED_CLASS_PREFIXES = [
-    'stats-', 'variance-', 'pca-', 'box-', 'scatter-', 'line-', 'roc-', 'hist-', 'pie-', 'survival-', 'heatmap-', 'surface-'
+    'stats-', 'variance-', 'pca-', 'box-', 'scatter-', 'line-', 'roc-', 'hist-', 'pie-', 'survival-', 'heatmap-', 'surface-', 'math-'
   ];
   const STATS_MODEL_DATASET_KEYS = Object.freeze([
     'statsPvalueRaw',
     'statsPvalueOperator',
     'statsPvalueSourceText',
+    'mathScript',
     'statsInferenceCriterion',
     'statsInferenceLevel',
     'statsInferenceMethod',
@@ -4157,7 +4170,7 @@
     }
     const tag = String(node.tagName || '').toLowerCase();
     if(!STATS_MODEL_ALLOWED_TAGS.has(tag)){
-      const text = String(node.textContent || '').trim();
+      const text = readStatsPlainText(node).trim();
       return text ? { type: 'text', text } : null;
     }
     const model = { type: 'element', tag };
@@ -4191,7 +4204,7 @@
     if(children.length){
       model.children = children;
     }else if(tag !== 'br'){
-      const text = String(node.textContent || '');
+      const text = readStatsPlainText(node);
       if(text){
         model.children = [{ type: 'text', text }];
       }
@@ -4340,24 +4353,12 @@
     }
     target.textContent = '';
     const ownerTabId = ensurePanelPValueTabId(target);
-    if(Object.prototype.hasOwnProperty.call(normalized, 'pValueScientific')){
-      if(ownerTabId && hasStoredPValueScientificForTab(ownerTabId)){
-        projectPanelPValueScientific(target, readStoredPValueScientificForTab(ownerTabId), {
-          tabId: ownerTabId,
-          reason: 'stats-panel-model-project-owner'
-        });
-      }else{
-        setPanelPValueScientific(target, normalized.pValueScientific, {
-          tabId: ownerTabId || null,
-          reason: 'stats-panel-model-legacy-hydrate'
-        });
-      }
-    }else{
-      projectPanelPValueScientific(target, getPanelPValueScientific(target, { tabId: ownerTabId || null }), {
-        tabId: ownerTabId || null,
-        reason: 'stats-panel-model-project-default'
-      });
-    }
+    // A report model records the formatting used to construct that result,
+    // not a command to change its owner's preferences. Standalone panels
+    // (without an owner) may still restore their own saved presentation.
+    const scientific = ownerTabId ? readEffectivePValueScientificForTab(ownerTabId)
+      : sanitizePValueScientific(normalized.pValueScientific, getPanelPValueScientific(target));
+    projectPanelPValueScientific(target, scientific, { tabId: ownerTabId || null });
     normalized.children.forEach(childModel => {
       const child = renderStatsNodeModel(documentRef, childModel);
       if(child){
@@ -4370,7 +4371,7 @@
 
   function readDirectChildText(node, selector){
     const child = node?.querySelector?.(selector) || null;
-    return child ? String(child.textContent || '').trim() : '';
+    return child ? readStatsPlainText(child).trim() : '';
   }
 
   function extractReportModelFromPanel(panel){
@@ -4389,8 +4390,8 @@
     }
     const title = readDirectChildText(panel, ':scope > summary') || 'Reporting and reproducibility';
     const preBlocks = Array.from(panel.querySelectorAll?.(':scope > pre') || []);
-    const methodsText = preBlocks[0] ? String(preBlocks[0].textContent || '') : '';
-    const resultsText = preBlocks[1] ? String(preBlocks[1].textContent || '') : '';
+    const methodsText = preBlocks[0] ? readStatsPlainText(preBlocks[0]) : '';
+    const resultsText = preBlocks[1] ? readStatsPlainText(preBlocks[1]) : '';
     if(!methodsText && !resultsText){
       return null;
     }
@@ -4446,6 +4447,14 @@
     };
   };
 
+  // Called only by the owner after rendering an accepted calculation or
+  // descriptive summary. Unlike passive capture, an empty current panel
+  // is authoritative and must not resurrect an earlier result.
+  reporting.publishPanelModel = function publishPanelModel(target){
+    reporting.markPanelCurrent(target);
+    return reporting.capturePanelModel(target);
+  };
+
   reporting.normalizeSavedPanelModel = function normalizeSavedPanelModel(saved){
     const source = saved && typeof saved === 'object' ? saved : {};
     const resultsModel = normalizeStatsPanelModel(source.resultsModel || source.panelModel || null);
@@ -4457,6 +4466,19 @@
     return {
       resultsModel,
       reportModel
+    };
+  };
+
+  // Construct the ordinary persistent report before projecting it. A
+  // calculation completing for an inactive owner needs no DOM to publish.
+  reporting.buildPanelModel = function buildPanelModel(children, report, {tabId} = {}){
+    const sectionOrder = node => STATS_SECTION_ORDER[normalizeStatsSection(node?.type === 'stats-table' ? node.section : node?.statsSection)];
+    const orderedChildren = children.slice().sort((a,b)=>sectionOrder(a)-sectionOrder(b));
+    return {
+      resultsModel:normalizeStatsPanelModel({
+        children:orderedChildren,pValueScientific:getPanelPValueScientific(null,{tabId})
+      }),
+      reportModel:report?normalizeReportModel(report):null
     };
   };
 
@@ -5050,11 +5072,13 @@
     return setPanelPValueScientific(target, value, options);
   };
 
+  reporting.projectPanelPValueFormatScientific = projectPanelPValueScientific;
+
   reporting.setPValueFormatScientific = function setPValueFormatScientific(value, options = {}){
     const target = options?.target && options.target.nodeType === 1 ? options.target : null;
     const previous = target
       ? getPanelPValueScientific(target, options)
-      : readStoredPValueScientificForTab(options?.tabId || resolveActiveStatsTabId());
+      : readEffectivePValueScientificForTab(options?.tabId || resolveActiveStatsTabId());
     const next = target
       ? setPanelPValueScientific(target, value, options)
       : setActiveTabPValueScientific(value, options);
@@ -5170,6 +5194,24 @@
   }
 
   installFigureSummaryLifecycle();
+
+  // Owner-scoped p-value notation state lives in this module. Drop the map
+  // entry when its workspace tab is disposed; shared control state is
+  // released with the tab runtime.
+  function disposeStatsReportingTabState(tabLike, meta = {}){
+    const rawTabId = meta.tabId || (typeof tabLike === 'object' ? tabLike?.id : tabLike);
+    const tabId = normalizeStatsTabId(rawTabId);
+    if(!tabId){
+      return false;
+    }
+    return tabPValueScientificState.delete(tabId);
+  }
+
+  try{
+    Shared.workspaceTabs?.registerSharedControlDisposer?.(STATS_REPORTING_CONTROL_KEY, disposeStatsReportingTabState);
+  }catch(_err){
+    // Shared control disposal is optional in isolated component harnesses.
+  }
 
   if(global.document){
     if(global.document.readyState === 'loading'){

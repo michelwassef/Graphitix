@@ -62,12 +62,19 @@ async function chooseTrustedOption(page, selector, value) {
     .findIndex(option => option.value === target), value);
   expect(index).toBeGreaterThanOrEqual(0);
   if (await control.inputValue() !== value) {
-    await control.focus();
-    await control.press('Home');
-    for (let i = 0; i < index; i += 1) {
-      await control.press('ArrowDown');
+    if (await control.locator('button > selectedcontent').count()) {
+      // A customizable select commits from its open picker, not from a
+      // sequence of closed-select native keyboard changes.
+      await control.click();
+      await control.locator('option').nth(index).click();
+    } else {
+      await control.focus();
+      await control.press('Home');
+      for (let i = 0; i < index; i += 1) {
+        await control.press('ArrowDown');
+      }
+      await control.press('Enter');
     }
-    await control.press('Enter');
   }
   await expect(control).toHaveValue(value, { timeout: 20_000 });
 }

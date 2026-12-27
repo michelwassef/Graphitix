@@ -18,6 +18,11 @@ let temporaryDirectory;
 
 const activeTabId = page => page.evaluate(() => window.Main.session.workspaceState.activeTabId);
 
+const readNativeOwners = (page, type) => page.evaluate(type => window.Main.session.workspaceState.tabs
+  .filter(tab => tab.type === type).map(tab => ({
+    id: tab.id, title: tab.title, sourceId: tab.prismBinding?.sourceId, graphId: tab.prismBinding?.graphId
+  })), type);
+
 async function prepareGridSource(component, x, y) {
   const name = `${component.type}-${x ? 'x' : 'no-x'}-${y ? 'y' : 'no-y'}.prism`;
   const fixture = await makeNativeXYGridFixture(path.join(SOURCE_ROOT, component.source), { x, y });
@@ -123,6 +128,15 @@ for (const component of CASES) {
     expect(explicitlyCombined.vertical).toBeGreaterThan(0);
     expect(explicitlyCombined.horizontal).toBeGreaterThan(0);
 
+    const originalOwners = await readNativeOwners(page, component.type);
+    expect(originalOwners).toHaveLength(2);
+    const firstOwner = originalOwners.find(tab => tab.id === firstId);
+    const secondOwner = originalOwners.find(tab => tab.id === secondId);
+    for (const owner of [firstOwner, secondOwner]) {
+      expect(owner.sourceId).toBeTruthy();
+      expect(owner.graphId).toBeTruthy();
+    }
+    expect(firstOwner.sourceId).not.toBe(secondOwner.sourceId);
     const archive = await buildWorkspaceArchive(page, {
       scope: 'workspace', reason: 'prism-xy-asymmetric-grid-e4'
     });
@@ -131,12 +145,14 @@ for (const component of CASES) {
     });
     await expect.poll(() => page.evaluate(type => window.Main.session.workspaceState.tabs
       .filter(tab => tab.type === type).length, component.type), { timeout: 60_000 }).toBe(2);
-    const reopened = await page.evaluate(type => window.Main.session.workspaceState.tabs
-      .filter(tab => tab.type === type).map(tab => ({ id: tab.id, title: tab.title })), component.type);
-    const firstReopened = reopened.find(tab => tab.title === first.name.slice(0, -6));
-    const secondReopened = reopened.find(tab => tab.title === second.name.slice(0, -6));
+    const reopened = await readNativeOwners(page, component.type);
+    const matchesNativeOwner = (tab, original) => tab.sourceId === original.sourceId && tab.graphId === original.graphId;
+    const firstReopened = reopened.find(tab => matchesNativeOwner(tab, firstOwner));
+    const secondReopened = reopened.find(tab => matchesNativeOwner(tab, secondOwner));
     expect(firstReopened).toBeTruthy();
     expect(secondReopened).toBeTruthy();
+    expect(firstReopened.title).toBe(firstOwner.title);
+    expect(secondReopened.title).toBe(secondOwner.title);
     await activate(page, firstReopened.id, component.type);
     await expectGrid(page, component, first.axes);
     await activate(page, secondReopened.id, component.type);

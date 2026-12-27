@@ -110,7 +110,7 @@ for(const [method,fixtureEnvironment] of [
       }
       await ready(page);
       mark('edited-owner-ready');
-      const checked=async (target,capture=false)=>target.evaluate(async capture=>{
+      const checked=async (target,capture=false)=>target.evaluate(async ({capture,trace})=>{
         const summarize=p=>({status:p.status,result:p.result,invalidated:p.prepared?.preflight.plan.invalidatedAnalyses,
           patches:p.prepared?.preflight.patches?.map(x=>({kind:x.kind,name:x.name})),
           hash:p.prepared?.preflight.candidateHash});
@@ -118,9 +118,61 @@ for(const [method,fixtureEnvironment] of [
           const api=Main.prismDocuments,preflight=api.preflightSaveToPrism;
           api.preflightSaveToPrism=async function(...args){
             api.preflightSaveToPrism=preflight;
-            const result=await preflight.apply(this,args);
-            window.__correlationSavePreflight=summarize(result);
-            return result;
+            const timings={};
+            const restores=[];
+            const calls={};
+              let maxConcurrentRecoveryJobs=0;
+            const record=(name,started)=>{
+              const entry=timings[name]??={calls:0,ms:0};
+              entry.calls++;entry.ms+=performance.now()-started;
+            };
+            const instrument=(object,name,asyncCall)=>{
+              if(!trace||typeof object?.[name]!=='function')return;
+              const original=object[name];
+              object[name]=asyncCall?async function(...params){
+                const call=calls[name]=(calls[name]||0)+1;
+                const started=performance.now();
+                console.log('[correlation-save-phase]',name+'#'+call,'start');
+                try{return await original.apply(this,params);}finally{
+                  record(name,started);
+                  console.log('[correlation-save-phase]',name+'#'+call,'end',Math.round(performance.now()-started));
+                }
+              }:function(...params){
+                const call=calls[name]=(calls[name]||0)+1;
+                const started=performance.now();
+                console.log('[correlation-save-phase]',name+'#'+call,'start');
+                try{return original.apply(this,params);}finally{
+                  record(name,started);
+                  console.log('[correlation-save-phase]',name+'#'+call,'end',Math.round(performance.now()-started));
+                }
+              };
+              restores.push(()=>{object[name]=original;});
+            };
+            if(typeof Shared.jobs?.onChange==='function'){
+              const unsubscribe=Shared.jobs.onChange(snapshot=>{
+                maxConcurrentRecoveryJobs=Math.max(maxConcurrentRecoveryJobs,
+                  snapshot.active.filter(job=>job.kind==='recovery').length);
+                if(trace) console.log('[correlation-active-jobs]',JSON.stringify(
+                  snapshot.active.map(job=>({kind:job.kind,component:job.component,tabId:job.tabId,reason:job.reason,label:job.label}))
+                ));
+              });
+              if(typeof unsubscribe==='function')restores.push(unsubscribe);
+            }
+            instrument(Main.sessionActions,'createDocumentCheckpoint',true);
+            instrument(Main.prismDocuments,'captureArchiveState',true);
+            instrument(Shared.prismDocument,'compareSavebackProof',true);
+            instrument(Components.heatmap,'verifySavedRawCorrelationViews',false);
+            instrument(Shared.prismWriter,'preflight',true);
+            const started=performance.now();
+            if(trace)console.log('[correlation-save-phase] preflightSaveToPrism start');
+            try{
+              const result=await preflight.apply(this,args);
+              window.__correlationSavePreflight={...summarize(result),elapsedMs:performance.now()-started,timings,maxConcurrentRecoveryJobs};
+              return result;
+            }finally{
+              if(trace)console.log('[correlation-save-phase] preflightSaveToPrism end',Math.round(performance.now()-started));
+              for(const restore of restores.reverse())restore();
+            }
           };
           return;
         }
@@ -128,7 +180,7 @@ for(const [method,fixtureEnvironment] of [
         const p=await Main.prismDocuments.preflightSaveToPrism(Main.tabs.getSessionActionsContext(),
           {initiatingTabId:t.id,sourceId:d.sourceId,sourceGeneration:d.sourceGeneration});
         return summarize(p);
-      },capture);
+      },{capture,trace:process.env.GRAPHITIX_PRISM_CORRELATION_PHASE_LOG==='1'});
       const parameterName='analyses/'+aid+'/parameters.json',cacheName='analyses/'+aid+'/parameters.dt';
       const removed=(combined?[resultName,cacheName]:[resultName]).filter(name=>!!zip.file(name));
       const replaced=[...(edits.length?[csvName]:[]),...(combined?[parameterName]:[])];
@@ -155,7 +207,9 @@ for(const [method,fixtureEnvironment] of [
       const dialog=page.getByRole('dialog',{name:'Save changes',exact:true});
       await expect(dialog).toBeVisible({timeout:90000});
       const valid=await page.evaluate(()=>window.__correlationSavePreflight);
+      if(process.env.GRAPHITIX_PRISM_CORRELATION_PHASE_LOG==='1') console.log('[correlation-preflight]',method,label,JSON.stringify({elapsedMs:valid.elapsedMs,timings:valid.timings,maxConcurrentRecoveryJobs:valid.maxConcurrentRecoveryJobs}));
       expect(valid.status,JSON.stringify(valid.result)).toBe('ready');
+      expect(valid.maxConcurrentRecoveryJobs).toBeLessThanOrEqual(1);
       expect(valid.invalidated).toEqual([aid]);
       expect(valid.patches.map(x=>x.name).sort()).toEqual([...removed,...replaced].sort());
       await expect(dialog.getByRole('button',{name:'Export Prism copy',exact:true})).toBeEnabled();
@@ -188,7 +242,7 @@ for(const [method,fixtureEnvironment] of [
         const context=await browser.newContext({baseURL});
         try{
           const restored=await context.newPage();await installLocalCdnOverrides(restored);await restored.goto('/index.html');
-          await openWorkspaceArchiveBuffer(restored,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'heatmap'});
+          await openWorkspaceArchive(restored,archive,{filePath:testInfo.outputPath(method+'-'+label+'-workspace.graph'),reload:false,componentType:'heatmap'});
           await waitForDocumentOpenComplete(restored);
           const restoredId=await restored.evaluate(()=>Main.session.workspaceState.tabs.find(t=>t.type==='heatmap')?.id);
           await waitForComponentOwnerReady(restored,'heatmap',{expectedTabId:restoredId,requireIdle:true,requirePublished:true,requireMountedRoot:true});
@@ -201,6 +255,128 @@ for(const [method,fixtureEnvironment] of [
   }
 }
 
+
+// Reimport independently desktop-recalculated actual Graphitix copies.
+// A native cache is an oracle here, never the ordinary numerical engine.
+for(const [name,file] of [
+  ['pearson-95-repeat-source','pearson-95-repeat-source-reopened.prism'],
+  ['spearman-95-repeat-source','spearman-95-repeat-source-reopened.prism'],
+  ['pearson-95-repeat-combined-99','pearson-95-repeat-combined-99-auto-reopen.prism']
+]){
+  test('native certified correlation fresh reimport '+name,async({page})=>{
+    const key='GRAPHITIX_PRISM_CORRELATION_CERTIFIED_DIR';
+    const dir=process.env[key];
+    test.skip(externalFixtureUnavailable(key,dir),
+      '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Requires desktop-certified production exports');
+    test.setTimeout(180000);
+    const path=require('node:path'),crypto=require('node:crypto'),JSZip=require('jszip');
+    const fixture=path.join(dir,file),original=fs.readFileSync(fixture);
+    const zip=await JSZip.loadAsync(original,{checkCRC32:true});
+    const read=async n=>JSON.parse(await zip.file(n).async('string'));
+    const document=await read('document.json'),[aid]=document.sheets.analyses,[graphId]=document.sheets.graphs;
+    expect(document.sheets.analyses).toHaveLength(1);
+    expect(document.sheets.graphs).toHaveLength(1);
+    const prefix='analyses/'+aid+'/',sheet=await read(prefix+'sheet.json');
+    const sourceSheetId=sheet.inputSheets[0].uid;
+    const table=(await read('data/sheets/'+sourceSheetId+'/sheet.json')).table;
+    const recipe=await read(prefix+'parameters.json');
+    const method=name.split('-')[0],confidence=recipe.content.options.confidenceLevel;
+    const native=await read(prefix+'results.json'),model=native.content[method+'TestModel'];
+    expect(native.content.status.error).toBe('VALID');
+    const labels=await Promise.all(table.dataSets.map(async id=>String((await read('data/sets/'+id+'.json')).title).replace(/\0/g,'').trim()));
+    expect(new Set(labels).size).toBe(5);
+    const normalize=cell=>cell==null||String(cell).trim()===''?null:Number(cell);
+    const rows=(await zip.file('data/tables/'+table.uid+'/data.csv').async('string'))
+      .replace(/^\uFEFF/,'').trimEnd().split(/\r?\n/).map(row=>row.split(',').map(normalize));
+    expect(rows.every(row=>row.length===5&&row.every(cell=>cell===null||Number.isFinite(cell)))).toBe(true);
+    const dataHash=crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+    const pairs=[];
+    for(const entry of Object.values(model)){
+      for(const pair of Object.values(entry.value)){
+        const left=entry.id.col.idx,right=pair.id.col.idx;
+        if(left===right)continue;
+        expect(pair.value.status).toBe('VALID');
+        pairs.push({left:labels[left],right:labels[right],r:pair.value.r,n:pair.value.n});
+      }
+    }
+    expect(pairs).toHaveLength(10);
+    await installLocalCdnOverrides(page);await page.setViewportSize({width:1920,height:1080});
+    await page.goto('/index.html');
+    await page.locator('#welcomeGraphFileInput').setInputFiles(fixture);
+    await page.waitForFunction(()=>Main.session.workspaceState.sourceDocuments.length>0,null,{timeout:120000});
+    await waitForDocumentOpenComplete(page);
+    const id=await page.evaluate(()=>Main.session.workspaceState.tabs.find(t=>t.type==='heatmap')?.id);
+    expect(id).toBeTruthy();
+    await waitForComponentOwnerReady(page,'heatmap',{expectedTabId:id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
+    const actual=await page.evaluate(async ({id,count})=>{
+      const t=Main.session.workspaceState.tabs.find(t=>t.id===id);
+      const p=Components.heatmap.getPayload({tabId:id}),binding=t.prismBinding;
+      const normalize=cell=>cell==null||String(cell).trim()===''?null:Number(cell);
+      const rows=p.data.slice(1,1+count).map(row=>row.map(normalize));
+      return {graphId:binding.graphId,analysisId:p.config.prismDerivedResult?.analysisId,
+        sourceSheetId:binding.dataSheetId,tableId:binding.tableId,sourceDatasetIds:binding.datasetIds,
+        method:p.config.method,confidence:p.config.correlationConfidenceLevel,statsConfidence:p.stats.correlationConfidenceLevel,
+        dataHash:await Shared.prismDocument.sha256(new TextEncoder().encode(JSON.stringify(rows))),
+        extraData:p.data.slice(count+1).some(row=>row.some(cell=>normalize(cell)!==null)),
+        verified:Components.heatmap.verifySavedRawCorrelationViews(p,t.uiState?.table),
+        pairs:p.stats.pairResults.map(x=>({left:x.left,right:x.right,r:x.raw,n:x.n}))};
+    },{id,count:rows.length});
+    expect(actual).toMatchObject({graphId,analysisId:aid,sourceSheetId,tableId:table.uid,
+      sourceDatasetIds:table.dataSets,method,confidence,statsConfidence:confidence,dataHash,extraData:false});
+    expect(actual.verified).toHaveLength(1);
+    expect(actual.pairs).toHaveLength(10);
+    for(const expected of pairs){
+      const matches=actual.pairs.filter(p=>(p.left===expected.left&&p.right===expected.right)
+        ||(p.left===expected.right&&p.right===expected.left));
+      expect(matches).toHaveLength(1);
+      expect(matches[0].n).toBe(expected.n);
+      expect(matches[0].r).toBeCloseTo(expected.r,10);
+    }
+    expect(fs.readFileSync(fixture).equals(original)).toBe(true);
+  });
+}
+
+test('native correlation rejects incomplete parameter cache after ordinary confidence edit',async({page})=>{
+  const key='GRAPHITIX_PRISM_CORRELATION_COMPACT_DIR',dir=process.env[key];
+  test.skip(externalFixtureUnavailable(key,dir),
+    '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Requires compact native correlation source');
+  test.setTimeout(120000);
+  const path=require('node:path'),JSZip=require('jszip');
+  const fixture=path.join(dir,'pearson-compact.prism'),original=fs.readFileSync(fixture);
+  const zip=await JSZip.loadAsync(original,{checkCRC32:true});
+  const document=JSON.parse(await zip.file('document.json').async('string')),[aid]=document.sheets.analyses;
+  const prefix='analyses/'+aid+'/';
+  expect(zip.file(prefix+'parameters.dt')).not.toBeNull();
+  expect(zip.file(prefix+'results.json')).not.toBeNull();
+  // This is the unqualified directional cache state: a result without
+  // its required binary parameter cache. Never manufacture a native edit.
+  zip.remove(prefix+'parameters.dt');
+  const incomplete=await zip.generateAsync({type:'nodebuffer'});
+  await installLocalCdnOverrides(page);await page.setViewportSize({width:1920,height:1080});
+  await page.goto('/index.html');
+  await page.locator('#welcomeGraphFileInput').setInputFiles({name:'incomplete-correlation.prism',
+    mimeType:'application/octet-stream',buffer:incomplete});
+  await page.waitForFunction(()=>Main.session.workspaceState.sourceDocuments.length>0,null,{timeout:60000});
+  await waitForDocumentOpenComplete(page);
+  const id=await page.evaluate(()=>Main.session.workspaceState.tabs.find(t=>t.type==='heatmap')?.id);
+  expect(id).toBeTruthy();
+  await waitForComponentOwnerReady(page,'heatmap',{expectedTabId:id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
+  await page.locator('#heatmapCorrelationConfidenceLevel').selectOption('99');
+  await expect(page.locator('#heatmapCorrelationConfidenceLevel')).toHaveValue('99');
+  await expect.poll(()=>page.evaluate(id=>Components.heatmap.__testHooks.getSession(id)?.state?.controls?.correlationConfidenceLevel,id)).toBe(99);
+  await waitForComponentOwnerReady(page,'heatmap',{expectedTabId:id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
+  const checked=await page.evaluate(async id=>{
+    const t=Main.session.workspaceState.tabs.find(t=>t.id===id);
+    const d=Main.session.workspaceState.sourceDocuments.find(d=>d.sourceId===t.prismBinding.sourceId);
+    const p=await Main.prismDocuments.preflightSaveToPrism(Main.tabs.getSessionActionsContext(),
+      {initiatingTabId:id,sourceId:d.sourceId,sourceGeneration:d.sourceGeneration});
+    return {status:p.status,result:p.result,prepared:!!p.prepared};
+  },id);
+  expect(checked.status).toBe('blocked');
+  expect(checked.prepared).toBe(false);
+  expect(JSON.stringify(checked.result)).toMatch(/cache|incomplete/i);
+  expect(fs.readFileSync(fixture).equals(original)).toBe(true);
+});
 
 test('native ROC analysis parameters use the ordinary owner and invalidate only its result cache',async({page},testInfo)=>{
   const fixture=process.env.GRAPHITIX_PRISM_ROC_FIXTURE;

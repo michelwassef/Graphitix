@@ -1,4 +1,5 @@
 const { createVennAdditionalTabTestContext } = require('../../test-support/vennAdditionalTabSuite');
+const { waitForIntegrationOwnerReady } = require('../../test-support/readiness');
 
 describe('Venn additional tabs — GO and STRING ownership', () => {
   const {
@@ -457,6 +458,7 @@ describe('Venn additional tabs — GO and STRING ownership', () => {
       recordUndo: false
     });
     await flush();
+    await waitForIntegrationOwnerReady({ type: 'venn', expectedTabId: tab.id, requirePublished: true });
 
     const state = venn.__getState();
     const runtime = venn.__testHooks.captureRuntimeState({
@@ -465,10 +467,10 @@ describe('Venn additional tabs — GO and STRING ownership', () => {
     });
     state.analysis.lastRegionSignature = 'A::STALE_OWNER_DATA';
     state.analysis.lastRegionCode = 'A';
-    venn.__testHooks.applyRuntimeState(runtime, {
+    expect(venn.__testHooks.applyRuntimeState(runtime, {
       tabId: tab.id,
       reason: 'restore-redraw-region-signature-apply'
-    });
+    })).toBe(true);
     await flush();
 
     // Runtime application may synchronously project the durable owner snapshot,
@@ -638,12 +640,18 @@ describe('Venn additional tabs — GO and STRING ownership', () => {
       recordUndo: false
     });
     await flush();
+    await waitForIntegrationOwnerReady({ type: 'venn', expectedTabId: tab.id, requirePublished: true });
 
     const ownerSession = venn.__testHooks.getSession(tab.id);
     expect(ownerSession.results.goPerformed).toBe(true);
     expect(ownerSession.results.stringPerformed).toBe(true);
 
-    venn.__testHooks.clearAnalysis();
+    const revision = tab.userRevision;
+    const before = JSON.parse(JSON.stringify(tab.payload.analysis));
+    expect(venn.__testHooks.clearAnalysis()).toBe(true);
+    expect(tab.userRevision).toBe(revision);
+    expect(tab.payload.analysis).toEqual({ ...before, goResult: null, goFormatted: [], goOrganism: '',
+      goPerformed: false, stringSvg: '', stringEnrichment: null, stringPerformed: false });
     await flush();
 
     expect(ownerSession.results.goPerformed).toBe(false);

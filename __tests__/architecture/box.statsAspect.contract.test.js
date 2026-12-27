@@ -23,7 +23,7 @@ describe('box stats context and aspect-lock lifecycle contract', () => {
 
   test('flip frame synchronization preserves the user aspect-lock preference', () => {
     const source = boxSource();
-    const boxOnly = source.match(/function synchronizeBoxFlipFrameToLayout[\s\S]*?function isBoxGraphGeometryMaterial/);
+    const boxOnly = source.match(/function prepareBoxFlipFrameToLayout[\s\S]*?function isBoxGraphGeometryMaterial/);
     expect(boxOnly).toBeTruthy();
     expect(boxOnly[0]).not.toMatch(/preserveAspectLock:\s*false/);
     expect(boxOnly[0]).toMatch(/preserveAspectLock:\s*true/);

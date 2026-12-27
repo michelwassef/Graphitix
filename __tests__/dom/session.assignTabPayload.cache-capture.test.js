@@ -31,6 +31,84 @@ describe('session.assignTabPayload: cache capture', () => {
     expect(tab.payload.data).toEqual([['Lib1', 'Lib2'], [180, 109], [337, 204]]);
   });
 
+  test.each(['archive-save', 'recovery-checkpoint'])('accepted checkpoint is not recaptured by %s even with live capture fallback enabled', reason => {
+    const tab = createTabWithPayload();
+    tab.loadedFromArchive = true;
+    tab.userModified = true;
+    tab.payloadDirty = false;
+    tab.layoutDirty = false;
+    tab.payloadSignature = session.serializePayloadSignature(tab.payload);
+    tab.layoutState = { version: 1, component: 'box', svgBox: { style: { width: '468px' } } };
+    tab.layoutSignature = session.serializePayloadSignature(tab.layoutState);
+    session.workspaceState.activeTabId = tab.id;
+    const getPayload = jest.fn(() => ({ type: 'box', data: [['projection']] }));
+    const captureStateFor = jest.fn(() => ({ version: 1, component: 'box' }));
+    window.Main.components = { registry: { box: { getPayload } } };
+    window.Shared.componentLayout = { captureStateFor, withTabLayoutOverrides: value => value };
+    const before = [tab.payload, tab.payloadSignature, tab.layoutState, tab.layoutSignature];
+    const captureReceipt = {};
+
+    session.persistActiveTabState(tab, {
+      reason, origin: 'lifecycle', captureRenderCache: false, captureReceipt,
+      snapshotIntent: { snapshotCapture: true, captureLivePayload: true, allowSkipLivePayloadCapture: false }
+    });
+
+    expect(getPayload).not.toHaveBeenCalled();
+    expect(captureStateFor).not.toHaveBeenCalled();
+    expect([tab.payload, tab.payloadSignature, tab.layoutState, tab.layoutSignature]).toEqual(before);
+    expect(captureReceipt).toEqual({ captured: true, exactLayout: false, source: 'canonical-checkpoint' });
+    // A changed retained endpoint must not receive a baseline receipt merely
+    // because it still carries its earlier nonempty signatures.
+    tab.payload.data = [['unpublished']];
+    const invalidReceipt = {};
+    session.persistActiveTabState(tab, {
+      reason, origin: 'lifecycle', captureRenderCache: false, captureReceipt: invalidReceipt,
+      snapshotIntent: { snapshotCapture: true, captureLivePayload: true, allowSkipLivePayloadCapture: false }
+    });
+    expect(invalidReceipt).toEqual({ captured: false, exactLayout: false, source: null });
+    expect(getPayload).not.toHaveBeenCalled();
+  });
+
+  test('initial import publication replaces the provisional checkpoint before subsequent archive reads', () => {
+    const tab = createTabWithPayload();
+    tab.payload.config.axis = { prismAxisTargetPx: { x: 128, y: 192 } };
+    tab.payloadSignature = session.serializePayloadSignature(tab.payload);
+    tab.layoutState = { version: 1, component: 'box', svgBox: { dataset: { cartesianAxisLengthY: '192' } } };
+    tab.layoutSignature = session.serializePayloadSignature(tab.layoutState);
+    tab.payloadDirty = false;
+    tab.layoutDirty = false;
+    session.workspaceState.activeTabId = tab.id;
+    session.workspaceState.loadedWorkspaces[tab.id] = { tabId: tab.id, type: tab.type };
+    const settledPayload = { ...tab.payload, config: { ...tab.payload.config, axis: { prismAxisTargetPx: null } } };
+    const settledLayout = { ...tab.layoutState, svgBox: { dataset: { cartesianAxisLengthY: '192.333333' } } };
+    const getPayload = jest.fn(() => settledPayload);
+    const captureStateFor = jest.fn(() => settledLayout);
+    window.Main.components = { registry: { box: { getPayload } } };
+    window.Shared.componentLayout = { captureStateFor, withTabLayoutOverrides: value => value };
+    const captureReceipt = {};
+
+    session.persistActiveTabState(tab, {
+      reason: 'prism-import-saveback-baseline', origin: 'lifecycle', captureReceipt,
+      snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false, snapshotCapture: false }
+    });
+
+    expect(captureReceipt).toEqual({ captured: true, exactLayout: true, source: 'live-capture' });
+    expect(tab.payload.config.axis.prismAxisTargetPx).toBeNull();
+    expect(tab.layoutState.svgBox.dataset.cartesianAxisLengthY).toBe('192.333333');
+    expect(tab.payloadSignature).toBe(session.serializePayloadSignature(tab.payload));
+    expect(tab.layoutSignature).toBe(session.serializePayloadSignature(tab.layoutState));
+    getPayload.mockClear();
+    captureStateFor.mockClear();
+    const savedReceipt = {};
+    session.persistActiveTabState(tab, {
+      reason: 'archive-save', origin: 'lifecycle', captureReceipt: savedReceipt,
+      snapshotIntent: { snapshotCapture: true, captureLivePayload: true, allowSkipLivePayloadCapture: false }
+    });
+    expect(savedReceipt).toEqual({ captured: true, exactLayout: false, source: 'canonical-checkpoint' });
+    expect(getPayload).not.toHaveBeenCalled();
+    expect(captureStateFor).not.toHaveBeenCalled();
+  });
+
   test('render-cache capture always restores live DOM when cache normalization fails', () => {
     const tab = createTabWithPayload();
     tab.loadedFromArchive = true;
@@ -501,6 +579,28 @@ describe('session.assignTabPayload: cache capture', () => {
     expect(session.serializePayloadSignature(tab.layoutState)).toBe(beforeLayout);
     expect(tab.layoutSignature).toBe(beforeLayout);
     expect(tab.archiveRenderCacheLayoutSignature).toBe(beforeLayout);
+  });
+
+  test.each([true, false])('capture receipt distinguishes live layout from stored fallback (live: %s)', exact => {
+    const tab = createTabWithPayload();
+    tab.userModified = true;
+    tab.payloadDirty = true;
+    tab.layoutState = { version: 1, component: 'box', svgBox: { style: { width: '300px', height: '300px' } } };
+    session.workspaceState.activeTabId = tab.id;
+    session.workspaceState.loadedWorkspaces[tab.id] = { tabId: tab.id, type: tab.type };
+    const layout = { version: 1, component: 'box', svgBox: { style: { width: '420px', height: '320px' } } };
+    window.Shared.componentLayout = {
+      captureStateFor: jest.fn(() => exact ? layout : null),
+      withTabLayoutOverrides: value => value
+    };
+    window.Main.components = { registry: { box: { getPayload: jest.fn(() => tab.payload) } } };
+    const captureReceipt = {};
+    session.persistActiveTabState(tab, {
+      reason: 'presentation-capture-test', origin: 'lifecycle', captureReceipt,
+      snapshotIntent: { captureLivePayload: true, allowSkipLivePayloadCapture: false }
+    });
+    expect(captureReceipt).toMatchObject({ captured: true, exactLayout: exact });
+    expect(tab.layoutState.svgBox.style.width).toBe(exact ? '420px' : '300px');
   });
 
   test('authoritative live layout is not reverse-normalized from payload graph sizing', () => {

@@ -195,6 +195,16 @@ const IMPACT_RULES = Object.freeze([
     components: Object.freeze(['box'])
   }),
   Object.freeze({
+    id: 'model:quantitative-ramp',
+    label: 'Shared quantitative ramp and Heatmap/Surface consumers',
+    patterns: Object.freeze([/^js\/shared\/quantitativeRamp\.js$/]),
+    contracts: Object.freeze(['LAYOUT', 'PERSIST']),
+    lanes: Object.freeze(['unit', 'dom', 'integration', 'e2e-contracts:chromium']),
+    manifestLayers: Object.freeze(['unit-node', 'dom-unit', 'app-integration', 'browser-e2e']),
+    manifestTokens: Object.freeze(['quantitativeRamp', 'heatmap', 'surface', 'theme.catalog', 'colorSchemes.core']),
+    components: Object.freeze(['heatmap', 'surface'])
+  }),
+  Object.freeze({
     id: 'model:heatmap-scale',
     label: 'Heatmap scale model and component consumers',
     patterns: Object.freeze([/^js\/shared\/heatmapScaleModel\.js$/]),
@@ -202,6 +212,16 @@ const IMPACT_RULES = Object.freeze([
     lanes: Object.freeze(['unit', 'dom', 'integration', 'e2e-contracts:chromium']),
     manifestLayers: Object.freeze(['unit-node', 'dom-unit', 'app-integration', 'browser-e2e']),
     manifestTokens: Object.freeze(['heatmapScaleModel', 'heatmap']),
+    components: Object.freeze(['heatmap'])
+  }),
+  Object.freeze({
+    id: 'model:heatmap-input',
+    label: 'Heatmap scientific matrix roles, direct and worker consumers',
+    patterns: Object.freeze([/^js\/shared\/heatmapInputModel\.js$/]),
+    contracts: Object.freeze(['LAYOUT', 'PERSIST', 'OWN']),
+    lanes: Object.freeze(['unit', 'dom', 'workers', 'integration', 'e2e-contracts:chromium']),
+    manifestLayers: Object.freeze(['unit-node', 'dom-unit', 'worker-unit', 'app-integration', 'browser-e2e']),
+    manifestTokens: Object.freeze(['heatmapInputModel', 'heatmap']),
     components: Object.freeze(['heatmap'])
   }),
   Object.freeze({

@@ -24,14 +24,10 @@ async function assertSharedGraphSizingPriorityStyles(page) {
     zoomContent.style.overflow = 'hidden';
     zoomViewport.appendChild(zoomContent);
 
-    const liveTarget = document.createElement('div');
-    liveTarget.dataset.resizerLivePreviewTarget = 'true';
-    liveTarget.style.cssText = 'display:block;width:7px;height:9px;min-width:11px;min-height:13px';
-    host.appendChild(liveTarget);
-    const canvas = document.createElement('canvas');
-    canvas.style.cssText = 'width:7px;height:9px;min-width:11px;min-height:13px';
-    host.appendChild(canvas);
-    document.getElementById('appShell').appendChild(host);
+    const frame = document.createElement('div');
+    frame.className = 'graph-frame';
+    frame.appendChild(host);
+    document.getElementById('appShell').appendChild(frame);
 
     const read = element => {
       const style = getComputedStyle(element);
@@ -45,20 +41,17 @@ async function assertSharedGraphSizingPriorityStyles(page) {
     };
     const base = read(viewport);
     const zoomOverflow = [getComputedStyle(zoomViewport).overflow, getComputedStyle(zoomContent).overflow];
-    host.dataset.resizerLivePreview = 'true';
-    const livePreview = [read(viewport), read(liveTarget), read(canvas)];
-    host.remove();
+    frame.setAttribute('data-graph-resize-active','');
+    host.style.setProperty('--graph-content-rendered-width','240px');
+    host.style.setProperty('--graph-content-rendered-height','120px');
+    const livePreview = read(viewport);
+    frame.remove();
     return { base, zoomOverflow, livePreview };
   });
 
   expect(styles.base).toMatchObject({ minWidth: '347px', minHeight: '189px', overflow: 'visible' });
   expect(styles.zoomOverflow).toEqual(['visible', 'visible']);
-  for (const target of styles.livePreview) {
-    expect(target.minWidth).toBe('0px');
-    expect(target.minHeight).toBe('0px');
-    expect(target.width).toBe('240px');
-    expect(target.height).toBe('120px');
-  }
+  expect(styles.livePreview).toEqual({width:'240px',height:'120px',minWidth:'240px',minHeight:'120px',overflow:'visible'});
 }
 
 async function readExportLayout(page, component) {
@@ -328,7 +321,7 @@ test('dark graph surfaces continue through the export footer junction', async ({
   expect(metrics.controlsSeamCoverBackground, 'junction interrupts the dark graph surface').toBe(metrics.graphBackgroundColor);
   const gripColor = await page.locator('#scatterPage:not([hidden]) .resizer-corner')
     .evaluate(handle => getComputedStyle(handle).color);
-  expect(gripColor, 'resize grip disappears against the dark graph surface').toBe('rgb(214, 224, 224)');
+  expect(gripColor, 'resize grip disappears against the dark graph surface').toBe('rgb(214, 219, 225)');
   await page.screenshot({ path: 'artifacts/resize-boundary-review/scatter-dark-grip.png' });
   await page.evaluate(() => window.Shared.colorSchemes.applyToActiveTab('scatter', 'grayscale'));
   await waitForComponentOwnerReady(page, { type: 'scatter', pageId: 'scatterPage' }, { requireIdle: true });

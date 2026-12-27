@@ -105,6 +105,22 @@ describe('componentLifecycle owner payload persistence', () => {
     expect(session.persistUserModifiedTabState).not.toHaveBeenCalled();
   });
 
+  test('an explicitly replaced optional owner field can be absent, without removing unaddressed fields', () => {
+    const { componentLifecycle } = window.Shared;
+    const session = window.Main.session;
+    const [active, owner] = session.workspaceState.tabs;
+    owner.payload.config = { optionalStyles: { A: { size: 3 } }, otherStyles: { B: { size: 4 } } };
+    const before = JSON.stringify(active.payload);
+    expect(componentLifecycle.persistOwnedUserState('pca', {tabId:owner.id}, {
+      reason: 'marker-history',
+      payloadPatch: { config: {} },
+      replaceConfigFields: ['optionalStyles']
+    })).toBe(true);
+    expect(owner.payload.config).toEqual({ otherStyles: { B: { size: 4 } } });
+    expect(JSON.stringify(active.payload)).toBe(before);
+    expect(session.persistActiveTabState).not.toHaveBeenCalled();
+  });
+
   test('refuses an unindexed owner instead of allowing Main.session to fall back to the active tab', () => {
     const lifecycle = window.Shared.componentLifecycle;
     const session = window.Main.session;

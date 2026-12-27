@@ -6,16 +6,36 @@
 // publicationStyles.init() starts a setInterval(…, 1200) via startActiveMonitor().
 // Fake timers prevent that interval from leaking into the real timer queue and
 // interfering with timing-sensitive tests in other suites.
+let listenerSpies;
 beforeEach(() => {
   jest.useFakeTimers();
   document.body.innerHTML = '';
+  listenerSpies = [document, window].map(target => ({
+    target, spy: jest.spyOn(target, 'addEventListener')
+  }));
 });
-afterEach(() => { jest.useRealTimers(); });
+afterEach(() => {
+  // Each test reloads the application singleton. Match its listener lifetime
+  // to the fixture rather than letting an earlier instance handle later clicks.
+  for (const { target, spy } of listenerSpies) {
+    for (const [type, listener, options] of spy.mock.calls) {
+      if (['change', 'click', 'graphitix:document-state-change', 'graphitix:lifecycle-event'].includes(type)) {
+        target.removeEventListener(type, listener, options);
+      }
+    }
+    spy.mockRestore();
+  }
+  jest.clearAllTimers();
+  jest.useRealTimers();
+});
 
 function loadModule() {
   jest.resetModules();
   delete window.Shared;
   delete window.Main;
+  require('../../js/shared/chartStyle.js');
+  require('../../js/shared/graphSizing.js');
+  require('../../js/shared/cartesianAxisPresentation.js');
   require('../../js/shared/publicationStyles.js');
   return window.Shared.publicationStyles;
 }
@@ -88,7 +108,7 @@ function buildMain(type, payloadOverrides = {}) {
       axis: {},
       showGrid: true,
       showFrame: true,
-      fontSize: 12,
+      fontSize: '12',
       significance: { color: '#000', thickness: 1 },
       summaryGlobalStyle: { color: '#000' },
       pointGlobalStyle: { size: 8, borderWidth: 1 },
@@ -96,7 +116,23 @@ function buildMain(type, payloadOverrides = {}) {
     }
   };
 
-  const tab = { id: 'workspace-1', type, payload: JSON.parse(JSON.stringify(basePayload)) };
+  const tab = {
+    id: 'workspace-1', type, payload: JSON.parse(JSON.stringify(basePayload)),
+    layoutState: {
+      version: 1, graphView: { version: 1, mode: 'manual', zoomLevel: 1.5 },
+      workspace: { tableFraction: 0.4 },
+      svgBox: {
+        style: { width: '450px', height: '450px' },
+        dataset: {
+          graphWidthPx: '300', graphHeightPx: '300',
+          resizerBaseWidth: '300', resizerBaseHeight: '300',
+          resizerDefaultWidth: '300', resizerDefaultHeight: '300',
+          resizerZoom: '1.5', resizerZoomLevel: '1.5',
+          resizerAspectLocked: 'true', resizerProportionalFontResize: 'true'
+        }
+      }
+    }
+  };
 
   window.Shared = window.Shared || {};
   window.Shared.colorSchemes = {
@@ -107,16 +143,6 @@ function buildMain(type, payloadOverrides = {}) {
       return clone;
     })
   };
-  window.Shared.chartStyle = {
-    renderFontSizeLabel: jest.fn(({ element, pt, input }) => {
-      if (element) element.textContent = `${pt} pt`;
-      if (input?.dataset) {
-        input.dataset.fontBasePt = String(pt);
-        input.dataset.fontDisplayPt = String(pt);
-      }
-    }),
-    setProportionalFontResize: jest.fn()
-  };
   window.Shared.workspaceTabs = {
     resolveTabScopedRoot: jest.fn((t) => document.getElementById(`${t}Page`) || null),
     getSessionRecord: jest.fn(() => ({ generation: 7 }))
@@ -124,7 +150,10 @@ function buildMain(type, payloadOverrides = {}) {
 
   const session = {
     getActiveTab: jest.fn(() => tab),
-    persistActiveTabState: jest.fn(),
+    persistActiveTabState: jest.fn((_owner, options) => {
+      options.captureReceipt.captured = true;
+      options.captureReceipt.exactLayout = true;
+    }),
     assignTabPayload: jest.fn((t, p) => { t.payload = JSON.parse(JSON.stringify(p)); }),
     markSessionDirty: jest.fn()
   };
@@ -141,16 +170,33 @@ function buildMain(type, payloadOverrides = {}) {
   };
   const components = { get: jest.fn(t => (t === type ? workspace : null)) };
 
+  // The actual presentation transaction is independently exercised by its
+  // shared transaction and mounted tests. This fixture observes the command's
+  // prepared endpoints and receipt without simulating component hydration.
+  const presentation = {
+    captureOwner: jest.fn(owner => ({ tab: owner, payload: owner.payload, layout: owner.layoutState })),
+    current: jest.fn(receipt => receipt?.tab === tab && receipt.payload === tab.payload && receipt.layout === tab.layoutState),
+    commit: jest.fn((owner, payload, layout, options) => {
+      if (!options.isCurrent()) return false;
+      owner.payload = payload;
+      owner.layoutState = layout;
+      return true;
+    }),
+    record: jest.fn()
+  };
+  window.Shared.undoManager = { presentation };
   window.Main = { session, domControls, components };
-  return { tab, session, workspace, domControls };
+  return { tab, session, workspace, domControls, presentation };
 }
 
-function clickApplyButton(type) {
+async function clickApplyButton(type) {
   const btn = document.querySelector(
     `button[data-publication-style-apply="1"][data-component-type="${type}"]`
   );
   if (!btn) throw new Error(`Apply button not found for type "${type}"`);
   btn.click();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 function selectPublicationPreset(type, presetId) {
@@ -271,179 +317,163 @@ describe('publicationStyles — NPG single preset on scatter (via DOM click)', (
 
   afterEach(() => { delete window.Main; });
 
-  test('clicking Apply does not throw', () => {
-    expect(() => clickApplyButton('scatter')).not.toThrow();
+  test('clicking Apply does not throw', async () => {
+    await expect(clickApplyButton('scatter')).resolves.toBeUndefined();
   });
 
-  test('tab payload is updated after Apply click', () => {
+  test('tab payload is updated after Apply click', async () => {
     const before = JSON.stringify(scaffold.tab.payload);
-    clickApplyButton('scatter');
+    await clickApplyButton('scatter');
     const after = JSON.stringify(scaffold.tab.payload);
     // Payload must have changed (preset was applied)
     expect(after).not.toEqual(before);
   });
 
-  test('NPG preset sets axis.color to #000000', () => {
-    clickApplyButton('scatter');
+  test('NPG preset sets axis.color to #000000', async () => {
+    await clickApplyButton('scatter');
     expect(scaffold.tab.payload.config?.axis?.color).toBe('#000000');
   });
 
-  test('NPG preset sets showGrid to false', () => {
-    clickApplyButton('scatter');
+  test('NPG preset sets showGrid to false', async () => {
+    await clickApplyButton('scatter');
     expect(scaffold.tab.payload.config?.showGrid).toBe(false);
   });
 
-  test('NPG preset sets showFrame to false', () => {
-    clickApplyButton('scatter');
+  test('NPG preset sets showFrame to false', async () => {
+    await clickApplyButton('scatter');
     expect(scaffold.tab.payload.config?.showFrame).toBe(false);
   });
 
-  test('NPG preset forces a colorScheme string', () => {
-    clickApplyButton('scatter');
+  test('NPG preset forces a colorScheme string', async () => {
+    await clickApplyButton('scatter');
     const cs = scaffold.tab.payload.config?.colorScheme;
     expect(typeof cs).toBe('string');
     expect(cs.length).toBeGreaterThan(0);
   });
 
-  test('NPG preset sets a positive fontSize', () => {
-    clickApplyButton('scatter');
+  test('NPG preset sets a positive fontSize', async () => {
+    await clickApplyButton('scatter');
     const fs = scaffold.tab.payload.config?.fontSize;
-    expect(Number.isFinite(fs)).toBe(true);
-    expect(fs).toBeGreaterThan(0);
+    expect(Number.isFinite(Number(fs))).toBe(true);
+    expect(Number(fs)).toBeGreaterThan(0);
   });
 
-  test('NPG preset applies font size through the manual input route', () => {
-    const { input, label, events } = buildFontControl('scatter');
-
-    clickApplyButton('scatter');
-
-    expect(input.value).toBe('7');
-    expect(input.dataset.fontBasePt).toBe('7');
-    expect(input.dataset.fontDisplayPt).toBe('7');
-    expect(events.slice(0, 2)).toEqual(['input:7', 'change:7']);
-    expect(events.length).toBeGreaterThanOrEqual(2);
-    expect(scaffold.tab.payload.config?.fontSize).toBe(7);
-    expect(window.Shared.chartStyle.renderFontSizeLabel).toHaveBeenCalledWith(expect.objectContaining({
-      element: label,
-      input,
-      pt: 7,
-      manual: true
-    }));
+  test('NPG preset plans font size and figure geometry without synthetic authoring events', async () => {
+    const { input, events } = buildFontControl('scatter');
+    await clickApplyButton('scatter');
+    const { payload, layoutState } = scaffold.tab;
+    expect(payload.config.fontSize).toBe('7');
+    expect(input.value).toBe('12'); // The command does not mutate controls itself.
+    expect(events).toEqual([]);
+    expect(layoutState.svgBox.dataset).toMatchObject({
+      fontBasePt: '7', fontDisplayPt: '7', resizerProportionalFontResize: 'false',
+      resizerFontResizeBaseWidth: '336', resizerFontResizeBaseHeight: '300'
+    });
+    expect(layoutState.graphView).toMatchObject({ mode: 'manual', zoomLevel: 1 });
   });
 
-  test('workspace payload application pins publication sizing to the initiating tab/session', () => {
-    clickApplyButton('scatter');
-
-    expect(scaffold.domControls.applyWorkspacePayload).toHaveBeenCalled();
-    const options = scaffold.domControls.applyWorkspacePayload.mock.calls.at(-1)?.[2];
-    expect(options).toEqual(expect.objectContaining({
-      tabId: 'workspace-1',
-      sessionGeneration: 7,
-      publicationStyle: true,
-      styleOnly: true,
-      skipDataLoad: true,
-      viewOnly: true,
-      payloadSizingOptions: expect.objectContaining({ updateDefaults: false })
-    }));
+  test('publication command prepares both endpoints for the initiating owner', async () => {
+    const { tab, presentation } = scaffold;
+    const beforePayload = tab.payload;
+    const beforeLayout = tab.layoutState;
+    await clickApplyButton('scatter');
+    expect(presentation.commit).toHaveBeenCalledTimes(1);
+    const [owner, payload, layout, options] = presentation.commit.mock.calls[0];
+    expect(owner).toBe(tab);
+    expect(options.receipt).toMatchObject({ tab, payload: beforePayload, layout: beforeLayout });
+    expect(payload.meta.graphSizing.display).toMatchObject({ widthPx: 336, heightPx: 300, defaultWidthPx: 300, defaultHeightPx: 300 });
+    expect(layout.svgBox.style).toMatchObject({ width: '336px', height: '300px' });
+    expect(layout.workspace).toEqual(beforeLayout.workspace);
+    expect(beforeLayout.svgBox.style.width).toBe('450px');
+    expect(beforePayload.config.fontSize).toBe('12');
+    expect(scaffold.domControls.applyWorkspacePayload).not.toHaveBeenCalled();
   });
 
-  test('captures the live owner before patching a stale saved style snapshot', () => {
+  test('captures the live owner before patching a stale saved style snapshot', async () => {
     const liveGeometry = { pointSizing: { baseCategorySpanPx: 312, baseValueSpanPx: 264 } };
     scaffold.session.persistActiveTabState.mockImplementation((tab, options) => {
+      options.captureReceipt.captured = true;
+      options.captureReceipt.exactLayout = true;
       if (options.snapshotIntent?.captureLivePayload) {
         tab.payload.layout = { graphGeometry: liveGeometry };
         tab.payload.notes = { text: 'live note' };
       }
     });
-    clickApplyButton('scatter');
+    await clickApplyButton('scatter');
     expect(scaffold.session.persistActiveTabState).toHaveBeenCalledWith(scaffold.tab, expect.objectContaining({
-      origin: 'user',
+      origin: 'lifecycle',
       snapshotIntent: expect.objectContaining({ captureLivePayload: true, allowSkipLivePayloadCapture: false })
     }));
     expect(scaffold.tab.payload.layout.graphGeometry).toEqual(liveGeometry);
     expect(scaffold.tab.payload.notes).toEqual({ text: 'live note' });
   });
 
-  test('reuses the completed live capture for the undo snapshot', () => {
-    window.Shared.undoManager = {
-      captureTabState: jest.fn(() => ({ tabId: scaffold.tab.id, payload: scaffold.tab.payload })),
-      recordTabStateChange: jest.fn()
-    };
-    clickApplyButton('scatter');
-    expect(scaffold.session.persistActiveTabState).toHaveBeenCalledWith(scaffold.tab, expect.objectContaining({
-      snapshotIntent: expect.objectContaining({ captureLivePayload: true }),
-      forcePreviewCapture: true
+  test('records exact history only after accepted owner presentation', async () => {
+    const { tab, presentation } = scaffold;
+    const beforePayload = tab.payload;
+    const beforeLayout = tab.layoutState;
+    let accept;
+    presentation.commit.mockImplementation((owner, payload, layout) => new Promise(resolve => {
+      accept = () => { owner.payload = payload; owner.layoutState = layout; resolve(true); };
     }));
-    expect(window.Shared.undoManager.captureTabState.mock.calls[0][1]).toEqual(expect.objectContaining({
-      persistActive: false
+    await clickApplyButton('scatter');
+    expect(tab.payload).toBe(beforePayload);
+    expect(tab.layoutState).toBe(beforeLayout);
+    expect(presentation.record).not.toHaveBeenCalled();
+    accept();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(presentation.record).toHaveBeenCalledTimes(1);
+    expect(presentation.record).toHaveBeenCalledWith(expect.objectContaining({
+      tab, beforePayload, beforeLayout, afterPayload: tab.payload, afterLayout: tab.layoutState
     }));
-    expect(window.Shared.undoManager.recordTabStateChange).toHaveBeenCalled();
+    expect(scaffold.session.persistActiveTabState).toHaveBeenCalledTimes(1);
   });
 
-  test('presentation edits neither capture nor rewrite defaults for other tabs', () => {
-    clickApplyButton('scatter');
+  test('presentation edits neither capture nor rewrite defaults for other tabs', async () => {
+    await clickApplyButton('scatter');
     expect(scaffold.domControls.ensureDefaultPayload).not.toHaveBeenCalled();
     expect(scaffold.domControls.setWorkspaceDefaultPayload).not.toHaveBeenCalled();
     expect(scaffold.workspace.captureEmptyPayloadTemplate).not.toHaveBeenCalled();
     expect(scaffold.workspace.restoreEmptyPayloadTemplate).not.toHaveBeenCalled();
   });
 
-  test('uses live geometry even when persistence retains the saved layout', () => {
+  test('uses captured live geometry rather than a stale saved snapshot', async () => {
     scaffold.tab.payload.layout = { graphGeometry: { pointSizing: { baseCategorySpanPx: 0 } } };
-    scaffold.workspace.getPayload.mockImplementation(() => ({
-      ...scaffold.tab.payload,
-      layout: { graphGeometry: { pointSizing: { baseCategorySpanPx: 312 } } }
-    }));
-    clickApplyButton('scatter');
+    scaffold.session.persistActiveTabState.mockImplementation((tab, options) => {
+      tab.payload = { ...tab.payload, layout: { graphGeometry: { pointSizing: { baseCategorySpanPx: 312 } } } };
+      options.captureReceipt.captured = true;
+      options.captureReceipt.exactLayout = true;
+    });
+    await clickApplyButton('scatter');
     expect(scaffold.tab.payload.layout.graphGeometry.pointSizing.baseCategorySpanPx).toBe(312);
   });
 
-  test('direct sizing fallback passes the exact publication owner element', () => {
-    const page = document.getElementById('scatterPage');
-    const box = document.createElement('div');
-    box.className = 'svgbox';
-    page.appendChild(box);
-
-    scaffold.domControls.applyWorkspacePayload = null;
-    window.Shared.graphSizing = {
-      setPayloadSizing: jest.fn((payload, sizing) => ({
-        ...JSON.parse(JSON.stringify(payload)),
-        meta: { ...(payload.meta || {}), graphSizing: JSON.parse(JSON.stringify(sizing)) }
-      })),
-      applyPayloadSizingForType: jest.fn(),
-      getPayloadSizing: jest.fn(() => ({ display: { widthPx: 420, heightPx: 320 } }))
-    };
-
-    clickApplyButton('scatter');
-
-    expect(window.Shared.graphSizing.applyPayloadSizingForType).toHaveBeenCalledWith(
-      'scatter',
-      expect.any(Object),
-      expect.objectContaining({
-        tabId: 'workspace-1',
-        sessionGeneration: 7,
-        element: box
-      })
-    );
+  test('refused projection never falls back to direct DOM sizing or records history', async () => {
+    const { tab, presentation } = scaffold;
+    const before = tab.payload;
+    const beforeLayout = tab.layoutState;
+    const resize = jest.spyOn(window.Shared.graphSizing, 'applyPayloadSizingForType');
+    presentation.commit.mockReturnValue(false);
+    await clickApplyButton('scatter');
+    expect(presentation.commit).toHaveBeenCalledTimes(1);
+    expect(tab.payload).toBe(before);
+    expect(tab.layoutState).toBe(beforeLayout);
+    expect(resize).not.toHaveBeenCalled();
+    expect(presentation.record).not.toHaveBeenCalled();
+    expect(scaffold.session.assignTabPayload).not.toHaveBeenCalled();
   });
 
-  test('workspace payload fallback propagates explicit tab ownership metadata', () => {
-    scaffold.tab.payload = null;
-    scaffold.workspace.getPayload.mockReturnValue({
-      type: 'scatter',
-      config: { colorScheme: 'scientific' }
+  test.each([false, true])('declines the command if live owner capture is unavailable (stored fallback: %s)', async captured => {
+    scaffold.session.persistActiveTabState.mockImplementation((_tab, options) => {
+      options.captureReceipt.captured = captured;
+      options.captureReceipt.exactLayout = false;
     });
-
-    clickApplyButton('scatter');
-
-    expect(scaffold.workspace.getPayload).toHaveBeenCalled();
-    const [metaArg] = scaffold.workspace.getPayload.mock.calls.at(-1) || [];
-    expect(metaArg).toEqual(expect.objectContaining({
-      tabId: 'workspace-1',
-      type: 'scatter',
-      origin: 'publicationStyles'
-    }));
-    expect(String(metaArg.reason || '')).toContain('publication-style-source-scatter');
+    const before = scaffold.tab.payload;
+    await clickApplyButton('scatter');
+    expect(scaffold.tab.payload).toBe(before);
+    expect(scaffold.presentation.commit).not.toHaveBeenCalled();
+    expect(scaffold.presentation.record).not.toHaveBeenCalled();
   });
 });
 
@@ -462,7 +492,7 @@ describe('publicationStyles — canonical font-size persistence path', () => {
     ['pie', 'config.fontSize']
   ];
 
-  test.each(cases)('%s preset writes %s even when missing from the source payload', (type, path) => {
+  test.each(cases)('%s preset writes %s even when missing from the source payload', async (type, path) => {
     buildConfigPanel(type);
     buildFontControl(type);
     const ps = loadModule();
@@ -473,9 +503,9 @@ describe('publicationStyles — canonical font-size persistence path', () => {
       : { type, data: [], config: { colorScheme: 'scientific', axis: {} } };
     selectPublicationPreset(type, 'npg_single');
 
-    clickApplyButton(type);
+    await clickApplyButton(type);
 
-    expect(readPath(scaffold.tab.payload, path)).toBe(7);
+    expect(readPath(scaffold.tab.payload, path)).toBe(['surface', 'heatmap'].includes(type) ? 7 : '7');
   });
 });
 
@@ -499,50 +529,50 @@ describe('publicationStyles — NPG single preset on box/single (via DOM click)'
 
   afterEach(() => { delete window.Main; });
 
-  test('clicking Apply updates the box payload', () => {
+  test('clicking Apply updates the box payload', async () => {
     const before = JSON.stringify(scaffold.tab.payload);
-    clickApplyButton('box');
+    await clickApplyButton('box');
     expect(JSON.stringify(scaffold.tab.payload)).not.toEqual(before);
   });
 
-  test('single-format box: colorScheme is grayscale', () => {
-    clickApplyButton('box');
+  test('single-format box: colorScheme is grayscale', async () => {
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.colorScheme).toBe('grayscale');
   });
 
-  test('single-format box: fill is #666666', () => {
-    clickApplyButton('box');
+  test('single-format box: fill is #666666', async () => {
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.fill).toBe('#666666');
   });
 
-  test('single-format box: border is #000000', () => {
-    clickApplyButton('box');
+  test('single-format box: border is #000000', async () => {
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.border).toBe('#000000');
   });
 
-  test('single-format box: all colors set to gray fill', () => {
-    clickApplyButton('box');
+  test('single-format box: all colors set to gray fill', async () => {
+    await clickApplyButton('box');
     const colors = scaffold.tab.payload.config?.colors;
     expect(Array.isArray(colors)).toBe(true);
     colors.forEach(c => expect(c).toBe('#666666'));
   });
 
-  test('single-format box: colorMode is individual', () => {
-    clickApplyButton('box');
+  test('single-format box: colorMode is individual', async () => {
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.colorMode).toBe('individual');
   });
 
-  test.each([0.6, 1, 1.4])('single-format box: preserves user dataset spacing %s', spacing => {
+  test.each([0.6, 1, 1.4])('single-format box: preserves user dataset spacing %s', async spacing => {
     scaffold.tab.payload.config.axis = { datasetSpacing: { x: spacing }, datasetSpacingX: spacing };
-    clickApplyButton('box');
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.axis?.datasetSpacing?.x).toBe(spacing);
     expect(scaffold.tab.payload.config?.axis?.datasetSpacingX).toBe(spacing);
   });
 
-  test('single-values box: publication style keeps point sizing in explicit auto mode', () => {
+  test('single-values box: publication style keeps point sizing in explicit auto mode', async () => {
     scaffold.tab.payload.config.graphType = 'strip';
     scaffold.tab.payload.config.pointGlobalStyle = { size: 8, borderWidth: 1 };
-    clickApplyButton('box');
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.pointGlobalStyle?.size).toBeUndefined();
     expect(scaffold.tab.payload.config?.pointGlobalStyle?.sizeMode).toBe('auto');
   });
@@ -564,8 +594,8 @@ describe('publicationStyles — NPG single preset on box/grouped (via DOM click)
 
   afterEach(() => { delete window.Main; });
 
-  test('grouped-format box: colorScheme is colorblind', () => {
-    clickApplyButton('box');
+  test('grouped-format box: colorScheme is colorblind', async () => {
+    await clickApplyButton('box');
     expect(scaffold.tab.payload.config?.colorScheme).toBe('colorblind');
   });
 });
@@ -588,37 +618,29 @@ describe('publicationStyles — documented publisher presets', () => {
 
   test.each(['plos_text', 'plos_full'])(
     'PLOS %s preset applies 8 pt text and 0.2 mm axis width',
-    (presetId) => {
+    async (presetId) => {
       selectPublicationPreset('scatter', presetId);
-      clickApplyButton('scatter');
+      await clickApplyButton('scatter');
 
-      expect(scaffold.tab.payload.config?.fontSize).toBe(8);
+      expect(scaffold.tab.payload.config?.fontSize).toBe('8');
       expect(scaffold.tab.payload.config?.axis?.strokeWidth).toBeCloseTo(0.756, 3);
     }
   );
 
-  test('Science one-column preset applies the documented 57 mm width', () => {
-    window.Shared.graphSizing = {
-      setPayloadSizing: jest.fn((payload, sizing) => ({
-        ...JSON.parse(JSON.stringify(payload)),
-        __testSizing: JSON.parse(JSON.stringify(sizing))
-      })),
-      getPayloadSizing: jest.fn(() => null)
-    };
-
+  test('Science one-column preset applies the documented 57 mm width', async () => {
     selectPublicationPreset('scatter', 'science_1col');
-    clickApplyButton('scatter');
-
-    expect(scaffold.tab.payload.__testSizing?.display?.widthPx).toBe(215);
-    expect(scaffold.tab.payload.__testSizing?.display?.heightPx).toBe(192);
-    expect(scaffold.tab.payload.__testSizing).not.toHaveProperty('export');
+    await clickApplyButton('scatter');
+    const sizing = scaffold.tab.payload.meta.graphSizing;
+    expect(sizing.display.widthPx).toBe(215);
+    expect(sizing.display.heightPx).toBe(192);
+    expect(sizing).not.toHaveProperty('export');
   });
 
-  test('JCI double-column preset respects the 8 pt Helvetica/Arial typography rule', () => {
+  test('JCI double-column preset respects the 8 pt Helvetica/Arial typography rule', async () => {
     selectPublicationPreset('scatter', 'jci_double');
-    clickApplyButton('scatter');
+    await clickApplyButton('scatter');
 
-    expect(scaffold.tab.payload.config?.fontSize).toBe(8);
+    expect(scaffold.tab.payload.config?.fontSize).toBe('8');
     expect(scaffold.tab.payload.config?.axis?.color).toBe('#000000');
     expect(scaffold.tab.payload.config?.showGrid).toBe(false);
   });
@@ -632,9 +654,9 @@ describe('publicationStyles — documented publisher presets', () => {
     ['jci_single', 0.5, 0.5], ['jci_double', 0.75, 0.5]
   ])(
     '%s scales axis weight with print width, within its stroke policy',
-    (presetId, expectedPt, minimumPt) => {
+    async (presetId, expectedPt, minimumPt) => {
       selectPublicationPreset('scatter', presetId);
-      clickApplyButton('scatter');
+      await clickApplyButton('scatter');
       const points = scaffold.tab.payload.config.axis.strokeWidth * 72 / 96;
       expect(points).toBeCloseTo(expectedPt, 8);
       expect(points).toBeGreaterThanOrEqual(minimumPt);
@@ -698,13 +720,15 @@ describe('publicationStyles — mismatched type does not modify payload', () => 
 
   afterEach(() => { delete window.Main; });
 
-  test('box Apply does not update scatter payload', () => {
+  test('box Apply does not update scatter payload', async () => {
     const before = JSON.stringify(scaffold.tab.payload);
     // click box button — type mismatch → should be a no-op
     const boxBtn = document.querySelector(
       'button[data-publication-style-apply="1"][data-component-type="box"]'
     );
-    if (boxBtn) boxBtn.click();
+    selectPublicationPreset('box', 'npg_single');
+    expect(boxBtn).not.toBeNull();
+    await clickApplyButton('box');
     expect(JSON.stringify(scaffold.tab.payload)).toEqual(before);
   });
 });

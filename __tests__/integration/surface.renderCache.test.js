@@ -85,6 +85,27 @@ describe('Surface render cache redraw', () => {
     }
   });
 
+  test('capturing an empty Surface cache does not start a draw or mutate the scene', async () => {
+    const Main = window.Main;
+    await handleGraphSelection(Main, 'surface');
+    const surface = window.Components.surface;
+    const tabId = Main.session.workspaceState.activeTabId;
+    const owner = surface.__testHooks.getSession(tabId);
+    const svg = document.getElementById('surfaceSvg');
+    expect(svg.querySelectorAll('g.surface-faces polygon')).toHaveLength(0);
+    const before = svg.outerHTML;
+    const cursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
+    const execution = jest.spyOn(window.Shared.jobs, 'createExecutionContext');
+    try {
+      surface.captureRenderCache({ tabId });
+      await flushMany(4);
+      expect(execution).not.toHaveBeenCalled();
+      expect(svg.outerHTML).toBe(before);
+      expect(owner.timers.drawInFlight).toBe(0);
+      expect(window.Shared.componentLifecycle.getLifecycleEvents(cursor).filter(event => event.componentKey === 'surface' && event.action === 'draw-settled')).toEqual([]);
+    } finally { execution.mockRestore(); }
+  });
+
   test('surface redraw after render cache restore does not duplicate geometry', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'surface');
@@ -103,7 +124,8 @@ describe('Surface render cache redraw', () => {
     svg.getBBox = jest.fn(() => ({ x: -42, y: -26, width: 720, height: 520 }));
     const redrawCursor = window.Shared.componentLifecycle.getLifecycleEventCursor();
     surface.draw({ reason: 'surface-render-cache-test-bbox' });
-    await waitForSurfaceDraw(redrawCursor, 'surface-render-cache-test-bbox');
+    const settled = await waitForSurfaceDraw(redrawCursor, 'surface-render-cache-test-bbox');
+    expect(settled.details.publication).toMatchObject({ current: true, accepted: true });
     svg = await waitForSurfaceGeometry();
     const settledOwnerSession = surface.__testHooks.getSession(Main.session.workspaceState.activeTabId);
     expect(settledOwnerSession?.timers?.drawInFlight).toBe(0);

@@ -2,11 +2,10 @@ const fixture = require('../fixtures/stats-oracle-cases.json');
 const {
   runPythonOracle,
   indexOracleResults,
-  detectPythonOracleAvailability
+  pythonOracleTest
 } = require('../helpers/pythonOracle');
 
-const oracleAvailability = detectPythonOracleAvailability();
-const testWithOracle = oracleAvailability.available ? test : test.skip;
+const testWithOracle = pythonOracleTest(test, '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=python-oracle-provisioning] Independent Python oracle unavailable.');
 
 const ADJUST_METHODS = ['none', 'bonferroni', 'sidak', 'holm', 'holm-sidak', 'hochberg', 'bh', 'by'];
 

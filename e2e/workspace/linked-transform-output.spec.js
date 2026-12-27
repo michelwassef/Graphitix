@@ -27,6 +27,16 @@ for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
   await showData();
   const output=()=>toolbar().getByRole('combobox',{name:'Transformation output'});
   await expect(output()).toHaveValue('view');
+  const linked = output().locator('option[value="linked"]');
+  await expect(linked).toHaveJSProperty('disabled', false);
+  if(type === 'box'){
+    await expect(page.locator('#boxGraphType:visible')).toHaveValue('bar');
+    const multiple = toolbar().locator('[data-transform-multi-toggle]');
+    await multiple.check();
+    await expect(linked).toHaveJSProperty('disabled', false);
+    await multiple.uncheck();
+    await expect(linked).toHaveJSProperty('disabled', false);
+  }
   if(type==='scatter'||type==='line') await toolbar().getByRole('combobox',{name:'Transform target'}).selectOption('x');
   const before=await snap();
   await output().selectOption('linked');
@@ -44,6 +54,19 @@ for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
     : type==='hist' && derived.views.length===2
       ? [derived.binding.computed.title, 'Frequency table']
       : [derived.binding.computed.title]);
+  if(type==='heatmap'){
+    const publication=await page.evaluate(()=>{
+      const tab=Main.session.getActiveTab(),table=Shared.hot.getOwnedTable(tab);
+      const manager=Shared.hot.getAttachedDataViewsManager(table);
+      const owner=Components.heatmap.__testHooks.getSession(tab.id);
+      const graph=manager.serialize({includeData:true});
+      const result=graph.views.find(v=>v.transformSpec?.type==='heatmapCorrelationMatrix');
+      const saved=tab.payload.dataViews?.views.find(v=>v.transformSpec?.type==='heatmapCorrelationMatrix');
+      return {type:tab.payload.stats?.type,reportMatches:JSON.stringify(tab.payload.config.statsPanelModel)===JSON.stringify(owner.results.statsPanelModel),
+        resultMatches:JSON.stringify(result)===JSON.stringify(saved)};
+    });
+    expect(publication).toEqual({type:'correlation',reportMatches:true,resultMatches:true});
+  }
   const raw=before.views.find(view=>view.id==='raw').data;
   const out=derived.views.find(view=>view.id==='raw').data;
   const opts=derived.binding.computed.stages[0].transformOptions;
@@ -268,5 +291,15 @@ for(const type of ['hist','surface']){
         expect(viewsForComparison(current)).toEqual(viewsForComparison(snapshots[i]));
       }
     }finally{await fresh.close();}
+    await page.locator('.workspace-tab[data-tab-id="'+derived+'"]').click({button:'right'});
+    await page.locator('#tabContextUnlink').click();
+    await ready(derived);
+    const detached=await snapshot(page);
+    expect(detached.dataset).toBeNull();
+    expect(detached.readOnly).toBe(false);
+    expect(detached.views.find(v=>v.id==='raw').data[row][col]).toBe(2);
+    await page.evaluate(({row,col})=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(row,col,7,'edit'),{row,col});
+    await expect.poll(async()=>(await snapshot(page)).views.find(v=>v.id==='raw').data[row][col]).toBe(7);
+    expect(await page.evaluate(({id,row,col})=>Main.session.linkedDatasetStore.get(id).cells[row][col],{id:computed.dataset,row,col})).toBe(100);
   });
 }

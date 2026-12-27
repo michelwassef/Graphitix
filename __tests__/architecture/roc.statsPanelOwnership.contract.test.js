@@ -91,11 +91,17 @@ describe('ROC stats panel owner contract', () => {
     expect(runtime).toContain('captureStatsPanel: true');
   });
 
-  test('inactive payload capture serializes the live owner instead of its stale archive projection', () => {
+  test('inactive payload capture returns the canonical owner payload while active capture canonicalizes the live owner', () => {
     const payload = sourceBlock(rocSource(), '  function getPayload(context = {})', '  roc.getPayload = getPayload;');
+    expect(payload).toContain('const canCaptureLive = captureContext?.canCaptureLive === true || !requestedTabId;');
+    expect(payload).toContain('return cloneSimple(requestedTab?.payload) || null;');
+    expect(payload).toContain("reason: 'roc-get-payload-bind-active-owner'");
+    expect(payload).toContain('const payloadSession = bindRocSessionForTab(ownerTabId, {');
     expect(payload).toContain('const ownerState = payloadSession.state;');
-    expect(payload).toContain('getRocSession(ownerTabId, { tabId: ownerTabId }, { create: false, fallbackActive: false })');
     expect(payload).toContain('const notesSnapshot = payloadSession.notes || {}');
+    expect(payload.indexOf('if(!canCaptureLive){')).toBeGreaterThan(0);
+    expect(payload.indexOf('if(!canCaptureLive){')).toBeLessThan(payload.indexOf('bindRocSessionForTab(ownerTabId'));
+    expect(payload).not.toContain('getRocSession(ownerTabId, { tabId: ownerTabId }, { create: false, fallbackActive: false })');
     expect(payload).not.toContain('labelColors: state.labelColors');
     expect(payload).not.toContain('const canonicalPayload = cloneSimple(requestedTab?.payload)');
     expect(payload).not.toContain('captureRocSessionStateFromActive(getRocProjectionSession(');
@@ -126,7 +132,10 @@ describe('ROC stats panel owner contract', () => {
     expect(advisor).toContain('view.apply({');
     expect(advisor).toContain("persistRocTabState('roc-stats-advisor-toggle', ownerSession || session)");
     expect(advisor).toContain("persistRocTabState('roc-stats-advisor-answer', ownerSession || session)");
-    expect(advisor).toContain("persistRocTabState('roc-stats-advisor-apply', session)");
+    expect(advisor).toContain('view.apply({');
+    expect(advisor).toContain('readContext:readCurrentContext, decide:computeRocAdvisorRecommendation,');
+    expect(advisor).toContain('commit:recommendation=>commitRocScientificSettings(session,');
+    expect(advisor).toContain("{diffMethod:recommendation.diffMethod},'roc-stats-advisor-apply',{recommendation})");
     expect(advisor).toContain("persistRocTabState('roc-stats-advisor-reset', ownerSession || session)");
     expect(source).not.toContain('state.advisorContext');
 
@@ -207,7 +216,7 @@ describe('ROC stats panel owner contract', () => {
     expect(comparison).toContain("'Difference between two ROC AUCs'");
     expect(comparison).toContain("'Difference between two average precision values'");
     expect(comparison).toContain('statsResults.insertBefore(rendered.wrapper, statsResults.firstChild || null)');
-    expect(source).toContain('populateRocCompareOptions(seriesNames, ownerSession = null)');
+    expect(source).toContain('populateRocCompareOptions(seriesNames, ownerSession = null, analysisInput = null)');
     expect(source).toContain('commitRocCompareStateToSession(session, {');
     expect(source).not.toContain("state.compareResult.textContent");
   });
@@ -232,7 +241,7 @@ describe('ROC stats panel owner contract', () => {
 
   test('does not retain a comparison result when the loaded curves or selected pair are not comparable', () => {
     const source = rocSource();
-    const options = functionBlock(source, 'populateRocCompareOptions(seriesNames, ownerSession = null)', 'ensureLabelColors');
+    const options = functionBlock(source, 'populateRocCompareOptions(seriesNames, ownerSession = null, analysisInput = null)', 'ensureLabelColors');
     expect(options).toContain('const hasLoadedSeries = names.length > 0;');
     expect(options).toContain('const selectionChanged = hasLoadedSeries');
     expect(options).toContain('const compareResult = !hasLoadedSeries');

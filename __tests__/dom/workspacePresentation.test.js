@@ -44,6 +44,26 @@ describe('workspace restoration presentation', () => {
     expect(document.querySelector('.workspace-restore-status').contains(root())).toBe(false);
   });
 
+  test('canonical bootstrap locks a new measurable root without copying the previous owner', () => {
+    b.loadedFromArchive = false;
+    b.payload = null;
+    api.stage(b, { canonicalBootstrap: true, previousTab: a, source: document.getElementById('old') });
+    const finish = api.beginActivation(b, root(), { canonicalBootstrap: true, bundleRequired: true });
+    expect(root().inert).toBe(true);
+    expect(root().getAttribute('aria-busy')).toBe('true');
+    expect(document.querySelector('.workspace-restore-preview')).toBeNull();
+    expect(document.querySelector('[role="status"]').textContent).toBe('Preparing b…');
+    finish('Canonical initialization refused');
+    expect(root().inert).toBe(true);
+    expect(document.querySelector('[role="alert"]').textContent).toBe('Canonical initialization refused');
+    const accepted = api.beginActivation(b, root(), { canonicalBootstrap: true });
+    finish(null, { completed: true });
+    expect(root().inert).toBe(true);
+    accepted(null, { completed: true });
+    expect(root().inert).toBeFalsy();
+    expect(document.querySelector('.workspace-restore-status')).toBeNull();
+  });
+
   test('copies canvas pixels rather than retaining a live render object', () => {
     const canvas = document.createElement('canvas');
     document.getElementById('old').append(canvas);

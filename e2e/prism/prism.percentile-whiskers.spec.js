@@ -14,9 +14,15 @@ async function snapshot(page){
   await expect(page.locator('#boxPlot svg')).toBeVisible();
   return page.evaluate(()=>{
     const t=Main.session.getActiveTab();
+    const svg=document.querySelector('#boxPlot svg');
+    const frame=svg.closest('.svgbox').dataset;
     return {graphId:t.prismBinding.graphId,dataOnly:t.prismBinding.sourceTableOnly===true,
       data:Main.session.linkedDatasetStore.get(t.datasetId).cells,
-      whisker:t.payload.config.whisker.rule,flipAxes:t.payload.config.flipAxes,
+      whisker:t.payload.config.whisker.rule,flipAxes:t.payload.config.flipAxes,pointMode:t.payload.config.pointMode,
+      frame:[frame.graphWidthPx,frame.graphHeightPx],viewBox:svg.getAttribute('viewBox'),
+      axes:[...svg.querySelectorAll('[data-box-primary-axis]')].map(e=>['x1','y1','x2','y2'].map(key=>e.getAttribute(key))),
+      painted:[...document.querySelectorAll('#boxPlot [data-export-layer="box-points"] [data-point-size]:not([data-point-proxy="1"])')]
+        .map(node=>JSON.parse(node.getAttribute('data-box-point-interaction')).value).sort((a,b)=>a-b),
       paths:[...document.querySelectorAll('#boxPlot [data-box-overlay-kind="box-whiskers"]')].map(e=>e.getAttribute('d'))};
   });
 }
@@ -33,7 +39,16 @@ for(const key of ['GRAPHITIX_PRISM_PERCENTILE_MODERN','GRAPHITIX_PRISM_PERCENTIL
     await page.waitForFunction(()=>!Main.session.workspaceState.prismImportOperation?.active,null,{timeout:60000});
     await waitForDocumentOpenComplete(page);
     const initial=await snapshot(page);
-    expect(initial).toMatchObject({dataOnly:false,whisker:'percentile10-90'});
+    expect(initial).toMatchObject({dataOnly:false,whisker:'percentile10-90',pointMode:'outliers'});
+    // Prism's four 25-observation groups have two observations beyond each endpoint.
+    expect(initial.painted).toEqual([-96.30226,-71.11236,-40.08793,-31.87733,-29.70674,-20.09189,-16.2165,2.135025,
+      83.08333,92.84486,113.2997,119.1727,138.2588,161.0379,169.1885,185.1548]);
+    await expect(page.locator('#boxPointMode')).toHaveValue('outliers');
+    await page.screenshot({path:testInfo.outputPath('original.png')});
+    await page.locator('#boxPointMode').selectOption('overlay');
+    await expect.poll(async()=> (await snapshot(page)).painted.length).toBe(100);
+    await page.locator('#boxPointMode').selectOption('outliers');
+    await expect.poll(async()=> (await snapshot(page)).painted).toEqual(initial.painted);
     expect(initial.graphId).toBeTruthy();
     expect(initial.paths.length).toBeGreaterThan(0);
     await expect(page.locator('#boxWhiskerRule')).toHaveValue('percentile10-90');
@@ -43,9 +58,11 @@ for(const key of ['GRAPHITIX_PRISM_PERCENTILE_MODERN','GRAPHITIX_PRISM_PERCENTIL
     await page.locator('#boxWhiskerRule').selectOption('percentile10-90');
     await expect.poll(async()=> (await snapshot(page)).whisker).toBe('percentile10-90');
     await expect.poll(async()=> (await snapshot(page)).paths).toEqual(initial.paths);
+    expect((await snapshot(page)).painted).toEqual(initial.painted);
     await page.locator('#boxFlipAxes').setChecked(!initial.flipAxes);
     await expect.poll(async()=> (await snapshot(page)).flipAxes).toBe(!initial.flipAxes);
     const flipped=await snapshot(page);
+    expect(flipped.painted).toEqual(initial.painted);
     expect(flipped.paths.length).toBe(initial.paths.length);
     expect(flipped.paths).not.toEqual(initial.paths);
     await page.screenshot({path:testInfo.outputPath('flipped.png')});
@@ -59,6 +76,11 @@ for(const key of ['GRAPHITIX_PRISM_PERCENTILE_MODERN','GRAPHITIX_PRISM_PERCENTIL
       await openWorkspaceArchiveBuffer(restored,Buffer.from(archive.base64,'base64'),{reload:false,componentType:'box'});
       await waitForDocumentOpenComplete(restored);
       expect(await snapshot(restored)).toEqual(flipped);
+      await restored.screenshot({path:testInfo.outputPath('restored.png')});
+      await restored.locator('#boxPointMode').selectOption('overlay');
+      await expect.poll(async()=> (await snapshot(restored)).painted.length).toBe(100);
+      await restored.locator('#boxPointMode').selectOption('outliers');
+      await expect.poll(async()=>await snapshot(restored)).toEqual(flipped);
     }finally{await context.close();}
     expect(await fs.readFile(file)).toEqual(input);
   });

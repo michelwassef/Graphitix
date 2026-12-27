@@ -10,6 +10,7 @@ import csv
 import hashlib
 import html
 import importlib.util
+import io
 import json
 import math
 import os
@@ -23,7 +24,10 @@ import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DOCS = pathlib.Path.home() / 'Documents'
-INSTALL = pathlib.Path(os.environ['PRISM_EXE']).resolve().parent
+
+
+def installation():
+    return pathlib.Path(os.environ['PRISM_EXE']).resolve().parent
 
 
 def dump(path, value):
@@ -53,7 +57,7 @@ def native(output, name, commands, timeout, encoding='utf-8'):
     marker = directory / (name + '.complete')
     if marker.exists():
         return {'status': 'complete', 'script': str(script), 'resumed': True}
-    active = subprocess.check_output(['tasklist','/FI','IMAGENAME eq prism.exe','/FO','CSV','/NH'],text=True)
+    active = subprocess.check_output(['tasklist','/FI','IMAGENAME eq prism.exe','/FO','CSV','/NH'],encoding='oem')
     if any(row and row[0].lower()=='prism.exe' for row in csv.reader(active.splitlines())):
         raise RuntimeError('A Prism process is already open; leave that session untouched.')
     lines = ['CreateLog'] + commands + ['OpenOutput ' + quote(marker) + ', Clear', 'WText %S',
@@ -63,7 +67,7 @@ def native(output, name, commands, timeout, encoding='utf-8'):
     if log.exists():
         log.rename(log.with_suffix('.previous-' + str(time.time_ns()) + '.log'))
     started = time.monotonic()
-    process = subprocess.Popen([str(INSTALL / 'prism.exe'), '@' + str(script)],
+    process = subprocess.Popen([str(installation() / 'prism.exe'), '@' + str(script)],
                                creationflags=subprocess.CREATE_NO_WINDOW)
     while not marker.exists():
         contents = log.read_text(errors='replace') if log.exists() else ''
@@ -107,9 +111,101 @@ def project(path):
         return {'version': doc.get('modifiedBy'), **groups}
 
 
+def output_index(path):
+    """Follow logical sheets to their current storage, including derived tables."""
+    tables, owners, summaries = {}, collections.defaultdict(list), {}
+    with zipfile.ZipFile(path) as archive:
+        names = set(archive.namelist())
+        document = json.loads(archive.read('document.json'))['sheets']
+        for uid in document.get('analyses', []):
+            member = f'analyses/{uid}/results.json'
+            summaries[uid] = json.loads(archive.read(member)) if member in names else None
+        for name in sorted(names):
+            if re.fullmatch(r'analyses/[^/]+/result_sheets/[^/]+\.json', name):
+                sheet = json.loads(archive.read(name)).get('dataSheet')
+                if sheet:
+                    owners[sheet].append(name.split('/')[1])
+            if not re.fullmatch(r'data/sheets/[^/]+/sheet\.json', name):
+                continue
+            sheet = json.loads(archive.read(name))
+            uid = sheet['uid']
+            if uid != name.split('/')[2]:
+                raise ValueError(f'Inconsistent sheet identity in {name}')
+            table = sheet['table']
+            member = f"data/tables/{table['uid']}/data.csv"
+            digest = None
+            if member in names:
+                # Preserve blank cells, labels, row boundaries and numeric precision.
+                with archive.open(member) as raw, io.TextIOWrapper(raw, encoding='utf-8-sig', newline='') as stream:
+                    rows = csv.reader(stream, strict=True)
+                    content = hashlib.sha256()
+                    for row in rows:
+                        content.update(json.dumps(row).encode('ascii') + b'\n')
+                    digest = content.hexdigest()
+            tables[uid] = {'storage': table['uid'], 'content': digest,
+                           'bindings': [table.get(k) for k in ('dataSets', 'xDataSet', 'rowTitlesDataSet')]}
+    missing = (set(document.get('data', [])) | owners.keys()) - tables.keys()
+    missing.update(uid for uid, table in tables.items() if table['content'] is None)
+    return {'tables': tables, 'owners': dict(owners), 'summaries': summaries,
+            'missing': missing, 'sha256': sha(path)}
+
+
+def output_delta(before, after):
+    a, b = before['tables'], after['tables']
+    left, right = before['summaries'], after['summaries']
+    common = sorted(a.keys() & b.keys())
+    missing = before['missing'] | after['missing']
+    changed = [uid for uid in common if uid not in missing and a[uid]['content'] != b[uid]['content']]
+    unresolved = {uid for uid in left.keys() | right.keys()
+                  if left.get(uid) is None or right.get(uid) is None}
+    membership = sorted(a.keys() ^ b.keys())
+    bindings = [uid for uid in common if a[uid]['bindings'] != b[uid]['bindings']]
+    owners = before['owners'].keys() | after['owners'].keys()
+    relinked = [uid for uid in sorted(owners) if before['owners'].get(uid) != after['owners'].get(uid)]
+    affected = set(changed + membership + bindings + relinked)
+    return {
+        'summaries': sorted(uid for uid in left.keys() & right.keys()
+                            if uid not in unresolved and left[uid] != right[uid]),
+        'content': changed, 'membership': membership, 'bindings': bindings, 'relinked': relinked,
+        'storage': {uid: [a[uid]['storage'], b[uid]['storage']] for uid in common
+                    if a[uid]['storage'] != b[uid]['storage']},
+        'sheetOwners': {uid: [before['owners'].get(uid, []), after['owners'].get(uid, [])]
+                        for uid in sorted(affected)},
+        'unresolvedSheets': sorted(missing), 'unresolvedSummaries': sorted(unresolved)
+    }
+
+
+def analysis_effects(root, records):
+    """Replay existing native edits against paired no-edit saves, without launching Prism."""
+    controls, seeds, edits = {}, {}, {}
+    for record in records:
+        if record.get('status') == 'native-rejected':
+            continue
+        if not (record['kind'].startswith('parameter-') or record['kind'] == 'native-script-source-edit'):
+            continue
+        seed, key = record['seed'], record['id']
+        if seed not in controls:
+            directory = root / 'seeds' / seed
+            baseline = output_index(directory / 'baseline.prism')
+            control = controls[seed] = output_index(directory / 'control-resaved.prism')
+            seeds[seed] = {'original': baseline['sha256'], 'control': control['sha256'],
+                           'resave': output_delta(baseline, control)}
+        result = output_index(root / 'variants' / key / 'project.prism')
+        edits[key] = {'seed': seed, 'analysis': record['analysisId'], 'sha256': result['sha256'],
+                      'delta': output_delta(controls[seed], result)}
+    deltas = [edit['delta'] for edit in edits.values()]
+    summary = {'seeds': len(seeds), 'edits': len(edits),
+               'controlsToReview': [seed for seed, item in seeds.items() if any(item['resave'].values())],
+               'tablesChanged': sum(bool(d['content']) for d in deltas),
+               'tablesChangedWithEqualSummaries': sum(bool(d['content']) and not d['summaries']
+                                                      and not d['unresolvedSummaries'] for d in deltas),
+               'incomplete': sum(bool(d['unresolvedSheets'] or d['unresolvedSummaries']) for d in deltas)}
+    return {'summary': summary, 'seeds': seeds, 'edits': edits}
+
+
 def sources():
     result = []
-    for f in sorted((INSTALL / 'Portfolio').rglob('*.pzt')):
+    for f in sorted((installation() / 'Portfolio').rglob('*.pzt')):
         result.append(('portfolio-' + slug(f.stem), f, 'installed-prism-template'))
     for folder in ['area-fills', 'Box and whiskers graph', 'column-animals',
                    'confidence-bands', 'drug-response', 'Logarithmic axis',
@@ -131,7 +227,7 @@ def sources():
         if f.exists():
             result.append(('user-'+slug(name),f,'user-native-controlled-project'))
     # Additional native multiple-variable data models, retained even without graphs.
-    for f in sorted((INSTALL / 'SampleData').rglob('*.pzfx')):
+    for f in sorted((installation() / 'SampleData').rglob('*.pzfx')):
         result.append(('sample-' + slug(f.stem), f, 'installed-prism-sample'))
     return result
 
@@ -859,10 +955,12 @@ def recipe_cases(args):
 
 def parameter_catalogue(args, variant_records):
     fields={}
+    schemas = {}
     for inv in sorted((args.output/'seeds').glob('*/inventory.json')):
         meta=json.loads(inv.read_text())
         for analysis in meta['analyses']:
             schema=analysis['parameters'].get('$id','')
+            schemas[inv.parent.name, analysis['id']] = schema
             for pointer,value in leaves(analysis['parameters'].get('content',{}),('content',)):
                 key=(schema,'/'.join(pointer))
                 row=fields.setdefault(key,{'class':analysis['sheet']['analysisClass'],'schema':schema,
@@ -871,9 +969,7 @@ def parameter_catalogue(args, variant_records):
                 row['seeds'].add(inv.parent.name)
     for record in variant_records:
         if record['kind'].startswith('parameter-'):
-            source=project(pathlib.Path(record['source']))
-            analysis=next(a for a in source['analyses'] if a['id']==record['analysisId'])
-            key=(analysis['parameters']['$id'],'/'.join(record['parameterPath']))
+            key=(schemas[record['seed'], record['analysisId']], '/'.join(record['parameterPath']))
             if record.get('parameterRetained') and record.get('calculated'):
                 fields[key]['acceptedProbeValues'].add(json.dumps(record['after']))
         elif record['kind']=='native-recipe-probe' and record.get('parametersRetained') and record.get('calculated'):
@@ -976,6 +1072,9 @@ def report(args):
                'independentNumericalChecks':len(numerical),
                'independentNumericalMismatches':sum(not r['matched'] for r in numerical),
                'boundary': 'Native corpus generation and reopen evidence only; no general Graphitix compatibility certification. Parameter-edited candidates are hypotheses, not independently UI-authored fixtures.'}
+    effects = analysis_effects(args.output, variants_list)
+    dump(args.output / 'analysis-effects.json', effects)
+    summary['analysisEffects'] = effects['summary']
     dump(args.output / 'summary.json', summary)
     dump(args.output / 'image-receipts.json', receipts)
     dump(args.output / 'variant-receipts.json', variants_list)
@@ -987,13 +1086,20 @@ def report(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=pathlib.Path, required=True)
-    parser.add_argument('--phase', choices=['seeds', 'variants', 'data', 'recipes', 'encoding', 'identity', 'report', 'all'], default='all')
+    parser.add_argument('--phase', choices=['seeds', 'variants', 'data', 'recipes', 'encoding', 'identity', 'effects', 'report', 'all'], default='all')
     parser.add_argument('--filter', default='')
     parser.add_argument('--limit', type=int)
     parser.add_argument('--timeout', type=int, default=180)
     parser.add_argument('--plan-only', action='store_true')
     args = parser.parse_args()
     args.output = args.output.resolve()
+    if args.phase == 'effects':
+        receipts = sorted((args.output / 'variants').glob('*/receipt.json'))
+        if not receipts:
+            parser.error('Expected an existing Atlas with variant receipts')
+        effects = analysis_effects(args.output, (json.loads(p.read_text()) for p in receipts))
+        print(json.dumps(effects))
+        return
     args.output.mkdir(parents=True, exist_ok=True)
     if args.phase in ['seeds', 'all']:
         bootstrap(args)

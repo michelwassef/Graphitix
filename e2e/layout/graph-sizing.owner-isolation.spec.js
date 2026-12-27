@@ -52,14 +52,33 @@ async function scheduleOwnedSizing(page, { tabId, width, height, delay, context 
       { display: { widthPx: width, heightPx: height } },
       { type: 'scatter', context: `${context}-payload` }
     );
-    return sizing.applyPayloadSizingForType('scatter', payload, {
-      context,
-      tabId,
-      sessionGeneration: Number(record?.generation) || 0,
-      retryDelaysMs: [delay],
-      forceExact: true
-    });
+    const originalSetTimeout = window.setTimeout;
+    const callbacks = [];
+    let applied;
+    try {
+      window.setTimeout = (callback, ms, ...args) => {
+        if(ms !== delay) return originalSetTimeout(callback, ms, ...args);
+        callbacks.push(() => callback(...args));
+        return 0;
+      };
+      applied = sizing.applyPayloadSizingForType('scatter', payload, {
+        context, tabId, sessionGeneration: Number(record?.generation) || 0,
+        retryDelaysMs: [delay], forceExact: true
+      });
+    } finally { window.setTimeout = originalSetTimeout; }
+    if(callbacks.length !== 1) throw new Error(`Expected one sizing retry, got ${callbacks.length}`);
+    (window.__sizingRetries ||= new Map()).set(context, callbacks[0]);
+    return applied;
   }, { tabId, width, height, delay, context });
+}
+
+async function releaseSizingRetry(page, context) {
+  await page.evaluate(key => {
+    const callback = window.__sizingRetries.get(key);
+    if(!callback) throw new Error(`Missing retry ${key}`);
+    window.__sizingRetries.delete(key);
+    callback();
+  }, context);
 }
 
 test('delayed graph sizing stays with its owner and superseded retries cannot revive', async ({ page }) => {
@@ -97,6 +116,7 @@ test('delayed graph sizing stays with its owner and superseded retries cannot re
   })).toBe(true);
 
   await activateTabById(page, tabB);
+  await releaseSizingRetry(page, 'e2e-owned-sizing-a-to-b');
   await page.waitForFunction(({ ownerId, targetWidth }) => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(ownerId, 'scatter')
       || window.Shared?.workspaceTabs?.getSessionRecord?.(ownerId, 'scatter')?.dom?.root
@@ -117,7 +137,6 @@ test('delayed graph sizing stays with its owner and superseded retries cannot re
   const generationBeforeAba = await page.evaluate(id => (
     Number(window.Shared?.workspaceTabs?.getSessionRecord?.(id, 'scatter')?.generation) || 0
   ), tabA);
-  const abaStartedAt = await page.evaluate(() => performance.now());
   expect(await scheduleOwnedSizing(page, {
     tabId: tabA,
     width: 689,
@@ -132,14 +151,9 @@ test('delayed graph sizing stays with its owner and superseded retries cannot re
     Number(window.Shared?.workspaceTabs?.getSessionRecord?.(id, 'scatter')?.generation) || 0
   ), tabA);
   expect(generationAfterAba).toBeGreaterThan(generationBeforeAba);
-  await page.waitForFunction(
-    started => performance.now() - started >= 300,
-    abaStartedAt,
-    { polling: 16, timeout: 5_000 }
-  );
+  await releaseSizingRetry(page, 'e2e-owned-sizing-stale-aba');
   expect(await readScatterOwnerSize(page, tabA)).toEqual(abaBaseline);
 
-  const startedAt = await page.evaluate(() => performance.now());
   expect(await scheduleOwnedSizing(page, {
     tabId: tabA,
     width: 601,
@@ -155,6 +169,7 @@ test('delayed graph sizing stays with its owner and superseded retries cannot re
     context: 'e2e-owned-sizing-new'
   })).toBe(true);
 
+  await releaseSizingRetry(page, 'e2e-owned-sizing-new');
   await page.waitForFunction(({ ownerId, targetWidth }) => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(ownerId, 'scatter')
       || window.Shared?.workspaceTabs?.getSessionRecord?.(ownerId, 'scatter')?.dom?.root
@@ -162,11 +177,7 @@ test('delayed graph sizing stays with its owner and superseded retries cannot re
     return root?.querySelector?.('.svgbox')?.dataset?.graphWidthPx === String(targetWidth);
   }, { ownerId: tabA, targetWidth: 733 }, { timeout: 5_000 });
 
-  await page.waitForFunction(
-    started => performance.now() - started >= 340,
-    startedAt,
-    { polling: 16, timeout: 5_000 }
-  );
+  await releaseSizingRetry(page, 'e2e-owned-sizing-old');
 
   const finalA = await readScatterOwnerSize(page, tabA);
   expect(finalA.graphWidthPx).toBe('733');

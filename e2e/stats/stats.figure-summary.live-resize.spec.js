@@ -54,6 +54,9 @@ async function readGeometry(page, componentCase){
     return {
       boxWidth:boxRect.width,
       boxHeight:boxRect.height,
+      baseBoxHeight:Number(box.dataset.graphHeightPx || box.dataset.resizerBaseHeight),
+      minimumBoxHeight:Number(box.dataset.resizerMinHeight),
+      zoom:Number(box.dataset.resizerZoomLevel || box.dataset.resizerZoom),
       svgWidth:svgRect.width,
       svgHeight:svgRect.height,
       viewBoxWidth:Number(String(svg.getAttribute('viewBox') || '').split(/\s+/)[2] || 0),
@@ -176,7 +179,9 @@ for(const componentCase of CASES){
       expect(minimum.during?.summaryVisualBottom).toBeLessThanOrEqual(minimum.during?.viewBoxHeight + 1);
       expect(minimum.after?.summaryVisualBottom).toBeGreaterThan(0);
       expect(minimum.after?.summaryVisualBottom).toBeLessThanOrEqual(minimum.after?.viewBoxHeight + 1);
-      expect(minimum.after?.boxHeight).toBeGreaterThan(100);
+      expect(minimum.after?.minimumBoxHeight).toBeGreaterThan(0);
+      expect(minimum.after?.baseBoxHeight).toBeGreaterThanOrEqual(minimum.after.minimumBoxHeight);
+      expect(minimum.after?.boxHeight).toBeCloseTo(minimum.after.baseBoxHeight * minimum.after.zoom, 0);
       if(componentCase.type === 'pca'){
         expect(minimum.after?.legendContentWidth).toBeLessThan(200);
         expect(minimum.after?.legendReserveWidth).toBeLessThan(220);

@@ -1,3 +1,4 @@
+const { clickPaintedSvgTarget } = require('../helpers/svgGeometry');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, clickExpectedExampleButton } = require('../helpers/workspaceDriver');
@@ -169,21 +170,7 @@ test('scatter restores graph controls, point labels, raw formulas, and excluded 
     ], { source: 'e2e-persistence-seed' });
     hot.applyExclusions?.({ cells: [[2, 2]] });
     scatter.__testHooks?.setRowSelected?.(hot, 1, true, { preserveExisting: true });
-    const dotSize = document.getElementById('scatterDotSize');
-    if (dotSize) {
-      dotSize.value = '9';
-      dotSize.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-    const showGrid = document.getElementById('scatterShowGrid');
-    if (showGrid) {
-      showGrid.checked = true;
-      showGrid.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-    const showFrame = document.getElementById('scatterShowFrame');
-    if (showFrame) {
-      showFrame.checked = true;
-      showFrame.dispatchEvent(new Event('change', { bubbles: true }));
-    }
+
   });
 
   await page.waitForFunction(
@@ -193,6 +180,20 @@ test('scatter restores graph controls, point labels, raw formulas, and excluded 
     { timeout: 30_000 }
   );
 
+  await page.locator('#scatterPage:not([hidden]) #scatterShowGrid').check();
+  await page.locator('#scatterPage:not([hidden]) [data-cartesian-axis-presentation-host="scatter"] [data-axis-presentation-field="frameStyle"]').selectOption('plain');
+  await waitForComponentOwnerReady(page, 'scatter', {requireMountedRoot:true,requireIdle:true});
+  const marker = page.locator('#scatterPlot [data-scatter-point-interaction]:not([data-point-proxy="1"]):visible').first();
+  await clickPaintedSvgTarget(page, marker);
+  const toolbar = page.locator('.font-toolbar-host[data-font-toolbar-scope="scatter"]').last();
+  await toolbar.locator('.additional-line-controls-panel__field--scope select').first().selectOption('global');
+  await toolbar.locator('.shared-shape-color-swatch').first().click();
+  const size = page.getByRole('dialog',{name:'Color picker'}).getByRole('spinbutton',{name:'Size',exact:true});
+  await size.fill('9');
+  await size.press('Tab');
+  await expect(size).toHaveValue('9');
+  await page.keyboard.press('Escape');
+  await expect.poll(() => page.evaluate(() => window.Components.scatter.getPayload()?.config?.dotSize)).toBe('9');
   const payload = await page.evaluate(() => window.Components.scatter.getPayload());
   expect(payload?.config?.selectedRows).toContain(1);
   expect(payload?.config?.dotSize).toBe('9');
@@ -206,9 +207,13 @@ test('scatter restores graph controls, point labels, raw formulas, and excluded 
   await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
   await waitForComponentReady(page, 'scatter');
   await page.waitForFunction(() => !!window.Components?.scatter?.loadFromPayload, null, { timeout: 20_000 });
-  await page.evaluate(saved => {
-    window.Components.scatter.loadFromPayload(saved, { reason: 'e2e-restore' });
+  await waitForComponentOwnerReady(page, 'scatter', {requireMountedRoot:true,requireIdle:true});
+  await page.evaluate(async saved => {
+    const tab = Main.session.getActiveTab();
+    Main.session.assignTabPayload(tab, saved, { reason: 'e2e-restore' });
+    await Components.scatter.loadFromPayload(saved, { tabId:tab.id, reason: 'e2e-restore' });
   }, payload);
+  await waitForComponentOwnerReady(page, 'scatter', {requireMountedRoot:true,requirePublished:true,requireIdle:true});
 
   await page.waitForFunction(
     () => Array.from(document.querySelectorAll('#scatterPlot svg [data-layer="point-labels"] text'))

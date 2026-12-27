@@ -37,17 +37,21 @@ global.window=global;global.Main={};global.Shared={linkedDatasets:require('../js
 global.document={addEventListener(){},querySelectorAll(){return []},body:{},documentElement:{}};
 require('../js/main/session.js');
 require('../js/shared/undo.js');
-global.Shared.hot={resolveTableTabId:({hotInstance})=>hotInstance.__workspaceTabId};
+require('../js/shared/hot.js');
+const { attachLinkedSourceEditor } = require('../test-support/linkedSourceEditorFixture.cjs');
 const session=global.Main.session;
 const src=session.createTab({type:'box',payload:{data:[['x','y'],[4,7]]}});
 const tgt=session.createTab({type:'heatmap',payload:{data:[['x','y'],[4,7]]}});
 session.workspaceState.tabs.push(src,tgt);
 session.linkedDatasetStore.makeLink(src,tgt);
-const grid={__workspaceTabId:src.id,getSourceData:()=>[['x','y'],[30,7]]};
+const grids=[src,tgt].map(tab=>attachLinkedSourceEditor({__workspaceTabId:tab.id,matrix:tab.payload.data,
+  getSourceData(){return this.matrix;},loadData(data){this.matrix=data;}}));
+for(const [index,tab] of [src,tgt].entries()) (Shared.hot.__tabTablePools[tab.type] ||= {byTab:{}}).byTab[tab.id]={instance:grids[index]};
 const d=src.datasetId;
 const model=session.linkedDatasetStore;
+session.workspaceState.activeTabId=src.id;
+session.commitLinkedSourceMutation(grids[0],{matrix:[['x','y'],[30,7]],changes:[{row:1,col:0}],source:'edit'});
 session.workspaceState.activeTabId=tgt.id;
-session.commitLinkedSourceMutation(grid,{changes:[{row:1,col:0}],source:'edit'});
 assert.equal(global.Shared.undoManager.undo(),true);
 assert.equal(model.snapshot(d).data[1][0],4);
 assert.equal(src.linkedDatasetProjectionPending,true);

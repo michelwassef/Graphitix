@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const {
   openComponentFromWelcome,
   clickExpectedExampleButton,
@@ -140,7 +141,7 @@ test('Heatmap preview follows populated, empty, and repopulated graph state', as
 
   await heatmapTabButton.click();
   await page.getByRole('tab', { name: 'General', exact: true }).click();
-  await page.locator('#heatmapPage:not([hidden]) #heatmapLoadExample').click();
+  await clickExampleButton(page, 'heatmap');
   await page.waitForFunction(() => {
     const svg = document.querySelector('#heatmapPage:not([hidden]) #heatmapSvg');
     return window.Components?.heatmap?.isIdleForSnapshot?.() === true

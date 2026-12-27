@@ -191,3 +191,48 @@ test('publisher axis weights reach their width-based targets on the rendered gra
     for (const stroke of state.renderedStrokes) expect(stroke * 72 / 96, id).toBeCloseTo(points, 5);
   }
 });
+
+
+// Font policy is a layout setting, not an extra preset-side authoring event.
+test('publication font policy projects ordinary control and restores owner history', async ({ page }) => {
+  test.setTimeout(120000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await fresh(page, 'strip');
+  const root = page.locator('#boxPage:not([hidden])');
+  const options = root.locator('.resizer-options-summary');
+  const checkbox = root.locator('.resizer-fontresize-checkbox');
+  await options.click();
+  await checkbox.check();
+  await options.click();
+  await settle(page);
+  const policy = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const root = Shared.workspaceTabs.getMountedRoot(tab.id, 'box');
+    const box = root.querySelector('.svgbox');
+    return {
+      checked: root.querySelector('.resizer-fontresize-checkbox').checked,
+      enabled: box.dataset.resizerProportionalFontResize === 'true',
+      scoped: Shared.chartStyle.isProportionalFontResizeEnabled({svgBox: box, tabId: tab.id}),
+      baseFont: Number(box.dataset.fontBasePt),
+      width: Number(box.dataset.resizerBaseWidth), height: Number(box.dataset.resizerBaseHeight)
+    };
+  });
+  const before = await policy();
+  expect(before).toMatchObject({checked: true, enabled: true, scoped: true, width: 300, height: 300});
+  await root.locator('[data-publication-style-select]').selectOption('npg_single');
+  await root.locator('[data-publication-style-apply]').click();
+  await settle(page);
+  const after = await policy();
+  expect(after).toEqual({checked: false, enabled: false, scoped: false, baseFont: 7, width: 336, height: 300});
+  await page.evaluate(() => Shared.undoManager.undo());
+  await settle(page);
+  expect(await policy()).toEqual(before);
+  await page.evaluate(() => Shared.undoManager.redo());
+  await settle(page);
+  expect(await policy()).toEqual(after);
+  const archive = await buildWorkspaceArchive(page);
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
+  await settle(page);
+  expect(await policy()).toEqual(after);
+});

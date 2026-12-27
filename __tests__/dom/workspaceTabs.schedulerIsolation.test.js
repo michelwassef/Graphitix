@@ -98,6 +98,20 @@ describe('workspace tab-scoped scheduler isolation', () => {
     expect(document.getElementById('demoPage')).toBe(rootA);
   });
 
+  test.each([false, new Error('activation hook exception')])('activation hook refusal (%s) is observable by the workspace transaction', failure => {
+    const tab = { id: 'refused-owner', type: 'demo' };
+    window.Main.session.workspaceState.tabs.push(tab);
+    const config = { type: 'demo', activateTab: jest.fn(() => {
+      if(failure instanceof Error) throw failure;
+      return failure;
+    }) };
+    const activateOwner = jest.fn();
+    window.Shared.statsInference = { activateOwner };
+    expect(window.Shared.workspaceTabs.activateWorkspace(tab, config)).toBe(false);
+    expect(config.activateTab).toHaveBeenCalled();
+    expect(activateOwner).not.toHaveBeenCalled();
+  });
+
   test('session metadata validation fails closed when metadata is missing or invalid', () => {
     const workspaceTabs = window.Shared.workspaceTabs;
     expect(workspaceTabs.isSessionMetaCurrent('line', null)).toBe(false);

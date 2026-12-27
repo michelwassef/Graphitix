@@ -520,3 +520,56 @@ test('forced Lock ratio preserves projected x/y axis proportions in every 3D com
 
   expect(issues.critical, `Critical browser issues: ${JSON.stringify(issues.critical.slice(0, 5))}`).toEqual([]);
 });
+
+
+test('ordinary XY offset axes preserve effective locked proportions and archive geometry', async ({page},testInfo) => {
+  test.setTimeout(240000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({width:1600,height:1000});
+  await page.goto('/index.html');
+  const saved = [];
+  for(const component of LOCK_RATIO_COMPONENTS.filter(item => ['line','scatter'].includes(item.type))){
+    await openComponentFromWelcome(page,component,{first:saved.length===0,loadExample:true});
+    await clickExpectedExampleButton(page,component.exampleButtonId);
+    await waitForAxes(page,component.pageId);
+    const initial = await waitForStableGeometry(page,component.pageId);
+    if(initial.checked) await setLock(page,component.pageId,false);
+    const host=page.locator(`[data-cartesian-axis-presentation-host="${component.type}"]`);
+    await host.locator('[data-axis-presentation-field="frameStyle"]').selectOption('offset');
+    const details=host.locator('[data-axis-presentation-options]');
+    if(await details.getAttribute('open')===null) await details.locator('summary').click();
+    const gap=host.locator('[data-axis-presentation-field="gapPx"]');
+    await gap.fill('48');
+    await gap.dispatchEvent('change');
+    const offset=await waitForStableGeometry(page,component.pageId);
+    await setLock(page,component.pageId,true);
+    const locked=await waitForStableGeometry(page,component.pageId);
+    expectGeometryEqual(locked,offset,component.type+' offset lock');
+    expectLockTargetMatchesRenderedAxes(locked,offset,component.type+' offset lock');
+    await dragHandle(page,component.pageId,'.resizer-vertical',80,0);
+    const wider=await waitForStableGeometry(page,component.pageId);
+    expectRatioLocked(wider,locked.axisRatio,component.type+' offset horizontal resize');
+    await dragHandle(page,component.pageId,'.resizer-horizontal',0,60);
+    const resized=await waitForStableGeometry(page,component.pageId);
+    expectRatioLocked(resized,locked.axisRatio,component.type+' offset vertical resize');
+    const read=()=>page.evaluate(()=>{const t=Main.session.getActiveTab();return {data:t.payload.data,presentation:t.payload.config.axisPresentation2d};});
+    const state=await read();
+    expect(state.presentation).toMatchObject({frameStyle:'offset',offset:{mode:'manual',gapPx:48}});
+    saved.push({component,geometry:resized,state});
+  }
+  const archive=await captureWorkspaceArchive(page);
+  await page.goto('/index.html');
+  await openWorkspaceArchive(page,archive,{reload:false,fileName:'offset-ratio.graph',filePath:testInfo.outputPath('offset-ratio.graph')});
+  await waitForDocumentOpenComplete(page,60000);
+  for(const {component,geometry,state} of saved){
+    const id=await page.evaluate(type=>Main.session.workspaceState.tabs.find(t=>t.type===type)?.id,component.type);
+    expect(id).toBeTruthy();
+    await activateTab(page,id,component);
+    const reopened=await waitForStableGeometry(page,component.pageId);
+    expectGeometryEqual(reopened,geometry,component.type+' offset reopen',{frame:1.1,axis:2});
+    expect(reopened.locked).toBe('true');
+    expectRatioLocked(reopened,geometry.axisRatio,component.type+' offset reopen');
+    const restored=await page.evaluate(()=>{const t=Main.session.getActiveTab();return {data:t.payload.data,presentation:t.payload.config.axisPresentation2d};});
+    expect(restored).toEqual(state);
+  }
+});

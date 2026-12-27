@@ -118,9 +118,13 @@ test('Pie palette stays owner-scoped through undo, new categories, tab switching
   expect(await readPalette()).toEqual(changed);
   await page.evaluate(() => {
     const pie = window.Components.pie;
-    const payload = pie.getPayload();
-    payload.data.push(['New category', ...payload.data[1].slice(1)]);
-    pie.loadFromPayload(payload, { tabId: window.Main.session.getActiveTab().id });
+    const tabId = Main.session.getActiveTab().id;
+    const hot = pie.__testHooks.getSession(tabId).managers.hot;
+    const data = pie.getPayload({ tabId }).data;
+    const row = data.length;
+    const values = ['New category', ...data[1].slice(1)];
+    hot.setDataAtCell(values.map((value, col) => [row, col, value]), 'edit');
+    if (hot.getDataAtCell(row, 0) !== 'New category') throw new Error('Category edit not admitted');
   });
   await waitForComponentOwnerReady(page, 'pie', { requirePublished: true, requireIdle: true });
   const expanded = await readPalette();

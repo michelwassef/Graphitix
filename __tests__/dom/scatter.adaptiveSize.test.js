@@ -351,12 +351,13 @@ describe('Scatter adaptive point sizing', () => {
       </div>
     `;
     const pointLayer = document.querySelector('[data-export-layer="scatter-points"]');
-    pointLayer.__scatterCanvasVectorExportState = {
+    expect(window.Shared.renderCacheSchema.attachSceneCapability(pointLayer,'scatter-points','marker-vector-geometry',{
       mode: 'indexed',
       buckets: new Map([[
         'circle|#123456|1||0|1',
         {
           shape,
+          fixedSize: false,
           fill: '#123456',
           fillOpacity: 1,
           stroke: '',
@@ -366,9 +367,9 @@ describe('Scatter adaptive point sizing', () => {
           indices: [0, 1]
         }
       ]]),
-      cxValues: [12, 24],
-      cyValues: [18, 36]
-    };
+      cxValues: new Float64Array([12, 24]),
+      cyValues: new Float64Array([18, 36])
+    })).toBe(true);
 
     const exportSvg = scatter.getExportSvg();
 

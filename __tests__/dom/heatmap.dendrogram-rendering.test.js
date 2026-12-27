@@ -305,6 +305,31 @@ describe('Heatmap dendrogram and dense projection geometry', () => {
     expect(preview.firstElementChild?.getAttribute('transform')).toBe('matrix(2,0,0,2,20,40)');
   });
 
+  test('inactive physical Heatmap previews restore their own cached SVG metadata', () => {
+    const heatmap = window.Components.heatmap;
+    const makeTab = (id, extent) => {
+      const fragment = document.createDocumentFragment();
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('width', String(extent));
+      rect.setAttribute('height', String(extent));
+      fragment.appendChild(rect);
+      return {id, renderCache: {plot:{fragment},svgRootState:{
+        attributes:{viewBox:`0 0 ${extent} ${extent}`,preserveAspectRatio:'xMinYMid meet'},
+        dataAttributes:{'data-graph-content-physical-unit':'css-px','data-graph-content-base-width':String(extent),
+          'data-graph-content-base-height':String(extent)}
+      }}};
+    };
+    const first = makeTab('physical-preview-a', 192);
+    const second = makeTab('physical-preview-b', 288);
+    for(const tab of [first,second,first]){
+      const preview = heatmap.getPreviewSvg(tab);
+      expect(preview.getAttribute('data-workspace-tab-id')).toBe(tab.id);
+      expect(preview.getAttribute('data-graph-content-physical-unit')).toBe('css-px');
+      expect(preview.getAttribute('data-graph-content-base-width')).toBe(tab.renderCache.svgRootState.dataAttributes['data-graph-content-base-width']);
+      expect(tab.renderCache.plot.fragment.childNodes).toHaveLength(1);
+    }
+  });
+
 
   test('heavy export restores every sampled label with the live aspect projection', () => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -368,6 +393,32 @@ describe('Heatmap dendrogram and dense projection geometry', () => {
       'matrix(0.75,0,0,0.5,6.25,9) rotate(-90 25 18)'
     );
     expect(exported.getAttribute('data-heatmap-export-label-projection')).toBe('full');
+  });
+
+  test('missing markers and border share exact matrix geometry and exclude masked cells', () => {
+    const {appendMatrixDecorations,buildExportSvgFromSource} = window.Components.heatmap.__testHooks;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox','0 0 100 100');
+    const scene = {matrixAppearance:{missingMarker:'cross',matrixBorder:true},
+      rowCount:2,columnCount:2,dataStartX:10,dataStartY:20,cellWidth:30,cellHeight:20,
+      heatmapWidth:60,heatmapHeight:40,maskLower:true};
+    appendMatrixDecorations(svg,[[{value:0},{value:NaN,fill:'#fff'}],[{value:NaN},{value:4}]],scene);
+    const overlay=svg.querySelector('[data-layer="matrix-decorations"]');
+    expect(overlay.querySelectorAll('path')).toHaveLength(1);
+    expect(overlay.querySelector('path').getAttribute('d')).toBe('M40 20L70 40M70 20L40 40');
+    expect(overlay.querySelector('rect').getAttribute('width')).toBe('60');
+    expect(overlay.querySelector('rect').getAttribute('height')).toBe('40');
+    expect(overlay.querySelector('rect').getAttribute('stroke')).toBe('#000');
+    const exported=buildExportSvgFromSource(svg);
+    expect(exported.querySelector('[data-layer="matrix-decorations"]').outerHTML).toBe(overlay.outerHTML);
+
+    const noBorder = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    appendMatrixDecorations(noBorder, [[{value:1}]], {
+      matrixAppearance:{matrixBorder:false,missingMarker:'none'},
+      rowCount:1,columnCount:1,dataStartX:10,dataStartY:20,cellWidth:30,cellHeight:20,
+      heatmapWidth:30,heatmapHeight:20
+    });
+    expect(noBorder.querySelector('[data-heatmap-matrix-border="1"]')).toBeNull();
   });
 
   test('table scheduling preserves heavy-paste overlay metadata', () => {
@@ -590,7 +641,7 @@ describe('heatmap draw scheduling lifecycle', () => {
         svgRootState: {
           attributes: complete ? {
             'data-heatmap-render-complete': 'true',
-            ...(currentLayout ? { 'data-heatmap-row-layout': 'dendrogram-left-labels-right-v1' } : {})
+            ...(currentLayout ? { 'data-heatmap-row-layout': 'matrix-appearance-v2' } : {})
           } : {}
         }
       };

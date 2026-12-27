@@ -38,6 +38,8 @@ async function readSurfaceResizeFrame(page) {
       faceSignature: faces.slice(0, 12).map(node => node.getAttribute('points')),
       baseWidth: Number(svg?.getAttribute('data-surface-base-width')),
       baseHeight: Number(svg?.getAttribute('data-surface-base-height')),
+      legendReserve: Number(svg?.dataset.legendReserveWidth),
+      viewportWidth: Number(svg?.dataset.plot3dViewportWidth),
       canonicalWidth: Number(svg?.getAttribute('data-plot3d-canonical-width')),
       mutations: window.__surfaceResizeMutations || 0
     };
@@ -92,7 +94,9 @@ test('surface live resize and release publish the same projected frame', async (
     during = await readSurfaceResizeFrame(page);
     expect(during.viewBox.x).toBe(0);
     expect(during.viewBox.y).toBe(0);
-    expect(during.viewBox.width).toBeCloseTo(during.canonicalWidth, 3);
+    expect(during.legendReserve).toBeGreaterThan(0);
+    expect(during.viewportWidth).toBeCloseTo(during.canonicalWidth + during.legendReserve, 3);
+    expect(during.viewBox.width).toBe(Math.fround(during.viewportWidth));
     expect(during.viewBox.height).toBe(during.baseHeight);
     expect(during.faceCount).toBe(before.faceCount);
     expect(during.faceSignature.every(Boolean)).toBe(true);

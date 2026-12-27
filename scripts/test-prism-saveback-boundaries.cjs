@@ -199,6 +199,36 @@ async function boxSaveback() {
   assert.equal(duplicateSave.available, false);
   assert.equal(duplicateSave.candidateBytes, undefined);
 
+  // The new ordinary selector must not silently grant an uncertified native
+  // quartile inverse. Both the explicit type 7 and its omitted default are
+  // meaningful changes from the imported type 6.
+  const quartileBaseline = clone(baseline);
+  quartileBaseline.config.quartileMethod = 'prism';
+  const quartileProof = await document.createSavebackProof(quartileBaseline, layout, meta);
+  quartileProof.prismGraphBinaryHash = proof.prismGraphBinaryHash;
+  quartileProof.prismAxisThicknessPoints = proof.prismAxisThicknessPoints;
+  const quartileOptions = payload => {
+    const options = makeOptions(payload);
+    options.descriptor.baselineHash = hash;
+    options.bindings[0].binding = {...binding, savebackProof:quartileProof};
+    return options;
+  };
+  const quartileUnchanged = await writer.preflight(quartileOptions(quartileBaseline));
+  assert.equal(quartileUnchanged.available, true, quartileUnchanged.reason);
+  assert.equal(quartileUnchanged.status, 'no-change');
+  assert.deepEqual(quartileUnchanged.candidateBytes, sourceBytes);
+  for(const explicit of [true,false]){
+    const edited = clone(quartileBaseline);
+    if(explicit) edited.config.quartileMethod = 'linear';
+    else delete edited.config.quartileMethod;
+    const rejected = await writer.preflight(quartileOptions(edited));
+    assert.equal(rejected.available, false, 'No native inverse is certified for type 7');
+    assert.equal(rejected.candidateBytes, undefined);
+    assert.ok(rejected.changes.some(change => change.paths?.includes('/payload/config/quartileMethod')),
+      JSON.stringify(rejected.changes));
+  }
+  console.log('PASS unchanged native type 6 and both type 7 writer refusals');
+
   const unsupported = clone(nativeEdit);
   unsupported.config.unmappedPrismSetting = 'not a native field';
   const blocked = makeOptions(unsupported);

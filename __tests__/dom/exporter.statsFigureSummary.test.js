@@ -56,4 +56,37 @@ describe('SVG export preserves statistical figure-summary text geometry', () => 
       .toEqual(['0', '11.4', '0', '11.4', '0', '11.4']);
     expect(texts.every(node => !node.hasAttribute('data-stats-summary-role'))).toBe(true);
   });
+
+  test('preserves before-edge and after-edge text positions in static SVG exports', () => {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '200');
+    svg.setAttribute('height', '200');
+    svg.setAttribute('viewBox', '0 0 200 200');
+
+    const beforeEdge = document.createElementNS(svgNS, 'text');
+    beforeEdge.setAttribute('x', '10');
+    beforeEdge.setAttribute('y', '100');
+    beforeEdge.setAttribute('dy', '2');
+    beforeEdge.setAttribute('font-size', '10');
+    beforeEdge.setAttribute('dominant-baseline', 'text-before-edge');
+    beforeEdge.textContent = 'A';
+    svg.appendChild(beforeEdge);
+
+    const afterEdge = document.createElementNS(svgNS, 'text');
+    afterEdge.setAttribute('x', '20');
+    afterEdge.setAttribute('y', '150');
+    afterEdge.setAttribute('font-size', '10');
+    afterEdge.setAttribute('dominant-baseline', 'text-after-edge');
+    afterEdge.textContent = 'B';
+    svg.appendChild(afterEdge);
+
+    const xml = window.Shared.exporter.svgElementToXml(svg, 'edge-baseline-export');
+    const parsed = new DOMParser().parseFromString(xml, 'image/svg+xml');
+    const texts = [...parsed.querySelectorAll('text')];
+
+    expect(texts.map(node => Number(node.getAttribute('y')))).toEqual([110, 148]);
+    expect(texts.every(node => !node.hasAttribute('dy'))).toBe(true);
+    expect(texts.every(node => !node.hasAttribute('dominant-baseline'))).toBe(true);
+  });
 });

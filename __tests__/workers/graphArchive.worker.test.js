@@ -227,6 +227,25 @@ describe('graphArchive.worker — utility logic via build-archive', () => {
     });
   });
 
+  test('hidden Graph snapshot writes no preview file', async () => {
+    const msg = await send(ctx, '14b', 'build-archive', {
+      tabs: [{
+        title: 'HiddenGraph',
+        type: 'line',
+        payload: null,
+        previewMarkup: null,
+        previewSignature: null,
+        previewMeta: null,
+        uiState: { panelVisibility: { graph: false, statistics: true } }
+      }]
+    });
+    expect(msg.ok).toBe(true);
+    const zip = await JSZip.loadAsync(msg.result.buffer);
+    const manifest = JSON.parse(await zip.file('manifest.json').async('string'));
+    expect(manifest.tabs[0].files.preview).toBeNull();
+    expect(Object.keys(zip.files).filter(name => /preview\.json$/.test(name))).toEqual([]);
+  });
+
   test('sanitizes special characters in tab title for folder name', async () => {
     const msg = await send(ctx, '15', 'build-archive', {
       tabs: [{ title: 'A/B*C?D', type: 'scatter', payload: null }]

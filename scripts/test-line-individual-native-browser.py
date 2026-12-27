@@ -68,7 +68,9 @@ def main():
       page.locator('#linePage [data-toolbar-section-target]').filter(has_text='Data').first.click()
       page.locator('#linePage button[data-replicate-value="grouped"]').click()
       page.locator('#linePage [data-toolbar-section-target]').filter(has_text='General').first.click()
+      page.locator('#linePage .workspace-toolbar__tab').filter(has_text='Data').click()
       page.locator('#linePage #lineLoadExample').click(no_wait_after=True)
+      page.locator('#linePage .workspace-toolbar__tab').filter(has_text='General').click()
       page.wait_for_function('''() => !!document.querySelector('#linePlot svg path[data-line-style-role="line"]')''', timeout=45000)
       before=snapshot(page)
       assert before['selected']=='bars' and before['points']>0 and before['bars']>0, before

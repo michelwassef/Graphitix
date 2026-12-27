@@ -10,6 +10,163 @@ describe('session.assignTabPayload: dirty state', () => {
 
   const createTabWithPayload = () => createPayloadTabForSession(session);
 
+  test('blank owner bootstrap installs one detached canonical endpoint without a second user edit', () => {
+    const owner = session.createTab({ type: 'box' });
+    const peer = createTabWithPayload();
+    session.workspaceState.tabs.push(owner);
+    session.workspaceState.activeTabId = owner.id;
+    const source = { type: 'box', data: [['A', 'B'], ['', '']], config: { flipAxes: false } };
+    const layout = { version: 1, svgBox: { dataset: { graphWidthPx: '300' } } };
+    const getPayload = jest.fn(() => source);
+    window.Main.components = { registry: { box: { getPayload } } };
+    window.Shared.componentLayout = { captureStateFor: jest.fn(() => layout) };
+    const peerBefore = JSON.stringify(peer);
+    const revision = owner.userRevision;
+    const documentRevision = session.workspaceState.sessionRevision;
+    expect(session.initializeCanonicalWorkspace(owner)).toBe(true);
+    expect(getPayload).toHaveBeenCalledWith(expect.objectContaining({ tab: owner, tabId: owner.id, origin: 'lifecycle' }));
+    expect(owner.payload).toEqual(source);
+    expect(owner.payload).not.toBe(source);
+    expect(owner.layoutState).toEqual(layout);
+    expect(owner.layoutState).not.toBe(layout);
+    expect(owner.payloadSignature).toBe(session.serializePayloadSignature(owner.payload));
+    expect(owner.layoutSignature).toBe(session.serializePayloadSignature(owner.layoutState));
+    expect(owner.userRevision).toBe(revision);
+    expect(session.workspaceState.sessionRevision).toBe(documentRevision);
+    expect(JSON.stringify(peer)).toBe(peerBefore);
+    expect(session.initializeCanonicalWorkspace(owner)).toBe(true);
+    expect(getPayload).toHaveBeenCalledTimes(1);
+    expect(session.initializeCanonicalWorkspace(peer)).toBe(false);
+    expect(session.initializeCanonicalWorkspace({ ...owner })).toBe(false);
+  });
+
+  test('bootstrap keeps a payload established by hydration and captures only its missing layout', () => {
+    const owner = createTabWithPayload();
+    session.workspaceState.activeTabId = owner.id;
+    const payload = owner.payload;
+    const signature = owner.payloadSignature;
+    const revision = owner.userRevision;
+    const documentRevision = session.workspaceState.sessionRevision;
+    const getPayload = jest.fn();
+    window.Main.components = { registry: { box: { getPayload } } };
+    const layout = { version: 1, svgBox: { dataset: { graphWidthPx: '300' } } };
+    window.Shared.componentLayout = { captureStateFor: jest.fn(() => layout) };
+    expect(session.initializeCanonicalWorkspace(owner)).toBe(true);
+    expect(getPayload).not.toHaveBeenCalled();
+    expect(owner.payload).toBe(payload);
+    expect(owner.payloadSignature).toBe(signature);
+    expect(owner.layoutState).toEqual(layout);
+    expect(owner.userRevision).toBe(revision);
+    expect(session.workspaceState.sessionRevision).toBe(documentRevision);
+  });
+
+  test('blank owner bootstrap refuses unavailable or foreign canonical endpoints', () => {
+    const owner = session.createTab({ type: 'box' });
+    session.workspaceState.tabs.push(owner);
+    session.workspaceState.activeTabId = owner.id;
+    const getPayload = jest.fn(() => ({ type: 'line', config: {}, data: [] }));
+    window.Main.components = { registry: { box: { getPayload } } };
+    window.Shared.componentLayout = { captureStateFor: jest.fn(() => null) };
+    const before = JSON.stringify(owner);
+    expect(session.initializeCanonicalWorkspace(owner)).toBe(false);
+    expect(JSON.stringify(owner)).toBe(before);
+    getPayload.mockReturnValue({ type: 'box', config: {}, data: [] });
+    expect(session.initializeCanonicalWorkspace(owner)).toBe(false);
+    expect(JSON.stringify(owner)).toBe(before);
+  });
+
+  test('prepared presentation atomically publishes detached settings and layout with one user revision', () => {
+    const owner = createTabWithPayload();
+    const peer = createTabWithPayload();
+    session.workspaceState.activeTabId = owner.id;
+    const data = owner.payload.data;
+    const before = JSON.stringify(owner);
+    const peerBefore = JSON.stringify(peer);
+    const revision = owner.userRevision;
+    const sessionRevision = session.workspaceState.sessionRevision;
+    const next = { ...owner.payload, config: { flipAxes: true, axis: { x: 2 } } };
+    const layout = { graphWidth: 375.25, graphHeight: 220.5 };
+    const receipt = session.prepareTabPresentation(owner, next, { presentationLayout: layout, reason: 'orientation-test' });
+    expect(receipt).not.toBeNull();
+    expect(JSON.stringify(owner)).toBe(before);
+    expect(session.workspaceState.sessionRevision).toBe(sessionRevision);
+    next.config.axis.x = 999;
+    layout.graphWidth = 999;
+    expect(session.publishTabPresentation({ ...receipt })).toBe(false);
+    expect(JSON.stringify(owner)).toBe(before);
+    const project = jest.fn(() => {
+      expect(owner.payload.config).toEqual({ flipAxes: true, axis: { x: 2 } });
+      expect(owner.layoutState).toEqual({ graphWidth: 375.25, graphHeight: 220.5 });
+      expect(owner.userRevision).toBe(revision);
+    });
+    expect(session.publishTabPresentation(receipt, project)).toBe(true);
+    expect(project).toHaveBeenCalledTimes(1);
+    expect(owner.payload.data).toBe(data);
+    expect(owner.userRevision).toBe(revision + 1);
+    expect(session.workspaceState.sessionRevision).toBe(sessionRevision + 1);
+    expect(JSON.stringify(peer)).toBe(peerBefore);
+    expect(session.publishTabPresentation(receipt)).toBe(false);
+  });
+
+  test.each(['accepted', 'unrelated revision', 'unrelated payload', 'replacement attempt'])('prepared draw presentation proof: %s', outcome => {
+    const owner = createTabWithPayload();
+    session.workspaceState.activeTabId = owner.id;
+    const draw = { tab: owner };
+    const currentDraw = jest.fn(candidate => candidate === draw);
+    window.Shared.componentLifecycle = { isCurrentOwnerDrawPublication: currentDraw };
+    const next = { ...owner.payload, config: { flipAxes: true } };
+    expect(session.prepareTabPresentation(owner, next, { drawPublication: { ...draw } })).toBeNull();
+    const receipt = session.prepareTabPresentation(owner, next, { drawPublication: draw });
+    expect(receipt).not.toBeNull();
+    expect(session.consumeDrawPresentation(receipt, draw)).toBe(false);
+    if(outcome === 'replacement attempt') {
+      currentDraw.mockReturnValue(false);
+      expect(session.publishTabPresentation(receipt)).toBe(false);
+      return;
+    }
+    expect(session.publishTabPresentation(receipt)).toBe(true);
+    expect(session.consumeDrawPresentation(receipt, { ...draw })).toBe(false);
+    expect(session.consumeDrawPresentation({ ...receipt }, draw)).toBe(false);
+    if(outcome === 'unrelated revision') session.markTabUserModified(owner, 'later-edit', { origin: 'user', captureCanonical: false });
+    if(outcome === 'unrelated payload') session.assignTabPayload(owner, { ...owner.payload, config: { flipAxes: true, extra: 1 } });
+    expect(session.consumeDrawPresentation(receipt, draw)).toBe(outcome === 'accepted');
+    expect(session.consumeDrawPresentation(receipt, draw)).toBe(false);
+  });
+
+  test.each(['peer activation', 'document replacement', 'owner replacement', 'payload revision', 'layout revision', 'source revision'])('prepared presentation refuses stale %s', invalidation => {
+    const owner = createTabWithPayload();
+    const peer = createTabWithPayload();
+    session.workspaceState.activeTabId = owner.id;
+    const receipt = session.prepareTabPresentation(owner, { ...owner.payload, config: { flipAxes: true } });
+    expect(receipt).not.toBeNull();
+    if (invalidation === 'peer activation') session.workspaceState.activeTabId = peer.id;
+    if (invalidation === 'document replacement') session.workspaceState.documentGeneration++;
+    if (invalidation === 'owner replacement') session.workspaceState.tabs[session.workspaceState.tabs.indexOf(owner)] = { ...owner };
+    if (invalidation === 'payload revision') session.updateTabPayload(owner, payload => ({ ...payload, config: { other: true } }), { origin: 'lifecycle' });
+    if (invalidation === 'layout revision') session.commitTabLayout(owner, { graphWidth: 480 });
+    if (invalidation === 'source revision') session.markTabUserModified(owner, 'source-edit', { origin: 'user', captureCanonical: false });
+    const before = JSON.stringify(owner);
+    const revision = session.workspaceState.sessionRevision;
+    const project = jest.fn();
+    expect(session.canPublishTabPresentation(receipt)).toBe(false);
+    expect(session.publishTabPresentation(receipt, project)).toBe(false);
+    expect(project).not.toHaveBeenCalled();
+    expect(JSON.stringify(owner)).toBe(before);
+    expect(session.workspaceState.sessionRevision).toBe(revision);
+  });
+
+  test('prepared presentation rejects source edits, invalid layout and circular config before publication', () => {
+    const owner = createTabWithPayload();
+    session.workspaceState.activeTabId = owner.id;
+    const before = JSON.stringify(owner);
+    const circular = { flipAxes: true };
+    circular.self = circular;
+    expect(session.prepareTabPresentation(owner, { ...owner.payload, data: [['different']], config: { flipAxes: true } })).toBeNull();
+    expect(session.prepareTabPresentation(owner, { ...owner.payload, config: circular })).toBeNull();
+    expect(session.prepareTabPresentation(owner, { ...owner.payload, config: { flipAxes: true } }, { presentationLayout: [] })).toBeNull();
+    expect(JSON.stringify(owner)).toBe(before);
+  });
+
   test('derived publication preserves user edits and rejects stale or replaced owners', () => {
     const first = createTabWithPayload();
     const sibling = createTabWithPayload();
@@ -47,6 +204,165 @@ describe('session.assignTabPayload: dirty state', () => {
     expect(session.publishDerivedTabPayload(updated, {'config.stats.deferredModel': value})).toBe(false);
   });
 
+  test('Venn derived result invalidation preserves unrelated owner controls and rejects obsolete receipts', () => {
+    const analysis = { goResult: [{ term_name: 'term' }], goFormatted: ['A'], goOrganism: 'hsapiens',
+      goPerformed: true, stringSvg: '<svg/>', stringEnrichment: [], stringPerformed: true,
+      regionSelectValue: 'AB', activeResultsTab: 'string', stringOverlay: { color: '#123456' },
+      totalGenes: '1000', lastSignificance: { p: 0.01 } };
+    const owner = session.createTab({ type: 'venn', payload: { type: 'venn', data: {}, analysis } });
+    const peer = session.createTab({ type: 'venn', payload: { type: 'venn', data: {}, analysis } });
+    session.workspaceState.tabs.push(owner, peer);
+    session.workspaceState.activeTabId = owner.id;
+    const peerBefore = JSON.stringify(peer);
+    const revision = owner.userRevision;
+    const receipt = session.captureDerivedPublicationOwner(owner);
+    const fields = { 'analysis.goResult': null, 'analysis.goFormatted': [], 'analysis.goOrganism': '',
+      'analysis.goPerformed': false, 'analysis.stringSvg': '', 'analysis.stringEnrichment': null, 'analysis.stringPerformed': false };
+    for(const field of ['regionSelectValue', 'activeResultsTab', 'stringOverlay', 'totalGenes', 'lastSignificance']) {
+      expect(session.publishDerivedTabPayload(receipt, { ...fields, ['analysis.' + field]: null })).toBe(false);
+    }
+    expect(session.publishDerivedTabPayload(receipt, fields)).toBe(true);
+    expect(owner.payload.analysis).toEqual({ ...analysis, goResult: null, goFormatted: [], goOrganism: '',
+      goPerformed: false, stringSvg: '', stringEnrichment: null, stringPerformed: false });
+    expect(owner.userRevision).toBe(revision);
+    expect(JSON.stringify(peer)).toBe(peerBefore);
+    expect(session.publishDerivedTabPayload(receipt, fields, { acceptUnchanged: true })).toBe(true);
+    session.markTabUserModified(owner, 'actual-edit', { origin: 'user', captureCanonical: false });
+    expect(owner.userRevision).toBe(revision + 1);
+    expect(session.publishDerivedTabPayload(receipt, { 'analysis.goResult': [] })).toBe(false);
+    const current = session.captureDerivedPublicationOwner(owner);
+    session.workspaceState.tabs[session.workspaceState.tabs.indexOf(owner)] = { ...owner };
+    expect(session.publishDerivedTabPayload(current, { 'analysis.goResult': [] })).toBe(false);
+  });
+
+  test('materialized Box results publish atomically, idempotently and only to their owner', () => {
+    const owner = createTabWithPayload();
+    const sibling = createTabWithPayload();
+    const receipt = session.captureDerivedPublicationOwner(owner);
+    session.workspaceState.activeTabId = sibling.id;
+    const revision = owner.userRevision;
+    const siblingPayload = JSON.stringify(sibling.payload);
+    const fields = {
+      'config.stats.resultsModel': { kind: 'stats-panel', children: [] },
+      'config.stats.reportModel': { kind: 'stats-report' },
+      'config.stats.report': { method: 'test' },
+      'config.stats.assumptions': { varianceConcern: false },
+      'config.stats.annotationModel': { pairs: [] },
+      'config.stats.tableModel': { tables: [] },
+      'config.stats.rowRandomMethodStale': false,
+      'config.stats.lastRunVersion': 2,
+      'config.stats.contextSignature': 'current-inputs',
+      'config.stats.deferredModel': null,
+      'config.stats.deferredContextSignature': null,
+      'config.stats.deferredContextVersion': 0,
+      'config.stats.deferredAutoShowSignificance': false
+    };
+    expect(session.publishDerivedTabPayload(receipt, { 'config.showSignificanceBars': true })).toBe(false);
+    expect(session.publishDerivedTabPayload(receipt, { ...fields, 'config.showSignificanceBars': false })).toBe(false);
+    const before = session.workspaceState.sessionRevision;
+    expect(session.publishDerivedTabPayload(receipt, { ...fields, 'config.showSignificanceBars': true })).toBe(true);
+    expect(owner.payload.config.stats).toMatchObject({
+      lastRunVersion: 2, contextSignature: 'current-inputs', deferredModel: null,
+      resultsModel: fields['config.stats.resultsModel'], reportModel: fields['config.stats.reportModel']
+    });
+    expect(owner.payload.config.showSignificanceBars).toBe(true);
+    expect(owner.userRevision).toBe(revision);
+    expect(session.workspaceState.sessionRevision).toBe(before + 1);
+    expect(JSON.stringify(sibling.payload)).toBe(siblingPayload);
+    expect(session.publishDerivedTabPayload(receipt, fields, { acceptUnchanged: true })).toBe(true);
+    expect(session.workspaceState.sessionRevision).toBe(before + 1);
+    owner.prismBinding = { graphId: 'native-graph' };
+    expect(session.publishDerivedTabPayload(receipt, { ...fields, 'config.showSignificanceBars': true })).toBe(false);
+    session.markTabUserModified(owner, 'source-edit', { origin: 'user', captureCanonical: false });
+    expect(session.publishDerivedTabPayload(receipt, fields, { acceptUnchanged: true })).toBe(false);
+  });
+
+  test('ROC publishes its complete signed curve-estimate bundle only to the current owner', () => {
+    const make = () => {
+      const tab = session.createTab({ type: 'roc', title: 'ROC', payload: {
+        type: 'roc', data: [['Label', 'Score'], [0, 1], [1, 3]], stats: {}
+      }});
+      session.workspaceState.tabs.push(tab);
+      return tab;
+    };
+    const owner = make(), sibling = make();
+    session.workspaceState.activeTabId = sibling.id;
+    const receipt = session.captureDerivedPublicationOwner(owner);
+    const siblingBefore = JSON.stringify(sibling.payload);
+    const fields = {
+      'stats.compareResult': null,
+      'stats.analysisSignature': 'current-inputs',
+      'stats.statsPanelSignature': 'current-inputs',
+      'stats.resultsModel': { kind: 'stats-panel', children: [] },
+      'stats.reportModel': { kind: 'stats-report' },
+      'stats.singleCurveInference': null,
+      'stats.curveEstimates': { version: 2, signature: 'current-inputs', curves: [{ auc: 1 }] }
+    };
+    expect(session.publishDerivedTabPayload(receipt, fields, { renderEquivalent: true })).toBe(true);
+    expect(owner.payload.stats.curveEstimates).toEqual(fields['stats.curveEstimates']);
+    expect(owner.payload.stats.resultsModel).toEqual(fields['stats.resultsModel']);
+    expect(owner.payload.stats.analysisSignature).toBe('current-inputs');
+    expect(owner.userRevision).toBe(receipt.revision);
+    expect(JSON.stringify(sibling.payload)).toBe(siblingBefore);
+    expect(session.publishDerivedTabPayload(receipt, { ...fields, 'stats.intervalSettings': {} })).toBe(false);
+    session.markTabUserModified(owner, 'roc-data-edit', { origin: 'user', captureCanonical: false });
+    expect(session.publishDerivedTabPayload(receipt, { 'stats.curveEstimates': null })).toBe(false);
+    expect(owner.payload.stats.curveEstimates).toEqual(fields['stats.curveEstimates']);
+  });
+
+  test('Heatmap publishes its report and computed output only through the current owner and source', () => {
+    require('../../js/shared/dataViewPersistence.js');
+    require('../../js/shared/dataViews.js');
+    const { dataViews, dataViewPersistence } = window.Shared;
+    const make = value => {
+      const data = [['Row','A','B'],['x',value,2],['y',3,4]];
+      const manager = dataViews.createManager({componentKey:'heatmap',initialData:data});
+      const table = {manager};
+      const tab = session.createTab({type:'heatmap',title:'Heatmap',payload:{
+        type:'heatmap',data,config:{view:'corr-columns',method:'pearson',useAbsolute:false},
+        exclusions:{rows:[],cols:[],cells:[]},filters:{version:1,columns:{}}
+      }});
+      session.workspaceState.tabs.push(tab);
+      return {tab,table,manager};
+    };
+    const first = make(1), peer = make(9);
+    window.Shared.hot = {
+      getOwnedTable: tab => tab === first.tab ? first.table : tab === peer.tab ? peer.table : null,
+      getAttachedDataViewsManager: table => table.manager
+    };
+    try {
+      session.workspaceState.activeTabId = peer.tab.id;
+      const receipt = session.captureDerivedPublicationOwner(first.tab);
+      const source = {manager:first.manager,viewId:'raw',revision:first.manager.getView('raw').revision};
+      const output = first.manager.publishComputedView({
+        computationKey:'heatmap:correlation-matrix',sourceViewId:'raw',expectedSourceRevision:source.revision,
+        data:[['Column','A','B'],['A',1,1],['B',1,1]],
+        transformSpec:{type:'heatmapCorrelationMatrix',axis:'columns',method:'pearson',useAbsolute:false,
+          numericalVersion:dataViewPersistence.HEATMAP_NUMERICAL_VERSION},shareExclusions:false
+      });
+      expect(output).toBeTruthy();
+      const report = {resultsModel:{kind:'stats-panel'},reportModel:{kind:'stats-report'}};
+      const fields = {stats:{type:'correlation',statsPanelModel:report},
+        'config.statsPanelModel':report,renderModelCache:{version:7,model:{type:'correlation'}}};
+      const beforePeer = JSON.stringify(peer.tab.payload), beforeOwner = JSON.stringify(first.tab.payload);
+      expect(session.publishDerivedTabPayload(receipt,fields,{computedSource:{...source,manager:peer.manager}})).toBe(false);
+      expect(session.publishDerivedTabPayload(receipt,fields,{computedSource:{...source,revision:source.revision+1}})).toBe(false);
+      expect(session.publishDerivedTabPayload(receipt,{...fields,'config.view':'values'},{computedSource:source})).toBe(false);
+      expect(JSON.stringify(first.tab.payload)).toBe(beforeOwner);
+      expect(session.publishDerivedTabPayload(receipt,fields,{computedSource:source})).toBe(true);
+      expect(first.tab.payload.stats).toEqual(fields.stats);
+      expect(first.tab.payload.config.statsPanelModel).toEqual(report);
+      expect(first.tab.payload.dataViews).toEqual(first.manager.serialize({includeData:true}));
+      expect(first.tab.userRevision).toBe(receipt.revision);
+      expect(JSON.stringify(peer.tab.payload)).toBe(beforePeer);
+      const published = JSON.stringify(first.tab.payload);
+      session.markTabUserModified(first.tab,'actual-edit',{origin:'user',captureCanonical:false});
+      expect(session.publishDerivedTabPayload(receipt,fields,{computedSource:source})).toBe(false);
+      expect(JSON.stringify(first.tab.payload)).toBe(published);
+      expect(JSON.stringify(peer.tab.payload)).toBe(beforePeer);
+    } finally { first.manager.destroy(); peer.manager.destroy(); }
+  });
+
   test('canonical lifecycle projections preserve pending result receipts and existing user-edit identity', () => {
     const owner = createTabWithPayload();
     const sibling = createTabWithPayload();
@@ -60,7 +376,7 @@ describe('session.assignTabPayload: dirty state', () => {
       return payload;
     }, { reason: 'automatic-legend-default', origin: 'lifecycle' })).toBe(true);
     expect(owner.payload.config.showLegend).toBe(false);
-    expect(owner.userRevision).toBe(receipt.userRevision);
+    expect(owner.userRevision).toBe(receipt.revision);
     expect(owner.userModified).toBe(false);
     expect(session.workspaceState.sessionUserDirty).toBe(false);
     expect(session.workspaceState.sessionRevision).toBeGreaterThan(revision);

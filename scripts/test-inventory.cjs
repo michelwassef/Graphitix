@@ -20,7 +20,7 @@ const {
   validatePartialBootstrapReview
 } = require('../test-support/partialBootstrapReview.js');
 const { SCENARIO_CATALOG } = require('../test-support/scenarioCatalog.js');
-const { parseSkipPolicy, isGovernedE2ESkip } = require('../test-support/skipGovernance.js');
+const { parseSkipPolicy, isGovernedE2ESkip, isGovernedJestSkip } = require('../test-support/skipGovernance.js');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const JEST_PROJECT_NAMES = Object.freeze(require('../jest.config.js').projects.map(project => project.displayName));
@@ -142,7 +142,7 @@ function collectSkipDeclarations(filePaths, rootDir = ROOT_DIR) {
   let count = 0;
   for (const relative of filePaths) {
     const source = fs.readFileSync(path.resolve(rootDir, relative), 'utf8');
-    if (!/\btest\.skip\s*\(/.test(source)) continue;
+    if (!/\b(?:skip|privateWitnessTest|pythonOracleTest)\b/.test(source)) continue;
     const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module', loc: true, range: true });
     const stringBindings = new Map();
     for (const statement of tree.body) {
@@ -220,26 +220,50 @@ function collectSkipDeclarations(filePaths, rootDir = ROOT_DIR) {
       return false;
     };
     const matches = [];
-    function visit(node) {
+    function visit(node, parent = null) {
       if (!node || typeof node !== 'object') return;
-      if (Array.isArray(node)) { node.forEach(visit); return; }
-      if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression'
-        && node.callee.object?.name === 'test' && !node.callee.computed
-        && node.callee.property?.name === 'skip') {
-        const text = source.slice(...node.range);
-        const reasonText = resolveString(node.arguments[1]);
+      if (Array.isArray(node)) { node.forEach(child => visit(child, parent)); return; }
+      const skipMember = node.type === 'MemberExpression'
+        && ['test', 'it', 'describe'].includes(node.object?.name)
+        && (node.computed ? node.property?.value === 'skip' : node.property?.name === 'skip');
+      if (skipMember) {
+        const direct = parent?.type === 'CallExpression' && parent.callee === node;
+        const declaration = direct ? parent : node;
+        const text = source.slice(...declaration.range);
+        const condition = direct ? declaration.arguments[0] : null;
+        const reasonText = direct ? resolveString(declaration.arguments[1]) : undefined;
         matches.push({
-          line: node.loc.start.line,
-          text,
-          reasonText,
-          privateWitnessCheck: containsPrivateWitnessCheck(node.arguments[0]),
-          externalFixtureCheck: containsExternalFixtureCheck(node.arguments[0]),
-          fixtureProvisioningCondition: isFixtureProvisioningCondition(node.arguments[0]),
+          line: declaration.loc.start.line, text, reasonText,
+          registration: direct ? 'direct' : 'unreviewed-reference',
+          privateWitnessCheck: containsPrivateWitnessCheck(condition),
+          externalFixtureCheck: containsExternalFixtureCheck(condition),
+          fixtureProvisioningCondition: isFixtureProvisioningCondition(condition),
           skipPolicy: parseSkipPolicy(text) || parseSkipPolicy(reasonText)
         });
       }
+      // Registration selectors return a test function: a direct invocation
+      // or a bound registration alias. Calls exercising the selector itself
+      // (e.g. expect(selector(fakeTest, ...))) do not register a test.
+      const selectsRegistration = (parent?.type === 'CallExpression' && parent.callee === node)
+        || (parent?.type === 'VariableDeclarator' && parent.init === node);
+      if (selectsRegistration && node.type === 'CallExpression'
+        && ['privateWitnessTest', 'pythonOracleTest'].includes(node.callee?.name)) {
+        const native = node.callee.name === 'privateWitnessTest';
+        const text = source.slice(...node.range);
+        const reasonText = resolveString(node.arguments[native ? 3 : 1]);
+        const kind = native ? resolveString(node.arguments[2]) : null;
+        matches.push({
+          line: node.loc.start.line, text, reasonText,
+          registration: node.callee.name,
+          fixtureKind: kind,
+          validRegistration: node.arguments[0]?.name === 'test'
+            && (native ? node.arguments.length === 4 && isWitnessKeyArgument(node.arguments[1])
+              && ['file', 'directory'].includes(kind) : node.arguments.length === 2),
+          skipPolicy: parseSkipPolicy(reasonText)
+        });
+      }
       for (const [key, value] of Object.entries(node)) {
-        if (key !== 'loc' && key !== 'range') visit(value);
+        if (key !== 'loc' && key !== 'range') visit(value, node);
       }
     }
     visit(tree);
@@ -392,6 +416,7 @@ function collectStaticInventory(rootDir = ROOT_DIR) {
     ...e2eSpecs.map(file => ({ file, lines: readSourceLines(path.resolve(rootDir, file)) }))
   ]);
   const jestFileReads = collectJestFileReads(jestFiles, rootDir);
+  const skipDeclarations = collectSkipDeclarations([...jestFiles, ...e2eSpecs], rootDir);
   const lifecycleTextReads = {
     count: jestFileReads.sourceContracts.files
       .filter(record => LIFECYCLE_SOURCE_CONTRACT_FILES.has(record.file))
@@ -437,8 +462,8 @@ function collectStaticInventory(rootDir = ROOT_DIR) {
       jestFixtureReads: jestFileReads.fixtures,
       jestGeneratedArtifactReads: jestFileReads.generatedArtifacts,
       lifecycleSourceTextReads: lifecycleTextReads,
-      conditionalSkips: countMatches([...jestFiles, ...e2eSpecs], /\btest\.skip\s*\(/g, rootDir),
-      skipDeclarations: collectSkipDeclarations([...jestFiles, ...e2eSpecs], rootDir),
+      conditionalSkips: { count: skipDeclarations.count, files: skipDeclarations.files.map(record => ({ file: record.file, count: record.matches.length })) },
+      skipDeclarations,
       fixmes: countMatches([...jestFiles, ...e2eSpecs], /\b(?:test|describe)\.fixme\s*\(/g, rootDir),
       fixedScratchPaths: collectFixedScratchPaths(e2eSpecs, rootDir),
       looseTestFixtures: collectLooseTestFixtures(rootDir),
@@ -621,9 +646,12 @@ function validateInventory(inventory) {
       if (!match.skipPolicy) {
         failures.push(`conditional skip has no governance metadata: ${fileRecord.file}:${match.line}`);
       }
-      if (fileRecord.file.startsWith('e2e/')
-        && !isGovernedE2ESkip(match)) {
-        failures.push(`E2E skip lacks a governed browser or private-witness condition: ${fileRecord.file}:${match.line}`);
+      if (fileRecord.file.startsWith('e2e/')) {
+        if (!isGovernedE2ESkip(match)) {
+          failures.push('E2E skip lacks a governed browser or private-witness condition: ' + fileRecord.file + ':' + match.line);
+        }
+      } else if (!isGovernedJestSkip(match, fileRecord.file)) {
+        failures.push('Jest skip lacks a governed witness or oracle registration: ' + fileRecord.file + ':' + match.line);
       }
     }
   }

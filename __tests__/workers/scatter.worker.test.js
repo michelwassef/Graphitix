@@ -49,6 +49,56 @@ describe('scatter.worker — scatter-stats', () => {
 
   beforeEach(() => { ctx = loadWorker(); });
 
+  test('worker preserves the estimator-owned physical fit proof',async()=>{
+    const sourceDataset={sourceIdentity:'worker-source',sourceRevision:7,columnIds:[4],xColumnIds:[2],
+      datasetId:JSON.stringify(['xy-source-dataset-v1','worker-source','raw',[4]])};
+    const points=[3,6,8,12].map((y,i)=>({x:i+1,y,sourceDataset,
+      sourceBinding:{rowId:i+10,columnIds:[4],xColumnIds:[2]}}));
+    const fitSpec={range:{minX:2}};
+    const expected=regressionTools.fitRegression(points,{mode:'linear',observationUnit:'individual',fitSpec});
+    const result=await send(ctx,'physical-linear','scatter-stats',{points,regressionMode:'linear',
+      observationUnit:'individual',fitSpec});
+    expect(result.ok).toBe(true);
+    expect(result.result.regression.xyFitIdentity).toEqual(expected.xyFitIdentity);
+    expect(expected.xyFitIdentity.sourceRevision).toBe(7);
+    expect(result.result.regression.metrics.sampleSize).toBe(3);
+  });
+
+  test('live worker reuse requires exact admitted standards and the current source witness',async()=>{
+    const dataset=revision=>({sourceIdentity:'worker-owner',sourceRevision:revision,columnIds:[4],xColumnIds:[2],
+      datasetId:JSON.stringify(['xy-source-dataset-v1','worker-owner','raw',[4]])});
+    const makePoints=(revision,ys=[3,6,8,12])=>ys.map((y,i)=>({x:i+1,y,sourceDataset:dataset(revision),
+      sourceBinding:{rowId:i+10,columnIds:[4],xColumnIds:[2]}}));
+    const fitSpec={range:{minX:2}};
+    const options={mode:'linear',method:'ols',observationUnit:'individual',fitSpec};
+    const payload={regressionMode:'linear',observationUnit:'individual',fitSpec,requestXYFitTransfer:true};
+    const owner=regressionTools.createXYFitCache(),sibling=regressionTools.createXYFitCache();
+    const firstPoints=makePoints(7);
+    const firstAdmission=regressionTools.planRawXYFit(firstPoints,options);
+    const first=(await send(ctx,'cold-fit','scatter-stats',{...payload,points:firstPoints})).result;
+    expect(first.xyFitCacheStats).toEqual({hits:0,misses:1,size:1});
+    expect(owner.acceptLiveTransfer(firstAdmission,first.xyFitTransfer)).toBe(true);
+    expect(sibling.exportLiveTransfer(firstAdmission)).toBeNull();
+    expect(first.xyFitTransfer.model.predictions).toBeUndefined();
+    const currentPoints=makePoints(8);
+    const currentAdmission=regressionTools.planRawXYFit(currentPoints,options);
+    expect(owner.acceptLiveTransfer(currentAdmission,first.xyFitTransfer)).toBe(false);
+    const transfer=owner.exportLiveTransfer(currentAdmission);
+    expect(transfer.identity.sourceRevision).toBe(8);
+    const hit=(await send(ctx,'current-fit','scatter-stats',{...payload,points:currentPoints,xyFitTransfer:transfer})).result;
+    expect(hit.xyFitCacheStats).toEqual({hits:1,misses:0,size:1});
+    expect(hit.regression.xyFitIdentity.sourceRevision).toBe(8);
+    expect(hit.regression.metrics).toEqual(first.regression.metrics);
+    expect(hit.regression.coefficients).toEqual(first.regression.coefficients);
+    expect(hit.curveSamples).toEqual(first.curveSamples);
+    const changed=makePoints(9,[3,6,10,12]);
+    expect(owner.exportLiveTransfer(regressionTools.planRawXYFit(changed,options))).toBeNull();
+    const miss=(await send(ctx,'changed-fit','scatter-stats',{...payload,points:changed,xyFitTransfer:transfer})).result;
+    expect(miss.xyFitCacheStats).toEqual({hits:0,misses:1,size:1});
+    expect(miss.regression.xyFitIdentity.fitSignature).not.toBe(first.regression.xyFitIdentity.fitSignature);
+    expect(miss.regression.coefficients).not.toEqual(first.regression.coefficients);
+  });
+
   test.each(['linear','linearThroughOrigin','deming','orthogonal','lowess'])(
     'production worker uses the same authoritative %s estimator',async mode=>{
       const points=[9,2,12,4,15,7,11,19].map((y,i)=>({x:(i+1)*1e-12,y:y*1e-12}));
@@ -211,7 +261,18 @@ describe('scatter.worker — scatter-stats', () => {
     expect(msg.result.correlationCI.low).toBeLessThan(msg.result.correlationCI.high);
   });
 
-  test('regression result is included when fitRegression succeeds', async () => {
+  test('arbitrary-target linear prediction geometry survives real worker summary transport',async()=>{
+  const points=[{x:0,y:2},{x:1,y:4},{x:2,y:5},{x:3,y:9},{x:4,y:10}];
+  const fitSpec={confidenceLevel:95,curveConfidenceLevel:90};
+  const expected=regressionTools.fitRegression(points,{mode:'linear',fitSpec});
+  const message=await send(ctx,'linear-prediction-geometry','scatter-stats',{points,regressionMode:'linear',fitSpec});
+  const actual=message.result.regression;
+  expect(actual.linearPredictionGeometry).toEqual(expected.linearPredictionGeometry);
+  const request={direction:'inverse',target:5,interval:'prediction',newObservationCount:2};
+  expect(regressionTools.evaluateLinearPrediction(actual,request)).toEqual(regressionTools.evaluateLinearPrediction(expected,request));
+});
+
+test('regression result is included when fitRegression succeeds', async () => {
     const points = Array.from({ length: 6 }, (_, i) => ({ x: i + 1, y: 2 * (i + 1) }));
     const msg = await send(ctx, '9', 'scatter-stats', { points });
     expect(msg.result.regression).not.toBeNull();

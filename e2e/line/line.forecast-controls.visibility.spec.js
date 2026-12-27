@@ -31,12 +31,85 @@ test('Line forecast controls use native hidden state across regression modes', a
   await expectForecastVisibility(page, false);
   await expect(regression.locator('option[value=arima]')).toHaveText('Differenced autoregression AR(p)');
   await expect(page.locator('#linePage:not([hidden]) #lineForecastControls')).toContainText('AR order selection criterion');
+  const read=()=>page.evaluate(()=>{
+    const tab=Main.session.getActiveTab(),owner=Components.line.__testHooks.getSession(tab.id);
+    return {forecast:tab.payload.config.forecast,controls:owner.state.controls.forecast,
+      runtime:owner.state.forecast,
+      stats:tab.payload.config.stats,views:tab.payload.dataViews,
+      revision:tab.userRevision,history:Shared.undoManager.getTabHistoryInfo(tab.id)};
+  });
+  const horizon=page.locator('#lineForecastHorizon');
+  const season=page.locator('#lineForecastSeasonLength');
+  const auto=page.locator('#lineForecastAuto');
+  const criterion=page.locator('#lineForecastCriterion');
+  const ready=()=>waitForComponentOwnerReady(page,'line',{requireMountedRoot:true,requireIdle:true,requirePublished:true});
+  const compute=async()=>{
+    await page.locator('#lineComputeStats').click();
+    await expect(page.locator('#lineStatsStatus')).toContainText('Statistics up to date',{timeout:60000});
+    await ready();
+    await expect.poll(async()=> (await read()).stats.hasResults).toBe(true);
+  };
+  const editNumber=async(control,value)=>{await control.fill(value);await control.press('Tab');};
+  const assertControls=async expected=>{
+    await expect(horizon).toHaveValue(expected.horizon);
+    await expect(season).toHaveValue(expected.seasonLength);
+    if(expected.autoTune) await expect(auto).toBeChecked();
+    else await expect(auto).not.toBeChecked();
+    await expect(criterion).toHaveValue(expected.criterion);
+    const snapshot=await read();
+    expect(snapshot.forecast).toEqual(expected);
+    expect(snapshot.stats.statsOptions.forecast).toEqual(expected);
+    expect(snapshot.controls).toEqual(expected);
+    expect(snapshot.runtime).toEqual({...expected,horizon:Number(expected.horizon),seasonLength:Number(expected.seasonLength)});
+  };
+  const changes=[
+    ['horizon', '7', value=>editNumber(horizon,value)],
+    ['seasonLength','3', value=>editNumber(season,value)],
+    ['criterion','aic', value=>criterion.selectOption(value)],
+    ['autoTune',false, ()=>auto.click()]
+  ];
+  for(const [key,value,edit] of changes){
+    await compute();
+    const before=await read();
+    expect(before.forecast[key]).not.toBe(value);
+    await page.evaluate(()=>{
+      const session=Main.session,tab=session.getActiveTab(),commit=session.commitTabPayload;
+      let attempts=0;
+      session.commitTabPayload=function(owner,payload,meta){
+        if(owner===tab&&meta?.scientificSettings){attempts++;return false;}
+        return commit.call(this,owner,payload,meta);
+      };
+      window.restoreForecastAdmission=()=>{session.commitTabPayload=commit;delete window.restoreForecastAdmission;return attempts;};
+    });
+    let attempts;
+    try {await edit(value);await ready();}
+    finally {attempts=await page.evaluate(()=>window.restoreForecastAdmission());}
+    expect(attempts).toBe(1);
+    expect(await read()).toEqual(before);
+    await assertControls(before.forecast);
+    await edit(value);
+    await ready();
+    const accepted=await read();
+    const expected={...before.forecast,[key]:value};
+    await assertControls(expected);
+    expect(accepted.revision).toBe(before.revision+1);
+    expect(accepted.history.stackLength).toBe(before.history.stackLength+1);
+    expect(accepted.stats.hasResults).toBe(false);
+    expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+    await ready();
+    await assertControls(before.forecast);
+    expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+    await ready();
+    await assertControls(expected);
+  }
+  const accepted=await read();
   const archive = await buildWorkspaceArchive(page);
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'line' });
   await waitForComponentOwnerReady(page, 'line', { requireMountedRoot: true, requireIdle: true });
   await expect(regression).toHaveValue('arima');
   await expect(regression.locator('option[value=arima]')).toHaveText('Differenced autoregression AR(p)');
   await expectForecastVisibility(page, false);
+  await assertControls(accepted.forecast);
 
   await regression.selectOption('linear');
   await waitForComponentOwnerReady(page, 'line', { requireMountedRoot: true, requireIdle: true });

@@ -165,7 +165,7 @@ function readAxisMetrics(config) {
   if (!svg || !svgBox) {
     return null;
   }
-  const axisLines = Array.from(svg.querySelectorAll('line'))
+  const axisLines = Array.from(svg.querySelectorAll('line[data-axis-control="1"]'))
     .map(line => {
       const x1 = Number(line.getAttribute('x1'));
       const x2 = Number(line.getAttribute('x2'));
@@ -174,22 +174,21 @@ function readAxisMetrics(config) {
       if (![x1, x2, y1, y2].every(Number.isFinite)) {
         return null;
       }
+      const dx = Math.abs(x2 - x1);
+      const dy = Math.abs(y2 - y1);
+      const stroke = (line.getAttribute('stroke') || '').toLowerCase();
+      if (stroke === 'transparent' || dx > 0.25 || dy <= 10) {
+        return null;
+      }
       const rect = line.getBoundingClientRect();
       return {
         x1,
-        x2,
-        y1,
-        y2,
-        dx: Math.abs(x2 - x1),
-        dy: Math.abs(y2 - y1),
-        stroke: (line.getAttribute('stroke') || '').toLowerCase(),
-        axisControl: line.getAttribute('data-axis-control') === '1',
+        dy,
         pageX: ((rect.left + rect.right) / 2) + window.scrollX
       };
     })
     .filter(Boolean);
   const verticalAxes = axisLines
-    .filter(line => line.axisControl && line.stroke !== 'transparent' && line.dx <= 0.25 && line.dy > 10)
     .sort((a, b) => a.pageX - b.pageX);
   const yAxis = [...verticalAxes]
     .sort((a, b) => b.dy - a.dy || a.x1 - b.x1)[0] || null;
@@ -568,8 +567,7 @@ async function openComponent(page, component) {
   await openComponentFromWelcome(page, {
     type: component.type,
     pageId: component.pageId
-  }, { first: true, loadExample: true });
-  await page.waitForFunction(selector => !!document.querySelector(`${selector} svg`), component.plotSelector, { timeout: 30_000 });
+  }, { first: true, loadExample: false });
   if (component.originSelector) {
     await page.locator(component.originSelector).selectOption('zero');
   }
@@ -683,7 +681,8 @@ async function runResizeScenario(browser, key, component) {
         paint: summarizePaint(oscillatingSamples.paint)
       },
       samples: { slow: slowSamples, fast: fastSamples, oscillating: oscillatingSamples },
-      issues: issues.all
+      issues: issues.all,
+      criticalIssues: issues.critical
     }];
   } finally {
     await page.close();
@@ -771,6 +770,6 @@ test('line and scatter y-axis stay equally stable during live horizontal resize'
   expect(results.scatter.summary.maxViewBoxMinYDrift).toBeLessThanOrEqual(results.line.summary.maxViewBoxMinYDrift + 0.25);
   expect(results.scatter.summary.maxViewBoxHeightStep).toBeLessThanOrEqual(results.line.summary.maxViewBoxHeightStep + 0.25);
   expect(results.scatter.summary.maxViewBoxMinYStep).toBeLessThanOrEqual(results.line.summary.maxViewBoxMinYStep + 0.25);
-  expect(results.line.issues.filter(issue => issue.severity === 'critical')).toEqual([]);
-  expect(results.scatter.issues.filter(issue => issue.severity === 'critical')).toEqual([]);
+  expect(results.line.criticalIssues).toEqual([]);
+  expect(results.scatter.criticalIssues).toEqual([]);
 });

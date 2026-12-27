@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -13,7 +14,7 @@ test('box immediate undo after column drag restores the original header row', as
   await expect(page.locator('#welcomeScreen')).toBeVisible();
   await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
 
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await waitForComponentOwnerReady(page, 'box', {
     requireMountedRoot: true,
     requireIdle: true,

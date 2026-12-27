@@ -2,7 +2,7 @@ const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
-const { assertPointLabelCacheArchiveRebind } = require('../helpers/pointLabelArchive');
+const { assertPointLabelCacheArchiveRebind, readPointLabelFontSizes } = require('../helpers/pointLabelArchive');
 
 const PCA_FIXTURE = [
   ['Label point', false, false, false, false],
@@ -128,9 +128,7 @@ async function setPcaPointLabelFontSize(page, labelText, scope, sizePt) {
 }
 
 async function readPcaLabelFontSizes(page) {
-  return page.evaluate(() => Object.fromEntries(Array.from(
-    document.querySelectorAll('#pcaSvg [data-point-label-key]')
-  ).map(node => [String(node.textContent || '').trim(), Number.parseFloat(node.getAttribute('font-size'))])));
+  return readPointLabelFontSizes(page, '#pcaSvg [data-point-label-key]');
 }
 
 test.describe('PCA label toggle regression', () => {
@@ -181,7 +179,7 @@ test.describe('PCA label toggle regression', () => {
     const beforeFontA = await readPcaLabelGeometry(page, 'A');
     const beforeFontD = await readPcaLabelGeometry(page, 'D');
     await setPcaPointLabelFontSize(page, 'A', 'labels', 16);
-    await expect.poll(() => readPcaLabelFontSizes(page)).toEqual({ A: 21.33, D: 21.33 });
+    await expect.poll(() => readPcaLabelFontSizes(page)).toEqual({ A: 16 * (96 / 72), D: 16 * (96 / 72) });
     const afterAllLabelsFontA = await readPcaLabelGeometry(page, 'A');
     const afterAllLabelsFontD = await readPcaLabelGeometry(page, 'D');
     expect(afterAllLabelsFontA.relX).toBeCloseTo(beforeFontA.relX, 6);
@@ -189,7 +187,7 @@ test.describe('PCA label toggle regression', () => {
     expect(afterAllLabelsFontD.relX).toBeCloseTo(beforeFontD.relX, 6);
     expect(afterAllLabelsFontD.relY).toBeCloseTo(beforeFontD.relY, 6);
     await setPcaPointLabelFontSize(page, 'A', 'selection', 12);
-    await expect.poll(() => readPcaLabelFontSizes(page)).toEqual({ A: 16, D: 21.33 });
+    await expect.poll(() => readPcaLabelFontSizes(page)).toEqual({ A: 12 * (96 / 72), D: 16 * (96 / 72) });
     const afterIndividualFontA = await readPcaLabelGeometry(page, 'A');
     const afterIndividualFontD = await readPcaLabelGeometry(page, 'D');
     expect(afterIndividualFontA.relX).toBeCloseTo(beforeFontA.relX, 6);
@@ -197,9 +195,9 @@ test.describe('PCA label toggle regression', () => {
     expect(afterIndividualFontD.relX).toBeCloseTo(beforeFontD.relX, 6);
     expect(afterIndividualFontD.relY).toBeCloseTo(beforeFontD.relY, 6);
     const savedFontStyles = await page.evaluate(() => window.Components?.pca?.getPayload?.()?.config?.fontStyles || null);
-    expect(savedFontStyles?.__labels__?.fontSize).toBe('21.33px');
+    expect(savedFontStyles?.__labels__?.fontSize).toBe('16pt');
     const individualLabelKey = Object.keys(savedFontStyles || {}).find(key => key.startsWith('pointLabel:') && key.endsWith('|A'));
-    expect(savedFontStyles?.[individualLabelKey]?.fontSize).toBe('16px');
+    expect(savedFontStyles?.[individualLabelKey]?.fontSize).toBe('12pt');
 
     const beforeA = await readPcaLabelGeometry(page, 'A');
     const beforeD = await readPcaLabelGeometry(page, 'D');

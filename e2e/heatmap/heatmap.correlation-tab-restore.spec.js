@@ -496,3 +496,95 @@ for (const { inputMethod, materialized } of [
     expect(errors).toEqual([]);
   });
 }
+
+test('Heatmap Values transition restores the selected correlation source in the grid and canonical owner', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample' }, { first: true, loadExample: true });
+  const ready = () => waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, requirePublished: true });
+  await ready();
+  const raw = await page.evaluate(() => {
+    const t = Main.session.getActiveTab();
+    const manager = Shared.hot.getAttachedDataViewsManager(Shared.hot.getOwnedTable(t));
+    return manager.serialize({ includeData: true }).views.find(v => v.kind === 'raw');
+  });
+  const correlation = page.locator('#heatmapPage:not([hidden]) .data-view-tabs__tab').filter({ hasText: /^Correlation matrix \(columns\)$/ });
+  await correlation.click();
+  await ready();
+  await expect(correlation).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('#heatmapView').selectOption('values');
+  await ready();
+  const actual = await page.evaluate(() => {
+    const t = Main.session.getActiveTab();
+    const hot = Shared.hot.getOwnedTable(t);
+    const manager = Shared.hot.getAttachedDataViewsManager(hot);
+    const source = manager.serialize({ includeData: true }).views.find(v => v.kind === 'raw');
+    const owner = Components.heatmap.__testHooks.getSession(t.id);
+    return { source, active: manager.getActiveViewId(),
+      gridMatchesRaw: Shared.dataViewPersistence.sameRawValues(hot.getData(), source.data),
+      canonicalMatchesRaw: Shared.dataViewPersistence.sameRawValues(t.payload.data, source.data),
+      noCorrelation: !manager.getViews().some(v => v.transformSpec?.type === 'heatmapCorrelationMatrix'),
+      view: t.payload.config.view, stats: t.payload.stats?.type,
+      reportMatches: JSON.stringify(t.payload.config.statsPanelModel) === JSON.stringify(owner.results.statsPanelModel) };
+  });
+  expect(actual.gridMatchesRaw, 'selected result removal must project the actual Raw grid').toBe(true);
+  expect(actual.source).toEqual(raw);
+  expect(actual).toMatchObject({ active: 'raw', canonicalMatchesRaw: true, noCorrelation: true, view: 'values', stats: 'values', reportMatches: true });
+  expect(errors).toEqual([]);
+});
+
+test('Heatmap insufficient correlation publishes empty results after source exclusions and recomputes when restored', async ({page}) => {
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+  await openComponentFromWelcome(page,{type:'heatmap',pageId:'heatmapPage',exampleButtonId:'heatmapLoadExample'},{first:true,loadExample:true});
+  const ready=(published=true)=>waitForComponentOwnerReady(page,'heatmap',{requireMountedRoot:true,requireIdle:true,requirePublished:published});
+  await ready();
+  const read=()=>page.evaluate(()=>{
+    const tab=Main.session.getActiveTab();
+    const hot=Shared.hot.getOwnedTable(tab);
+    const manager=Shared.hot.getAttachedDataViewsManager(hot);
+    const owner=Components.heatmap.__testHooks.getSession(tab.id);
+    const raw=manager.serialize({includeData:true}).views.find(v=>v.kind==='raw');
+    return {raw:raw.data,exclusions:tab.payload.exclusions,liveExclusions:hot.exportExclusions(),
+      canonicalStats:tab.payload.stats??null,ownerStats:owner.results.stats??null,
+      reportMatches:JSON.stringify(tab.payload.config.statsPanelModel)===JSON.stringify(owner.results.statsPanelModel),
+      canonicalResult:!!tab.payload.dataViews?.views.some(v=>v.transformSpec?.type==='heatmapCorrelationMatrix'),
+      liveResult:manager.getViews().some(v=>v.transformSpec?.type==='heatmapCorrelationMatrix'),
+      cache:tab.payload.renderModelCache??null};
+  });
+  const original=await read();
+  expect(original.canonicalStats?.type).toBe('correlation');
+  expect(original.canonicalResult).toBe(true);
+  const columns=Array.from({length:original.raw[0].length-2},(_,i)=>i+2);
+  expect(columns.length).toBeGreaterThan(0);
+  const mark=excluded=>page.evaluate(({columns,excluded})=>{
+    const hot=Shared.hot.getOwnedTable(Main.session.getActiveTab());
+    hot.__hotExclusionController.markColumns(columns,excluded);
+  },{columns,excluded});
+  await mark(true);
+  await expect(page.locator('#heatmapPage:not([hidden]) #heatmapSvg')).toHaveAttribute('data-heatmap-render-state','empty');
+  await ready(false);
+  const empty=await read();
+  expect(empty.raw).toEqual(original.raw);
+  expect(empty.exclusions).toEqual(empty.liveExclusions);
+  expect(empty.exclusions.cols).toEqual(expect.arrayContaining(columns));
+  expect(empty.ownerStats).toBeNull();
+  expect(empty.liveResult).toBe(false);
+  expect(empty.canonicalStats,'empty correlation must publish the canonical empty result').toBeNull();
+  expect(empty.canonicalResult).toBe(false);
+  expect(empty.cache).toBeNull();
+  expect(empty.reportMatches).toBe(true);
+  await mark(false);
+  await ready();
+  const restored=await read();
+  expect(restored.raw).toEqual(original.raw);
+  expect(restored.exclusions).toEqual(original.exclusions);
+  expect(restored.canonicalResult).toBe(true);
+  expect(restored.canonicalStats).toEqual(original.canonicalStats);
+  expect(restored.reportMatches).toBe(true);
+  expect(errors).toEqual([]);
+});

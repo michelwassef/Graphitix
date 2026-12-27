@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -6,8 +7,7 @@ const {waitForOwnerReady}=require('../../test-support/readiness');
 const Zip=require('../../libs/jszip.min.js');
 
 async function loadBoxExample(page) {
-  await expect(page.locator('#boxLoadExample')).toBeVisible({ timeout: 20_000 });
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.waitForFunction(() => {
     const state = window.Components?.box?.__getState?.() || null;
     const context = state?.statsContext;

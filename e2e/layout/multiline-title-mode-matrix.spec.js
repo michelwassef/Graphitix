@@ -2,6 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { COMPONENT_MATRIX, openComponentFromWelcome, clickExpectedExampleButton } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
+const { selectReplicateMode } = require('../helpers/uiDriver');
 
 const AXES_2D = ['xTitle', 'yTitle'];
 const AXES_3D = ['xTitle', 'yTitle', 'zTitle'];
@@ -102,6 +103,7 @@ function axisTitle(page, pageId, role, svgSelector = '.svgbox svg'){
 }
 
 async function editAsTwoLines(page, target, componentType, modeId, label, updatedTarget = target, options = {}){
+  if(options.ensureVisible) await options.ensureVisible(target);
   await expect(target, `${componentType}/${modeId}: title target`).toBeVisible();
   await expect(target).toHaveAttribute('data-inline-editable', '1');
   const extraLines = Array.isArray(options.extraLines) && options.extraLines.length
@@ -124,6 +126,11 @@ async function editAsTwoLines(page, target, componentType, modeId, label, update
   const initialCartesianPlotY = componentType === 'pie'
     ? await target.evaluate(node => Number(node.ownerSVGElement?.dataset?.cartesianPlotY))
     : null;
+  const readHeatmapTitleLayout = () => page.evaluate(() => {
+    const owner = window.Components.heatmap.__testHooks.getSession(window.Main.session.getActiveTab().id);
+    return owner.cache.renderRuntime.titleLayout;
+  });
+  const initialHeatmapTitleLayout = componentType === 'heatmap' ? await readHeatmapTitleLayout() : null;
   const initialHeatmapSceneHeight = componentType === 'heatmap'
     ? await target.evaluate(node => Number(node.ownerSVGElement?.dataset?.heatmapSceneHeight))
     : null;
@@ -144,6 +151,7 @@ async function editAsTwoLines(page, target, componentType, modeId, label, update
   await expect(editor).toBeHidden();
   await waitForReady(page, componentType);
 
+  if(options.ensureVisible) await options.ensureVisible(updatedTarget);
   const renderedText = await updatedTarget.evaluate(node => node?.dataset?.titleBlockText || '');
   expect(renderedText, `${componentType}/${modeId}: rendered title text`).toBe(expectedText);
   const geometry = await updatedTarget.evaluate((node, component) => {
@@ -319,12 +327,16 @@ async function editAsTwoLines(page, target, componentType, modeId, label, update
     expect(geometry.heatmapCells.screenBounds?.bottom).toBeGreaterThan(geometry.heatmapCells.svgScreenBounds?.top);
     expect(geometry.heatmapCells.screenBounds?.top).toBeLessThan(geometry.heatmapCells.svgScreenBounds?.bottom);
     const renderedSceneLineHeight = geometry.baselineRootY[1] - geometry.baselineRootY[0];
-    const expectedShift = renderedSceneLineHeight * extraLines.length;
+    const titleLayout = await readHeatmapTitleLayout();
+    const clearanceDelta = titleLayout.clearanceExtraExtent - initialHeatmapTitleLayout.clearanceExtraExtent;
+    const expectedShift = renderedSceneLineHeight * extraLines.length + clearanceDelta;
+    expect(titleLayout.clearanceExtraExtent).toBeGreaterThanOrEqual(0);
+    expect(titleLayout.additionalExtent).toBeCloseTo(renderedSceneLineHeight * extraLines.length + titleLayout.clearanceExtraExtent, 0);
     expect(initialPlotTop, `${componentType}/${modeId}: initial matrix geometry`).not.toBeNull();
     expect(geometry.plotTop - initialPlotTop)
       .toBeCloseTo(expectedShift, 0);
     expect(geometry.reserve.bottom, `${componentType}/${modeId}: graph-content bottom reserve`)
-      .toBeCloseTo(expectedShift, 0);
+      .toBeCloseTo(titleLayout.additionalExtent, 0);
     expect(geometry.heatmapSceneHeight - initialHeatmapSceneHeight)
       .toBeCloseTo(expectedShift, 0, `${componentType}/${modeId}: SVG scene reserve must equal added rendered line height ${JSON.stringify({ initialHeatmapSceneHeight, expectedShift, geometry })}`);
   }
@@ -332,7 +344,8 @@ async function editAsTwoLines(page, target, componentType, modeId, label, update
 
 async function applyMode(page, component, mode){
   for(const [id, value] of Object.entries(mode.selects || {})){
-    await page.locator(`#${id}`).selectOption(value);
+    if(id === 'lineTableFormat') await selectReplicateMode(page, component, value);
+    else await page.locator(`#${id}`).selectOption(value);
   }
   for(const [id, checked] of Object.entries(mode.checks || {})){
     const control = page.locator(`#${id}`);
@@ -346,15 +359,15 @@ async function applyMode(page, component, mode){
   await expect(graphTitle(page, component.pageId, mode.svgSelector), `${component.type}/${mode.id}: graph title`).toBeAttached();
 }
 
-async function rotate3dGraph(page, component, mode){
-  const svg = page.locator(`#${component.pageId}:not([hidden]) ${mode.svgSelector}`);
+async function rotate3dGraph(page, component, mode, deltaX = 90, deltaY = 35){
+  const svg = page.locator(`#${component.pageId}:not([hidden]) ${mode.svgSelector || '.svgbox svg'}`).first();
   const box = await svg.boundingBox();
   expect(box, `${component.type}/${mode.id}: 3D plot bounds`).toBeTruthy();
   const startX = box.x + box.width / 2;
   const startY = box.y + box.height / 2;
   await page.mouse.move(startX, startY);
   await page.mouse.down();
-  await page.mouse.move(startX + 90, startY + 35, { steps: 8 });
+  await page.mouse.move(startX + deltaX, startY + deltaY, { steps: 8 });
   await page.mouse.up();
   await waitForReady(page, component.type);
 }
@@ -397,7 +410,14 @@ async function runModeGroup(page, component, modes){
             component.type,
             `${mode.id}-${axis.role || `axis-${axis.key}`}`,
             'Axis',
-            target
+            target,
+            { ensureVisible: mode.axisKeys || mode.axes === AXES_3D ? async locator => {
+              for(const [dx,dy] of [[90,35],[90,0],[90,0],[90,-70],[90,0],[90,0]]){
+                if(await locator.isVisible()) break;
+                await rotate3dGraph(page, component, mode, dx, dy);
+              }
+              await expect(locator, `${component.type}/${mode.id}: title visible at a reachable rotation`).toBeVisible();
+            } : undefined }
           );
         }
       });

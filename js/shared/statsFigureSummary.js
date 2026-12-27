@@ -1409,7 +1409,12 @@
       visibility: 'hidden'
     });
     if(!node) return 0;
-    node.textContent = text || '';
+    const value = String(text || '');
+    if(Shared.chartStyle && typeof Shared.chartStyle.setSvgMathText === 'function'){
+      Shared.chartStyle.setSvgMathText(node, value);
+    }else{
+      node.textContent = value;
+    }
     group.appendChild(node);
     let width = 0;
     try{
@@ -1421,7 +1426,12 @@
     }catch(_err){ width = 0; }
     node.remove();
     if(Number.isFinite(width) && width >= 0) return width;
-    return String(text || '').length * fontSize * 0.52;
+    const runs = Shared.chartStyle && typeof Shared.chartStyle.splitPower10Runs === 'function'
+      ? Shared.chartStyle.splitPower10Runs(value)
+      : [{ text: value, superscript: false }];
+    return runs.reduce((total, run) => (
+      total + run.text.length * fontSize * (run.superscript ? 0.52 * 0.75 : 0.52)
+    ), 0);
   }
 
   function wrapText(group, text, maxWidth, fontSize, fontWeight, fontFamily){
@@ -1523,16 +1533,33 @@
     if(!node) return null;
     if(options.section) node.setAttribute('data-stats-summary-section', options.section);
     if(options.rowIndex != null) node.setAttribute('data-stats-summary-row', String(options.rowIndex));
-    (options.lines || ['']).forEach((line, index) => {
-      const tspan = makeSvg('tspan', {
+    const lines = Array.isArray(options.lines) && options.lines.length ? options.lines : [''];
+    const fontSize = Number(options.fontSize) > 0 ? Number(options.fontSize) : 12;
+    const lineHeight = Number(options.lineHeight) > 0 ? Number(options.lineHeight) : fontSize * 1.2;
+    if(Shared.chartStyle && typeof Shared.chartStyle.appendMathTextLines === 'function'){
+      Shared.chartStyle.appendMathTextLines(node, lines, {
         x: options.x,
-        dy: index === 0 ? 0 : options.lineHeight,
-        'data-font-structure-part': '1',
-        'data-font-structure-text': line
+        lineHeightEm: lineHeight / fontSize,
+        partName: '1',
+        ariaLabel: lines.map(line => {
+          if(Shared.chartStyle && typeof Shared.chartStyle.getAccessibleMathText === 'function'){
+            return Shared.chartStyle.getAccessibleMathText(line);
+          }
+          return line;
+        }).join(' ')
       });
-      tspan.textContent = line;
-      node.appendChild(tspan);
-    });
+    }else{
+      lines.forEach((line, index) => {
+        const tspan = makeSvg('tspan', {
+          x: options.x,
+          dy: index === 0 ? 0 : lineHeight,
+          'data-font-structure-part': '1',
+          'data-font-structure-text': line
+        });
+        tspan.textContent = line;
+        node.appendChild(tspan);
+      });
+    }
     group.appendChild(node);
     return markSummaryText(node, options.componentType, options.tabId);
   }
@@ -1812,6 +1839,7 @@
       refineLegendReserve: false,
       allowLegendReserveShrink: false,
       includeCarriedStatsFigureSummary: false,
+      exactContentProjection: svg.dataset.graphContentExactProjection === 'true',
       renderedScaleX: scale.scaleX,
       renderedScaleY: scale.scaleY,
       applyRenderedScaleToSvgDimensions: true
@@ -1844,6 +1872,7 @@
       refineLegendReserve: false,
       allowLegendReserveShrink: false,
       includeCarriedStatsFigureSummary: false,
+      exactContentProjection: svg.dataset.graphContentExactProjection === 'true',
       renderedScaleX: scale.scaleX,
       renderedScaleY: scale.scaleY,
       applyRenderedScaleToSvgDimensions: true
@@ -1852,8 +1881,17 @@
     return true;
   }
 
+  function isGraphHiddenForSvg(svg){
+    if(!svg) return false;
+    if(svg.closest?.('[data-workspace-graph-hidden]')) return true;
+    const component = svg.dataset?.graphFrameComponent || svg.dataset?.cartesianLayoutComponent || '';
+    const tabId = svg.dataset?.graphFrameOwnerTabId || svg.dataset?.cartesianLayoutTabId || '';
+    return !!component && !!tabId
+      && Shared.componentLifecycle?.isGraphHidden?.(component, { tabId }) === true;
+  }
+
   function beginGraphRedraw(svg){
-    if(!svg){
+    if(!svg || isGraphHiddenForSvg(svg)){
       return false;
     }
     const mountedSummary = svg.querySelector?.(`g[${GROUP_ATTR}="1"]`) || null;
@@ -1876,6 +1914,7 @@
         return;
       }
       delete target.dataset.graphContentViewport;
+      delete target.dataset.graphContentExactProjection;
       [
         '--graph-content-viewport-width',
         '--graph-content-rendered-width',
@@ -1918,6 +1957,16 @@
     }
     const entry = reportByTab.get(key) || null;
     const type = resolveComponentType(key, options.componentType || entry?.componentType);
+    if(Shared.componentLifecycle?.isGraphHidden?.(type, { tabId: key }) === true){
+      if(options.reportModel && typeof options.reportModel === 'object'){
+        reportByTab.set(key, {
+          ...(entry || {}),
+          componentType: type,
+          reportModel: clone(options.reportModel)
+        });
+      }
+      return false;
+    }
     // The mounted SVG resolved from the owning tab is authoritative. Callers
     // must not be able to project one tab's summary into another tab's root.
     const svg = resolveSvg(key, type);

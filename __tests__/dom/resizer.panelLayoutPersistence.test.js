@@ -23,7 +23,7 @@ describe('Shared panel resizer layout persistence', () => {
     window.Main = {
       session: {
         markTabUserModified: jest.fn(),
-        captureUserModifiedTabLayout: jest.fn(() => true)
+        captureUserModifiedTabLayout: jest.fn(() => ({ accepted: true, changed: true, layout: {} }))
       }
     };
 

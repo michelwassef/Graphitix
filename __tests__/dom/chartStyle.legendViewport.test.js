@@ -13,6 +13,88 @@ describe('chartStyle legend viewport', () => {
     document.body.innerHTML = '';
     window.Shared = {};
     require('../../js/shared/chartStyle.js');
+    require('../../js/shared/graphPresentationToolbar.js');
+  });
+
+  test('figure dimension editors keep automatic, zero and physical units distinct', () => {
+    const {dimensionField} = window.Shared.chartStyle;
+    const input = document.createElement('input');
+    dimensionField.configure(input,{unit:'pt',min:1});
+    expect(input.title).toContain('72 pt per inch');
+    expect(dimensionField.read(input)).toEqual({valid:true,value:null});
+    input.value='216.125';
+    expect(dimensionField.read(input)).toEqual({valid:true,value:216.125});
+    input.value='1.79e308';
+    expect(dimensionField.read(input).valid).toBe(false);
+    dimensionField.configure(input,{unit:'axis',min:0,positive:true});
+    input.value='0';
+    expect(dimensionField.read(input).valid).toBe(false);
+    dimensionField.configure(input,{unit:'px',min:0});
+    expect(dimensionField.read(input)).toEqual({valid:true,value:0});
+    expect(input.title).toContain('96 px per inch');
+    dimensionField.configure(input,{unit:'bodyPercent',min:0,max:1010000});
+    input.value='1010000';
+    expect(dimensionField.read(input)).toEqual({valid:true,value:1010000});
+    input.value='1010001';
+    expect(dimensionField.read(input).valid).toBe(false);
+  });
+
+  test('ordinary dimension guidance distinguishes transport limits without clipping imported values',()=>{
+    const {dimensionField}=window.Shared.chartStyle;
+    const input=document.createElement('input');
+    dimensionField.configure(input,{unit:'bodyPercent',min:0,max:1010000,transportRange:true,typical:'100% is one dataset width'});
+    expect(input.title).toContain('Representable range (including imported values)');
+    expect(input.title).toContain('Typical editing: 100% is one dataset width');
+    input.value='1010000';
+    expect(dimensionField.read(input)).toEqual({valid:true,value:1010000});
+  });
+
+  test('effective geometry remains a projection, not an authored override or a rounded step base',()=>{
+    const {dimensionField}=window.Shared.chartStyle;
+    const input=document.body.appendChild(document.createElement('input'));
+    dimensionField.configure(input,{unit:'pt',min:1});
+    dimensionField.project(input,{authored:null,effective:216.125});
+    expect(input.value).toBe('');
+    expect(input.placeholder).toMatch(/^Auto/);
+    expect(input.title).toContain('216.125');
+    expect(dimensionField.stepBase(input)).toBe(216.125);
+    input.focus();input.value='216.375';
+    dimensionField.refreshEffective(input,250);
+    expect(input.value).toBe('216.375');
+    expect(dimensionField.read(input).value).toBe(216.375);
+    dimensionField.restore(input);
+    expect(input.value).toBe('');
+    expect(dimensionField.stepBase(input)).toBe(250);
+    dimensionField.project(input,{authored:250,effective:250});
+    expect(input.value).toBe('250');
+    expect(dimensionField.read(input).value).toBe(250);
+    dimensionField.project(input,{mode:'Inherited',effective:12.125});
+    const mirror=document.createElement('input');
+    expect(dimensionField.mirror(mirror,input)).toBe(true);
+    expect(mirror.value).toBe('');
+    expect(mirror.placeholder).toMatch(/^Inherit/);
+    expect(dimensionField.stepBase(mirror)).toBe(12.125);
+  });
+
+  test('hidden occurrence typography is editable by identity and unresolved rows cannot write',()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/datasetPresentation.js');
+    const {graphPresentationToolbar,datasetPresentation}=window.Shared;
+    const id=datasetPresentation.legendOccurrences.key({datasetId:JSON.stringify(['xy-source-dataset-v1','source','raw',[2]])});
+    const host=document.body.appendChild(document.createElement('div'));
+    const entries=[{label:'Same',occurrenceId:id},{label:'Same',occurrenceId:null}];
+    const change=jest.fn(), refresh=jest.fn();
+    graphPresentationToolbar.projectLegendOccurrenceControls(host,entries,{[id]:'absent'},null,()=>{},null,{
+      read:()=>({fontSize:12,fontWeight:'bold'}),change,refresh});
+    const sizes=host.querySelectorAll('[data-legend-font-field="fontSize"]');
+    expect(sizes[0].value).toBe('12');
+    expect(sizes[1].disabled).toBe(true);
+    sizes[0].value='16.5'; sizes[0].dispatchEvent(new Event('change',{bubbles:true}));
+    expect(change).toHaveBeenCalledWith(id,'fontSize',16.5);
+    sizes[1].dispatchEvent(new Event('change',{bubbles:true}));
+    expect(change).toHaveBeenCalledTimes(1);
+    sizes[0].value='-1';sizes[0].dispatchEvent(new Event('change',{bubbles:true}));
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   test('renders both triangle directions in shared legends', () => {
@@ -30,6 +112,96 @@ describe('chartStyle legend viewport', () => {
     expect(paths.map(node => node.getAttribute('fill'))).toEqual(['#00c000', '#ff8000']);
   });
 
+  test('hidden occurrences retain their geometry, absent occurrences omit slots, and unresolved entries retain legacy paint', () => {
+    const { chartStyle } = window.Shared;
+    const entries = ['A','B','C'].map(label=>({label,fill:'#336699'}));
+    const draw = entries => {
+      const layout = chartStyle.computeLegendLayout({entries,fontSize:12});
+      const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+      const group = layout.renderer.draw(svg,{x:0,y:0});
+      return {layout,rows:group ? [...group.querySelectorAll(':scope > text')].map(node=>({text:node.textContent,y:node.getAttribute('y'),index:node.dataset.legendFontIndex})) : []};
+    };
+    const baseline = draw(entries);
+    const hidden = draw(entries.map((entry,i)=>({...entry,membership:i===1?'hidden':'visible'})));
+    expect(hidden.rows).toEqual([baseline.rows[0],baseline.rows[2]]);
+    expect(hidden.layout.renderer.width).toBe(baseline.layout.renderer.width);
+    expect(hidden.layout.renderer.height).toBe(baseline.layout.renderer.height);
+    const absent = draw(entries.map((entry,i)=>({...entry,membership:i===1?'absent':'unresolved'})));
+    expect(absent.rows).toEqual([baseline.rows[0],{...baseline.rows[2],y:baseline.rows[1].y}]);
+    const none = draw(entries.map(entry=>({...entry,membership:'hidden'})));
+    expect(none.rows).toEqual([]);
+    expect(none.layout.renderer.visibleEntryCount).toBe(0);
+    expect(none.layout.legendWidthForMargin).toBe(0);
+  });
+
+  test('ordinary membership controls keep their identity on state updates and refuse unresolved occurrences',()=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/datasetPresentation.js');
+    const {graphPresentationToolbar,datasetPresentation}=window.Shared;
+    const id=datasetPresentation.legendOccurrences.key({datasetId:JSON.stringify(['xy-source-dataset-v1','source','raw',[2]])});
+    const host=document.createElement('div');
+    document.body.append(host);
+    const entries=[{label:'Same',occurrenceId:id},{label:'Same',occurrenceId:null}];
+    const change=jest.fn();
+    graphPresentationToolbar.projectLegendOccurrenceControls(host,entries,null,null,change);
+    const [first,second]=host.querySelectorAll('select');
+    expect(second.disabled).toBe(true);
+    expect(second.value).toBe('unresolved');
+    first.value='hidden';
+    first.dispatchEvent(new Event('change',{bubbles:true}));
+    expect(change).toHaveBeenCalledWith(id,'hidden');
+    graphPresentationToolbar.projectLegendOccurrenceControls(host,entries,{[id]:'hidden'},null,change);
+    expect(host.querySelector('select')).toBe(first);
+    expect(first.value).toBe('hidden');
+    second.dispatchEvent(new Event('change',{bubbles:true}));
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
+  test('physical legend samples use the plotted radii and reserve their painted bounds independently of line length', () => {
+    const { chartStyle } = window.Shared;
+    const entries = [2.88, 14].map((radius, index) => ({
+      label: `Series ${index}`, fill: '#2468ac',
+      swatch: { type: 'line-marker', line: { visible: true, strokeWidth: 1 },
+        marker: { shape: 'circle', radius, strokeWidth: 2 } }
+    }));
+    const renderer = chartStyle.computeLegendLayout({ entries, fontSize: 12,
+      legendLayout: { matchMarkers: true, sampleWidthPx: 20.48, sampleGapPx: 11.52, rowGapPx: 4 } }).renderer;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const group = renderer.draw(svg, { x: 0, y: 0 });
+    const markers = [...group.querySelectorAll('[data-legend-marker]')];
+    const lines = [...group.querySelectorAll('[data-legend-line]')];
+    expect(markers.map(marker => Number(marker.getAttribute('r')))).toEqual([2.88, 14]);
+    expect(lines).toHaveLength(2);
+    for(const line of lines) expect(Number(line.getAttribute('x2')) - Number(line.getAttribute('x1'))).toBeCloseTo(20.48, 10);
+    expect(renderer.swatchWidth).toBe(30);
+    expect(renderer.rowHeight).toBe(34);
+    expect(Number(group.querySelector('text').getAttribute('x'))).toBeCloseTo(41.52);
+    const legacy = chartStyle.computeLegendLayout({ entries, fontSize: 12 }).renderer;
+    const oldGroup = legacy.draw(svg, { x: 0, y: 0 });
+    expect([...oldGroup.querySelectorAll('[data-legend-marker]')].map(marker => Number(marker.getAttribute('r'))))
+      .toEqual([2.94, 2.94]);
+  });
+
+  test('physical row pitch is independent of marker size until painted content needs more space',()=>{
+    const {chartStyle}=window.Shared;
+    const render=radii=>chartStyle.computeLegendLayout({fontSize:12,entries:radii.map((radius,i)=>({label:String(i),
+      swatch:{type:'line-marker',line:{visible:true,strokeWidth:1},marker:{shape:'circle',radius,strokeWidth:0.5}}})),
+      legendLayout:{matchMarkers:true,sampleWidthPx:20.48,sampleGapPx:11.52,rowPitchPx:25.6}}).renderer;
+    for(const radii of [[2.88,2.88,2.88],[9.6,9.6,9.6],[2.88,5.76,9.6]]){
+      const renderer=render(radii);
+      expect(renderer.rowHeight).toBeCloseTo(25.6,8);
+      const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+      const group=renderer.draw(svg,{x:0,y:0});
+      const ys=[...group.querySelectorAll('[data-legend-line]')].map(node=>Number(node.getAttribute('y1')));
+      expect(ys).toHaveLength(3);
+      expect(ys[1]-ys[0]).toBeCloseTo(25.6,8);
+      expect(ys[2]-ys[1]).toBeCloseTo(25.6,8);
+    }
+    expect(render([2.88,16,9.6]).rowHeight).toBeGreaterThanOrEqual(32.5);
+    expect(chartStyle.normalizeLegendLayout({rowGapPx:4,rowPitchPx:25.6})).toEqual({rowPitchPx:25.6});
+    expect(chartStyle.normalizeLegendLayout({rowGapPx:4})).toEqual({rowGapPx:4});
+  });
+
   test.each([['star',9],['asterisk',23]])('renders the %s marker in shared legends', (shape,lines) => {
     const layout = window.Shared.chartStyle.computeLegendLayout({ entries: [
       { label: 'Native star', swatch: { type: 'line-marker', line: { visible: false },
@@ -42,6 +214,23 @@ describe('chartStyle legend viewport', () => {
     expect(star.getAttribute('d').match(/L/g)).toHaveLength(lines);
     expect(star.getAttribute('fill')).toBe('#2468ac');
   });
+
+  test.each([['circle-dot',4,0],['square-dot',2,0],['circle-cross',2,2]])(
+    'keeps the outline and inner mark of %s', (shape,arcs,lines) => {
+      const { chartStyle, symbolGeometry } = window.Shared;
+      const layout = chartStyle.computeLegendLayout({ entries: [
+        { label: shape, shape, fill: 'none', stroke: '#123456', strokeWidth: 1 }
+      ], fontSize: 12 });
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const path = layout.renderer.draw(svg, { x: 0, y: 0 }).querySelector('path').getAttribute('d');
+      expect(path.match(/A/g)).toHaveLength(arcs);
+      expect(path.match(/L/g) || []).toHaveLength(lines);
+      const ctx = { moveTo: jest.fn(), arc: jest.fn(), lineTo: jest.fn(), rect: jest.fn(), closePath: jest.fn() };
+      symbolGeometry.appendCenteredShape(ctx,shape,10,10,6);
+      expect(ctx.arc).toHaveBeenCalledTimes(arcs/2);
+      expect(ctx.lineTo).toHaveBeenCalledTimes(lines);
+      expect(ctx.rect).toHaveBeenCalledTimes(shape === 'square-dot' ? 1 : 0);
+    });
 
   test('adds legend width outside the canonical plot viewport', () => {
     const { chartStyle } = window.Shared;
@@ -86,6 +275,124 @@ describe('chartStyle legend viewport', () => {
       baseWidth: 320, baseHeight: 200, legendWidth: long.legendWidthForMargin
     });
     expect(longViewport.rightWidth).toBeGreaterThan(shortViewport.rightWidth);
+  });
+
+  test('explicit legend wrapping uses owner typography and preserves full labels and authored breaks', () => {
+    const { chartStyle } = window.Shared;
+    const measure = jest.spyOn(chartStyle,'measureText').mockImplementation((text,font) =>
+      String(text).length * (font.includes('20px') ? 10 : 5));
+    const entries = [{label:'Mean reaction time\nSecond line',key:'group:0'},
+      {label:'Indivisible',key:'group:1'}];
+    const options = {entries,fontSize:12,fontStyles:{__legend__:{fontSize:'20px',fontFamily:'Georgia',fontWeight:'bold'}},
+      legendLayout:{labelWidthPx:90,lineSpacingPx:24,rowGapPx:5}};
+    const renderer = chartStyle.computeLegendLayout(options).renderer;
+    expect(renderer.fontSize).toBe(20);
+    expect(renderer.entries[0].label).toBe(entries[0].label);
+    expect(renderer.entries[0].labelLines).toEqual(['Mean','reaction','time','Second','line']);
+    expect(renderer.entries[1].labelLines).toEqual(['Indivisible']);
+    expect(renderer.labelLineSpacing).toBe(24);
+    expect(renderer.rowHeight).toBe(121);
+    expect(measure.mock.calls.some(([,font])=>font==='normal bold 20px Georgia')).toBe(true);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    const group=renderer.draw(svg,{x:0,y:0});
+    const label=group.querySelector('text');
+    expect(label.getAttribute('aria-label')).toBe('Mean reaction time Second line');
+    expect([...label.querySelectorAll('tspan')].map(node=>node.getAttribute('dy'))).toEqual(['0','24','24','24','24']);
+    expect(entries[0].label).toBe('Mean reaction time\nSecond line');
+    const legacy=chartStyle.computeLegendLayout({...options,legendLayout:null}).renderer;
+    expect(legacy.fontSize).toBe(12);
+    expect(legacy.entries[0].labelLines).toEqual(['Mean reaction time','Second line']);
+    expect(chartStyle.normalizeLegendLayout({labelWidthPx:0,lineSpacingPx:''})).toBeNull();
+    expect(chartStyle.normalizeLegendLayout({labelWidthPx:'90',lineSpacingPx:'24'})).toEqual({labelWidthPx:90,lineSpacingPx:24});
+    measure.mockRestore();
+  });
+
+  test('explicit legend layout uses selection font before collection and graph fonts', () => {
+    const { chartStyle } = window.Shared;
+    const measure = jest.spyOn(chartStyle, 'measureText').mockImplementation((text, font) =>
+      String(text).length * (font.includes('30px') ? 10 : 5));
+    const options = {
+      entries: [{ label: 'Alpha beta gamma' }, { label: 'Alpha beta gamma' }],
+      fontSize: 12,
+      fontStyles: {
+        __graph__: { fontSize: '10px', fontFamily: 'Arial' },
+        __legend__: { fontSize: '15px' },
+        'legend-0': { fontSize: '30px', fontFamily: 'Georgia', fontWeight: 'bold' }
+      },
+      legendLayout: { labelWidthPx: 110, rowGapPx: 5 }
+    };
+    const renderer = chartStyle.computeLegendLayout(options).renderer;
+    expect(renderer.entries.map(entry => entry.labelLines)).toEqual([
+      ['Alpha beta', 'gamma'], ['Alpha beta gamma']
+    ]);
+    expect(renderer.entries.map(entry => entry.labelLineSpacing)).toEqual([36, 18]);
+    expect(renderer.rowHeight).toBe(71);
+    expect(measure.mock.calls.some(([,font]) => font === 'normal bold 30px Georgia')).toBe(true);
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const group = renderer.draw(svg, { x: 0, y: 0 });
+    expect([...group.querySelectorAll('text:first-of-type tspan')].map(node => node.getAttribute('dy')))
+      .toEqual(['0', '36']);
+    const legacy = chartStyle.computeLegendLayout({ ...options, legendLayout: null }).renderer;
+    expect(legacy.entries.map(entry => entry.labelLines)).toEqual([
+      ['Alpha beta gamma'], ['Alpha beta gamma']
+    ]);
+    expect(legacy.rowHeight).toBe(16);
+    measure.mockRestore();
+  });
+
+  test('wrapped rich text uses authored run widths and heights at canonical source offsets', () => {
+    require('../../js/vendor.js');
+    require('../../js/shared/fontControls.js');
+    const { chartStyle,fontControls } = window.Shared;
+    const measure = jest.spyOn(chartStyle,'measureText').mockImplementation((text,font)=>
+      String(text).length*(font.includes('30px') ? 15 : 5));
+    const text='Alpha  beta gamma';
+    const styles={'legend-0':{fontSize:'10px',inlineSegments:[{start:7,end:11,
+      style:{fontFamily:'Georgia',fontSize:'30px',fontWeight:'700'}}]}};
+    const renderer=chartStyle.computeLegendLayout({entries:[{label:text},{label:'Peer'}],fontSize:10,
+      fontStyles:styles,legendLayout:{labelWidthPx:75,rowGapPx:5}}).renderer;
+    expect(renderer.entries[0].labelRanges).toEqual([{text:'Alpha',start:0},{text:'beta',start:7},{text:'gamma',start:12}]);
+    expect(renderer.entries[0].labelWidth).toBe(60);
+    expect(renderer.entries[0].labelLineSpacing).toBe(36);
+    expect(renderer.rowHeight).toBe(107);
+    expect(measure.mock.calls.some(([value,font])=>value==='beta'&&font==='normal 700 30px Georgia')).toBe(true);
+    expect(fontControls.resolveInlineTextRuns('beta',styles['legend-0'].inlineSegments,7))
+      .toEqual([{text:'beta',style:{fontFamily:'Georgia',fontSize:'30px',fontWeight:'700'}}]);
+    // Overlapping imported segments follow the established last-range
+    // precedence without duplicating any character.
+    const runs=fontControls.resolveInlineTextRuns('abcdef',[
+      {start:0,end:5,style:{fontWeight:'700'}},{start:2,end:6,style:{fontSize:'24px'}}
+    ]);
+    expect(runs.map(run=>run.text).join('')).toBe('abcdef');
+    expect(runs.filter(run=>run.style?.fontSize).map(run=>run.text).join('')).toBe('cdef');
+    measure.mockRestore();
+  });
+
+  test('scripted lines reserve measured baseline extents without replacing explicit pitch', () => {
+    require('../../js/vendor.js');
+    require('../../js/shared/fontControls.js');
+    const { chartStyle, fontControls } = window.Shared;
+    const width = jest.spyOn(chartStyle,'measureText').mockImplementation(text=>String(text).length*10);
+    const bounds = jest.spyOn(fontControls,'measureInlineLineBounds').mockReturnValue([
+      {top:-2,bottom:22}, {top:-26,bottom:-2}
+    ]);
+    const options = {entries:[{label:'down up'}],fontSize:12,
+      fontStyles:{'legend-0':{fontSize:'12px',inlineSegments:[
+        {start:0,end:4,style:{fontSize:'200%',baselineShift:'sub'}},
+        {start:5,end:7,style:{fontSize:'2em',baselineShift:'super'}}]}},
+      legendLayout:{labelWidthPx:45,rowGapPx:5}};
+    const automatic = chartStyle.computeLegendLayout(options).renderer;
+    const entry = automatic.entries[0];
+    expect(entry.labelRanges).toEqual([{text:'down',start:0},{text:'up',start:5}]);
+    expect(entry.labelLineSpacing).toBeCloseTo(52.8);
+    expect(entry.labelFirstLineOffset).toBeCloseTo(-24.4);
+    expect(automatic.rowHeight).toBeCloseTo(81.8);
+    expect(bounds).toHaveBeenCalledWith(entry.labelRanges,expect.objectContaining({fontSizePx:12}));
+    const manual = chartStyle.computeLegendLayout({...options,legendLayout:{...options.legendLayout,lineSpacingPx:18}}).renderer;
+    expect(manual.entries[0].labelLineSpacing).toBe(18);
+    expect(manual.entries[0].labelContentHeight).toBe(42);
+    bounds.mockRestore();
+    width.mockRestore();
   });
 
   test('measures overflow in canonical SVG units and restores the display transform', () => {
@@ -169,6 +476,75 @@ describe('chartStyle legend viewport', () => {
     expect(svgBox.dataset.graphContentEnvelope).toBeUndefined();
     expect(svgBox.style.getPropertyValue('--graph-content-extra-bottom')).toBe('');
     expect(plot.dataset.graphContentViewport).toBeUndefined();
+  });
+
+  test('settling a staged candidate cannot change the committed plot viewport', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const old = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const candidate = document.createElementNS(old.namespaceURI, 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(old);
+    document.body.appendChild(svgBox);
+    chartStyle.stageGraphContentViewport({ svgBox, plot, svg: old,
+      baseWidth: 100, baseHeight: 100, rightWidth: 40 }).commit();
+    const before = [svgBox.outerHTML, plot.getAttribute('style'), old.outerHTML];
+    plot.appendChild(candidate);
+    candidate.dataset.graphFramePublication = 'staged';
+    candidate.getBBox = jest.fn(() => ({ x: -10, y: 0, width: 180, height: 125 }));
+    const viewport = chartStyle.stageGraphContentViewport({ svgBox, plot, svg: candidate,
+      baseWidth: 100, baseHeight: 100, settleContentBounds: true });
+    expect(viewport.measure().rightWidth).toBe(70);
+    expect(plot.getAttribute('style')).toBe(before[1]);
+    expect(old.outerHTML).toBe(before[2]);
+    candidate.remove();
+    expect(svgBox.outerHTML).toBe(before[0]);
+  });
+
+  test('prepared viewport publishes its final candidate once without remeasurement', () => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const old = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const candidate = document.createElementNS(old.namespaceURI, 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(old);
+    chartStyle.stageGraphContentViewport({ svgBox, plot, svg: old,
+      baseWidth: 100, baseHeight: 100, rightWidth: 40 }).commit();
+    plot.appendChild(candidate);
+    candidate.dataset.graphFramePublication = 'staged';
+    candidate.getBBox = jest.fn(() => ({ x: -10, y: 0, width: 180, height: 125 }));
+    const projection = chartStyle.stageGraphContentViewport({ svgBox, plot, svg: candidate,
+      baseWidth: 100, baseHeight: 100, settleContentBounds: true });
+    const before = svgBox.outerHTML;
+    const oldStyle = plot.style.cssText;
+    const boxStyle = svgBox.style.cssText;
+    const plan = { userFrame: { width: 100, height: 100 }, contentEnvelope: {
+      minX: 0, minY: 0, maxX: 160, maxY: 100,
+      extensionLeft: 0, extensionTop: 0, extensionRight: 60, extensionBottom: 0
+    } };
+    const receipt = projection.prepare(plan);
+    expect(receipt.viewport).toMatchObject({ leftWidth: 10, rightWidth: 70, bottomHeight: 25 });
+    expect(Object.isFrozen(receipt.viewport)).toBe(true);
+    expect(projection.prepare(plan)).toBe(receipt);
+    expect(projection.prepare({ ...plan })).toBeNull();
+    expect(plot.style.cssText).toBe(oldStyle);
+    expect(svgBox.style.cssText).toBe(boxStyle);
+    expect(svgBox.outerHTML).not.toBe(before); // candidate alone has been prepared
+    const preparedHtml = svgBox.outerHTML;
+    expect(projection.publish({ ...receipt })).toBe(false);
+    expect(svgBox.outerHTML).toBe(preparedHtml);
+    const measurements = candidate.getBBox.mock.calls.length;
+    old.remove();
+    candidate.dataset.graphFramePublication = 'committed';
+    expect(projection.publish(receipt)).toBe(true);
+    expect(plot.style.getPropertyValue('--graph-content-viewport-width')).toBe('170px');
+    expect(plot.style.getPropertyValue('--graph-content-viewport-height')).toBe('125px');
+    expect(svgBox.style.getPropertyValue('--graph-content-extra-left')).toBe('10px');
+    expect(candidate.getAttribute('viewBox')).toBe('-10 0 180 125');
+    expect(projection.publish(receipt)).toBe(true);
+    expect(candidate.getBBox.mock.calls.length).toBe(measurements);
   });
 
   test('multiline settlement keeps legend edge padding and removes temporary bottom overgrowth', () => {
@@ -343,6 +719,7 @@ describe('chartStyle legend viewport', () => {
   }) => {
     const { chartStyle } = window.Shared;
     const svgBox = document.createElement('div');
+    svgBox.className = 'svgbox';
     svgBox.dataset.resizerZoomLevel = '2';
     const plot = document.createElement('div');
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -363,6 +740,13 @@ describe('chartStyle legend viewport', () => {
     expect((400 / width) / (200 / height)).toBeCloseTo(targetRatio, 6);
     expect(Number(svg.dataset.graphContentRenderedScaleX)).toBeCloseTo(400 / (2 * width), 3);
     expect(Number(svg.dataset.graphContentRenderedScaleY)).toBeCloseTo(200 / (2 * height), 3);
+    expect(svg.dataset.graphContentExactProjection).toBe('true');
+    expect(svg.style.getPropertyValue('--graph-content-rendered-width')).toBe('400px');
+    expect(svg.style.getPropertyValue('--graph-content-rendered-height')).toBe('200px');
+    chartStyle.rehydrateGraphContentViewports(svg);
+    expect(svg.dataset.graphContentExactProjection).toBe('true');
+    expect(svg.style.getPropertyValue('--graph-content-rendered-width')).toBe('400px');
+    expect(svg.style.getPropertyValue('--graph-content-rendered-height')).toBe('200px');
     expect(Number(svg.dataset.graphContentReserveLeft) + Number(svg.dataset.graphContentReserveRight))
       .toBeCloseTo(width - 100, 3);
     expect(Number(svg.dataset.graphContentReserveTop) + Number(svg.dataset.graphContentReserveBottom))
@@ -538,6 +922,24 @@ describe('chartStyle legend viewport', () => {
     expect(svg.getBBox).toHaveBeenCalled();
     expect(svg.querySelector('g[data-graph-viewport-exclude="1"]')).toBe(clipped);
     expect(svg.getAttribute('viewBox')).toBe('0 0 640 120');
+  });
+
+  test.each([['butt', '-2 0 102 100'], ['square', '-2 -2 102 104']])('includes %s presentation stroke ink in the viewport', (cap, expected) => {
+    const svgBox = document.createElement('div');
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.style.visibility = 'hidden'; // Candidate graph before publication.
+    svg.innerHTML = `<g data-presentation-part="frame-extras"><line x1="5" y1="0" x2="5" y2="100" style="stroke:black;stroke-width:4px;stroke-linecap:${cap};visibility:hidden"/></g>`;
+    document.body.appendChild(svgBox);
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    svg.getBBox = () => ({x:0,y:0,width:100,height:100});
+    const matrix = {a:1,b:0,c:0,d:1,e:-5,f:0};
+    svg.getScreenCTM = () => ({inverse:()=>({multiply:()=>matrix})});
+    svg.querySelector('line').getScreenCTM = () => matrix;
+    const projection = window.Shared.chartStyle.stageGraphContentViewport({svgBox,plot,svg,baseWidth:100,baseHeight:100});
+    expect(projection.commit()).toBe(true);
+    expect(svg.getAttribute('viewBox')).toBe(expected);
   });
 
   test('preserves a carried statistical summary envelope during frame staging', () => {
@@ -756,6 +1158,27 @@ describe('chartStyle legend viewport', () => {
     expect(layeredPlot.dataset.graphContentViewport).toBeUndefined();
     expect(svgBox.dataset.graphContentEnvelope).toBe('true');
     expect(svgBox.style.getPropertyValue('--graph-content-extra-right')).toBe('180px');
+  });
+
+  test.each([1, 0.873642])('restores exact fractional viewport slots at scale %s', renderedScale => {
+    const { chartStyle } = window.Shared;
+    const svgBox = document.createElement('div');
+    svgBox.className = 'svgbox';
+    const plot = document.createElement('div');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svgBox.appendChild(plot);
+    plot.appendChild(svg);
+    chartStyle.stageGraphContentViewport({
+      svgBox, plot, svg, baseWidth: 366, baseHeight: 284,
+      contentBounds: {minX:-17.7967,minY:-1.1237,maxX:489.3907,maxY:289.7707},
+      renderedScale, refineContentBounds:false, refineTitleBounds:false
+    }).commit();
+    const capture = () => ({viewBox:svg.getAttribute('viewBox'),svg:svg.style.cssText,
+      plot:plot.style.cssText,box:svgBox.style.cssText,data:{...svg.dataset}});
+    const expected = capture();
+    svg.style.cssText = plot.style.cssText = svgBox.style.cssText = '';
+    expect(chartStyle.rehydrateGraphContentViewports(plot)).toBe(1);
+    expect(capture()).toEqual(expected);
   });
 
   test.each([0, 24])('restores a settled 2D envelope without remeasuring cached glyphs (carried reserve %s)', carriedReserve => {
@@ -1184,6 +1607,21 @@ describe('chartStyle legend viewport', () => {
     expect(new Set(textX).size).toBe(layout.renderer.columnCount);
     const columnSizes = Array.from(new Set(textX)).map(x => textX.filter(value => value === x).length);
     expect(Math.max(...columnSizes) - Math.min(...columnSizes)).toBeLessThanOrEqual(1);
+  });
+
+  test('ordered scale legends retain their vertical order and width across graph resizing', () => {
+    const { chartStyle } = window.Shared;
+    const entries = ['High density', 'Medium', 'Low density'].map(label => ({ label }));
+    const layouts = [284, 147, 145, 110].map(viewportHeight => chartStyle.computeLegendLayout({
+      entries, fontSize: 16, viewportHeight, orderedScale: true
+    }));
+    for(const layout of layouts){
+      expect(layout.renderer.columnCount).toBe(1);
+      expect(layout.legendWidthForMargin).toBe(layouts[0].legendWidthForMargin);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      const group = layout.renderer.draw(svg, { x: 0, y: 0 });
+      expect(Array.from(group.querySelectorAll('text'), node => node.textContent)).toEqual(entries.map(entry => entry.label));
+    }
   });
 
   test('keeps a short-frame legend vertical instead of expanding sideways', () => {

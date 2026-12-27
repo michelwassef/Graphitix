@@ -176,6 +176,7 @@ test('Box formula assist popups close when their same-type workspace owner deact
     await window.Main.tabs.activateTab(tabId, { reason: 'e2e-box-formula-assist-owner-restore' });
   }, firstTabId);
   await waitForComponentOwnerReady(page, 'box', {
+    expectedTabId: firstTabId,
     requireMountedRoot: true,
     requireIdle: true,
     timeout: 60_000
@@ -211,6 +212,7 @@ test('Box formula assist popups close when their same-type workspace owner deact
     await window.Main.tabs.activateTab(tabId, { reason: 'e2e-box-formula-assist-owner-deactivate' });
   }, secondTabId);
   await waitForComponentOwnerReady(page, 'box', {
+    expectedTabId: secondTabId,
     requireMountedRoot: true,
     requireIdle: true,
     timeout: 60_000
@@ -225,16 +227,21 @@ test('Box formula assist popups close when their same-type workspace owner deact
   }, target.bodyRow);
   await expect(editor).toBeVisible();
   await editor.fill('=SUM(');
-  const tooltip = page.getByRole('tooltip');
+  // Formula assist roots are allocated per editor and retained while hidden.
+  const visibleTooltips = page.locator('.hot-formula-fn-tooltip[role="tooltip"]:not([hidden])');
+  await expect(visibleTooltips).toHaveCount(1);
+  const tooltip = visibleTooltips;
   await expect(tooltip).toBeVisible();
   await expect(tooltip).toHaveAttribute('role', 'tooltip');
   const tooltipId = await tooltip.getAttribute('id');
+  expect(tooltipId).toBeTruthy();
   expect((await editor.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(tooltipId);
 
   await page.evaluate(async tabId => {
     await window.Main.tabs.activateTab(tabId, { reason: 'e2e-box-formula-tooltip-owner-deactivate' });
-  }, secondTabId);
+  }, firstTabId);
   await waitForComponentOwnerReady(page, 'box', {
+    expectedTabId: firstTabId,
     requireMountedRoot: true,
     requireIdle: true,
     timeout: 60_000
@@ -243,8 +250,9 @@ test('Box formula assist popups close when their same-type workspace owner deact
 
   await page.evaluate(async tabId => {
     await window.Main.tabs.activateTab(tabId, { reason: 'e2e-box-formula-tooltip-owner-return' });
-  }, firstTabId);
+  }, secondTabId);
   await waitForComponentOwnerReady(page, 'box', {
+    expectedTabId: secondTabId,
     requireMountedRoot: true,
     requireIdle: true,
     timeout: 60_000

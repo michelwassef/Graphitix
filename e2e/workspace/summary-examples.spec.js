@@ -37,7 +37,8 @@ for(const [type,layout,center,uncertainty] of cases){
     const ready=()=>waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true});
     await ready();
     const before=await ownerSnapshot(page);
-    const button=page.locator('#'+type+'LoadExample');
+    const root=page.locator(`#${type}Page[data-workspace-tab-id="${id}"]`);
+    const button=root.locator('[data-plot-example-action]');
     await expect(button).toBeVisible();
     await button.click();
     await ready();

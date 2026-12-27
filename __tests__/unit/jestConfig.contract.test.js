@@ -31,6 +31,6 @@ describe('Jest project boundaries', () => {
     expect(domUnit.testEnvironment).toBe('jsdom');
     expect(domUnit.setupFiles).toEqual(['<rootDir>/__tests__/setup/domGlobals.js']);
     expect(domUnit.setupFilesAfterEnv).toEqual(['<rootDir>/__tests__/setup/domAfterEnv.js']);
-    expect(domUnit.testMatch).toContain('**/__tests__/dom/**/*.test.js');
+    expect(domUnit.testMatch).toContain('<rootDir>/__tests__/dom/**/*.test.js');
   });
 });

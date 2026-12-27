@@ -30,6 +30,26 @@ describe('Pie cancelled draw ownership', () => {
     await flush();
   });
 
+  test('Pie cache capture refuses an unpublished populated plot without initiating a draw', async () => {
+    const pie = window.Components.pie;
+    const tab = window.Main.session.getActiveTab();
+    const shared = window.Shared;
+    const cursor = shared.componentLifecycle.getLifecycleEventCursor();
+    document.querySelector('#piePage:not([hidden]) #pieLoadExample').click();
+    await shared.componentLifecycle.waitForLifecycleEvent({ componentKey: 'pie', tabId: tab.id,
+      action: 'draw-settled', afterCursor: cursor, predicate: event => event.details?.publication?.accepted === true });
+    const plot = document.querySelector('#piePage:not([hidden]) #piePlot');
+    expect(plot.querySelector('svg')).toBeTruthy();
+    plot.replaceChildren();
+    const createExecution = jest.spyOn(shared.jobs, 'createExecutionContext');
+    try {
+      expect(pie.captureRenderCache({ tabId: tab.id })).toBeNull();
+      await flush(4);
+      expect(createExecution).not.toHaveBeenCalled();
+      expect(plot.childElementCount).toBe(0);
+    } finally { createExecution.mockRestore(); }
+  });
+
   test('a cancelled delayed draw settles as cancelled', async () => {
     const pie = window.Components.pie;
     const shared = window.Shared;
@@ -89,6 +109,15 @@ describe('Pie cancelled draw ownership', () => {
       releaseCheckpoint();
       const [event] = await Promise.all([settled, draw]);
       expect(event.phase).toBe('cancelled');
+      expect(event.details.publication.accepted).toBe(false);
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tab)).toBe(false);
+      shared.jobs.createExecutionContext = originalCreateExecutionContext;
+      const recoveryCursor = shared.componentLifecycle.getLifecycleEventCursor();
+      expect(await pie.draw({ tabId: tab.id, reason: 'pie-direct-recovery' })).toBe(true);
+      const recovered = await shared.componentLifecycle.waitForLifecycleEvent({ componentKey: 'pie', tabId: tab.id,
+        action: 'draw-settled', afterCursor: recoveryCursor, predicate: event => event.reason === 'pie-direct-recovery' });
+      expect(recovered.details.publication).toMatchObject({ current: true, accepted: true });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tab)).toBe(true);
     } finally {
       releaseCheckpoint();
       shared.jobs.createExecutionContext = originalCreateExecutionContext;
@@ -189,8 +218,22 @@ describe('Pie cancelled draw ownership', () => {
       const event = await settled;
 
       expect(event.phase).toBe('cancelled');
+      expect(event.details.publication).toMatchObject({ current: false, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       expect(JSON.stringify(tabA.payload || null)).toBe(ownerABefore.payload);
-      expect(JSON.stringify(sessionA.state)).toBe(ownerABefore.state);
+      // The edited table cell legitimately advances derived context signatures even
+      // when the delayed draw publication itself is cancelled. Published results,
+      // payload, table and sibling B must stay unchanged.
+      const stableState = value => {
+        const clone = JSON.parse(JSON.stringify(value));
+        delete clone.columnSignature;
+        if (clone.stats) {
+          delete clone.stats.contextSignature;
+        }
+        return JSON.stringify(clone);
+      };
+      expect(stableState(sessionA.state)).toBe(stableState(JSON.parse(ownerABefore.state)));
+      expect(sessionA.state.columnSignature).not.toBe(JSON.parse(ownerABefore.state).columnSignature);
       expect(JSON.stringify(hotA.getData?.() || [])).toBe(ownerABefore.table);
       expect(JSON.stringify(tabB.payload || null)).toBe(ownerBBefore.payload);
       expect(JSON.stringify(sessionB.state)).toBe(ownerBBefore.state);

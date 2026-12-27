@@ -251,21 +251,35 @@ describe('Scatter internal architecture contract', () => {
   });
 
   test('successful statistics computation commits the durable model before runtime capture and persistence', () => {
-    const commit = functionSource(scatter, 'commitScatterComputedStats');
+    const prepare = functionSource(scatter, 'prepareScatterComputedStats');
+    const persist = functionSource(scatter, 'persistScatterDerivedStatsToOwnerPayload');
     const compute = functionSource(scatter, 'handleScatterStatsComputeClick');
-    const cache = functionSource(scatter, 'cacheScatterStats');
-    expect(commit).toBeTruthy();
+    const cache = functionSource(scatter, 'writeScatterStatsCache');
+    expect(prepare).toBeTruthy();
+    expect(persist).toBeTruthy();
     expect(compute).toBeTruthy();
     expect(cache).toBeTruthy();
-    expect(commit).toContain('setScatterSessionStatsState(ownerSession');
-    expect(commit).toContain("reason: 'missing-precomputed-stats'");
-    expect(compute).toContain('.then(computed =>');
-    expect(compute).toContain('if(computed !== true)');
-    expect(compute).toContain('commitScatterComputedStats(statsSession, context');
-    expect(compute).toContain('clearScatterStatsComputationRuntime(statsSession, context, sessionMeta, { force: true });');
-    expect(compute.indexOf('commitScatterComputedStats(statsSession, context')).toBeLessThan(
-      compute.indexOf('rememberScatterOwnedRuntimeRecord(')
+    expect(prepare).toContain('if(!isScatterStatsContextCurrent(ownerSession, context))');
+    expect(prepare).toContain("reason: 'missing-precomputed-stats'");
+    expect(prepare).not.toContain('setScatterSessionStatsState');
+    expect(persist).toContain('!receipt || receipt.tab.id !== owner.tabId');
+    expect(persist).toContain('global.Main.session.publishDerivedTabPayload(receipt, {');
+    expect(persist).toContain('installAcceptedOwner:options.installAcceptedOwner');
+    expect(compute).toContain('.then(async computed =>');
+    expect(compute).toContain('if(!computed)');
+    expect(compute).toContain('const committedStats = prepareScatterComputedStats(statsSession, context, computed');
+    expect(compute).toContain('if(!committedStats)');
+    expect(compute).toContain("persistScatterDerivedStatsToOwnerPayload(statsSession, publicationOwner, committedStats, 'scatter-stats-compute-finished'");
+    expect(compute).toContain('installAcceptedOwner(){');
+    expect(compute).toContain("setScatterSessionStatsState(statsSession,committedStats,{reason:'scatter-stats-compute-finished'});");
+    expect(compute).toContain('clearScatterStatsComputationRuntime(statsSession,context,sessionMeta,{force:true});');
+    expect(compute.indexOf('prepareScatterComputedStats(statsSession, context, computed')).toBeLessThan(
+      compute.indexOf('persistScatterDerivedStatsToOwnerPayload(statsSession, publicationOwner, committedStats')
     );
+    expect(compute.indexOf('persistScatterDerivedStatsToOwnerPayload(statsSession, publicationOwner, committedStats')).toBeLessThan(
+      compute.indexOf('clearScatterStatsComputationRuntime(statsSession, context, sessionMeta, { force: true });')
+    );
+    expect(cache).toContain('resolveScatterStatsCacheTabId(context)');
     expect(cache).not.toContain('scatterState.statsContext = context');
   });
 

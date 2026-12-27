@@ -58,7 +58,7 @@ module.exports = {
         doNotFake: ['requestAnimationFrame', 'cancelAnimationFrame']
       },
       testMatch: [
-        '**/__tests__/dom/**/*.test.js',
+        '<rootDir>/__tests__/dom/**/*.test.js',
         ...DOM_UNIT_TESTS.map(file => `<rootDir>/${file}`)
       ],
       testPathIgnorePatterns: ['<rootDir>/.claude/worktrees/']
@@ -76,7 +76,7 @@ module.exports = {
       fakeTimers: {
         doNotFake: ['requestAnimationFrame', 'cancelAnimationFrame']
       },
-      testMatch: ['**/__tests__/**/*.test.js'],
+      testMatch: ['<rootDir>/__tests__/**/*.test.js'],
       testPathIgnorePatterns: [
         '<rootDir>/.claude/worktrees/',
         '<rootDir>/__tests__/workers/',
@@ -93,7 +93,7 @@ module.exports = {
       // No afterEnv means no index.html load before every test.
       displayName: 'workers',
       testEnvironment: 'node',
-      testMatch: ['**/__tests__/workers/**/*.test.js'],
+      testMatch: ['<rootDir>/__tests__/workers/**/*.test.js'],
       testPathIgnorePatterns: ['<rootDir>/.claude/worktrees/']
     }
   ],

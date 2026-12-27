@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { expectToothGrowthTukeyReport } = require('../helpers/boxTukeyReport');
 const {
   buildWorkspaceArchive,
   openWorkspaceArchiveBuffer,
@@ -252,7 +253,8 @@ test('figure-summary toggle is serialized and projected after file reopen and re
   expect(exported.hasExplicitY).toBe(true);
   expect(exported.hasParentDy).toBe(false);
   expect(exported.hasSummaryDataAttributes).toBe(false);
-  expect(exported.text).toContain('statistic = q = 15.81');
+  expect(exported.text.replace(/\s+/g,'')).toContain('15comparisonsevaluated;individualresultsinthecompletestatisticalreport.');
+  await expectToothGrowthTukeyReport(page);
   expect(exported.text).not.toContain('unavailable (invalid probability)');
 
   const manual = await captureArchivePayload(page, 'document-snapshot');
@@ -268,7 +270,9 @@ test('figure-summary toggle is serialized and projected after file reopen and re
   await expect(page.locator('#boxPage:not([hidden])')).toBeVisible({ timeout:45_000 });
   await expect(page.locator('.workspace-page:not([hidden]) .stats-figure-summary-checkbox').last()).toBeChecked({ timeout:30_000 });
   await expect(page.locator('#boxPlot svg g[data-stats-figure-summary="1"]')).toHaveCount(1, { timeout:30_000 });
-  await expect(page.locator('#boxPlot svg g[data-stats-figure-summary="1"]')).toContainText('statistic = q = 15.81');
+  const reopenedSummary = await page.locator('#boxPlot svg g[data-stats-figure-summary="1"]').textContent();
+  expect(reopenedSummary.replace(/\s+/g,'')).toContain('15comparisonsevaluated;individualresultsinthecompletestatisticalreport.');
+  await expectToothGrowthTukeyReport(page);
   await expect(page.locator('#boxPlot svg g[data-stats-figure-summary="1"]')).not.toContainText('unavailable (invalid probability)');
   expect(issues.critical).toEqual([]);
 });

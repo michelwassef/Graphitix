@@ -465,6 +465,8 @@ test('PCA axis toolbar changes physical X and Y lengths without breaking metric 
   await installLocalCdnOverrides(page);
   await openPcaExample(page);
 
+  await page.locator('#pcaPage:not([hidden])')
+    .getByRole('button', { name: 'View graph at actual size', exact: true }).click();
   const initial = await readRenderedMetric(page);
   expectMetric(initial, 'axis-toolbar initial', { equalAxisLengths: true });
 

@@ -60,6 +60,100 @@ async function settings(page) {
   });
 }
 
+test('Histogram scientific settings and advisor share atomic owner acceptance and history', async ({page}) => {
+  test.setTimeout(150000);
+  await open(page);
+  const ready=()=>waitForComponentOwnerReady(page,'hist',{requireMountedRoot:true,requireIdle:true});
+  const mode=page.locator('#histPage:not([hidden]) #histStatsDiagnosticsMode');
+  const read=()=>page.evaluate(()=>{
+    const tab=Main.session.getActiveTab(),owner=Components.hist.__testHooks.getSession(tab.id);
+    return {settings:{diagnosticsMode:tab.payload.config.stats.diagnosticsMode,comparisonMode:tab.payload.config.stats.comparisonMode},
+      runtime:owner.state.statsSettings,analysis:owner.results.analysisModel,stats:tab.payload.config.stats,
+      advisor:owner.advisor,data:tab.payload.data,revision:tab.userRevision,history:Shared.undoManager.getTabHistoryInfo(tab.id)};
+  });
+  const refuse=async gesture=>{
+    await page.evaluate(()=>{
+      const session=Main.session,tab=session.getActiveTab(),commit=session.commitTabPayload;
+      let attempts=0;
+      session.commitTabPayload=function(owner,payload,meta){
+        if(owner===tab&&meta?.scientificSettings){attempts++;return false;}
+        return commit.call(this,owner,payload,meta);
+      };
+      window.restoreHistScientificCommit=()=>{
+        session.commitTabPayload=commit;
+        delete window.restoreHistScientificCommit;
+        return attempts;
+      };
+    });
+    let attempts;
+    try {await gesture();}
+    finally {attempts=await page.evaluate(()=>window.restoreHistScientificCommit());}
+    expect(attempts).toBe(1);
+  };
+  await mode.selectOption('normal-vs-lognormal');
+  await ready();
+  await page.locator('#histPage:not([hidden]) #histComputeStats').click();
+  await expect(page.locator('#histPage:not([hidden]) #histStatsStatus')).toContainText(/up to date|calculated for the current/i);
+  await ready();
+  const before=await read();
+  expect(before.analysis).toBeTruthy();
+  expect(before.runtime).toEqual(before.settings);
+  await refuse(()=>mode.selectOption('normal-fit'));
+  await ready();
+  expect(await read()).toEqual(before);
+  await expect(mode).toHaveValue('normal-vs-lognormal');
+  await mode.selectOption('normal-fit');
+  await ready();
+  const accepted=await read();
+  expect(accepted.settings.diagnosticsMode).toBe('normal-fit');
+  expect(accepted.runtime).toEqual(accepted.settings);
+  expect(accepted.analysis).toBeNull();
+  expect(accepted.stats.analysisModel).toBeNull();
+  expect(accepted.data).toEqual(before.data);
+  expect(accepted.revision).toBe(before.revision+1);
+  expect(accepted.history.stackLength).toBe(before.history.stackLength+1);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await ready();
+  expect((await read()).settings).toEqual(before.settings);
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  await ready();
+  expect((await read()).settings).toEqual(accepted.settings);
+  await mode.selectOption('off');
+  await ready();
+  await toggle(page).click();
+  await chooseFit(page);
+  await ready();
+  const advisorBefore=await read();
+  await expect(apply(page)).toBeEnabled();
+  await refuse(()=>apply(page).click());
+  await ready();
+  expect(await read()).toEqual(advisorBefore);
+  await apply(page).click();
+  await ready();
+  const advisorAfter=await read();
+  expect(advisorAfter.settings.diagnosticsMode).toBe('normal-fit');
+  expect(advisorAfter.runtime).toEqual(advisorAfter.settings);
+  expect(advisorAfter.advisor).toEqual(advisorBefore.advisor);
+  expect(advisorAfter.revision).toBe(advisorBefore.revision+1);
+  expect(advisorAfter.history.stackLength).toBe(advisorBefore.history.stackLength+1);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await ready();
+  expect((await read()).settings).toEqual(advisorBefore.settings);
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  await ready();
+  expect((await read()).settings).toEqual(advisorAfter.settings);
+  await page.locator('#histPage:not([hidden]) #histComputeStats').click();
+  await expect(page.locator('#histPage:not([hidden]) #histStatsStatus')).toContainText(/up to date|calculated for the current/i);
+  await ready();
+  const final=await read();
+  const archive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'save',policyMode:'manual-save'});
+  await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{componentType:'hist'});
+  await waitForDocumentOpenComplete(page);
+  await ready();
+  const reopened=await read();
+  for(const key of ['settings','runtime','analysis','stats','advisor','data']) expect(reopened[key]).toEqual(final[key]);
+});
+
 async function installHeldHistStatisticsWorker(page) {
   await page.evaluate(() => {
     const workers = window.Shared.Workers;
@@ -172,7 +266,7 @@ test('Histogram unavailable AICc stays unavailable in the panel, archive and reo
   await expect(valueRow).toContainText('\u2014');
   await expect(valueRow).not.toContainText('0.00');
   await expect(valueRow).not.toContainText('Normal');
-  await expect(page.locator('#histStatsResults')).toContainText(/AICc model comparison requires more than three observations/i);
+  await expect(page.locator('#histStatsResults')).toContainText('AICc comparison requires more than three observations for two-parameter distributions.');
 
   const archive = await buildWorkspaceArchive(page, {
     scope: 'workspace', snapshotKind: 'save', policyMode: 'manual-save', compression: 'STORE', useWorker: false

@@ -51,20 +51,13 @@ test('Heatmap title undo restores the original graph height', async ({ page }) =
   await ready();
   await expect.poll(() => measure().then(value => value.text)).toBe(before.text);
   const restored = await measure();
-  expect(restored.boxInlineBottom, JSON.stringify({ before, expanded, restored })).toBe('');
-  expect(restored.sceneHeight).toBeCloseTo(before.sceneHeight, 0);
-  expect(restored.svgHeight).toBeCloseTo(before.svgHeight, 0);
-  expect(restored.plotHeight).toBeCloseTo(before.plotHeight, 0);
-  expect(restored.reserveBottom).toBe(0);
-  expect(restored.boxMarginBottom).toBe(before.boxMarginBottom);
-  expect(restored.svgSlot).toBe('');
-  expect(restored.plotSlot).toBe('');
+  // The baseline can already have a content reserve. Undo must restore
+  // that complete published envelope, not remove the ordinary reserve.
+  expect(restored, JSON.stringify({ before, expanded, restored })).toEqual(before);
 
   expect(await page.evaluate(id => window.Shared.undoManager.redo({ tabId: id }), tabId)).toBe(true);
   await ready();
   await expect.poll(() => measure().then(value => value.text)).toBe(expanded.text);
   const redone = await measure();
-  expect(redone.sceneHeight).toBeCloseTo(expanded.sceneHeight, 0);
-  expect(redone.reserveBottom).toBeCloseTo(expanded.reserveBottom, 0);
-  expect(redone.boxMarginBottom).toBe(expanded.boxMarginBottom);
+  expect(redone).toEqual(expanded);
 });

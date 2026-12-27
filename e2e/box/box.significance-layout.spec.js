@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { activateToolbarSection, clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
 const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
@@ -255,13 +256,14 @@ async function waitForBoxOwnerIdle(page) {
 }
 
 async function loadBoxExampleData(page) {
+  await activateToolbarSection(page, 'box', 'Data');
   await expect(page.locator('#boxLoadExample')).toBeVisible({ timeout: 20_000 });
   await page.waitForFunction(() => {
     const state = window.Components?.box?.__getState?.() || null;
     return !!state?.hot && typeof state.hot.loadData === 'function';
   }, null, { timeout: 20_000 });
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    await page.locator('#boxLoadExample').click();
+    await clickExampleButton(page, 'box');
     const loaded = await page.waitForFunction(() => {
       const state = window.Components?.box?.__getState?.() || null;
       const data = state?.hot?.getData?.() || [];
@@ -512,7 +514,9 @@ test('significance toolbar places the label selector before scientific formattin
   expect(toolbarState.conditionalFields).toEqual([
     { label: 'Whisker style', hidden: false, inlineDisplay: '' },
     { label: 'Label', hidden: false, inlineDisplay: '' },
-    { label: 'Decimals', hidden: false, inlineDisplay: '' }
+    // Decimal precision now belongs to shared statistical reporting, not
+    // a figure-local override. The compatibility field must stay hidden.
+    { label: 'Decimals', hidden: true, inlineDisplay: '' }
   ]);
   expect(issues.critical).toEqual([]);
 });
@@ -640,7 +644,9 @@ test('flipped adaptive whiskers clear full-width P-value labels', async ({ page 
     const pairs = [];
     for(let ai = 0; ai < centers.length - 1; ai += 1){
       for(let bi = ai + 1; bi < centers.length; bi += 1){
-        pairs.push({ ai, bi, rangeMax: 16, p: (ai + bi) % 2 ? 1 : 0.55 });
+        // Retain exact unity and a long decimal label under the shared
+        // precision policy (which no longer pads unity to 1.00).
+        pairs.push({ ai, bi, rangeMax: 16, p: [1, 0.55, 0.875][(ai + bi) % 3] });
       }
     }
     runtime.renderPairs(pairs);
@@ -720,7 +726,7 @@ test('flipped adaptive whiskers clear full-width P-value labels', async ({ page 
 
   expect(layout.labelCount).toBe(10);
   expect(layout.pathCount).toBe(10);
-  expect(new Set(layout.labelTexts)).toEqual(new Set(['0.55', '1.00']));
+  expect(new Set(layout.labelTexts)).toEqual(new Set(['0.55', '1', '0.875']));
   expect(layout.collisions, JSON.stringify(layout.collisions)).toEqual([]);
   expect(layout.staleLevelEndpoints, JSON.stringify(layout.staleLevelEndpoints)).toEqual([]);
   expect(issues.critical).toEqual([]);
@@ -790,7 +796,10 @@ test('box pairwise significance stays stable without manual resize and after tab
 
   await loadBoxExampleData(page);
   await page.locator('#boxGraphType').selectOption('strip');
-  await page.locator('#boxShowFrame').check();
+  const frameStyle = page.locator('[data-cartesian-axis-presentation-host="box"] [data-axis-presentation-field="frameStyle"]');
+  await expect(frameStyle).toBeVisible();
+  await frameStyle.selectOption('plain');
+  await expect(frameStyle).toHaveValue('plain');
   await waitForBoxOwnerIdle(page);
   await ensureBoxStatsAndSignificanceReady(page);
   await setBoxSignificanceToggle(page, true);
@@ -801,23 +810,28 @@ test('box pairwise significance stays stable without manual resize and after tab
     () => page.locator('#boxPlot path.box-significance-annotation[data-sig-orientation="vertical"]').count(),
     { timeout: 20_000 }
   ).toBeGreaterThan(0);
-  const frameContainment = await page.evaluate(() => {
+  const readFrameContainment = () => page.evaluate(() => {
     const svg = document.querySelector('#boxPlot svg');
-    const significanceLayer = svg?.querySelector('[data-box-significance-layer="1"]');
-    const frame = svg?.querySelector('g[data-box-frame="1"]');
-    const top = frame?.querySelector('[data-box-frame-side="top"]');
-    const right = frame?.querySelector('[data-box-frame-side="right"]');
+    const significanceLayer = svg.querySelector('[data-box-significance-layer="1"]');
+    const frame = svg.querySelector('g[data-box-frame="1"]');
+    const top = frame?.querySelector('[data-presentation-part="frame"][data-frame-edge="top"]');
+    const right = frame?.querySelector('[data-presentation-part="frame"][data-frame-edge="right"]');
     const leftExtension = frame?.querySelector('[data-box-frame-extension="left"]');
-    const bounds = significanceLayer?.getBBox?.();
+    const inverse = svg.getScreenCTM().inverse();
+    const toSvgY = (node, x, y) => new DOMPoint(x, y)
+      .matrixTransform(node.getScreenCTM()).matrixTransform(inverse).y;
+    const lineY = node => node ? toSvgY(node, Number(node.getAttribute('x1')), Number(node.getAttribute('y1'))) : null;
+    const bounds = significanceLayer?.querySelector('.box-significance-annotation') ? significanceLayer.getBBox() : null;
     return {
-      annotationTop: Number(bounds?.y),
-      frameTop: Number(top?.getAttribute('y1')),
-      plotTop: Number(svg?.dataset?.boxPlotTop),
-      rightTop: Number(right?.getAttribute('y1')),
+      annotationTop: bounds ? toSvgY(significanceLayer, bounds.x, bounds.y) : null,
+      frameTop: lineY(top),
+      plotTop: Number(svg.dataset.cartesianPlotY),
+      rightTop: lineY(right),
       hasLeftExtension: !!leftExtension,
-      visible: frame ? getComputedStyle(frame).display !== 'none' : false
+      visible: !!top && !!right && getComputedStyle(frame).display !== 'none'
     };
   });
+  const frameContainment = await readFrameContainment();
   expect(frameContainment.visible).toBe(true);
   expect(frameContainment.frameTop).toBeLessThan(frameContainment.plotTop);
   expect(frameContainment.frameTop).toBeLessThanOrEqual(frameContainment.annotationTop - 3);
@@ -839,6 +853,20 @@ test('box pairwise significance stays stable without manual resize and after tab
     { timeout: 20_000 }
   ).toBeGreaterThan(0);
 
+  const restored = await readFrameContainment();
+  expect(restored.visible).toBe(true);
+  expect(restored.hasLeftExtension).toBe(true);
+  for (const key of ['frameTop', 'rightTop', 'annotationTop', 'plotTop']) {
+    expect(restored[key]).toBeCloseTo(frameContainment[key], 2);
+  }
+  await setBoxSignificanceToggle(page, false);
+  await waitForBoxOwnerIdle(page);
+  await expect(page.locator('#boxPlot .box-significance-annotation')).toHaveCount(0);
+  const cleared = await readFrameContainment();
+  expect(cleared.visible).toBe(true);
+  expect(cleared.hasLeftExtension).toBe(false);
+  expect(cleared.frameTop).toBeCloseTo(cleared.plotTop, 2);
+  expect(cleared.rightTop).toBeCloseTo(cleared.plotTop, 2);
   expect(issues.critical).toEqual([]);
 });
 

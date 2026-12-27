@@ -2,6 +2,7 @@
   'use strict';
 
   const Shared = global.Shared = global.Shared || {};
+  if(!Shared.chartStyle?.dimensionField && typeof require === 'function') require('./chartStyle.js');
   if(!Shared.styleUndo && typeof require === 'function'){
     try{ require('./styleUndo.js'); }catch(err){}
   }
@@ -306,6 +307,16 @@
 
   Shared.symbolToolbar = Shared.symbolToolbar || {};
 
+  Shared.symbolToolbar.refreshActive = function refreshActiveSymbolToolbar(scope){
+    let refreshed = false;
+    document.querySelectorAll('.font-toolbar-host--visible').forEach(host => {
+      if(scope && host.dataset.fontToolbarScope !== scope) return;
+      if(typeof host.__symbolToolbarRefresh !== 'function') return;
+      if(host.__symbolToolbarRefresh()) refreshed = true;
+    });
+    return refreshed;
+  };
+
   Shared.symbolToolbar.show = function showSymbolToolbar(config){
     const cfg = config || {};
     const doc = cfg.document || global.document;
@@ -342,8 +353,7 @@
     const formatStyleNumericDisplay = (value, step) => {
       const numeric = Number(value);
       if(!Number.isFinite(numeric)){ return '0'; }
-      return toolbarApi.formatPxDisplayValue?.(numeric, step || 'any')
-        || toolbarApi.formatNumericValue?.(numeric, step || 'any', { maxPrecision: 2 })
+      return toolbarApi.formatNumericValue?.(numeric, step || 'any', { maxPrecision: 2 })
         || String(Math.round(numeric * 100) / 100);
     };
     const sharedPanel = toolbarApi.createSubPanel({
@@ -634,6 +644,7 @@
       return parts.filter(Boolean).join(':');
     };
     let syncPatternUi = () => {};
+    let syncPolicyUi = () => {};
     const recordSymbolStateChange = (fieldType, previousValue, nextValue, applyFn, options) => {
       if(!undoManager || applyingFromUndo){
         return;
@@ -668,6 +679,7 @@
         afterApply(){ applyingFromUndo = false; },
         apply: applyFn,
         sync(){
+          syncPolicyUi();
           syncFillChipUi();
           syncBorderChipUi();
           syncPatternUi();
@@ -678,6 +690,22 @@
       });
     };
 
+    const ownerTransaction = cfg.markerPaintTransaction;
+    const canEditMarkerOwner = () => wrap.isConnected && ownerTransaction.isLive()
+      && ownerTransaction.isActive() && ownerTabId === String(global.Main?.session?.getActiveTab?.()?.id || '');
+    const recordMarkerOwnerChange = (field,context,before,sync) => {
+      if(applyingFromUndo) return;
+      Shared.styleUndo.recordOwnedStyleSnapshot({
+        manager:undoManager,tabId:ownerTabId,scope:getUndoScope(),label:buildUndoLabel(field,snapshotContext(context)),
+        before,after:ownerTransaction.capture(field),
+        isLive:()=>ownerTransaction.isLive(),capture:()=>ownerTransaction.capture(field),
+        restore(value,phase){
+          const result = ownerTransaction.restore(value,phase,field);
+          if(result !== false && canEditMarkerOwner()) sync();
+          return result;
+        }
+      });
+    };
     const fillCfg = cfg.fillShape || {};
     const patternCfg = cfg.fillPattern || null;
     const borderCfg = cfg.border || {};
@@ -703,8 +731,18 @@
     };
     const sizeEnabled = sizeCfg.enabled !== false;
     const shapePickerEnabled = fillCfg.showShapePicker !== false;
+    // Label, unit, and help can be functions so a policy change can reproject
+    // the size picker in place while the toolbar stays open.
+    const resolveSizeOption = (key, fallback) => {
+      const raw = sizeCfg[key];
+      const value = typeof raw === 'function' ? raw(getContext()) : raw;
+      return value === undefined || value === null || value === '' ? fallback : value;
+    };
 
-    let currentSize = clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(getContext()) : 0, 0, 0);
+    const readSize = context => sizeCfg.dimension
+      ? sizeCfg.dimension(context).effective
+      : (typeof sizeCfg.get === 'function' ? sizeCfg.get(context) : 0);
+    let currentSize = clampNumeric(readSize(getContext()), 0, 0);
     let currentBorderWidth = clampNumeric(typeof borderCfg.getWidth === 'function' ? borderCfg.getWidth(getContext()) : 0, 0, 0);
     let currentBorderColor = typeof borderCfg.getColor === 'function' ? borderCfg.getColor(getContext()) : '#000000';
     const aggregateScopedBaselines = Object.create(null);
@@ -732,7 +770,7 @@
       aggregateScopedBaselines.fillColor = typeof fillCfg.getColor === 'function'
         ? captureScopedValues(context, ctx => fillCfg.getColor(ctx))
         : null;
-      aggregateScopedBaselines.fillShape = typeof fillCfg.getShape === 'function'
+      aggregateScopedBaselines.fillShape = !ownerTransaction && typeof fillCfg.getShape === 'function'
         ? captureScopedValues(context, ctx => fillCfg.getShape(ctx))
         : null;
       aggregateScopedBaselines.fillPattern = patternCfg?.get && Shared.fillPatterns
@@ -751,7 +789,7 @@
         ? captureScopedValues(context, ctx => clampNumeric(sizeCfg.get(ctx), 0, currentSize))
         : null;
       for(const [key,field] of transparencyFields){
-        aggregateScopedBaselines[key] = typeof field.get === 'function'
+        aggregateScopedBaselines[key] = !ownerTransaction && typeof field.get === 'function'
           ? captureScopedValues(context, ctx => field.get(ctx)) : null;
       }
     };
@@ -761,16 +799,15 @@
       if(!sizeEnabled){ return; }
       const opts = options && typeof options === 'object' ? options : {};
       const context = opts.context && typeof opts.context === 'object' ? opts.context : getContext();
-      const previous = clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(context) : currentSize, 0, currentSize);
+      const previous = clampNumeric(readSize(context), 0, currentSize);
       const scopedPrevious = typeof sizeCfg.get === 'function'
         ? readAggregateBaseline('size', context, ctx => clampNumeric(sizeCfg.get(ctx), 0, currentSize))
         : null;
-      const next = clampNumeric(nextValue, 0, 0);
-      currentSize = next;
+      const next = nextValue===null&&sizeCfg.dimension&&ownerTransaction ? null : clampNumeric(nextValue, 0, 0);
       if(typeof sizeCfg.onChange === 'function'){
         sizeCfg.onChange(next, context);
       }
-      const nextResolved = clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(context) : next, 0, next);
+      const nextResolved = clampNumeric(readSize(context), 0, currentSize);
       currentSize = nextResolved;
       if(opts.record !== false){
         const contextSnapshot = snapshotContext(context);
@@ -820,16 +857,27 @@
       syncBorderChipUi();
     };
 
-    const createNumericStyleInteraction = ({ fieldType, aggregateKey, readValue, applyValue }) => {
+    const createNumericStyleInteraction = ({ fieldType, aggregateKey, readValue, applyValue, owned = false, sync = () => {} }) => {
       let pending = null;
+      const cancel = () => {
+        const interaction = pending;
+        pending = null;
+        if(owned && interaction?.liveApplied && ownerTransaction.isLive()){
+          const current = ownerTransaction.capture(fieldType);
+          const restored = Shared.styleUndo.replayOwnedStyleSnapshot(current, interaction.after, interaction.before);
+          if(ownerTransaction.restore(restored,'cancel',fieldType) !== false && canEditMarkerOwner()) sync();
+        }
+      };
       const ensurePending = () => {
         const context = getContext();
         const contextSnapshot = snapshotContext(context);
         if(!pending || !contextsMatch(pending.contextSnapshot, contextSnapshot)){
+          if(owned) cancel();
           pending = {
             contextSnapshot,
             previousValue: readValue(context),
-            scopedPrevious: readAggregateBaseline(aggregateKey, context, readValue),
+            ...(owned ? {before:ownerTransaction.capture(fieldType)}
+              : {scopedPrevious:readAggregateBaseline(aggregateKey, context, readValue)}),
             liveApplied: false
           };
         }
@@ -837,17 +885,25 @@
       };
       return {
         input(rawValue){
+          if(owned && !canEditMarkerOwner()){ cancel(); return; }
           const { context, interaction } = ensurePending();
           applyValue(rawValue, context);
           interaction.liveApplied = true;
+          interaction.lastInput = rawValue;
+          if(owned) interaction.after = ownerTransaction.capture(fieldType);
         },
         change(rawValue){
+          if(owned && !canEditMarkerOwner()){ cancel(); return; }
           const { context, interaction } = ensurePending();
-          if(!interaction.liveApplied){
+          if(!interaction.liveApplied || interaction.lastInput !== rawValue){
             applyValue(rawValue, context);
           }
           const nextValue = readValue(context);
           pending = null;
+          if(owned){
+            recordMarkerOwnerChange(fieldType,context,interaction.before,sync);
+            return;
+          }
           recordSymbolStateChange(fieldType, interaction.previousValue, nextValue, (value, applyContext) => {
             applyValue(value, applyContext || context);
           }, {
@@ -856,16 +912,19 @@
             scopedPrevious: interaction.scopedPrevious
           });
         },
-        cancel(){
-          pending = null;
-        }
+        cancel
       };
     };
 
     const sizeNumericInteraction = createNumericStyleInteraction({
       fieldType: 'size',
       aggregateKey: 'size',
-      readValue: context => clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(context) : currentSize, 0, currentSize),
+      owned: !!ownerTransaction,
+      sync(){
+        currentSize = clampNumeric(readSize(getContext()),0,currentSize);
+        syncFillChipUi();
+      },
+      readValue: context => clampNumeric(readSize(context), 0, currentSize),
       applyValue: (value, context) => applySize(value, { record: false, context })
     });
     const borderWidthNumericInteraction = createNumericStyleInteraction({
@@ -882,8 +941,8 @@
       if(!overlayEl){ return () => {}; }
       return toolbarApi.attachColorPickerNumericSection(overlayEl, {
         canonicalInput: sizeWheelInput,
-        title: 'Size',
-        ariaLabel: 'Size',
+        title: resolveSizeOption('label', 'Size'),
+        ariaLabel: resolveSizeOption('label', 'Size'),
         sectionClass: 'shared-color-picker__section--symbol-size',
         clearSelector: '.shared-color-picker__section--scatter-style',
         insertAfterSelector: '.shared-color-picker__section--shapes',
@@ -913,23 +972,36 @@
     let syncBorderChipUi = () => {};
     let sizeWheelInput = null;
     let borderWheelInput = null;
-    const createNumericWheelProxyInput = (value, step, ariaLabel) => {
+    const createNumericWheelProxyInput = (value, step, ariaLabel, unit, help) => {
       const input = doc.createElement('input');
-      input.type = 'number';
+      Shared.chartStyle.dimensionField.configure(input,{unit,min:0,increment:step,allowBlank:false,blank:null,placeholder:'',help});
       input.hidden = true;
-      input.min = '0';
-      input.step = String(step);
       input.value = String(value);
       input.setAttribute('aria-label', ariaLabel);
       input.setAttribute('data-undo-ignore', '1');
       wrap.appendChild(input);
       return input;
     };
+    const bindDimensionInteraction=(input,interaction)=>{
+      let preview;
+      for(const event of ['input','change']) input.addEventListener(event,()=>{
+        const field=Shared.chartStyle.dimensionField.read(input);
+        if(field.valid){
+          interaction[event](field.value);
+          preview=event==='input'?field.value:undefined;
+        }else if(event==='change'){
+          if(preview!==undefined) interaction.change(preview);
+          Shared.chartStyle.dimensionField.restore(input);
+          preview=undefined;
+        }
+      });
+      toolbarApi?.bindNumericWheelEnd?.(input,()=>{preview=undefined;});
+    };
     if(sizeEnabled){
       const sizeStep = Number(sizeCfg.step);
-      sizeWheelInput = createNumericWheelProxyInput(currentSize, Number.isFinite(sizeStep) && sizeStep > 0 ? sizeStep : 0.5, 'Marker size');
-      sizeWheelInput.addEventListener('input', () => sizeNumericInteraction.input(sizeWheelInput.value));
-      sizeWheelInput.addEventListener('change', () => sizeNumericInteraction.change(sizeWheelInput.value));
+      sizeWheelInput = createNumericWheelProxyInput(currentSize, Number.isFinite(sizeStep) && sizeStep > 0 ? sizeStep : 0.5, 'Marker size',
+        resolveSizeOption('unit', 'markerScale'), resolveSizeOption('help', 'Editing sets a manual size for the selected scope'));
+      bindDimensionInteraction(sizeWheelInput,sizeNumericInteraction);
       toolbarApi?.bindNumericWheelEnd?.(sizeWheelInput, detail => {
         if(detail.committed !== true){
           sizeNumericInteraction.cancel();
@@ -937,9 +1009,8 @@
       });
     }
     const borderStep = Number(borderCfg.widthStep ?? borderCfg.step);
-    borderWheelInput = createNumericWheelProxyInput(currentBorderWidth, Number.isFinite(borderStep) && borderStep > 0 ? borderStep : 0.5, 'Border thickness');
-    borderWheelInput.addEventListener('input', () => borderWidthNumericInteraction.input(borderWheelInput.value));
-    borderWheelInput.addEventListener('change', () => borderWidthNumericInteraction.change(borderWheelInput.value));
+    borderWheelInput = createNumericWheelProxyInput(currentBorderWidth, Number.isFinite(borderStep) && borderStep > 0 ? borderStep : 0.5, 'Border thickness','px','Outline thickness');
+    bindDimensionInteraction(borderWheelInput,borderWidthNumericInteraction);
     toolbarApi?.bindNumericWheelEnd?.(borderWheelInput, detail => {
       if(detail.committed !== true){
         borderWidthNumericInteraction.cancel();
@@ -992,6 +1063,19 @@
       }
       const opts = options && typeof options === 'object' ? options : {};
       const context = opts.context && typeof opts.context === 'object' ? opts.context : getContext();
+      if(ownerTransaction){
+        if(!canEditMarkerOwner()) return;
+        const field = 'fill-shape';
+        const before = ownerTransaction.capture(field);
+        fillCfg.onShapeChange(value,context);
+        if(opts.record !== false){
+          recordMarkerOwnerChange(field,context,before,()=>{
+            const current = getContext();
+            fillShapeSwatch?.update(fillCfg.getColor?.(current),fillCfg.getShape?.(current));
+          });
+        }
+        return;
+      }
       const previous = typeof fillCfg.getShape === 'function' ? fillCfg.getShape(context) : null;
       const scopedPrevious = readAggregateBaseline('fillShape', context, ctx => fillCfg.getShape(ctx));
       fillCfg.onShapeChange(value, context);
@@ -1152,18 +1236,22 @@
           delete fillShapeSwatch.swatch.dataset.sizeText;
           return;
         }
+        const dimension=sizeCfg.dimension?.(getContext()) || {authored:currentSize,effective:currentSize,mode:'Manual'};
+        const unit=dimension.unit||resolveSizeOption('unit','markerScale');
         if(sizeWheelInput){
-          sizeWheelInput.value = String(currentSize);
+          Shared.chartStyle.dimensionField.configure(sizeWheelInput,{unit,min:0,positive:dimension.positive===true,
+            increment:dimension.increment||sizeCfg.step||0.5,allowBlank:dimension.allowBlank===true,
+            blank:dimension.blank||null,placeholder:dimension.mode||'',help:resolveSizeOption('help','')});
+          Shared.chartStyle.dimensionField.project(sizeWheelInput,dimension);
         }
-        const text = Number.isFinite(currentSize)
-          ? formatStyleNumericDisplay(currentSize, sizeWheelInput?.step || 0.5)
-          : '0';
-        fillShapeSwatch.swatch.dataset.sizeText = `${text}px`;
+        const text = Number.isFinite(dimension.effective)
+          ? formatStyleNumericDisplay(dimension.effective, sizeWheelInput?.step || 0.5)
+          : null;
+        fillShapeSwatch.swatch.dataset.sizeText = text==null?(dimension.mode||'Auto'):(unit==='px'?`${text}px`:text);
+        fillShapeSwatch.swatch.title=`Click to edit fill/shape. Wheel or Alt+drag to adjust ${unit==='px'?'physical marker half-size (px)':'nominal marker size (graph-scaled)'}. ${sizeWheelInput?.title||''}`;
       };
       syncFillChipUi();
-      fillShapeSwatch.swatch.title = sizeEnabled
-        ? 'Click to edit fill/shape. Wheel or Alt+drag to adjust marker size.'
-        : 'Click to edit fill.';
+      if(!sizeEnabled) fillShapeSwatch.swatch.title='Click to edit fill.';
       if(sizeEnabled && sizeWheelInput && typeof toolbarApi.bindNumericWheelProxy === 'function'){
         toolbarApi.bindNumericWheelProxy(fillShapeSwatch.swatch, sizeWheelInput);
       }
@@ -1185,6 +1273,44 @@
     }
     const fillLabel = makeInput(fillCfg.label || 'Fill/Shape', fillControlElement, 'additional-line-controls-panel__field--style additional-line-controls-panel__field--symbol-fill');
     wrap.appendChild(fillLabel);
+
+    // Fixed CSS-pixel dimensions are a marker property, so they sit beside the
+    // marker's fill/shape control instead of in a separate toolbar. The owner
+    // component supplies the state and commit transaction. The checkbox
+    // re-reads the accepted value and refreshes the size projection in place,
+    // so keyboard focus stays on the checkbox and no panel is rebuilt.
+    const policyCfg = cfg.markerSizePolicy && typeof cfg.markerSizePolicy === 'object' ? cfg.markerSizePolicy : null;
+    if(policyCfg){
+      const policyField = doc.createElement('div');
+      policyField.className = 'additional-line-controls-panel__field workspace-toolbar__check-field';
+      const policyControl = doc.createElement('label');
+      policyControl.className = 'workspace-toolbar__check';
+      policyControl.title = 'Use fixed CSS-pixel marker dimensions, independent of plot resize. Automatic point-count sizing remains available.';
+      const policyInput = doc.createElement('input');
+      policyInput.type = 'checkbox';
+      policyInput.dataset.markerSizePolicyField = 'fixed';
+      policyInput.dataset.undoIgnore = '1';
+      policyInput.dataset.sessionIgnoreDirty = '1';
+      policyInput.setAttribute('aria-label', 'Fixed marker dimensions (px)');
+      const policyText = doc.createElement('span');
+      policyText.textContent = 'Fixed marker dimensions (px)';
+      policyControl.append(policyInput, policyText);
+      policyField.appendChild(policyControl);
+      syncPolicyUi = () => {
+        policyInput.checked = policyCfg.get?.() === true;
+      };
+      syncPolicyUi();
+      policyInput.addEventListener('change', () => {
+        if(typeof policyCfg.canEdit === 'function' && policyCfg.canEdit() !== true){
+          syncPolicyUi();
+          return;
+        }
+        policyCfg.onChange?.(policyInput.checked);
+        syncPolicyUi();
+        syncFillChipUi();
+      });
+      wrap.appendChild(policyField);
+    }
 
     // Optional fill overlay; only enabled by components with fillable trace bodies.
     // This control shares Scope and the existing undo transaction machinery.
@@ -1561,11 +1687,9 @@
       transparencySyncs.push(syncField);
       syncField();
       transparencyInput.addEventListener('input', () => {
-        const ownerTransaction = cfg.markerPaintTransaction;
-        if(ownerTransaction && (!wrap.isConnected || !ownerTransaction.isActive()
-          || ownerTabId !== String(global.Main?.session?.getActiveTab?.()?.id || ''))) return;
+        if(ownerTransaction && !canEditMarkerOwner()) return;
         const context = getContext();
-        const before = ownerTransaction?.capture();
+        const before = ownerTransaction?.capture(fieldKey);
         const previous = !ownerTransaction && typeof transparencyCfg.get === 'function' ? transparencyCfg.get(context) : 0;
         const scopedPrevious = !ownerTransaction && typeof transparencyCfg.get === 'function'
           ? readAggregateBaseline(fieldKey, context, ctx => transparencyCfg.get(ctx))
@@ -1578,18 +1702,7 @@
           transparencyCfg.onChange(outgoing, context);
         }
         if(ownerTransaction){
-          const after = ownerTransaction.capture();
-          if(JSON.stringify(before) !== JSON.stringify(after)){
-            undoManager?.recordStateChange({
-              tabId: ownerTabId, scope: getUndoScope(), label: buildUndoLabel(fieldKey,snapshotContext(context)),
-              from: before, to: after,
-              apply(value,phase){
-                const result = ownerTransaction.restore(value,phase);
-                if(ownerTransaction.isActive() && wrap.isConnected) syncTransparency();
-                return result;
-              }
-            });
-          }
+          recordMarkerOwnerChange(fieldKey,context,before,syncTransparency);
           transparencyValue.textContent = `${quantizeTransparencyPercent(bounded)}%`;
           return;
         }
@@ -1617,6 +1730,7 @@
     }
 
     scopeSelect.addEventListener('change', () => {
+      sizeNumericInteraction.cancel();
       pendingFillColorChange = null;
       pendingBorderColorChange = null;
       if(typeof scopeCfg.onChange === 'function'){
@@ -1624,7 +1738,7 @@
       }
       refreshAggregateScopedBaselines(getContext());
       if(sizeEnabled){
-        currentSize = clampNumeric(typeof sizeCfg.get === 'function' ? sizeCfg.get(getContext()) : currentSize, 0, currentSize);
+        currentSize = clampNumeric(readSize(getContext()), 0, currentSize);
       }
       currentBorderWidth = clampNumeric(typeof borderCfg.getWidth === 'function' ? borderCfg.getWidth(getContext()) : currentBorderWidth, 0, currentBorderWidth);
       currentBorderColor = typeof borderCfg.getColor === 'function' ? (borderCfg.getColor(getContext()) || currentBorderColor) : currentBorderColor;
@@ -1694,6 +1808,13 @@
       doc.addEventListener('click', onDocClick);
       host.__symbolToolbarDocClickHandler = onDocClick;
     }catch(e){}
+
+    host.__symbolToolbarRefresh = () => {
+      if(!wrap.isConnected || !host.classList.contains('font-toolbar-host--visible')) return false;
+      syncPolicyUi();
+      syncFillChipUi();
+      return true;
+    };
 
     return { host, panel, wrap, scopeSelect };
   };

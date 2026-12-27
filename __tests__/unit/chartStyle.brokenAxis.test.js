@@ -47,6 +47,14 @@ describe('shared broken-axis geometry and ticks',()=>{
     expect(original.ticks).toEqual([-9,-7,-5,-3,-1,1]);
   });
 
+  test('a segment interval override inherits the selected automatic origin, not the first visible tick',()=>{
+    const scale=style.axisTicks.applyMajorTickOrigin({min:-9,max:2,step:5,ticks:[-9,-4,1]},
+      {tickOriginPolicy:'zero'});
+    expect(scale.ticks).toEqual([-5,0]);
+    const segments=[{...first,tickInterval:2},{...second,tickInterval:3,tickStart:1}];
+    expect(style.resolveBrokenAxisMajorTicks(scale,segments)).toEqual([-8,-6,-4,-2,1]);
+  });
+
   test('normalization copies only supported properties and never mutates the source',()=>{
     const raw=[{...first,lengthWeight:184,tickInterval:2,tickStart:0,gapAfterPx:0,unknown:1},
       {...second,lengthWeight:-1,tickInterval:0,tickStart:NaN,gapAfterPx:-5}];

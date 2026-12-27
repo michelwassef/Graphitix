@@ -30,8 +30,89 @@
   ]);
   // Published renderer metadata is not an independent layout setting.
   const isDerivedPresentationKey = key => key === 'colorScheme'
-    || /^(graphContent|graphPresentation|cartesianLayout)/.test(key);
+    || /^(graphContent|graphPresentation|cartesianLayout)/.test(key)
+    // Historical Box frame diagnostics had no consumer and duplicated the
+    // authored graph/resizer dimensions. Old snapshots cannot restore them
+    // as independent layout settings.
+    || /^boxRenderFrame(?:WidthPx|HeightPx|AspectLocked|AspectRatio)$/.test(key);
   const isPanelResizeSource = source => source === 'panel-drag' || source === 'panel-keyboard';
+
+  // Figure-owned controls that also configure an analysis. When Statistics is
+  // shown without Graph, move the existing bound node into its Statistics host
+  // and restore its original home otherwise. Keep one binding per control.
+  const REGION_SHARED_CONTROL_HOSTS = Object.freeze({
+    pca: Object.freeze([{ source: '#pcaMethodCtl', host: '#pcaStatsAlgorithmHost' }]),
+    surface: Object.freeze([{ source: '#surfaceInterpretationFieldset', host: '#surfaceStatsInterpretationHost' }]),
+    heatmap: Object.freeze([{ source: '#heatmapClusteringFieldset', host: '#heatmapStatsClusteringHost' }]),
+    roc: Object.freeze([{ source: '#rocClassificationFieldset', host: '#rocStatsClassificationHost' }]),
+    hist: Object.freeze([{ source: '#histBinsFieldset', host: '#histStatsBinsHost' }])
+  });
+
+  function projectRegionSharedControls(graphPanel, tab, visibility){
+    const entries = REGION_SHARED_CONTROL_HOSTS[tab?.type];
+    if(!entries || !graphPanel?.querySelector) return;
+    const statisticsOnly = !visibility.graph && visibility.statistics;
+    for(const { source: sourceSelector, host: hostSelector } of entries){
+      const control = graphPanel.querySelector(sourceSelector);
+      const host = graphPanel.querySelector(hostSelector);
+      if(!control || !host) continue;
+      const active = control.ownerDocument?.activeElement;
+      const hadFocus = !!active && control.contains(active);
+      let moved = false;
+      if(statisticsOnly){
+        if(control.parentElement !== host){
+          if(!control.__panelVisibilityHome){
+            control.__panelVisibilityHome = { parent: control.parentElement, next: control.nextSibling };
+          }
+          host.appendChild(control);
+          moved = true;
+        }
+        host.hidden = false;
+      }else{
+        const home = control.__panelVisibilityHome;
+        if(home?.parent?.isConnected && control.parentElement === host){
+          const next = home.next && home.next.parentNode === home.parent ? home.next : null;
+          home.parent.insertBefore(control, next);
+          moved = true;
+        }
+        delete control.__panelVisibilityHome;
+        host.hidden = true;
+      }
+      if(moved && hadFocus && active?.isConnected){
+        active.focus?.({ preventScroll: true });
+      }
+    }
+  }
+
+  componentLayout.getPanelVisibility = function getPanelVisibility(tab){
+    const preference = global.Main?.session?.readPanelVisibility?.(tab);
+    const input = tab?.payload?.config?.inputData;
+    const statisticsAvailable = input === undefined
+      || Shared.summaryData?.supportsIndependentMeanInference?.(tab.type, input) === true
+      || Shared.summaryData?.supportsXYMeanRegression?.(tab.type, input) === true;
+    return {
+      graph: preference?.graph !== false,
+      statistics: preference?.statistics !== false && statisticsAvailable,
+      statisticsAvailable
+    };
+  };
+
+  function projectPanelRegions(graphPanel, tab){
+    const visibility = componentLayout.getPanelVisibility(tab);
+    const wrap = graphPanel?.parentElement;
+    if(!wrap) return visibility;
+    const dataOnly = !visibility.graph && !visibility.statistics;
+    const focus = graphPanel.ownerDocument.activeElement;
+    const focusedRegion = graphPanel.contains(focus) && focus?.closest('[data-workspace-region]');
+    if(focusedRegion && (dataOnly || visibility[focusedRegion.dataset.workspaceRegion] === false)){
+      graphPanel.closest('.workspace-page')?.focus({ preventScroll: true });
+    }
+    graphPanel.toggleAttribute('data-workspace-graph-hidden', !visibility.graph);
+    graphPanel.toggleAttribute('data-workspace-statistics-hidden', !visibility.statistics);
+    wrap.toggleAttribute('data-workspace-data-only', dataOnly);
+    projectRegionSharedControls(graphPanel, tab, visibility);
+    return visibility;
+  }
 
   function normalizeWorkspaceTableFraction(value){
     if(value == null || value === ''){ return null; }
@@ -748,8 +829,13 @@
       || measureContentBox(viewport, { source: 'zoom-viewport', subtractInsets: options.subtractInsets });
     let availableWidth = Number.isFinite(frame?.width) && frame.width > 0 ? frame.width / zoomScale : NaN;
     let availableHeight = Number.isFinite(frame?.height) && frame.height > 0 ? frame.height / zoomScale : NaN;
-    const baseWidth = parsePositivePx(svgBox?.dataset?.graphWidthPx || svgBox?.dataset?.resizerBaseWidth);
-    const baseHeight = parsePositivePx(svgBox?.dataset?.graphHeightPx || svgBox?.dataset?.resizerBaseHeight);
+    // During a Cartesian gesture, render the requested frame privately. The
+    // resizer publishes its actual border box with the admitted scene.
+    const requestedFrame = svgBox?.__sharedResizableBoxApi?.getRequestedCartesianFrame?.();
+    const baseWidth = Number.isFinite(requestedFrame?.baseWidth) ? requestedFrame.baseWidth
+      : parsePositivePx(svgBox?.dataset?.graphWidthPx || svgBox?.dataset?.resizerBaseWidth);
+    const baseHeight = Number.isFinite(requestedFrame?.baseHeight) ? requestedFrame.baseHeight
+      : parsePositivePx(svgBox?.dataset?.graphHeightPx || svgBox?.dataset?.resizerBaseHeight);
     if(frame?.source === 'svgbox' && Number.isFinite(baseWidth) && Number.isFinite(baseHeight)){
       const style = global.getComputedStyle(svgBox);
       // Read the graph body's actual box model. Header spacing belongs to the
@@ -809,7 +895,7 @@
     const zoomScale = Number.isFinite(zoomRaw) && zoomRaw > 0 ? zoomRaw : 1;
     const graphWidth = parsePositivePx(dataset.graphWidthPx || dataset.svgWidth || dataset.graphDefaultWidth || dataset.resizerBaseWidth);
     const graphHeight = parsePositivePx(dataset.graphHeightPx || dataset.svgHeight || dataset.graphDefaultHeight || dataset.resizerBaseHeight);
-    const toDisplayPx = value => `${Math.round(value * zoomScale)}px`;
+    const toDisplayPx = value => `${Number((value * zoomScale).toFixed(6))}px`;
     const hasResizerAspectLocked = dataset.resizerAspectLocked === 'true' || dataset.resizerAspectLocked === 'false';
     const aspectState = Shared.aspectLock?.resolve
       ? Shared.aspectLock.resolve(dataset)
@@ -828,9 +914,9 @@
         changed = true;
       }
       dataset.resizerWidth = displayWidthPx;
-      dataset.resizerBaseWidth = String(Math.round(graphWidth));
+      dataset.resizerBaseWidth = String(graphWidth);
       if(!Number.isFinite(parsePositivePx(dataset.resizerDefaultWidth))){
-        dataset.resizerDefaultWidth = String(Math.round(graphWidth));
+        dataset.resizerDefaultWidth = String(graphWidth);
       }
     }
     if(Number.isFinite(graphHeight) && graphHeight > 0){
@@ -840,9 +926,9 @@
         changed = true;
       }
       dataset.resizerHeight = displayHeightPx;
-      dataset.resizerBaseHeight = String(Math.round(graphHeight));
+      dataset.resizerBaseHeight = String(graphHeight);
       if(!Number.isFinite(parsePositivePx(dataset.resizerDefaultHeight))){
-        dataset.resizerDefaultHeight = String(Math.round(graphHeight));
+        dataset.resizerDefaultHeight = String(graphHeight);
       }
     }
     if(hasGraphAspectLocked){
@@ -866,7 +952,7 @@
       if(!Number.isFinite(parsePositivePx(dataset.resizerAspectRatio))){
         dataset.resizerAspectRatio = String(graphWidth / graphHeight);
       }
-      const aspectRatioStyle = `${Math.round(graphWidth)} / ${Math.round(graphHeight)}`;
+      const aspectRatioStyle = `${graphWidth} / ${graphHeight}`;
       if(element.style.aspectRatio !== aspectRatioStyle){
         element.style.aspectRatio = aspectRatioStyle;
         changed = true;
@@ -876,8 +962,8 @@
       debugLog('Debug: componentLayout graph dataset size authority reapplied', {
         component: componentName,
         reason,
-        graphWidth: Number.isFinite(graphWidth) ? Math.round(graphWidth) : null,
-        graphHeight: Number.isFinite(graphHeight) ? Math.round(graphHeight) : null,
+        graphWidth: Number.isFinite(graphWidth) ? graphWidth : null,
+        graphHeight: Number.isFinite(graphHeight) ? graphHeight : null,
         graphAspectLocked: hasGraphAspectLocked ? String(!!aspectState.locked) : null,
         zoomScale
       });
@@ -899,20 +985,23 @@
       || parsePositivePx(dataset.resizerHeight);
     const rectWidth = parsePositivePx(rect?.width);
     const rectHeight = parsePositivePx(rect?.height);
-    // Live style/rect dimensions are authoritative for active resize interactions.
-    // Stored base values can be stale after tab switches and must not override
-    // a user drag or a restore-applied programmatic size.
-    const baseWidth = (Number.isFinite(styleWidth) ? styleWidth / zoomScale : NaN)
+    // Cartesian resizers publish the unzoomed frame with the admitted scene.
+    // CSS presentation may quantize the scaled size; it cannot re-author it.
+    // Legacy resizers still promote their actual live frame.
+    const cartesian = element.__sharedResizableBoxApi?.isCartesianLayoutTransactionEnabled?.() === true;
+    const baseWidth = cartesian ? parsePositivePx(dataset.graphWidthPx)
+      : (Number.isFinite(styleWidth) ? styleWidth / zoomScale : NaN)
       || (Number.isFinite(rectWidth) ? rectWidth / zoomScale : NaN)
       || parsePositivePx(dataset.resizerBaseWidth);
-    const baseHeight = (Number.isFinite(styleHeight) ? styleHeight / zoomScale : NaN)
+    const baseHeight = cartesian ? parsePositivePx(dataset.graphHeightPx)
+      : (Number.isFinite(styleHeight) ? styleHeight / zoomScale : NaN)
       || (Number.isFinite(rectHeight) ? rectHeight / zoomScale : NaN)
       || parsePositivePx(dataset.resizerBaseHeight);
     if(!Number.isFinite(baseWidth) || baseWidth <= 0 || !Number.isFinite(baseHeight) || baseHeight <= 0){
       return false;
     }
-    const widthPx = String(Math.round(baseWidth));
-    const heightPx = String(Math.round(baseHeight));
+    const widthPx = String(Number(baseWidth.toFixed(6)));
+    const heightPx = String(Number(baseHeight.toFixed(6)));
     const aspectLocked = Shared.aspectLock?.resolveLocked
       ? Shared.aspectLock.resolveLocked(dataset, { fallback: false })
       : dataset.resizerAspectLocked === 'true';
@@ -1275,6 +1364,7 @@
         preserveGeometry: true
       });
     }
+    chartStyle.restoreProportionalFontResize?.(nodes.svgBox, { tabId: options.tabId || root?.dataset?.workspaceTabId || null, origin: 'component-layout-root-hydrate' });
     if(options.tabId && global.Shared?.workspaceTabs?.stampWorkspaceScopeDeep){
       global.Shared.workspaceTabs.stampWorkspaceScopeDeep(root, options.tabId);
     }
@@ -1285,6 +1375,58 @@
       aspectLocked: nodes.svgBox?.dataset?.resizerAspectLocked || null
     });
     return true;
+  };
+
+  // Prepare an owner-local layout edit from portable intent, not from another
+  // tab's renderer snapshot. Size constraints and font/resize references belong
+  // to the target, except for the explicitly selected new font baseline.
+  componentLayout.prepareMatchedLayout = function prepareMatchedLayout(target, options = {}){
+    const source = options.sourceLayout;
+    const fontPt = options.fontPt;
+    const capture = state => graphSizing.captureLayoutSizing(state, {strictSnapshot:true,context:'match-layout'});
+    const own = capture(target);
+    if(!own?.display || (fontPt !== undefined && (!Number.isFinite(fontPt) || fontPt <= 0))) return null;
+    let next = JSON.parse(JSON.stringify(target));
+    if(source !== undefined){
+      const incoming = capture(source);
+      if(!incoming?.display) return null;
+      const {widthPx,heightPx,aspectRatio,aspectLocked} = incoming.display;
+      const viewOf = state => Shared.resizer.normalizeGraphView(state.graphView,
+        state.svgBox?.dataset?.resizerZoomLevel || state.svgBox?.dataset?.resizerZoom);
+      const sourceView = viewOf(source);
+      const targetView = viewOf(target);
+      const frameChanged = widthPx !== own.display.widthPx || heightPx !== own.display.heightPx
+        || aspectLocked !== own.display.aspectLocked;
+      const viewChanged = sourceView.mode !== targetView.mode || sourceView.zoomLevel !== targetView.zoomLevel;
+      if(frameChanged || viewChanged){
+        const display = {...own.display, widthPx, heightPx, aspectRatio, aspectLocked,
+          minWidthPx: Math.min(own.display.minWidthPx,widthPx),
+          minHeightPx: Math.min(own.display.minHeightPx,heightPx),
+          maxWidthPx: Math.max(own.display.maxWidthPx,widthPx),
+          maxHeightPx: Math.max(own.display.maxHeightPx,heightPx)};
+        next.graphView = sourceView;
+        next = graphSizing.mergeSizingIntoLayout(next, {display}, {preferPayload:true,context:'match-layout-frame'});
+      }
+      const fraction = resolveWorkspaceTableFraction(source);
+      const targetFraction = resolveWorkspaceTableFraction(target);
+      const expanded = normalizeExpandedTableFraction(source.workspace?.lastExpandedTableFraction);
+      const targetExpanded = normalizeExpandedTableFraction(target.workspace?.lastExpandedTableFraction);
+      if(fraction !== targetFraction || expanded !== targetExpanded){
+        next.workspace = fraction === null ? null : {version:1,tableFraction:fraction};
+        if(next.workspace && expanded !== null) next.workspace.lastExpandedTableFraction = expanded;
+        // A legacy absolute split must not override the newly selected default.
+        for(const key of ['tablePanel','graphPanel']){
+          if(next[key]?.style) next[key].style = null;
+        }
+      }
+    }
+    if(fontPt !== undefined){
+      const frame = capture(next).display;
+      next.svgBox.dataset = {...next.svgBox.dataset};
+      chartStyle.commitFontResizeBaseline({svgBox:next.svgBox,width:frame.widthPx,height:frame.heightPx,
+        displayPt:fontPt,zoomScale:1,origin:'match-layout-font'});
+    }
+    return next;
   };
 
   componentLayout.withTabLayoutOverrides = function withTabLayoutOverrides(state, tabLike){
@@ -1751,6 +1893,13 @@
     };
     const syncPanels = (options = {}) => {
       if(!ownsLayout()){ return; }
+      const tab = layoutTabId ? Shared.workspaceTabs?.resolveTab?.(layoutTabId) : null;
+      const wasDataOnly = elements.graphPanel?.parentElement?.hasAttribute('data-workspace-data-only');
+      const regions = projectPanelRegions(elements.graphPanel, tab);
+      const dataOnly = !regions.graph && !regions.statistics;
+      if(wasDataOnly && !dataOnly && !panelState.workspaceSplit){
+        clearPanelLayoutProjection(elements.tablePanel, elements.graphPanel, elements.svgBox);
+      }
       if(options.source === 'panel-view'){
         const fraction = normalizeWorkspaceTableFraction(options.tableFraction);
         panelState.workspaceSplit = fraction === null ? null : { version: 1, tableFraction: fraction };
@@ -1764,7 +1913,8 @@
         panelState.workspaceSplit = null;
       }
       const flags = evaluateScheduleFlags(options);
-      const skipSchedule = flags.skipSchedule;
+      const skipSchedule = flags.skipSchedule || !regions.graph;
+      const preserveSvgBoxPresentation = options.preserveSvgBoxPresentation === true || !regions.graph;
       if(typeof Shared.syncPanelWidths !== 'function'){
         debugLog('Debug: componentLayout syncPanels skipped - missing Shared.syncPanelWidths', { component: componentName });
         return;
@@ -1805,9 +1955,11 @@
         skipSchedule,
         preserveGraphContent,
         forceSchedule: options.forceSchedule === true,
-        preserveSvgBoxPresentation: options.preserveSvgBoxPresentation === true
+        preserveSvgBoxPresentation
       });
-      if(panelState.workspaceSplit){
+      if(dataOnly){
+        syncOptions.workspaceSplit = { version: 1, tableFraction: 1 };
+      }else if(panelState.workspaceSplit){
         syncOptions.workspaceSplit = { ...panelState.workspaceSplit };
       }
       let syncResult = null;
@@ -1835,7 +1987,7 @@
             componentName,
             options.reason || `${source}:${phase || 'resize'}`
           );
-        }else if(options.preserveSvgBoxPresentation !== true){
+        }else if(!preserveSvgBoxPresentation){
           harmonizeSvgBoxStyleWithGraphDataset(elements.svgBox, componentName, options.reason || source || 'sync-panels');
         }
       } finally {
@@ -2234,21 +2386,21 @@
       const styleWidth = parsePositivePx(style.width);
       const styleHeight = parsePositivePx(style.height);
       const baseWidthPx = parsePositivePx(dataset.graphWidthPx || dataset.svgWidth || dataset.graphDefaultWidth || dataset.resizerBaseWidth)
-        || (Number.isFinite(styleWidth) && styleWidth > 0 ? Math.round(styleWidth / zoomScale) : NaN)
-        || (Number.isFinite(liveWidth) && liveWidth > 0 ? Math.round(liveWidth / zoomScale) : NaN);
+        || (Number.isFinite(styleWidth) && styleWidth > 0 ? Number((styleWidth / zoomScale).toFixed(6)) : NaN)
+        || (Number.isFinite(liveWidth) && liveWidth > 0 ? Number((liveWidth / zoomScale).toFixed(6)) : NaN);
       const baseHeightPx = parsePositivePx(dataset.graphHeightPx || dataset.svgHeight || dataset.graphDefaultHeight || dataset.resizerBaseHeight)
-        || (Number.isFinite(styleHeight) && styleHeight > 0 ? Math.round(styleHeight / zoomScale) : NaN)
-        || (Number.isFinite(liveHeight) && liveHeight > 0 ? Math.round(liveHeight / zoomScale) : NaN);
+        || (Number.isFinite(styleHeight) && styleHeight > 0 ? Number((styleHeight / zoomScale).toFixed(6)) : NaN)
+        || (Number.isFinite(liveHeight) && liveHeight > 0 ? Number((liveHeight / zoomScale).toFixed(6)) : NaN);
       const graphView = Shared.resizer?.getGraphViewState?.(layoutTabId);
       const savedScale = graphView?.mode === 'fit' ? 1 : (Number(graphView?.zoomLevel) || zoomScale);
-      const widthPx = Number.isFinite(baseWidthPx) && baseWidthPx > 0 ? Math.max(1, Math.round(baseWidthPx * savedScale)) : NaN;
-      const heightPx = Number.isFinite(baseHeightPx) && baseHeightPx > 0 ? Math.max(1, Math.round(baseHeightPx * savedScale)) : NaN;
+      const widthPx = Number.isFinite(baseWidthPx) && baseWidthPx > 0 ? Number((baseWidthPx * savedScale).toFixed(6)) : NaN;
+      const heightPx = Number.isFinite(baseHeightPx) && baseHeightPx > 0 ? Number((baseHeightPx * savedScale).toFixed(6)) : NaN;
       if(graphView){
         dataset.resizerZoom = String(savedScale);
         dataset.resizerZoomLevel = String(savedScale);
         ['minWidth', 'minHeight', 'maxWidth', 'maxHeight'].forEach(key => {
           const numeric = parsePositivePx(style[key]);
-          if(Number.isFinite(numeric)) style[key] = `${Math.round(numeric / zoomScale * savedScale)}px`;
+          if(Number.isFinite(numeric)) style[key] = `${Number((numeric / zoomScale * savedScale).toFixed(6))}px`;
         });
       }
       if(Number.isFinite(widthPx) && widthPx > 0){
@@ -2260,20 +2412,18 @@
         dataset.resizerHeight = style.height;
       }
       if(Number.isFinite(baseWidthPx) && baseWidthPx > 0){
-        const normalizedBaseWidth = Math.max(1, Math.round(baseWidthPx));
-        dataset.resizerBaseWidth = String(normalizedBaseWidth);
-        dataset.graphWidthPx = dataset.graphWidthPx || String(normalizedBaseWidth);
-        dataset.svgWidth = dataset.svgWidth || String(normalizedBaseWidth);
+        dataset.resizerBaseWidth = String(baseWidthPx);
+        dataset.graphWidthPx = dataset.graphWidthPx || String(baseWidthPx);
+        dataset.svgWidth = dataset.svgWidth || String(baseWidthPx);
       }
       if(Number.isFinite(baseHeightPx) && baseHeightPx > 0){
-        const normalizedBaseHeight = Math.max(1, Math.round(baseHeightPx));
-        dataset.resizerBaseHeight = String(normalizedBaseHeight);
-        dataset.graphHeightPx = dataset.graphHeightPx || String(normalizedBaseHeight);
-        dataset.svgHeight = dataset.svgHeight || String(normalizedBaseHeight);
+        dataset.resizerBaseHeight = String(baseHeightPx);
+        dataset.graphHeightPx = dataset.graphHeightPx || String(baseHeightPx);
+        dataset.svgHeight = dataset.svgHeight || String(baseHeightPx);
       }
       if(dataset.resizerAspectLocked === 'true' && Number.isFinite(baseWidthPx) && baseWidthPx > 0 && Number.isFinite(baseHeightPx) && baseHeightPx > 0){
         dataset.resizerAspectRatio = String(baseWidthPx / baseHeightPx);
-        style.aspectRatio = `${Math.round(baseWidthPx)} / ${Math.round(baseHeightPx)}`;
+        style.aspectRatio = `${baseWidthPx} / ${baseHeightPx}`;
       }
       debugLog('Debug: componentLayout live resizable snapshot normalized', {
         component: componentName,
@@ -2292,7 +2442,7 @@
       };
     };
 
-    const captureState = () => {
+    const captureState = (options = {}) => {
       if(disposed){ return null; }
       if(layoutTabId && !elementsBelongToLayoutTab(elements, layoutTabId)){
         debugLog('Debug: componentLayout captureState skipped tab-owner mismatch', {
@@ -2308,20 +2458,23 @@
       // durable value. The browser may report a slightly different ratio after
       // flex sizing, min-content constraints, or a cache rebind. Only replace it
       // with measured geometry after an explicit divider drag.
-      const canCaptureMeasuredSplit = !isVerticalPanelLayout(elements.tablePanel, elements.graphPanel)
-        && (!panelState.workspaceSplit || hasManualPanelSizing);
+      let workspaceSplit = panelState.workspaceSplit;
+      const canCaptureMeasuredSplit = !elements.graphPanel?.parentElement?.hasAttribute('data-workspace-data-only')
+        && !isVerticalPanelLayout(elements.tablePanel, elements.graphPanel)
+        && (!workspaceSplit || hasManualPanelSizing);
       if(canCaptureMeasuredSplit){
         const currentTableFraction = captureWorkspaceTableFraction(elements.tablePanel, elements.graphPanel);
-        if(currentTableFraction !== null){
-          panelState.workspaceSplit = { version: 1, tableFraction: currentTableFraction };
-        }
+        if(currentTableFraction !== null) workspaceSplit = { version: 1, tableFraction: currentTableFraction };
       }
-      const currentFraction = panelState.workspaceSplit?.tableFraction;
-      rememberExpandedSplit(currentFraction);
-      const workspace = panelState.workspaceSplit ? { ...panelState.workspaceSplit } : null;
-      if(workspace && (currentFraction === 0 || currentFraction === 1)
-        && panelState.lastExpandedTableFraction !== null){
-        workspace.lastExpandedTableFraction = panelState.lastExpandedTableFraction;
+      const currentFraction = workspaceSplit?.tableFraction;
+      const lastExpanded = normalizeExpandedTableFraction(currentFraction) ?? panelState.lastExpandedTableFraction;
+      if(options.preparation !== true){
+        panelState.workspaceSplit = workspaceSplit;
+        rememberExpandedSplit(currentFraction);
+      }
+      const workspace = workspaceSplit ? { ...workspaceSplit } : null;
+      if(workspace && (currentFraction === 0 || currentFraction === 1) && lastExpanded !== null){
+        workspace.lastExpandedTableFraction = lastExpanded;
       }
       const normalizedSvgSnapshot = normalizeLiveResizableSnapshot(elements.svgBox, {
         style: cloneStyle(elements.svgBox),
@@ -2333,6 +2486,8 @@
         // Never reuse a previous rendered measurement as current evidence.
         delete dataset.cartesianLegendOffsetX;
         delete dataset.cartesianLegendOffsetY;
+        delete dataset.cartesianLegendSampleOffsetX;
+        delete dataset.cartesianLegendSampleOffsetY;
         const svgs = elements.svgBox?.querySelectorAll?.('svg[data-cartesian-layout-complete="true"]') || [];
         const matches = Array.from(svgs).filter(svg => layoutTabId
           && svg.dataset.cartesianLayoutTabId === layoutTabId
@@ -2341,16 +2496,7 @@
           && svg.dataset.cartesianLayoutComponent === componentName
           && svg.dataset.cartesianPublicationGeneration === dataset.cartesianPublicationGeneration
           && ['X','Y','Width','Height'].every(key => svg.dataset['cartesianPlot'+key] === dataset['cartesianPlot'+key]));
-        const legends = matches.length === 1 ? matches[0].querySelectorAll('[data-legend-drag-contract="1"]') : [];
-        const group = legends.length === 1 ? legends[0] : null;
-        const transforms = group?.transform?.baseVal;
-        const matrix = transforms?.numberOfItems === 1 ? transforms.getItem(0).matrix : null;
-        if (group?.dataset.fontTabId === layoutTabId && matrix
-          && matrix.a === 1 && matrix.b === 0 && matrix.c === 0 && matrix.d === 1
-          && [matrix.e,matrix.f,Number(dataset.cartesianPlotX),Number(dataset.cartesianPlotY)].every(Number.isFinite)) {
-          dataset.cartesianLegendOffsetX = String(matrix.e - Number(dataset.cartesianPlotX));
-          dataset.cartesianLegendOffsetY = String(matrix.f - Number(dataset.cartesianPlotY));
-        }
+        projectCartesianLegendOffset(dataset, matches.length === 1 ? matches[0] : null, layoutTabId);
       }
       const state = {
         version: 1,
@@ -2593,6 +2739,7 @@
       applyStyle(elements.configPanel, clonedState.configPanel?.style, 'config', { reset: resetStyles });
       applyStyle(elements.svgBox, clonedState.svgBox?.style, 'svg', { reset: resetStyles });
       applyDataset(elements.svgBox, clonedState.svgBox?.dataset, 'svg', { reset: resetDataset });
+      chartStyle.restoreProportionalFontResize?.(elements.svgBox, { tabId: ownerTabId, origin: 'component-layout-apply' });
       const appliedAspect = elements.svgBox?.dataset?.resizerAspectLocked;
       if((appliedAspect === 'true' || appliedAspect === 'false')
         && typeof elements.svgBox?.__sharedResizableBoxApi?.setAspectLocked === 'function'){
@@ -2606,18 +2753,20 @@
         const appliedHeight = Number.parseFloat(elements.svgBox.style?.height || elements.svgBox.dataset?.resizerHeight || '');
         const zoomCandidate = Number(elements.svgBox.dataset?.resizerZoomLevel || elements.svgBox.dataset?.resizerZoom);
         const zoomScale = Number.isFinite(zoomCandidate) && zoomCandidate > 0 ? zoomCandidate : 1;
-        const baseWidth = Number.isFinite(appliedWidth) && appliedWidth > 0 ? Math.max(1, Math.round(appliedWidth / zoomScale)) : NaN;
-        const baseHeight = Number.isFinite(appliedHeight) && appliedHeight > 0 ? Math.max(1, Math.round(appliedHeight / zoomScale)) : NaN;
+        const baseWidth = parsePositivePx(elements.svgBox.dataset.graphWidthPx || elements.svgBox.dataset.resizerBaseWidth)
+          || (Number.isFinite(appliedWidth) && appliedWidth > 0 ? Number((appliedWidth / zoomScale).toFixed(6)) : NaN);
+        const baseHeight = parsePositivePx(elements.svgBox.dataset.graphHeightPx || elements.svgBox.dataset.resizerBaseHeight)
+          || (Number.isFinite(appliedHeight) && appliedHeight > 0 ? Number((appliedHeight / zoomScale).toFixed(6)) : NaN);
         if(Number.isFinite(baseWidth) && baseWidth > 0 && Number.isFinite(baseHeight) && baseHeight > 0){
           elements.svgBox.dataset.resizerAspectRatio = String(baseWidth / baseHeight);
           elements.svgBox.dataset.resizerBaseWidth = String(baseWidth);
           elements.svgBox.dataset.resizerBaseHeight = String(baseHeight);
-          elements.svgBox.dataset.resizerWidth = `${Math.round(appliedWidth)}px`;
-          elements.svgBox.dataset.resizerHeight = `${Math.round(appliedHeight)}px`;
+          elements.svgBox.dataset.resizerWidth = `${appliedWidth}px`;
+          elements.svgBox.dataset.resizerHeight = `${appliedHeight}px`;
           debugLog('Debug: componentLayout applyState normalized svg sizing authority', {
             component: componentName,
-            widthPx: Math.round(appliedWidth),
-            heightPx: Math.round(appliedHeight),
+            widthPx: appliedWidth,
+            heightPx: appliedHeight,
             baseWidth,
             baseHeight,
             aspectRatio: elements.svgBox.dataset.resizerAspectRatio
@@ -2677,6 +2826,33 @@
       syncPanels,
       syncAspectLockPolicy(reason = 'component-layout-api-policy', options = {}){
         return runAspectLockPolicy(reason, options);
+      },
+      requestScheduleDraw(options = {}){
+        if(typeof scheduleDrawFn !== 'function'){
+          return false;
+        }
+        const meta = {
+          source: 'panel-visibility',
+          component: componentName,
+          componentKey: componentName,
+          tabId: layoutTabId || null,
+          reason: 'graph-panel-revealed',
+          forceSchedule: true,
+          userInitiated: true,
+          ...(options || {})
+        };
+        if(!meta.tabId){
+          return false;
+        }
+        Shared.componentLifecycle?.emitLifecycleEvent?.({
+          componentKey: componentName,
+          tabId: meta.tabId,
+          action: 'draw-request',
+          reason: meta.reason,
+          details: { source: meta.source, via: 'panel-reveal' }
+        });
+        scheduleDrawFn(meta);
+        return true;
       },
       setScheduleDraw(fn){
         scheduleDrawFn = typeof fn === 'function' ? fn : null;
@@ -2811,13 +2987,59 @@
         return null;
       }
       try{
-        return entry.captureState();
+        return entry.captureState(options);
       }catch(err){
         console.error('Shared.componentLayout.captureStateFor error', { component: componentName, err });
       }
     }
     debugLog('Debug: componentLayout.captureStateFor skipped', { component: componentName, tabId: options?.tabId || null, hasEntry: !!entry });
     return null;
+  };
+
+  function projectCartesianLegendOffset(dataset, svg, tabId){
+    // These measurements describe the candidate or committed graph, never a
+    // separate user setting. Do not retain offsets from a prior scene.
+    delete dataset.cartesianLegendOffsetX;
+    delete dataset.cartesianLegendOffsetY;
+    delete dataset.cartesianLegendSampleOffsetX;
+    delete dataset.cartesianLegendSampleOffsetY;
+    const legends = svg?.querySelectorAll('[data-legend-drag-contract="1"]') || [];
+    const group = legends.length === 1 ? legends[0] : null;
+    const transforms = group?.transform?.baseVal;
+    const matrix = transforms?.numberOfItems === 1 ? transforms.getItem(0).matrix : null;
+    if(group?.dataset.fontTabId === tabId && matrix
+      && matrix.a === 1 && matrix.b === 0 && matrix.c === 0 && matrix.d === 1
+      && [matrix.e, matrix.f, Number(dataset.cartesianPlotX), Number(dataset.cartesianPlotY)].every(Number.isFinite)){
+      dataset.cartesianLegendOffsetX = String(matrix.e - Number(dataset.cartesianPlotX));
+      dataset.cartesianLegendOffsetY = String(matrix.f - Number(dataset.cartesianPlotY));
+      const sampleX=Number(group.dataset.legendSampleAnchorX),sampleY=Number(group.dataset.legendSampleAnchorY);
+      if(Number.isFinite(sampleX)&&Number.isFinite(sampleY)){
+        dataset.cartesianLegendSampleOffsetX=String(matrix.e+sampleX-Number(dataset.cartesianPlotX));
+        dataset.cartesianLegendSampleOffsetY=String(matrix.f+sampleY-Number(dataset.cartesianPlotY));
+      }
+    }
+  }
+
+  componentLayout.prepareCartesianPresentationLayout = function prepareCartesianPresentationLayout(componentName, tab, options = {}){
+    if(!tab?.id || (options.plan && (options.plan.owner?.tabId !== tab.id
+      || options.plan.owner?.component !== componentName))) return null;
+    const current = componentLayout.captureStateFor(componentName, { tabId: tab.id, exact: true, preparation: true });
+    if(!current) return null;
+    const api = options.svgBox?.__sharedResizableBoxApi;
+    const layout = api?.projectPreparedFrameLayout?.(current, options.sizeReceipt, options.plan);
+    if(!layout) return null;
+    if(options.plan){
+      const dataset = Shared.cartesianLayout.projectLayoutDataset(layout.svgBox.dataset, options.plan);
+      Object.keys(dataset).forEach(key => { if(isDerivedPresentationKey(key)) delete dataset[key]; });
+      projectCartesianLegendOffset(dataset, options.svg, tab.id);
+      layout.svgBox.dataset = dataset;
+    }
+    if(options.fontInfo){
+      const dataset = chartStyle.projectPreparedFontSizeDataset(options.fontInfo, options.svgBox, layout.svgBox.dataset);
+      if(!dataset) return null;
+      layout.svgBox.dataset = dataset;
+    }
+    return componentLayout.withTabLayoutOverrides(layout, tab);
   };
 
   componentLayout.applyStateFor = function applyStateFor(componentName, state, options = {}){
@@ -2921,6 +3143,7 @@
       return false;
     }
     const tab = Shared.workspaceTabs?.resolveTab?.(tabId) || null;
+    componentLayout.syncPanelVisibility(tab);
     const aspectLocked = tab?.sharedState?.layout?.resizer?.aspectLocked;
     applyTabScopedResizerFontResizeScope(entry.elements.svgBox, componentName, tab?.id || tabId);
     let synced = false;
@@ -2941,6 +3164,49 @@
       synced: synced || policySynced
     });
     return synced || policySynced;
+  };
+
+  componentLayout.syncPanelVisibility = function syncPanelVisibility(tab, workspace){
+    if(!tab?.id || !tab.type) return;
+    const entry = resolveRegistryEntry(tab.type, { tabId: tab.id, exact: true });
+    const graphPanel = entry?.elements?.graphPanel;
+    if(entry?.tabId !== tab.id || !graphPanel) return;
+    const visibility = componentLayout.getPanelVisibility(tab);
+    Shared.workspaceToolbar?.refreshPanelVisibility?.(tab);
+    const graphWasHidden = graphPanel.hasAttribute('data-workspace-graph-hidden');
+    if(workspace === undefined && graphWasHidden === !visibility.graph
+      && graphPanel.hasAttribute('data-workspace-statistics-hidden') === !visibility.statistics) return;
+    entry.syncPanels(workspace === undefined
+      ? { source: 'panel-visibility', skipSchedule: true }
+      : { source: 'panel-view', tableFraction: workspace?.tableFraction ?? null,
+          skipSchedule: true, preserveSvgBoxPresentation: true });
+    if(graphWasHidden && visibility.graph){
+      entry.elements.svgBox?.__sharedResizableBoxApi?.refreshFit?.();
+      if(typeof entry.requestScheduleDraw === 'function'){
+        entry.requestScheduleDraw({
+          source: 'panel-visibility',
+          reason: 'graph-panel-revealed',
+          tabId: tab.id,
+          userInitiated: true,
+          forceSchedule: true
+        });
+      }else if(typeof global.Components?.[tab.type]?.scheduleDraw === 'function'){
+        Shared.componentLifecycle?.emitLifecycleEvent?.({
+          componentKey: tab.type,
+          tabId: tab.id,
+          action: 'draw-request',
+          reason: 'graph-panel-revealed',
+          details: { source: 'panel-visibility', via: 'panel-reveal' }
+        });
+        global.Components[tab.type].scheduleDraw({
+          source: 'panel-visibility',
+          reason: 'graph-panel-revealed',
+          tabId: tab.id,
+          userInitiated: true,
+          forceSchedule: true
+        });
+      }
+    }
   };
 
 })(window);

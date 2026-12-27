@@ -39,7 +39,7 @@ from scipy.linalg import helmert
 from scipy.interpolate import CubicSpline
 from scipy.optimize import least_squares, brentq, root
 from scipy.integrate import quad
-from scipy.special import expit
+from scipy.special import expit, log_expit
 
 try:
     import statsmodels.api as sm
@@ -1380,46 +1380,62 @@ def regression_dose_response_4pl(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 def regression_dose_response_5pl(payload: Dict[str, Any]) -> Dict[str, Any]:
     def initial(points: List[Tuple[float, float]]) -> List[List[float]]:
-        xs = [pt[0] for pt in points]
-        ys = [pt[1] for pt in points]
-        mid_y = (min(ys) + max(ys)) / 2.0
-        near = min(points, key=lambda pt: abs(pt[1] - mid_y))
-        mean_x = float(np.mean(xs))
-        bottom = min(ys)
-        top = max(ys)
+        xs = np.asarray([pt[0] for pt in points])
+        ys = np.asarray([pt[1] for pt in points])
+        bottom, top = float(np.min(ys)), float(np.max(ys))
+        mid_y = (bottom + top) / 2.0
+        near = float(xs[np.argmin(np.abs(ys - mid_y))])
+        width = float(np.ptp(xs))
+        hill = 4.0 / width if width > 0 else 1.0
+        # The unconstrained reference must explore steep and asymmetric
+        # curves without imposing the obsolete slope/asymmetry caps.
         return [
-            [bottom, top, near[0], -1.0, 1.0],
-            [bottom, top, near[0], 1.0, 1.0],
-            [bottom, top, mean_x, -1.0, 1.0],
-            [bottom, top, mean_x, 1.0, 1.0],
-            [bottom, top, near[0], 1.0, 1.5],
+            [bottom, top, near, direction * slope, asymmetry]
+            for direction in (-1, 1)
+            for slope in (hill, 3 * hill)
+            for asymmetry in (0.1, 1.0, 10.0)
         ]
 
     def predict(params: np.ndarray, x_value: float) -> float:
-        bottom, top, log_ic50, hill, asym = params
-        asym = _clamp_positive(asym, 0.1)
-        base = 1 + _safe_pow10((log_ic50 - x_value) * hill)
-        return float(bottom + ((top - bottom) / (base**asym)))
+        bottom, top, location, hill, asymmetry = params
+        log_fraction = asymmetry * log_expit(math.log(10.0) * (x_value - location) * hill)
+        return float(bottom + (top - bottom) * np.exp(log_fraction))
 
     def summary(params: np.ndarray) -> Dict[str, Any]:
-        ic50 = _safe_pow10(float(params[2]))
+        bottom, top, location, hill, asymmetry = (float(p) for p in params)
+        # Solve q**asymmetry = 1/2 in log-odds coordinates. LogLocation
+        # is a fitted coordinate, not the half-response concentration.
+        log_ic50 = None
+        ic50 = None
+        if top != bottom and hill != 0 and asymmetry > 0:
+            log_q = -math.log(2.0) / asymmetry
+            log_odds = log_q - math.log(-math.expm1(log_q))
+            candidate = location + log_odds / (math.log(10.0) * hill)
+            if math.isfinite(candidate):
+                log_ic50 = candidate
+                try:
+                    concentration = 10.0 ** candidate
+                except OverflowError:
+                    concentration = math.inf
+                if math.isfinite(concentration) and concentration > 0:
+                    ic50 = concentration
         return {
             "parameters": {
-                "Bottom": float(params[0]),
-                "Top": float(params[1]),
-                "LogIC50": float(params[2]),
+                "Bottom": bottom,
+                "Top": top,
+                "LogLocation": location,
+                "HillSlope": hill,
+                "Asymmetry": asymmetry,
+                "LogIC50": log_ic50,
                 "IC50": ic50,
-                "HillSlope": float(params[3]),
-                "Asymmetry": float(params[4]),
             },
-            "primaryParameter": {"label": "IC50", "value": ic50},
+            "primaryParameter": {"label": "IC50", "value": ic50} if ic50 is not None else None,
         }
 
     def bounds(_: List[Tuple[float, float]]) -> Tuple[List[float], List[float]]:
-        return ([-math.inf, -math.inf, -math.inf, -12.0, 0.1], [math.inf, math.inf, math.inf, 12.0, 10.0])
+        return ([-math.inf, -math.inf, -math.inf, -math.inf, 0.0], [math.inf] * 5)
 
     return _run_nonlinear_fit(payload, initial_builder=initial, predict_scalar=predict, summary_builder=summary, bounds_builder=bounds, mode="doseResponse5pl")
-
 
 def _difference_series(values: List[float], order: int = 0) -> List[float]:
     current = list(values)

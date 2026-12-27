@@ -6,6 +6,7 @@ describe('AG Grid owner-scoped full-table history', () => {
   setupHotAggridBindingFixture();
 
   const makeTable = () => {
+    require('../../js/shared/linkedDatasets.js');
     require('../../js/main/session.js');
     const session = global.window.Main.session;
     const initial = [['Label', 'Value'], ['A', 1], ['B', 2]];
@@ -51,5 +52,78 @@ describe('AG Grid owner-scoped full-table history', () => {
     expect(history.getTabHistoryInfo({ tabId: tab.id })).toMatchObject({
       stackLength: before.stackLength, pointer: before.pointer
     });
+  });
+
+  test.each(['scatter', 'line'])('%s direct Raw replacement commits before drawing without recording history', type => {
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/main/session.js');
+    const { Main, Shared } = window;
+    const session = Main.session;
+    const initial = [['X', 'Y'], [1, 2]];
+    const create = title => session.createTab({ type, title,
+      payload: { type, data: initial.map(row => row.slice()), config: {} } });
+    const tab = create('Source'), sibling = create('Sibling');
+    session.workspaceState.tabs.push(tab, sibling);
+    session.workspaceState.activeTabId = sibling.id;
+    const wrapper = document.createElement('div');
+    document.body.appendChild(wrapper);
+    const draws = [];
+    const { instance: hot } = Shared.hot.mountTableForTab({ type, tabId: tab.id, wrapper,
+      createInstance: container => Shared.hot.createStandardTable(container, { rows: 8, cols: 5 },
+        () => draws.push(tab.payload), { data: initial }) });
+    const history = Shared.undoManager;
+    const before = history.getTabHistoryInfo({ tabId: tab.id });
+    const matrix = [['X', 'Y'], [10, 20], [30, 40]];
+    hot.loadData(matrix);
+    expect(tab.payload.data).toEqual(matrix);
+    expect(tab.payload.sourceAxes.rowIds).toHaveLength(3);
+    expect(tab.payload.sourceAxes.columnIds).toHaveLength(2);
+    const sourceId = tab.payload.sourceAxes.sourceId;
+    expect(draws.at(-1)).toBe(tab.payload);
+    expect(sibling.payload.data).toEqual(initial);
+    expect(history.getTabHistoryInfo({ tabId: tab.id })).toMatchObject({
+      stackLength: before.stackLength, pointer: before.pointer
+    });
+    hot.loadData(initial, { structureOperation: 'hydrate' });
+    expect(tab.payload.data).toEqual(matrix);
+    expect(tab.payload.sourceAxes.sourceId).toBe(sourceId);
+  });
+
+  test.each(['heatmap','box'])('%s ordinary source geometry is independent of grid capacity and another owner',type=>{
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/dataViewPersistence.js');
+    require('../../js/shared/dataViews.js');
+    require('../../js/main/session.js');
+    const {Main,Shared}=window,session=Main.session;
+    const initial=[['Guide','A','B'],['one',0,3],['two',4],['three',5,6]];
+    const create=title=>session.createTab({type,title,payload:{type,data:initial.map(row=>row.slice()),config:{}}});
+    const tab=create('Source'),peer=create('Peer');
+    session.workspaceState.tabs.push(tab,peer);
+    session.workspaceState.activeTabId=tab.id;
+    const wrapper=document.body.appendChild(document.createElement('div'));
+    const {instance:hot}=Shared.hot.mountTableForTab({type,tabId:tab.id,wrapper,
+      createInstance:container=>Shared.hot.createStandardTable(container,{rows:8,cols:12},()=>{},{data:initial})});
+    const manager=Shared.dataViews.createManager({componentKey:type,initialData:initial,ownerTable:hot});
+    hot.__ordinaryDataViewsManager=manager;
+    try{
+      const derived=manager.createDerivedView({title:'Derived',data:[['result'],[7]],
+        sourceViewId:'raw',transformSpec:{type:'test'},activate:false,userMutation:false});
+      expect(derived).toBeTruthy();
+      hot.alter('remove_row',1,1,'header-menu');
+      const removed=[initial[0],initial[2],initial[3]];
+      expect(tab.payload.data).toEqual(removed);
+      expect(manager.getView('raw').data).toEqual(removed);
+      expect(tab.payload.dataViews.views.find(view=>view.id==='raw').data).toEqual(removed);
+      expect(hot.spliceSourceColumns(1,1,true)).toBe(true);
+      const inserted=[['Guide','','A','B'],['two','',4],['three','',5,6]];
+      expect(tab.payload.data).toEqual(inserted);
+      expect(manager.getView('raw').data).toEqual(inserted);
+      expect(hot.undo()).toBe(true);
+      expect(tab.payload.data).toEqual(removed);
+      expect(hot.redo()).toBe(true);
+      expect(tab.payload.data).toEqual(inserted);
+      expect(peer.payload.data).toEqual(initial);
+      expect(tab.payload.sourceAxes).toBeUndefined();
+    }finally{manager.destroy();hot.destroy();wrapper.remove();}
   });
 });

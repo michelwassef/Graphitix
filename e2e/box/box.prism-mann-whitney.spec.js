@@ -545,6 +545,84 @@ test('ordinary reference and custom-pair settings map physical source columns af
     .toBe(expected.p);
 });
 
+test('native analysis selection admits recipe, Raw source and decision levels atomically',async({page})=>{
+  test.setTimeout(180000);
+  const fixture=await makeFixture({unrelatedPosition:'leading'});
+  await openApp(page);
+  const owner=await importOwner(page,fixture.bytes,0);
+  const ready=()=>waitForOwnerReady(page,{type:'box',expectedTabId:owner.id,requireMountedRoot:true,requirePublished:true,requireIdle:true});
+  const select=page.locator('#boxAnalysisRecipeSelect');
+  await select.selectOption('ordinary');
+  await ready();
+  const alpha=page.locator('#boxStatsInferenceControls [data-stats-inference-key="alpha"]');
+  await alpha.fill('0.02');
+  await alpha.press('Tab');
+  await ready();
+  const toolbar=page.locator('#boxPage:not([hidden]) .workspace-toolbar');
+  await toolbar.getByRole('tab',{name:'Data',exact:true}).click();
+  await expect(toolbar.getByRole('combobox',{name:'Transformation output'})).toHaveValue('view');
+  await toolbar.getByRole('button',{name:'Log10',exact:true}).click();
+  await ready();
+  const read=()=>page.evaluate(id=>{
+    const tab=Main.session.getActiveTab(),owner=Components.box.__testHooks.getSession(id,{create:false});
+    const config=tab.payload.config,manager=owner.managers.dataViews;
+    return {recipe:config.prismImportedAnalysisId,bridge:config.prismAnalysisBridge,edit:config.prismAnalysisEdit,
+      runtimeRecipe:owner.state.prismImportedAnalysisId,runtimeBridge:owner.state.prismAnalysisBridge,
+      selected:config.stats.selectedColumns,runtimeSelected:owner.state.selection.selectedCols,
+      inference:tab.payload.meta?.statsInference,runtimeInference:Shared.statsInference.getState({tab}),
+      activeView:manager.getActiveViewId(),graph:manager.serialize(),savedGraph:tab.payload.dataViews,
+      data:tab.payload.data,binding:tab.prismBinding,stats:config.stats,revision:tab.userRevision,
+      history:Shared.undoManager.getTabHistoryInfo(id)};
+  },owner.id);
+  const before=await read();
+  expect(before.recipe).toBeNull();
+  expect(before.inference.alpha).toBe(.02);
+  expect(before.runtimeInference).toEqual(before.inference);
+  expect(before.activeView).not.toBe('raw');
+  await page.evaluate(()=>{
+    const session=Main.session,tab=session.getActiveTab(),commit=session.commitTabPayload;
+    let attempts=0;
+    session.commitTabPayload=function(owner,payload,meta){
+      if(owner===tab&&meta?.scientificSettings){attempts++;return false;}
+      return commit.call(this,owner,payload,meta);
+    };
+    window.restoreRecipeAdmission=()=>{session.commitTabPayload=commit;delete window.restoreRecipeAdmission;return attempts;};
+  });
+  let attempts;
+  try{await select.selectOption(analysisId);}finally{attempts=await page.evaluate(()=>window.restoreRecipeAdmission());}
+  expect(attempts).toBe(1);
+  await ready();
+  await expect(select).toHaveValue('ordinary');
+  expect(await read()).toEqual(before);
+  await select.selectOption(analysisId);
+  await ready();
+  const accepted=await read();
+  expect(accepted.recipe).toBe(analysisId);
+  expect(accepted.runtimeRecipe).toBe(analysisId);
+  expect(accepted.bridge).toEqual(accepted.runtimeBridge);
+  expect(accepted.bridge.datasetIds).toEqual(fixture.analysisDataSets);
+  expect(accepted.selected).toEqual([1,2]);
+  expect(accepted.runtimeSelected).toEqual([1,2]);
+  expect(accepted.inference).toMatchObject({alpha:.05,targetFdr:.05});
+  expect(accepted.runtimeInference).toEqual(accepted.inference);
+  expect(accepted.activeView).toBe('raw');
+  expect(accepted.graph).toEqual({...before.graph,activeViewId:'raw'});
+  expect(accepted.savedGraph.activeViewId).toBe('raw');
+  expect(accepted.data).toEqual(before.data);
+  expect(accepted.binding).toEqual(before.binding);
+  expect(accepted.revision).toBe(before.revision+1);
+  expect(accepted.history.stackLength).toBe(before.history.stackLength+1);
+  expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
+  await ready();
+  const undone=await read();
+  for(const key of ['recipe','bridge','edit','runtimeRecipe','runtimeBridge','selected','runtimeSelected','inference','runtimeInference','activeView','graph','data','binding']) expect(undone[key]).toEqual(before[key]);
+  expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
+  await ready();
+  const redone=await read();
+  for(const key of ['recipe','bridge','edit','runtimeRecipe','runtimeBridge','selected','runtimeSelected','inference','runtimeInference','activeView','graph','data','binding']) expect(redone[key]).toEqual(accepted[key]);
+  await calculate(page,owner.id,exactUntiedOracle([1,2,3],[4,5,6]),fixture.sourceLabels);
+});
+
 
 test('independent table transactions keep native inputs aligned through replacement, splice and undo', async ({ page }) => {
   test.setTimeout(120_000);

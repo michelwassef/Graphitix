@@ -1399,7 +1399,7 @@
     const curves = native.plots.filter(plot => plot.sourceRole === 'derived');
     if(observed.length !== 1 || curves.length !== 1
       || native.plots.some(plot => plot.status !== 'native-id-verified')
-      || observed[0].presentation?.connectLines !== false
+      || typeof observed[0].presentation?.connectLines !== 'boolean'
       || observed[0].presentation?.symbolVisible !== true
       || curves[0].presentation?.connectLines !== true
       || curves[0].presentation?.symbolVisible !== false
@@ -1423,11 +1423,25 @@
     if([styles, lines, modes].some(map => map.size !== 2)
       || native.plots.some(plot => !styles.has(plot.plotObjectId)
         || !lines.has(plot.plotObjectId) || !modes.has(plot.plotObjectId))
-      || lines.get(observed[0].plotObjectId).connectLines !== false
+      || lines.get(observed[0].plotObjectId).connectLines !== observed[0].presentation.connectLines
       || lines.get(curves[0].plotObjectId).connectLines !== true
       || styles.get(observed[0].plotObjectId).symbolVisible !== true
       || styles.get(curves[0].plotObjectId).symbolVisible !== false) return null;
-    return {sourceIndex, observed, curves, analysisId};
+    const connected=observed[0].presentation.connectLines;
+    if(connected){
+      // The desktop-certified connected profile has individual observations
+      // with connected row means, and one independently generated fit curve.
+      const sourceMode=modes.get(observed[0].plotObjectId);
+      const fitMode=modes.get(curves[0].plotObjectId);
+      if(sourceTable.dataFormat!=='y_replicates'||sourceTable.replicatesCount!==2
+        ||sourceIds.length!==1||sourceTable.xDataSetFormat!=='y_single'||sourceTable.rowTitlesDataSet
+        ||sourceMode.mode!==0||sourceMode.presentationCode!==2
+        ||sourceMode.individualValues!==true||sourceMode.xyIndividualConnection!=='means'
+        ||sourceMode.xyUncertaintyVisible!==false
+        ||fitMode.mode!==0||fitMode.presentationCode!==2||fitMode.individualValues!==false
+        ||fitMode.xyUncertaintyVisible!==false) return null;
+    }
+    return {sourceIndex, observed, curves, analysisId,graphType:connected?'line':'scatter'};
   }
 
   function planDirectDecaySourceCache(analysis, table, { index, graphId, binaryInfo }) {
@@ -1971,11 +1985,12 @@
       || !table.raw.dataSets.every(id => analysis.inputDatasetUids.includes(id)));
   }
 
-  // The graph and statistical recipe use the same verified witnesses as
-  // import. Cache removal additionally requires the exact native result-view
-  // topology and every graph depending on this one analysis.
-  function planNativeOlsSourceCache(analysis, table, {index, graphId, binaryInfo}){
-    if(!ownsCalculatedSourceCache(analysis, table)
+  // Resolve the original source, both plot identities and the complete
+  // analysis dependency closure once. Source edits and recipe edits must
+  // consume the same native observed/derived ownership evidence.
+  function resolveNativeOlsCacheOwner(analysis, table, {index, graphId, binaryInfo},purpose='source'){
+    if(!['source','prediction','curve-confidence'].includes(purpose)) return null;
+    if(!index || !ownsCalculatedSourceCache(analysis, table)
       || analysis.analysisClass !== 'SIMPLE_LINEAR_REGRESSION'
       || table.raw?.format !== 'xy' || !['y_single','y_replicates'].includes(table.raw.dataFormat)
       || table.raw.xDataSetFormat !== 'y_single' || !table.raw.xDataSet
@@ -1983,8 +1998,7 @@
       || (table.raw.dataFormat==='y_replicates' && (table.raw.rowTitlesDataSet
         || !Number.isInteger(table.raw.replicatesCount) || table.raw.replicatesCount < 2))) return null;
     const recipe = decodeNativeLinearOptions(analysis.parameters, table.raw.dataFormat);
-    if(!recipe || recipe.controls.showCI || recipe.controls.showPI
-      || recipe.deferredNativeOutputs.includes('linear-interpolation-report')) return null;
+    if(!recipe || (purpose!=='prediction'&&recipe.deferredNativeOutputs.includes('linear-interpolation-report'))) return null;
     const sourceModel = Shared.prismSourceModel;
     const graph = index.graphsByUidOrLocator.get(String(graphId));
     if(!graph || graph.uid !== graph.locator) return null;
@@ -1995,34 +2009,185 @@
       analysisUids:lineage.analysisUids, plotBindingStatus:plots.status,
       nativeFamily:binaryInfo?.graphFamilyEvidence?.family, plots:plots.occurrences
     }, (graph.raw.inputDataSets || []).map(nativeId), table.raw, binaryInfo);
-    if(!witness || witness.analysisId !== analysis.uid
+    // Connected observed/derived Line uses the same ownership closure. The
+    // recipe-specific source and confidence planners constrain regeneration;
+    // prediction transitions retain the disconnected profile.
+    if(!witness || (witness.graphType!=='scatter' && !(purpose!=='prediction'&&witness.graphType==='line'))
+      || witness.analysisId !== analysis.uid
       || witness.observed[0].datasetUid !== analysis.inputDatasetUids[0]) return null;
     const impact = sourceModel.dependencyImpact(index,{analysisIds:[analysis.uid]});
     if(impact.graphIds.length !== 1 || impact.graphIds[0] !== graphId
-      || impact.potentiallyStaleAnalysisIds.length !== 1) return null;
-    const resultTables = [...index.tablesByUid.values()].filter(item => item.originAnalysisUid === analysis.uid);
-    const expected = [['Tabular results',0,'text'],['Line',1,'y_single']];
-    if(resultTables.length !== expected.length || analysis.resultViews.length !== expected.length) return null;
-    const resultTableIds = [];
-    for(const [name, viewIdx, format] of expected){
-      const views = analysis.resultViews.filter(view => view.raw?.name === name
-        && view.raw.viewIdx === viewIdx && view.raw.uid === view.uid
-        && view.declaration?.uid === view.uid && view.declaration.title === name);
-      const tables = resultTables.filter(item => item.sheetUid === views[0]?.raw.dataSheet);
-      if(views.length !== 1 || tables.length !== 1) return null;
-      const t = tables[0];
-      if(t.kind !== 'derived' || t.uid === table.uid || t.raw?.format !== 'view'
-        || t.raw.dataFormat !== format || t.raw.dataSets?.length !== 1
-        || !analysis.resultDatasetUids.includes(t.raw.dataSets[0])) return null;
-      if(name === 'Line'){
-        if(t.raw.dataSets[0] !== witness.curves[0].datasetUid || !t.raw.xDataSet
-          || t.raw.xDataSetFormat !== 'series' || t.raw.rowTitlesDataSet) return null;
-      }else if(!t.raw.rowTitlesDataSet || t.raw.xDataSet) return null;
-      resultTableIds.push(t.uid);
+      || impact.potentiallyStaleAnalysisIds.length !== 1
+      || impact.potentiallyStaleAnalysisIds[0] !== analysis.uid) return null;
+    return {recipe, witness, graph};
+  }
+
+  // Resolve result roles using the same view/table identity join as the
+  // other native analysis families. Format is a recipe-specific constraint,
+  // never inferred from the number of columns or from cached results.
+  function resolveNativeOlsResultCache(analysis, table, index, witness, curveFormat,{privateReport=false}={}){
+    const cache=retainedResultCacheContract(analysis,table,index,
+      'analyses/simple_linear_regression/results.schema.json',
+      [['Tabular results',0,'text'],['Line',1,curveFormat]],(result,name)=>{
+        const ids=result.raw.dataSets;
+        if(ids?.length!==1||!analysis.resultDatasetUids.includes(ids[0])) return false;
+        return name==='Line'
+          ? ids[0]===witness.curves[0].datasetUid&&!!result.raw.xDataSet
+            &&result.raw.xDataSetFormat==='series'&&!result.raw.rowTitlesDataSet
+          : privateReport?ownsPrivateTextResult(analysis,result,index,1)
+            : !!result.raw.rowTitlesDataSet&&!result.raw.xDataSet;
+      });
+    return cache&&{resultTableIds:cache.retainedResultTableIds,resultSchema:cache.resultSchema};
+  }
+
+  function verifiesNativeOlsFittedLattice(index,topology,witness,range,minX,maxX){
+    const derived=topology.resultTableIds.map(id=>index.tablesByUid.get(id))
+      .find(result=>result?.raw?.dataSets?.[0]===witness.curves[0].datasetUid);
+    const x=index.datasetsByUid.get(derived?.raw?.xDataSet)?.metadata;
+    const lattice=x?.replicates?.[0];
+    if(x?.format!=='series'||!Array.isArray(x.replicates)||x.replicates.length!==1
+      ||!Number.isFinite(lattice?.startValue)||!Number.isFinite(lattice.interval)||lattice.interval<=0) return false;
+    const near=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a-b)<=1e-10*Math.max(1,Math.abs(a),Math.abs(b));
+    return minX<maxX&&near(minX,range.minX.value)&&near(maxX,range.maxX.value)
+      &&near(minX,lattice.startValue)&&near(maxX,lattice.startValue+100*lattice.interval);
+  }
+
+  // Import-only presentation proof for the certified replicate confidence
+  // profile. Native X metadata establishes support; the ordinary estimator
+  // computes the curve and intervals from source data, not cached results.
+  function planNativeOlsDisplaySupport(index,witness,sourceTableId,options){
+    if(index?.transport!=='prism'||!witness) return null;
+    const analysis=index.analysesByUid.get(witness.analysisId);
+    const table=index.tablesByUid.get(sourceTableId);
+    if(!analysis||!table||table.raw.dataFormat!=='y_replicates'||table.raw.replicatesCount!==2
+      ||table.raw.dataSets.length!==1||table.sheetUid!==options.sourceBinding.dataSheetId) return null;
+    const recipe=decodeNativeLinearOptions(analysis.parameters,table.raw.dataFormat);
+    if(!recipe||recipe.observationUnit!=='individual'||recipe.controls.showCI!==true
+      ||![90,95].includes(recipe.controls.curveConfidenceLevel)||recipe.deferredNativeOutputs.length) return null;
+    const topology=resolveNativeOlsResultCache(analysis,table,index,witness,'y_plus_minus');
+    if(!topology) return null;
+    const bound=resolveNativeXYOwnerObservations(witness.bridges[0],{...options,includeRowUnits:false});
+    if(!bound||bound.datasetIds.length!==1||bound.points.length<3) return null;
+    let minX=Infinity,maxX=-Infinity;
+    for(const point of bound.points){minX=Math.min(minX,point.x);maxX=Math.max(maxX,point.x);}
+    const range=analysis.parameters.content.graph.regressionLineRange;
+    // Four reopened 90/95 witnesses establish a 101-point lattice across
+    // observed support. Other lattices and manual/mixed bounds remain gated.
+    return verifiesNativeOlsFittedLattice(index,topology,witness,range,minX,maxX)?{mode:'fitted'}:null;
+  }
+
+  // Shared mixed observed/generated OLS parameter transaction.
+  function nativeOlsParameterTransition(analysis,table,graphId,after,resultTableIds,resultSchema,
+    parameterCachePolicy='remove-owned-binary-parameters'){
+    const prefix='analyses/'+analysis.uid+'/';
+    return {analysisId:analysis.uid,sourceTableId:table.uid,graphId:null,olsGraphId:graphId,
+      parameterOnly:true,sourceOnly:false,sourceDataChanged:false,methodChanged:false,removesEstimation:false,
+      resultViewUids:analysis.resultViewUids.slice(),inputDatasetUids:analysis.inputDatasetUids.slice(),
+      olsParameters:after,
+      jsonChanges:[{name:prefix+'parameters.json',before:analysis.parameters,after}],obsoleteMembers:[],
+      retainedResultTableIds:resultTableIds,resultSchema,materializedCachePolicy:'remove',parameterCachePolicy,
+      cacheMembers:[prefix+'results.json',
+        ...(parameterCachePolicy==='remove-owned-binary-parameters'?[prefix+'parameters.dt']:[]),
+        ...resultTableIds.flatMap(id=>['content.json','data.csv','data.dt'].map(member=>'data/tables/'+id+'/'+member))]};
+  }
+
+  // A bounded parameter-only transition keeps all declared result views
+  function planNativeLinearPredictionCacheTransition(analysis,table,context,parameterEdit){
+    const {index,graphId}=context;
+    const owner=resolveNativeOlsCacheOwner(analysis,table,context,'prediction');
+    if(!owner||index.transport!=='prism'||table.raw.dataFormat!=='y_single'
+      ||!table.raw.rowTitlesDataSet||owner.recipe.controls.showCI||owner.recipe.controls.showPI
+      ||parameterEdit?.analysisId!==analysis.uid||parameterEdit.changed!==true) return null;
+    const before=analysis.parameters,after=parameterEdit.parameters;
+    const target=decodeNativeLinearOptions(after,table.raw.dataFormat);
+    const originCalc=before.content.calc,targetCalc=after?.content?.calc;
+    if(!target||targetCalc.interpolation!==originCalc.interpolation
+      ||!target.deferredNativeOutputs.length||!owner.recipe.deferredNativeOutputs.length) return null;
+    const withoutTargets=parameters=>{
+      const copy=cloneJson(parameters);
+      delete copy.content.calc.xCI;delete copy.content.calc.yCI;
+      return copy;
+    };
+    if(JSON.stringify(withoutTargets(before))!==JSON.stringify(withoutTargets(after))
+      ||JSON.stringify(before)===JSON.stringify(after)) return null;
+    const expected=[['Tabular results',0,'text'],['Line',1,'y_single']];
+    if(originCalc.interpolation) expected.push(['Interpolated Y values',3,'y_single'],['Interpolated X values',4,'y_single']);
+    const privateTable=result=>!index.referenceEdges.some(edge=>edge.to===result.sheetUid
+      &&!analysis.resultViewUids.includes(edge.from))
+      &&result.datasetUids.every(uid=>{
+        const dataset=index.datasetsByUid.get(uid);
+        return dataset?.owners.length===1&&dataset.owners[0].tableUid===result.uid
+          &&dataset.references.every(ref=>ref.ownerType==='table'&&ref.ownerId===result.uid);
+      });
+    const cache=retainedResultCacheContract(analysis,table,index,
+      'analyses/simple_linear_regression/results.schema.json',expected,(result,name)=>{
+        const ids=result.raw.dataSets;
+        if(ids?.length!==1||!analysis.resultDatasetUids.includes(ids[0])) return false;
+        if(name==='Line') return ids[0]===owner.witness.curves[0].datasetUid&&!!result.raw.xDataSet
+          &&result.raw.xDataSetFormat==='series'&&!result.raw.rowTitlesDataSet;
+        if(!privateTable(result)||!result.raw.rowTitlesDataSet) return false;
+        if(name==='Tabular results') return !result.raw.xDataSet;
+        const view=analysis.resultViews.find(item=>item.raw.name===name);
+        return view?.raw.graphId===-1&&view.raw.isInternal===false&&view.raw.isVisible===true
+          &&!!result.raw.xDataSet&&result.raw.xDataSetFormat==='y_single'&&result.datasetUids.length===3;
+      });
+    return cache?nativeOlsParameterTransition(analysis,table,graphId,after,
+      cache.retainedResultTableIds,cache.resultSchema):null;
+  }
+
+  // 90 <-> 95 percent band-only witnesses (#1841/#1843): both
+  // regenerated archives have a complete materialized result group but
+  // no binary parameter cache. This is a separate qualified profile,
+  // never a general permission to omit a partially invalidated cache.
+  function planNativeOlsCurveConfidenceCacheTransition(analysis,table,context,parameterEdit){
+    const {index,graphId}=context;
+    const owner=resolveNativeOlsCacheOwner(analysis,table,context,'curve-confidence');
+    if(!owner||index.transport!=='prism'||context.parameterCachePresent!==false
+      ||table.raw.dataFormat!=='y_replicates'||table.raw.replicatesCount!==2
+      ||owner.recipe.observationUnit!=='individual'
+      ||owner.recipe.deferredNativeOutputs.length||owner.recipe.controls.showCI!==true
+      ||parameterEdit?.analysisId!==analysis.uid||parameterEdit.changed!==true) return null;
+    const before=analysis.parameters,after=parameterEdit.parameters;
+    const origin=before.content.graph.regressionLineBands,target=after?.content?.graph?.regressionLineBands;
+    if(target?.type!=='CONFIDENCE'||![90,95].includes(target.level)||target.level===origin.level) return null;
+    const expected=cloneJson(before);
+    expected.content.graph.regressionLineBands.level=target.level;
+    if(JSON.stringify(expected)!==JSON.stringify(after)
+      ||!decodeNativeLinearOptions(after,table.raw.dataFormat)) return null;
+    const cache=resolveNativeOlsResultCache(analysis,table,index,owner.witness,'y_plus_minus',{privateReport:true});
+    return cache?nativeOlsParameterTransition(analysis,table,graphId,after,cache.resultTableIds,cache.resultSchema,
+      'require-absent-binary-parameters'):null;
+  }
+
+  function planNativeOlsSourceCache(analysis, table, context){
+    const owner=resolveNativeOlsCacheOwner(analysis,table,context);
+    if(!owner) return null;
+    if(owner.witness.graphType==='line'){
+      // Independent native 90% and 95% references establish regeneration
+      // from complete two-replicate Y edits on unchanged fitted X support.
+      // Do not admit missing/structural edits, other bands, partial/absent
+      // result caches, or changes to binary parameter ownership.
+      const {index,document,parameterCachePresent,beforeRows,afterRows}=context;
+      const {controls,observationUnit,deferredNativeOutputs}=owner.recipe;
+      if(index.transport!=='prism'||document?.formatVersion!=='1-2-0'||parameterCachePresent!==false
+        ||observationUnit!=='individual'||controls.showCI!==true||controls.showPI
+        ||![90,95].includes(controls.curveConfidenceLevel)||deferredNativeOutputs.length
+        ||!Array.isArray(beforeRows)||!Array.isArray(afterRows)||beforeRows.length<3
+        ||beforeRows.length!==afterRows.length) return null;
+      const complete=row=>Array.isArray(row)&&row.length===3&&row.every(cell=>Number.isFinite(numericObservation(cell)));
+      if(!beforeRows.every(complete)||!afterRows.every(complete)
+        ||beforeRows.some((row,i)=>numericObservation(row[0])!==numericObservation(afterRows[i][0]))) return null;
+      const cache=resolveNativeOlsResultCache(analysis,table,index,owner.witness,'y_plus_minus',{privateReport:true});
+      if(!cache) return null;
+      let minX=Infinity,maxX=-Infinity;
+      for(const row of beforeRows){const x=numericObservation(row[0]);minX=Math.min(minX,x);maxX=Math.max(maxX,x);}
+      if(!verifiesNativeOlsFittedLattice(index,cache,owner.witness,
+        analysis.parameters.content.graph.regressionLineRange,minX,maxX)) return null;
+      return {...cache,connectedConfidenceLevel:controls.curveConfidenceLevel};
     }
-    if(new Set(resultTableIds).size !== resultTableIds.length) return null;
-    return {resultTableIds, resultSchema:'analyses/simple_linear_regression/results.schema.json',
-      allowLegacyStub:true,allowAbsent:true};
+    if(owner.recipe.controls.showCI||owner.recipe.controls.showPI) return null;
+    const cache=resolveNativeOlsResultCache(analysis,table,context.index,owner.witness,'y_single');
+    return cache&&{...cache,allowLegacyStub:true,allowAbsent:true};
   }
 
   // The declared graph and native automatic-count analysis share one
@@ -2423,9 +2588,8 @@
     const references = plots.occurrences.filter(plot => plot.status === 'native-reference-plot');
     const plot = dataPlots[0];
     const graph = index.graphsByUidOrLocator.get(String(graphId));
-    // Prism Save As can discard an inactive chance plot without changing the
-    // native picture. Require the exact remaining curve profile and no
-    // separate identity-line owner before projecting that presentation.
+    // A native reference-plot occurrence is not proof that the identity line
+    // is enabled. Only its exact owner and equation record control visibility.
     const noReference = plots.occurrences.length === 1 && plot?.presentation.flags === 0x0840
       && plot.presentation.drawFlags === 12 && graph?.binaryInfo?.identityReferencePlotId === null;
     const identityReference = references.length === 1 && references[0].nativeDataSetId === 65535
@@ -2433,15 +2597,24 @@
     const hasReference = references.length === 1
       && (references[0].nativeDataSetId === 65533 || identityReference);
     const referenceLineVisible = identityReference
-      ? graph.binaryInfo.equationLines.some(line => line.plotObjectId === references[0].plotObjectId)
-      : !noReference;
+      && graph.binaryInfo.equationLines.some(line => line.plotObjectId === references[0].plotObjectId);
+    const legendCandidate = graph?.binaryInfo?.seriesGraphLegendControlCandidate;
+    const legendVisible = legendCandidate?.status === 'candidate'
+      && [0, 1, 4, 6].includes(legendCandidate.flags)
+      ? (legendCandidate.flags & 0x0002) !== 0 : null;
     if(plots.status !== 'complete' || dataPlots.length !== 1 || (!hasReference && !noReference)
       || plot.datasetUid !== resultDatasetId
       || plot.presentation.mode !== 0 || plot.presentation.code !== 2
       || plot.presentation.errorCode !== 0 || plot.presentation.connectLines !== true) return null;
     return { sourceTableUid: source.uid, sourceSheetId: source.sheetUid, analysisId: analysis.uid,
       sourceDatasetIds: sourceIds, resultDatasetId, plotIds: [plot.plotObjectId], settings,
-      referenceLineVisible };
+      referenceLineVisible, ...(typeof legendVisible === 'boolean' ? {legendVisible} : {}) };
+  }
+
+  function nativeRocLegendControlIssue(plan){
+    return plan && typeof plan.legendVisible !== 'boolean'
+      ? 'The native ROC legend control is unverified; this analysis graph is not imported as editable.'
+      : '';
   }
 
   // Native frequency graphs plot a *result* dataset, but the Histogram
@@ -4059,9 +4232,10 @@
       || !onlyKeys(range, ['minX', 'maxX'])
       || !autoBound(range.minX) || !autoBound(range.maxX)
       || !onlyKeys(bands, ['type', 'level']) || !['NONE','CONFIDENCE','PREDICTION'].includes(bands.type)
-      // All certified native OLS recipes carry 95% here. Do not claim
-      // 95% coefficient/prediction inference for an unknown native level.
-      || bands.level !== 95
+      // Native reference recalculation establishes that a 90% confidence
+      // band leaves the coefficient intervals at 95%. Other non-default
+      // band levels/types remain unqualified; this is not write authority.
+      || !(bands.level === 95 || (bands.type === 'CONFIDENCE' && bands.level === 90))
       || (content.output != null && !onlyKeys(content.output, ['significantDigitCount', 'pValueStyle']))) return null;
     const deferredNativeOutputs = [
       ...(calc.interpolation === true ? ['linear-interpolation-report'] : []),
@@ -4072,9 +4246,199 @@
       observationUnit: replicated ? (data.handleReplicatesAs === 'AVERAGE' ? 'mean' : 'individual') : null,
       confidenceLevel: 95,
       controls: { regressionMode: 'linear', fitMethod: 'ols',
-        ...(bands.type==='CONFIDENCE' ? {showCI:true} : bands.type==='PREDICTION' ? {showPI:true} : {}) },
+        ...(bands.type==='CONFIDENCE' ? {showCI:true,curveConfidenceLevel:bands.level}
+          : bands.type==='PREDICTION' ? {showPI:true,curveConfidenceLevel:bands.level} : {}) },
       deferredNativeOutputs
     };
+  }
+
+  // Import-only qualification. The core decoder and native cache/write
+  // contracts remain unchanged. Translate the independently verified modern
+  // single-response profile into the ordinary owner report preferences.
+  function planNativeLinearPredictionImport(bound, recipe){
+    const {descriptor,source,datasetIds,sourceDatasetIds,observationGroups,rowUnits}=bound;
+    const calc=descriptor.parameters.content.calc;
+    if(source.dataFormat!=='y_single'||datasetIds.length!==1||sourceDatasetIds.length!==1
+      ||!source.rowTitlesDataSet||!Array.isArray(rowUnits)
+      ||descriptor.source?.parameters!=='analyses/'+descriptor.uid+'/parameters.json'
+      ||recipe.controls.showCI||recipe.controls.showPI
+      ||!Shared.regressionTools?.normalizeXYPredictionSettings
+      ||!recipe.deferredNativeOutputs.length) return null;
+    // Out-of-support native extrapolation has not been qualified. Preserve
+    // ordinary Graphitix domain protection; never silently opt into it.
+    const points=observationGroups[0].observations;
+    let minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity;
+    for(const {x,y} of points){
+      minX=Math.min(minX,x);maxX=Math.max(maxX,x);
+      minY=Math.min(minY,y);maxY=Math.max(maxY,y);
+    }
+    const inRange=(value,min,max)=>Number.isFinite(value)&&value>=min&&value<=max;
+    if((calc.yCI?.enabled===true&&!inRange(calc.yCI.x,minX,maxX))
+      ||(calc.xCI?.enabled===true&&!inRange(calc.xCI.y,minY,maxY))) return null;
+    if(calc.interpolation===true&&rowUnits.some(row=>{
+      const y=row.datasets[datasetIds[0]][0].value;
+      return (row.x===null&&y!==null&&!inRange(y,minY,maxY))
+        ||(y===null&&row.x!==null&&!inRange(row.x,minX,maxX));
+    })) return null;
+    const targets=[];
+    if(calc.yCI?.enabled===true) targets.push({id:'native-linear-forward',direction:'forward',target:calc.yCI.x});
+    if(calc.xCI?.enabled===true) targets.push({id:'native-linear-inverse',direction:'inverse',target:calc.xCI.y});
+    return Shared.regressionTools.normalizeXYPredictionSettings({
+      enabled:true,includeUnknowns:calc.interpolation===true,targets,
+      forwardInterval:calc.yCI?.enabled===true?'mean':'none',
+      inverseInterval:calc.xCI?.enabled===true?'mean':'none',
+      ...(calc.interpolation===true?{unknownForwardInterval:'none',unknownInverseInterval:'none'}:{}),
+      confidenceLevel:95,allowExtrapolation:false
+    });
+  }
+
+  // A parameter inverse is not a native archive transaction. Qualify the
+  // ordinary report recipe against the same physical observations on both
+  // sides. Result topology and writer ownership require separate proof.
+  function planNativeLinearPredictionParameterEdit(bridges,options,targetSettings){
+    const normalize=Shared.regressionTools?.normalizeXYPredictionSettings;
+    if(!normalize||options?.projectionOnly||options?.summarySnapshot
+      ||!Array.isArray(bridges)||bridges.length!==1) return null;
+    const origin=planNativeXYLinearRegression(bridges,{...options,predictionReportImport:true});
+    const bridge=parameterOnlyBridge(bridges[0]);
+    if(!origin?.predictionSettings||origin.deferredNativeOutputs.length
+      ||!isNativeAnalysisCalculated(bridge)) return null;
+    let target;
+    try{target=normalize(targetSettings);}
+    catch(error){if(error instanceof TypeError)return null;throw error;}
+    // Existing unknown tables must remain intact. Topology changes need
+    // their own native metadata transaction. No arbitrary output options,
+    // extrapolation, confidence levels or extra targets are representable.
+    if(!target.enabled||target.includeUnknowns!==origin.predictionSettings.includeUnknowns
+      ||target.datasetIds!==null||target.confidenceLevel!==95||target.allowExtrapolation
+      ||(target.includeUnknowns&&((target.unknownForwardInterval??target.forwardInterval)!=='none'
+        ||(target.unknownInverseInterval??target.inverseInterval)!=='none'))) return null;
+    const parameters=cloneJson(bridge.nativeDescriptor.parameters);
+    const calc=parameters.content.calc;
+    for(const [direction,interval,key,valueKey] of [
+      ['forward',target.forwardInterval,'yCI','x'],['inverse',target.inverseInterval,'xCI','y']
+    ]){
+      const requests=target.targets.filter(item=>item.direction===direction);
+      if(requests.length>1||requests.some(item=>item.newObservationCount!==1)
+        ||interval!==(requests.length?'mean':'none'))return null;
+      if(requests.length)calc[key]={enabled:true,[valueKey]:requests[0].target};
+      else if(calc[key]?.enabled===true)calc[key]={...calc[key],enabled:false};
+    }
+    const candidate={...bridge,nativeDescriptor:{...bridge.nativeDescriptor,parameters}};
+    const decoded=planNativeXYLinearRegression([candidate],{...options,predictionReportImport:true});
+    if(!decoded?.predictionSettings||decoded.deferredNativeOutputs.length) return null;
+    // The target identifier is ordinary owner identity, not a Prism
+    // parameter. Compare the effective numerical requests, not its spelling.
+    const semantic=settings=>({
+      includeUnknowns:settings.includeUnknowns,confidenceLevel:settings.confidenceLevel,
+      forwardInterval:settings.forwardInterval,inverseInterval:settings.inverseInterval,
+      targets:settings.targets.map(item=>[item.direction,item.target]).sort((a,b)=>a[0].localeCompare(b[0]))
+    });
+    if(JSON.stringify(semantic(decoded.predictionSettings))!==JSON.stringify(semantic(target))) return null;
+    return {analysisId:origin.analysisId,parameters,
+      changed:JSON.stringify(calc)!==JSON.stringify(bridge.nativeDescriptor.parameters.content.calc),
+      predictionSettings:decoded.predictionSettings};
+  }
+
+  function planNativeOlsCurveConfidenceParameterEdit(bridges,options,targetLevel){
+    if(![90,95].includes(targetLevel)||options?.projectionOnly||options?.summarySnapshot
+      ||!Array.isArray(bridges)||bridges.length!==1) return null;
+    const origin=planNativeXYLinearRegression(bridges,options),bridge=parameterOnlyBridge(bridges[0]);
+    if(bridge?.nativeDescriptor.sourceTable?.dataFormat!=='y_replicates'
+      ||bridge.nativeDescriptor.sourceTable.datasetIds.length!==1
+      ||!origin||origin.deferredNativeOutputs.length||origin.observationUnit!=='individual'
+      ||origin.controls.showCI!==true||![90,95].includes(origin.controls.curveConfidenceLevel)
+      ||!isNativeAnalysisCalculated(bridge)
+      ||bridge.nativeDescriptor.source?.parameters!=='analyses/'+bridge.analysisId+'/parameters.json') return null;
+    const parameters=cloneJson(bridge.nativeDescriptor.parameters);
+    parameters.content.graph.regressionLineBands.level=targetLevel;
+    const candidate={...bridge,nativeDescriptor:{...bridge.nativeDescriptor,parameters}};
+    const decoded=planNativeXYLinearRegression([candidate],options);
+    const expected={...origin,controls:{...origin.controls,curveConfidenceLevel:targetLevel}};
+    if(JSON.stringify(decoded)!==JSON.stringify(expected)) return null;
+    return {analysisId:origin.analysisId,parameters,changed:origin.controls.curveConfidenceLevel!==targetLevel};
+  }
+
+  // Recompute the qualified curve from the native observation roles, using
+  // the ordinary estimator. The cache is evidence only; it is never used
+  // as the source of the native numerical results.
+  function verifyNativeOlsCurveConfidenceReport(bridge,options,level,payload){
+    const engine=Shared.regressionTools;
+    const bound=resolveNativeXYOwnerObservations(bridge,options);
+    if(!engine||!bound||bound.datasetIds.length!==1||bound.source.dataFormat!=='y_replicates'
+      ||decodeNativeLinearOptions(bridge.nativeDescriptor.parameters,bound.source.dataFormat)?.observationUnit!=='individual'
+      ||![90,95].includes(level)) return false;
+    const summaries=payload?.config?.regression?.seriesSummaries;
+    const actual=payload?.type==='scatter'?payload.config.stats?.precomputedStats?.regression:
+      payload?.type==='line'&&summaries?.length===1?summaries[0].summary:null;
+    const fitted=engine.fitRegression(bound.points,{mode:'linear',method:'ols',alpha:.05,
+      observationUnit:'individual',fitSpec:{curveConfidenceLevel:level}});
+    const expected=engine.createSummary(fitted);
+    if(!actual||!expected||fitted.ok===false||actual.mode!==expected.mode
+      ||actual.fitMethod!==expected.fitMethod||actual.metrics?.sampleSize!==expected.metrics.sampleSize
+      ||!actual.intervals?.summary||!expected.intervals?.summary) return false;
+    const near=(a,b)=>Number.isFinite(a)&&Number.isFinite(b)
+      &&Math.abs(a-b)<=1e-8*Math.max(1,Math.abs(a),Math.abs(b));
+    const a=actual.coefficientStats,b=expected.coefficientStats;
+    return Array.isArray(a)&&a.length===b.length&&b.length>0
+      &&b.every((term,i)=>a[i]?.term===term.term
+        &&['estimate','ciLow','ciHigh'].every(key=>near(a[i][key],term[key])))
+      &&['alpha','tCritical','degreesOfFreedom'].every(key=>near(actual.intervals[key],expected.intervals[key]))
+      &&['ciMin','ciMax','piMin','piMax'].every(key=>near(actual.intervals.summary[key],expected.intervals.summary[key]));
+  }
+
+  // Independently recompute from the canonical native observations using
+  // the ordinary estimator and report planner, not the saved fit cache.
+  function verifyNativeLinearPredictionReport(bridge,options,settings,report,evidence){
+    const engine=Shared.regressionTools;
+    const bound=resolveNativeXYOwnerObservations(bridge,{...options,includeRowUnits:true});
+    if(!engine||!bound||bound.datasetIds.length!==1||bound.source.dataFormat!=='y_single'
+      ||report?.status!=='ok'||!Array.isArray(report.outcomes)||!report.outcomes.length
+      ||!evidence||report.sourceIdentity!==evidence.sourceIdentity
+      ||report.sourceRevision!==evidence.sourceRevision) return false;
+    const cells=options.sourceBinding.sourceCellMap.sourceCells[1];
+    const nativeY=bound.datasetIds[0];
+    const xIndex=cells.findIndex(cell=>cell?.role==='x'&&nativeId(cell.datasetUid)===bound.xId);
+    const yIndex=cells.findIndex(cell=>cell?.role==='y'&&nativeId(cell.datasetUid)===nativeY);
+    const x=evidence.columnIds[xIndex],y=evidence.columnIds[yIndex];
+    if(!Number.isSafeInteger(x)||!Number.isSafeInteger(y)||x===y) return false;
+    const datasetId=report.outcomes[0].datasetId;
+    const sourceDataset={datasetId,sourceIdentity:evidence.sourceIdentity,
+      sourceRevision:evidence.sourceRevision,xColumnIds:[x],columnIds:[y]};
+    const predictionTargets=[];
+    if(settings.includeUnknowns){
+      for(const row of bound.rowUnits){
+        const value=row.datasets[nativeY][0].value;
+        const forward=row.x!==null&&value===null;
+        const inverse=row.x===null&&value!==null;
+        if(!forward&&!inverse) continue;
+        const rowId=evidence.rowIds[row.rowIndex];
+        if(!Number.isSafeInteger(rowId)) return false;
+        predictionTargets.push({sourceDataset,sourceBinding:{rowId,xColumnIds:[x],columnIds:[y]},
+          direction:forward?'forward':'inverse',target:forward?row.x:value,newObservationCount:1});
+      }
+    }
+    const model=engine.fitRegression(bound.points,{mode:'linear',method:'ols',alpha:.05});
+    if(!model||model.ok===false) return false;
+    // Only independently computed estimates and confidence endpoints
+    // have a numerical tolerance. Physical identities, request values,
+    // revision, count and confidence level must agree exactly.
+    const near=(a,b,key='')=>{
+      if(typeof a==='number'||typeof b==='number'){
+        if(!Number.isFinite(a)||!Number.isFinite(b)) return false;
+        return ['estimate','lower','upper'].includes(key)
+          ?Math.abs(a-b)<=1e-8*Math.max(1,Math.abs(a),Math.abs(b)):Object.is(a,b);
+      }
+      return a===b||!!(a&&b&&typeof a==='object'&&typeof b==='object'
+        &&Array.isArray(a)===Array.isArray(b)&&Object.keys(a).length===Object.keys(b).length
+        &&Object.keys(a).every(name=>Object.hasOwn(b,name)&&near(a[name],b[name],name)));
+    };
+    try{
+      const expected=engine.buildXYPredictionReport({settings,series:[{datasetId,sourceDataset,model,predictionTargets}],
+        sourceIdentity:evidence.sourceIdentity,sourceRevision:evidence.sourceRevision,fitSignature:report.fitSignature});
+      return expected?.status==='ok'&&near(report,expected)
+        &&expected.outcomes.every(row=>row.interval==='none'||(row.intervalStatus==='available'&&row.confidenceSet?.kind==='bounded'));
+    }catch(error){if(error instanceof TypeError)return false;throw error;}
   }
 
   // Native XY OLS and correlation use the same original-observation authority;
@@ -4083,8 +4447,11 @@
     if(options.projectionOnly === true || !Array.isArray(bridges) || bridges.length !== 1) return null;
     const bridge = parameterOnlyBridge(bridges[0]);
     const entered = !!options.summarySnapshot;
+    const nativeCalc=bridge?.nativeDescriptor?.parameters?.content?.calc;
+    const inspectPrediction=options.predictionReportImport===true&&!entered
+      &&(nativeCalc?.interpolation===true||nativeCalc?.xCI?.enabled===true||nativeCalc?.yCI?.enabled===true);
     const bound = entered ? resolveNativeXYOwnerMoments(bridge,options)
-      : resolveNativeXYOwnerObservations(bridge,{...options,includeRowUnits:false});
+      : resolveNativeXYOwnerObservations(bridge,{...options,includeRowUnits:inspectPrediction});
     if(!bound) return null;
     const {descriptor,source,datasetIds,xId,observationGroups} = bound;
     if(bridge?.analysisClass !== 'SIMPLE_LINEAR_REGRESSION' || bridge.settings?.modelId !== 'linear') return null;
@@ -4097,9 +4464,12 @@
       : group.observationCount;
     if(observationGroups.some(group=>countFitUnits(group)<3 || group.observations.length < (entered?2:3)
       || new Set(group.observations.map(point=>point.x)).size<2)) return null;
-    const {confidenceLevel, controls, deferredNativeOutputs} = recipe;
+    const {confidenceLevel, controls} = recipe;
+    const predictionSettings=inspectPrediction?planNativeLinearPredictionImport(bound,recipe):null;
+    const deferredNativeOutputs=predictionSettings?[]:recipe.deferredNativeOutputs;
     return {
       analysisId: bridge.analysisId,
+      ...(predictionSettings?{predictionSettings}:{}),
       // Native band selection is separate from the core coefficient policy.
       confidenceLevel, controls,
       ...(datasetIds.length===1 ? {sourceDatasetId:datasetIds[0]} : {sourceDatasetIds:datasetIds.slice()}),
@@ -4205,6 +4575,7 @@
         || plan.controls.fitMethod !== 'ols'
         || !!plan.controls.showCI !== !!plans[0].controls.showCI
         || !!plan.controls.showPI !== !!plans[0].controls.showPI
+        || plan.controls.curveConfidenceLevel !== plans[0].controls.curveConfidenceLevel
         || plan.observationUnit !== plans[0].observationUnit)) return null;
     const datasets = visibleIds.map(id => byDatasetId.get(id));
     return { version:2, status:'supported', mode:'uniform-line-ols',
@@ -4281,7 +4652,8 @@
     const observedPlots = plan.observedPlotIds || [];
     const fitPlots = plan.verifiedFitPlotIds || [];
     const omitted = plan.omittedPlotIds || [];
-    if(!source?.graphId || source.graphId !== plan.graphId
+    if((plan.graphType && plan.graphType!==options.component)
+      || !source?.graphId || source.graphId !== plan.graphId
       || source.dataSheetId !== plan.sourceSheetId || result.prismTableId !== plan.sourceSheetId
       || source.tableType !== 'xy' || options.summarySnapshot
       || sourceIds.length !== 1 || !sourceIds[0] || observed.length !== 1 || observed[0] !== sourceIds[0]
@@ -4313,7 +4685,8 @@
       sourceDatasetIds:analysisSource?.datasetIds || [...(source?.viewDatasetIds || source?.datasetIds || []),
         ...(source?.graphDatasetIds || [])]
     });
-    const options = {component, sourceBinding:source, analysisSource, summarySnapshot, rows, exclusions:result?.prismExclusions};
+    const options = {component, sourceBinding:source, analysisSource, summarySnapshot, rows,
+      exclusions:result?.prismExclusions,predictionReportImport:true};
     let batch = planNativeXYAnalysisBatch(bridges,options);
     const selectedGraph = planSelectedNativeOlsGraph(result,bridges,options);
     // Keep an already compatible OLS+association batch. If another recipe
@@ -4696,11 +5069,11 @@
     normalizeAnalysisEditIntent, isNativeAnalysisCalculated, selectCalculatedNativeImportBridge,
     queueNativeStatsImport, currentNativeStatsImport, completeNativeStatsImport,
     isValidatedMannWhitneyDefinition, regressionControlsForBridges,
-    resolveNativeXYOwnerObservations, planNativeXYLinearRegression, resolveNativeOlsPlotWitness,
+    resolveNativeXYOwnerObservations, planNativeXYLinearRegression, planNativeLinearPredictionParameterEdit, planNativeLinearPredictionCacheTransition, planNativeOlsCurveConfidenceParameterEdit, planNativeOlsCurveConfidenceCacheTransition, planNativeOlsDisplaySupport, verifyNativeOlsCurveConfidenceReport, verifyNativeLinearPredictionReport, resolveNativeOlsPlotWitness,
     planNativeXYCorrelation, planNativeXYAnalysisBatch, planXYOwnerImport,
     computeDescriptiveStatisticsView, bindRowStatisticsSource, computeRowStatisticsView,
     readNativeSummaryLogFit, planNativeSummaryXGraph, planNativeXTransformGraph, planNativeFrequencyGraph, planNativeFrequencyRecipeCache, planNativeFrequencySourceCache, planNativeOnePhaseDecayGraph,
-    planNativeRawDoseResponseGraph, planNativeSurvivalGraph, planNativeRocGraph, inspectNativeStatParameters,
+    planNativeRawDoseResponseGraph, planNativeSurvivalGraph, planNativeRocGraph, nativeRocLegendControlIssue, inspectNativeStatParameters,
     orderedNativeTwoSampleColumns, validateImportedBoxInput, eligibleBoxPreference, normalizeIndependentAnalysisSource, forIndependentSummary,
     projectComparisonPresentation, planLegacyComparisonImport });
   Shared.prismAnalyses = api;

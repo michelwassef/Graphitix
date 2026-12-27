@@ -12,8 +12,24 @@ describe('Line model and normalization helpers', () => {
     require('../../js/shared/workspaceToolbar.js');
     require('../../js/shared/stats.js');
     require('../../js/shared/summaryData.js');
+    require('../../js/shared/linkedDatasets.js');
     require('../../js/components/line.js');
     hooks = global.Components.line.__testHooks;
+  });
+
+  test('ordinary area paint is independent of stroke with exact legacy defaults',()=>{
+    const resolve=hooks.resolveAreaFill;
+    expect(resolve({}, {connected:true,color:'#123456',alpha:.2}))
+      .toEqual({visible:true,color:'#123456',opacity:.8*.35});
+    expect(resolve({}, {connected:false,color:'#123456',alpha:0}))
+      .toEqual({visible:false,color:'#123456',opacity:.35});
+    const independent={areaFillVisible:true,areaFillColor:'#c00000',areaFillOpacity:.8};
+    for(const connected of [true,false]){
+      expect(resolve(independent,{connected,color:'#0070c0',alpha:1}))
+        .toEqual({visible:true,color:'#c00000',opacity:.8});
+    }
+    expect(resolve({...independent,areaFillVisible:false,areaFillOpacity:0}))
+      .toEqual({visible:false,color:'#c00000',opacity:0});
   });
 
   test('first one-axis redraw after restore cannot freeze a provisional Line margin', () => {
@@ -69,6 +85,10 @@ describe('Line model and normalization helpers', () => {
     expect(hooks.normalizeGroupedHeaderLabel('Ezh2 -/- (Rep 1)', 'Group 1 title')).toBe('Ezh2 -/-');
     expect(hooks.normalizeGroupedHeaderLabel('Condition-Rep 1', 'Group 1 title')).toBe('Condition');
     expect(hooks.normalizeGroupedHeaderLabel('Series 1', 'Group 1 title')).toBe('Group 1 title');
+    expect(hooks.normalizeGroupedHeaderLabel('Series 1 Rep 2', 'Group 1 title')).toBe('Group 1 title');
+    expect(hooks.normalizeGroupedHeaderLabel('Group 1 title', 'Group 1 title')).toBe('Group 1 title');
+    expect(hooks.normalizeGroupedHeaderLabel('Dose title', 'Group 1 title')).toBe('Dose title');
+    expect(hooks.normalizeGroupedHeaderLabel('Dose title Rep 1', 'Group 1 title')).toBe('Dose title');
     expect(hooks.inferSeriesBaseName('Cecr2', 'Series 1')).toBe('Cecr2');
     expect(hooks.inferSeriesBaseName('Hey1', 'Series 1')).toBe('Hey1');
     expect(hooks.inferSeriesBaseName('Y1', 'Series 1')).toBe('Y1');
@@ -116,6 +136,28 @@ describe('Line model and normalization helpers', () => {
 
     expect(hooks.normalizeGroupedHeaderRow(hot, { forceGrouped: true, replicates: 2 })).toBe(true);
     expect(data[0]).toEqual(['X', 'Ezh2 -/-', '', 'Ezh2 rescue', '']);
+  });
+
+  test('canonical grouped header normalization is idempotent and keeps display names separate', () => {
+    const data = [
+      ['Hours', 'Series 1', 'Rep 2', 'Dose title Rep 1', 'Dose title Rep 2'],
+      [0, 1, 2, 3, 4]
+    ];
+    const hot = {
+      getData: () => data,
+      setDataAtCell: jest.fn(changes => changes.forEach(([row, column, value]) => { data[row][column] = value; })),
+      countCols: () => data[0].length
+    };
+    const options = { forceGrouped: true, replicates: 2 };
+    expect(hooks.normalizeGroupedHeaderRow(hot, options)).toBe(true);
+    expect(data[0]).toEqual(['Hours', 'Group 1 title', '', 'Dose title', '']);
+    const canonical = JSON.parse(JSON.stringify(data));
+    expect(hooks.resolve2dSeriesLabelsFromHeader(data[0], 2, options)).toEqual(['Group 1', 'Dose']);
+    for(let i=0;i<3;i++){
+      expect(hooks.normalizeGroupedHeaderRow(hot, options)).toBe(false);
+      expect(data).toEqual(canonical);
+    }
+    expect(hot.setDataAtCell).toHaveBeenCalledTimes(1);
   });
 
   test('3D conversion from grouped replicates keeps custom X headers stable', () => {
@@ -487,7 +529,7 @@ describe('Line model and normalization helpers', () => {
       .toEqual([['Connected', true], ['Points only', false]]);
   });
 
-  test('ordinary connection override retains the imported plot identity key', () => {
+  test('ordinary connection override uses the physical slot despite native plot provenance', () => {
     const model = hooks.build2dSeriesDataModel([
       ['Time', 'Imported'],
       [0, 1],
@@ -496,7 +538,10 @@ describe('Line model and normalization helpers', () => {
       replicates: 1,
       prismDatasetIds: ['dataset-a'],
       prismDatasetPresentation: [{ sourceId: 'dataset-a', plotObjectId: 'plot-a', connectLines: true }],
-      seriesStyles: { 'plot:plot-a': { connectLines: false } }
+      seriesStyles: {
+        'group:0': { connectLines: false },
+        'plot:plot-a': { connectLines: true }
+      }
     });
     expect(model.seriesWithData[0].connectLines).toBe(false);
     expect(model.seriesWithData[0].plotObjectId).toBe('plot-a');

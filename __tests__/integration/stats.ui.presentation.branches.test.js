@@ -114,11 +114,12 @@ describe('UI statistical presentation branches', () => {
     console.debug = jest.fn();
     console.log = jest.fn();
 
-    global.requestAnimationFrame = (cb) => {
+    // Frame callbacks must run asynchronously so owner async-scope tracking
+    // can settle animation-frame tasks after they are registered.
+    global.requestAnimationFrame = (cb) => global.setTimeout(() => {
       try{ cb(Date.now()); }catch(_err){}
-      return 1;
-    };
-    global.cancelAnimationFrame = () => {};
+    }, 0);
+    global.cancelAnimationFrame = (id) => global.clearTimeout(id);
 
     resetProductionNamespaces();
 
@@ -132,11 +133,13 @@ describe('UI statistical presentation branches', () => {
     restoreSvd = ensureSvdStub();
 
     loadProductionBootstrap({
-      preloadComponents: STATISTICAL_COMPONENT_TYPES
+      preloadComponents: STATISTICAL_COMPONENT_TYPES,
+      fixtureLifetime: true
     });
   });
 
   afterEach(() => {
+    resetProductionNamespaces();
     if(typeof restoreJStat === 'function'){
       restoreJStat();
       restoreJStat = null;
@@ -148,14 +151,6 @@ describe('UI statistical presentation branches', () => {
     if(typeof global.__suppressTestDebugLogs === 'function'){
       global.__suppressTestDebugLogs();
     }
-    if(typeof window !== 'undefined'){
-      delete window.Main;
-      delete window.Components;
-      delete window.Shared;
-    }
-    delete global.Main;
-    delete global.Components;
-    delete global.Shared;
   });
 
   afterAll(() => {
@@ -167,45 +162,49 @@ describe('UI statistical presentation branches', () => {
     await activateWorkspace('box');
     await flushAsyncWork(20);
 
-    const box = window.Components?.box;
-    const state = box?.__getState?.();
-    expect(state?.hot).toBeTruthy();
+    const box = window.Components.box;
+    const session = window.Main.session;
+    const tab = session.getActiveTab();
+    expect(tab.type).toBe('box');
 
-    state.hot.loadData([
+    async function loadStatsVariant(data, settings){
+      const reason = 'box-presentation-fixture';
+      const payload = box.createEmptyPayload();
+      payload.data = data;
+      Object.assign(payload.config.stats, {
+        selectedColumns: [0, 1, 2],
+        selectionInitialized: true,
+        mode: 'all',
+        ...settings
+      });
+      session.commitTabPayload(tab, payload, { reason, origin: 'lifecycle' });
+      expect(tab.payload.data).toEqual(data);
+      await box.loadFromPayload(payload, { source: reason, tabId: tab.id, tab });
+      await box.draw({ tabId: tab.id, tab, reason, force: true });
+      expect((await box.awaitReadyForSnapshot({ tabId: tab.id, reason })).ok).toBe(true);
+    }
+
+    await loadStatsVariant([
       ['Control', 'Treatment A', 'Treatment B'],
       [10, 16, 23],
       [11, 17, 24],
       [12, 18, 25],
       [13, 19, 26],
       [14, 20, 27]
-    ]);
-    state.selectedCols = new Set([0, 1, 2]);
-    state.statsTest = 'parametric';
-    state.statsMode = 'all';
-    state.statsPaired = false;
-    state.statsPostHoc = 'tukey';
-    await box.draw();
-    await flushAsyncWork(20);
+    ], { test: 'parametric', paired: false, postHoc: 'tukey' });
 
     await box.__testHooks.computeStatsForTest();
     expect(await waitFor(() => /Overall test summary|Pairwise comparisons|Comparisons vs reference/i.test(getBoxStatsText()))).toBe(true);
     expect(getBoxStatsText()).toMatch(/Overall test summary|Pairwise comparisons|Comparisons vs reference/i);
 
-    state.hot.loadData([
+    await loadStatsVariant([
       ['Control', 'Treatment A', 'Treatment B'],
       [10, 13, 18],
       [11, 14, 19],
       [12, 15, 20],
       [13, 16, 21],
       [14, 17, 22]
-    ]);
-    state.selectedCols = new Set([0, 1, 2]);
-    state.statsTest = 'nonparametric';
-    state.statsMode = 'all';
-    state.statsPaired = true;
-    state.statsPostHoc = 'nemenyi';
-    await box.draw();
-    await flushAsyncWork(20);
+    ], { test: 'nonparametric', paired: true, postHoc: 'nemenyi' });
 
     await box.__testHooks.computeStatsForTest();
     expect(await waitFor(() => /Friedman|Nemenyi/i.test(getBoxStatsText()))).toBe(true);
@@ -397,10 +396,13 @@ describe('UI statistical presentation branches', () => {
 
   test('roc stats render ROC and PR presentation branches with comparison controls', async () => {
     await activateWorkspace('roc');
+    const roc = window.Components.roc;
+    const tabId = window.Main.session.getActiveTab().id;
     document.getElementById('rocLoadExample').click();
     await flushAsyncWork(80);
     const statsResults = document.getElementById('rocStatsResults');
-    window.Components?.roc?.draw?.();
+    await roc.draw({ tabId, reason: 'roc-presentation-test' });
+    expect((await roc.awaitReadyForSnapshot({ tabId, reason: 'roc-presentation-test' })).ok).toBe(true);
     await waitFor(() => /ROC metrics|cutoff-by-cutoff metrics/i.test(statsResults?.textContent || ''));
 
     const controls = document.getElementById('rocStatsControls');
@@ -416,7 +418,8 @@ describe('UI statistical presentation branches', () => {
     graphType.value = 'pr';
     graphType.dispatchEvent(new Event('change', { bubbles: true }));
     await flushAsyncWork(20);
-    window.Components?.roc?.draw?.();
+    await roc.draw({ tabId, reason: 'pr-presentation-test' });
+    expect((await roc.awaitReadyForSnapshot({ tabId, reason: 'pr-presentation-test' })).ok).toBe(true);
     await waitFor(() => /Precision.?Recall metrics|Average Precision/i.test(document.getElementById('rocStatsResults')?.textContent || ''));
 
     const prDiffMethod = document.querySelector('#rocDiffMethod');
@@ -428,16 +431,18 @@ describe('UI statistical presentation branches', () => {
     await activateWorkspace('survival');
     document.getElementById('survivalLoadExample').click();
     await flushAsyncWork(80);
-
-    window.Components?.survival?.draw?.();
+    await waitFor(() => (window.Components?.survival?.__getState?.()?.lastSummary?.series?.length || 0) > 0);
+    await window.Components?.survival?.draw?.();
     await flushAsyncWork(120);
 
     const hazardToggle = document.getElementById('survivalShowHazardRatios');
     const coxToggle = document.getElementById('survivalFitCox');
     hazardToggle.checked = true;
-    coxToggle.checked = true;
     hazardToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => window.Components?.survival?.__getState?.()?.controls?.showHazardRatios === true);
+    coxToggle.checked = true;
     coxToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitFor(() => window.Components?.survival?.__getState?.()?.controls?.fitCoxModel === true);
     await flushAsyncWork(20);
 
     const correctionSelect = document.getElementById('survivalPairwiseCorrection');
@@ -447,7 +452,7 @@ describe('UI statistical presentation branches', () => {
     }
     await flushAsyncWork(20);
 
-    window.Components?.survival?.draw?.();
+    await window.Components?.survival?.draw?.();
     await flushAsyncWork(20);
     expect(document.getElementById('survivalComputeStats').disabled).toBe(false);
     expect(document.getElementById('survivalStatsStatus')?.textContent || '').toMatch(/Calculate statistics/i);

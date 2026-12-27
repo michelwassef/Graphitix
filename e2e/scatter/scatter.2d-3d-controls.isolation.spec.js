@@ -74,13 +74,9 @@ async function setLockRatio(page, checked) {
 }
 
 async function setShowFrame(page, checked) {
-  const frame = page.locator('#scatterPage:not([hidden]) #scatterShowFrame');
+  const frame = page.locator('#scatterPage:not([hidden]) [data-cartesian-axis-presentation-host="scatter"] [data-axis-presentation-field="frameStyle"]');
   await expect(frame).toBeVisible({ timeout: 20_000 });
-  if (checked) {
-    await frame.check({ force: true });
-  } else {
-    await frame.uncheck({ force: true });
-  }
+  await frame.selectOption(checked ? 'plain' : 'none');
   await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
 }
 
@@ -205,6 +201,7 @@ test('scatter 2D lock ratio and frame state survive activation from a forced 3D 
   expect(captured.tabId).toBe(tab2d);
   expect(captured.payload?.config?.viewMode).toBe('2d');
   expect(captured.payload?.config?.showFrame).toBe(false);
+  expect(captured.payload?.config?.axisPresentation2d?.frameStyle).toBe('none');
   expect(captured.tableRows).toBeGreaterThanOrEqual(100);
   expect(captured.layoutState?.graphSizing?.aspectLocked).not.toBe(true);
   expect(JSON.stringify(captured.layoutState || {})).not.toContain('"resizerAspectLocked":"true"');

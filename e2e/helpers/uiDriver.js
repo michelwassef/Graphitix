@@ -15,7 +15,7 @@ function resolveComponent(componentOrType) {
 
 async function clickExampleButton(page, componentOrType, options = {}) {
   const component = resolveComponent(componentOrType);
-  await activateToolbarSection(page, component, 'General', options);
+  await activateToolbarSection(page, component, 'Data', options);
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 20_000;
   const root = page.locator(`#${component.pageId}:not([hidden])`).first();
   await root.waitFor({ state: 'visible', timeout });
@@ -34,6 +34,8 @@ async function clickExampleButton(page, componentOrType, options = {}) {
     timeout,
     requireMountedRoot: options.requireMountedRoot === true
   });
+  // Example setup historically leaves the General toolbar selected.
+  await activateToolbarSection(page, component, 'General', options);
   return evidence;
 }
 

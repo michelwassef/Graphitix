@@ -121,6 +121,20 @@ describe('Shared.hot exclusion persistence ownership', () => {
     expect(scheduleDraw).toHaveBeenCalledTimes(3);
   });
 
+  test('physical source exclusions remain distinct from empty analysis columns and are snapshot-bound',()=>{
+    const hot=window.Shared.hot;
+    const matrix=[['X','A','B'],[1,2,''],[2,'',''],['',3,'']];
+    const projection={visualToPhysicalRow:[0,3,2,1],visualToPhysicalCol:[0,1,2],pinnedRowCount:1,
+      exclusions:{rows:[],cols:[],cells:[[2,1]]}};
+    const analysis=hot.projectSavedAnalysisData(matrix,projection);
+    expect(analysis.isCellExcluded(1,2)).toBe(true);
+    expect(analysis.isSourceCellExcluded(1,2)).toBe(false);
+    expect(analysis.isSourceCellExcluded(2,1)).toBe(true);
+    expect(analysis.isSourceCellExcluded(1,0)).toBe(false);
+    projection.exclusions.cells.push([3,1]);
+    expect(analysis.isSourceCellExcluded(1,1)).toBe(false);
+  });
+
   test('structural exclusion shifts write through without scheduling a duplicate graph redraw', () => {
     const { table, scheduleDraw } = createOwnedTable(ownerTab);
     table.applyExclusions({ rows: [1], cols: [], cells: [[2, 1]] }, { source: 'archive-restore' });

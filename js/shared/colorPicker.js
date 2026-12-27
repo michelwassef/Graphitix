@@ -100,6 +100,8 @@
   const overlayState = {
     recentColors: [],
     activeColor: '#000000',
+    committedColor: '#000000',
+    colorCommit: null,
     anchor: null,
     ownerTabId: null,
     generation: 0,
@@ -116,6 +118,7 @@
     shapeOptions: null,
     shapeValue: null,
     shapeOnChange: null,
+    shapeCommit: null,
     shapeAllowed: null,
     closeOnSelect: false
   };
@@ -211,12 +214,14 @@
     const input = documentRef.createElement('input');
     input.type = 'color';
     input.className = 'shared-color-picker__hidden-fallback-input';
+    input.setAttribute('data-undo-ignore', '1');
     input.tabIndex = -1;
     input.style.position = 'fixed';
     input.style.inset = '0';
     input.style.opacity = '0';
     input.style.pointerEvents = 'none';
-    input.addEventListener('input', (evt)=>{
+    // The system dialog owns its draft; only the confirmed change is a graph edit.
+    input.addEventListener('change', (evt)=>{
       if(!isPickerOperationCurrent(operation)){
         logDebug('eyedropper-fallback-result-discarded', { ownerTabId: operation.ownerTabId });
         removeFallbackColorInput(input);
@@ -224,11 +229,11 @@
       }
       const value = normalizeHex(evt.target.value);
       if(value){
-        logDebug('eyedropper-fallback-input', { color: value });
+        logDebug('eyedropper-fallback-change', { color: value });
         applyColor(value, { source: 'eyedropper' });
       }
-    });
-    input.addEventListener('change', ()=>removeFallbackColorInput(input), { once: true });
+      removeFallbackColorInput(input);
+    }, { once: true });
     input.addEventListener('cancel', ()=>removeFallbackColorInput(input), { once: true });
     removeFallbackColorInput();
     documentRef.body.appendChild(input);
@@ -330,6 +335,9 @@
   }
 
   function dispatchInput(value, meta){
+    // Prepared controls own their commit boundary. All intermediate input
+    // paths (including custom and hexadecimal editors) are picker drafts.
+    if(overlayState.colorCommit) return;
     const target = overlay?.targetEl;
     if(!target){
       return;
@@ -496,6 +504,8 @@
     const colorInput = documentRef.createElement('input');
     colorInput.type = 'color';
     colorInput.className = 'shared-color-picker__color-input';
+    // These are picker-local drafts, not document-owned form controls.
+    colorInput.setAttribute('data-undo-ignore', '1');
     colorInput.value = overlayState.activeColor;
     colorInput.setAttribute('aria-label', 'Choose a custom color');
     row.appendChild(colorInput);
@@ -503,6 +513,7 @@
     const hexInput = documentRef.createElement('input');
     hexInput.type = 'text';
     hexInput.className = 'shared-color-picker__hex-input';
+    hexInput.setAttribute('data-undo-ignore', '1');
     hexInput.placeholder = '#RRGGBB';
     hexInput.value = overlayState.activeColor;
     hexInput.setAttribute('aria-label', 'Enter a hex color');
@@ -559,9 +570,12 @@
       svg.appendChild(rect);
       return svg;
     }
-    if(normalized === 'triangle'){
+    if(normalized === 'triangle' || normalized === 'triangle-down'){
       const path = documentRef.createElementNS(SVG_NS, 'path');
-      path.setAttribute('d', `M ${center} ${center - radius} L ${center + radius} ${center + radius} L ${center - radius} ${center + radius} Z`);
+      const points = normalized === 'triangle-down'
+        ? `M ${center} ${center + radius} L ${center + radius} ${center - radius} L ${center - radius} ${center - radius} Z`
+        : `M ${center} ${center - radius} L ${center + radius} ${center + radius} L ${center - radius} ${center + radius} Z`;
+      path.setAttribute('d', points);
       path.setAttribute('fill', 'currentColor');
       svg.appendChild(path);
       return svg;
@@ -612,6 +626,15 @@
       const path = documentRef.createElementNS(SVG_NS, 'path');
       path.setAttribute('d', `M ${center - halfBar} ${center - half} H ${center + halfBar} V ${center - halfBar} H ${center + half} V ${center + halfBar} H ${center + halfBar} V ${center + half} H ${center - halfBar} V ${center + halfBar} H ${center - half} V ${center - halfBar} H ${center - halfBar} Z`);
       path.setAttribute('fill', 'currentColor');
+      svg.appendChild(path);
+      return svg;
+    }
+    if(symbolGeometry.isCenteredShape(normalized)){
+      const path = documentRef.createElementNS(SVG_NS,'path');
+      path.setAttribute('d',symbolGeometry.centeredPath(normalized,center,center,radius));
+      path.setAttribute('fill','none');
+      path.setAttribute('stroke','currentColor');
+      path.setAttribute('stroke-width','2.5');
       svg.appendChild(path);
       return svg;
     }
@@ -676,9 +699,19 @@
     container.appendChild(swatch);
     container.appendChild(input);
 
+    const shapeOptions = Array.isArray(opts.shapeOptions) && opts.shapeOptions.length
+      ? opts.shapeOptions
+      : SHARED_SHAPE_OPTIONS;
+    const allowedShapeValues = new Set(shapeOptions
+      .map(option => typeof option === 'string' ? option : option?.value)
+      .filter(value => typeof value === 'string' && value.trim())
+      .map(value => value.trim().toLowerCase()));
+    const fallbackShape = allowedShapeValues.has('circle')
+      ? 'circle'
+      : (allowedShapeValues.values().next().value || 'circle');
     const normalizeShape = shapeValue => {
       const normalized = typeof shapeValue === 'string' ? shapeValue.toLowerCase() : '';
-      return SHARED_SHAPE_VALUES.has(normalized) ? normalized : 'circle';
+      return allowedShapeValues.has(normalized) ? normalized : fallbackShape;
     };
     const showShapePicker = opts.showShapePicker !== false;
     let currentColor = normalizeHex(opts.color) || '#000000';
@@ -714,9 +747,6 @@
         evt.preventDefault();
       }
       if(typeof Shared.openColorPicker === 'function'){
-        const shapeOptions = Array.isArray(opts.shapeOptions) && opts.shapeOptions.length
-          ? opts.shapeOptions
-          : SHARED_SHAPE_OPTIONS;
         let previousColor = currentColor;
         const pickerOptions = opts.pickerOptions && typeof opts.pickerOptions === 'object'
           ? opts.pickerOptions
@@ -862,8 +892,14 @@
     if(!normalized){
       return null;
     }
-    if(overlayState.shapeValue === normalized){
+    if(overlayState.shapeValue === normalized && !(trigger && overlayState.shapeCommit)){
       return normalized;
+    }
+    if(trigger && overlayState.shapeCommit){
+      const generation=overlayState.generation;
+      const accepted=overlayState.shapeCommit(normalized)===true;
+      if(generation!==overlayState.generation) return null;
+      if(!accepted) normalized=overlayState.shapeValue;
     }
     overlayState.shapeValue = normalized;
     for(let i = 0; i < optionRefs.length; i += 1){
@@ -895,6 +931,7 @@
     overlayState.shapeOptions = null;
     overlayState.shapeValue = null;
     overlayState.shapeOnChange = null;
+    overlayState.shapeCommit = null;
     overlayState.shapeAllowed = null;
     if(!section || !container){
       return;
@@ -929,7 +966,8 @@
       return;
     }
     overlayState.shapeAllowed = allowed;
-    overlayState.shapeOnChange = typeof config.onChange === 'function' ? config.onChange : null;
+    overlayState.shapeCommit = typeof config.commit === 'function' ? config.commit : null;
+    overlayState.shapeOnChange = !overlayState.shapeCommit && typeof config.onChange === 'function' ? config.onChange : null;
     const fallbackValue = options[0].value;
     const providedValue = typeof config.value === 'string' ? config.value : null;
     const initialValue = providedValue && allowed.has(providedValue) ? providedValue : fallbackValue;
@@ -945,6 +983,10 @@
       input.name = groupName;
       input.value = opt.value;
       input.className = 'shared-color-picker__shape-input';
+      // The radio is a projection of the picker's owner callback, not an
+      // independent document form field. Generic history would duplicate
+      // the owner command and retain a detached, ephemeral radio element.
+      input.dataset.undoIgnore = '1';
       input.setAttribute('aria-label', opt.label);
       const swatch = documentRef.createElement('span');
       swatch.className = 'shared-color-picker__shape-swatch';
@@ -955,6 +997,14 @@
       labelEl.appendChild(input);
       labelEl.appendChild(swatch);
       labelEl.appendChild(srLabel);
+      // Selecting the already checked radio is still an explicit appearance
+      // gesture: an inherited default may become an authored override. A
+      // different radio is handled by its native change event instead.
+      input.addEventListener('click', () => {
+        if(overlayState.shapeCommit && input.checked && overlayState.shapeValue === opt.value){
+          setActiveShapeValue(opt.value);
+        }
+      });
       input.addEventListener('change', () => {
         if(input.checked){
           logDebug('shape-input', { value: opt.value });
@@ -1003,6 +1053,7 @@
     overlay = documentRef.createElement('div');
     overlay.className = 'shared-color-picker';
     overlay.dataset.fontControlsOverlay = '1';
+    overlay.dataset.sessionIgnoreDirty = '1';
     overlay.setAttribute('role', 'dialog');
     overlay.setAttribute('aria-label', 'Color picker');
     overlay.tabIndex = -1;
@@ -1271,9 +1322,18 @@
 
   function applyColor(color, { source = 'palette', final = true } = {}){
     const normalized = setActiveColor(color);
+    const generation=overlayState.generation;
     dispatchInput(normalized, { source, intermediate: !final });
     if(final){
-      dispatchChange(normalized, { source });
+      if(overlayState.colorCommit){
+        const accepted=overlayState.colorCommit(normalized)===true;
+        if(generation!==overlayState.generation) return;
+        if(!accepted){
+          setActiveColor(overlayState.committedColor);
+          return;
+        }
+        overlayState.committedColor=normalized;
+      }else dispatchChange(normalized, { source });
       addRecentColor(normalized);
       if(overlayState.closeOnSelect){
         closeOverlay('selection');
@@ -1308,6 +1368,8 @@
     overlayState.shapeOptions = null;
     overlayState.shapeValue = null;
     overlayState.shapeOnChange = null;
+    overlayState.shapeCommit = null;
+    overlayState.colorCommit = null;
     overlayState.shapeAllowed = null;
     overlayState.closeOnSelect = false;
     if(overlayState.shapeSection){
@@ -1362,6 +1424,8 @@
     removeFallbackColorInput();
     overlayState.ownerTabId = resolvePickerOwnerTabId(opts);
     overlayState.anchor = opts.anchor || opts.element || null;
+    overlayState.colorCommit=typeof opts.commitColor==='function'?opts.commitColor:null;
+    overlayState.committedColor=initialColor;
 
     renderShapePicker(opts.shapePicker);
     overlayState.closeOnSelect = opts && typeof opts.closeOnSelect === 'boolean' ? opts.closeOnSelect : false;
@@ -1464,7 +1528,7 @@
     openPickerForInputElement(target, 'delegated-click');
   }
 
-  Shared.attachColorPickerNear = function attachColorPickerNear(el){
+  Shared.attachColorPickerNear = function attachColorPickerNear(el, createOwnedTarget){
     if(!el){
       return;
     }
@@ -1482,7 +1546,12 @@
     el.__sharedColorPickerBound = true;
     el.addEventListener('click', (evt)=>{
       evt.preventDefault();
-      openPickerForInputElement(el, 'attached-click');
+      if(typeof createOwnedTarget === 'function'){
+        const owned = createOwnedTarget();
+        if(owned) Shared.openColorPicker({anchor:el,color:el.value,...owned});
+      }else{
+        openPickerForInputElement(el, 'attached-click');
+      }
     });
   };
 })(window);

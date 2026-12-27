@@ -37,7 +37,7 @@ for (const extension of ['prism', 'pzfx']) {
     const frame = host.locator('[data-axis-presentation-field="frameStyle"]');
     const gap = host.locator('[data-axis-presentation-field="gapPx"]');
     const selectGap = async value => {
-      const details = host.locator('details');
+      const details = host.locator('[data-axis-presentation-options]');
       if (await details.getAttribute('open') === null) await details.locator('summary').click();
       await gap.fill(String(value));
       await gap.dispatchEvent('change');

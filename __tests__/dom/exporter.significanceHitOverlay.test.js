@@ -1,4 +1,4 @@
-describe('exporter significance hit overlay cleanup', () => {
+describe('exporter static SVG interaction cleanup', () => {
   let exporter;
 
   beforeAll(() => {
@@ -84,7 +84,7 @@ describe('exporter significance hit overlay cleanup', () => {
     expect(exportedPoint.hasAttribute('data-chart-point-keyboard')).toBe(false);
   });
 
-  test('removes keyboard-only plot navigation and transparent hit-layer semantics from static SVG output', () => {
+  test('removes export-ignored hit surfaces from static SVG without changing the live graph', () => {
     const svgNS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(svgNS, 'svg');
     svg.setAttribute('width', '100');
@@ -99,6 +99,9 @@ describe('exporter significance hit overlay cleanup', () => {
     const navigationSurface = document.createElementNS(svgNS, 'rect');
     navigationSurface.setAttribute('class', 'chart-point-navigation-root');
     navigationSurface.setAttribute('data-heatmap-cell-hit-layer', '1');
+    navigationSurface.setAttribute('data-export-ignore', '1');
+    navigationSurface.setAttribute('fill', 'transparent');
+    navigationSurface.setAttribute('pointer-events', 'all');
     navigationSurface.setAttribute('role', 'button');
     navigationSurface.setAttribute('tabindex', '0');
     navigationSurface.setAttribute('aria-rowindex', '1');
@@ -114,17 +117,56 @@ describe('exporter significance hit overlay cleanup', () => {
     const xml = exporter.svgElementToXml(svg, 'chart-navigation-static-export');
     const exported = new DOMParser().parseFromString(xml, 'image/svg+xml');
     const exportedRoot = exported.querySelector('svg.chart-point-navigation-root');
-    const exportedSurface = exported.querySelector('rect.chart-point-navigation-root');
     expect(exportedRoot).not.toBeNull();
     expect(exportedRoot.getAttribute('role')).toBe('group');
     expect(exportedRoot.getAttribute('aria-label')).toBe('Scatter chart');
     expect(exportedRoot.hasAttribute('tabindex')).toBe(false);
     expect(exportedRoot.hasAttribute('aria-description')).toBe(false);
     expect(exportedRoot.hasAttribute('aria-keyshortcuts')).toBe(false);
-    expect(exportedSurface).not.toBeNull();
-    expect(Array.from(exportedSurface.attributes).some(attribute => attribute.name === 'role' || attribute.name === 'tabindex' || attribute.name.startsWith('aria-'))).toBe(false);
+    expect(exported.querySelector('[data-heatmap-cell-hit-layer="1"]')).toBeNull();
     expect(exported.querySelector('circle')).not.toBeNull();
     expect(svg.getAttribute('tabindex')).toBe('0');
     expect(navigationSurface.getAttribute('aria-rowindex')).toBe('1');
+    expect(navigationSurface.getAttribute('fill')).toBe('transparent');
+  });
+
+  test('normalizes fully transparent paints while preserving visible marker outlines', () => {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '100');
+    svg.setAttribute('height', '50');
+    svg.setAttribute('viewBox', '0 0 100 50');
+
+    const hollowMarker = document.createElementNS(svgNS, 'circle');
+    hollowMarker.setAttribute('id', 'hollow-marker');
+    hollowMarker.setAttribute('cx', '20');
+    hollowMarker.setAttribute('cy', '20');
+    hollowMarker.setAttribute('r', '5');
+    hollowMarker.setAttribute('fill', 'transparent');
+    hollowMarker.setAttribute('stroke', '#123456');
+    svg.appendChild(hollowMarker);
+
+    const invisibleStroke = document.createElementNS(svgNS, 'path');
+    invisibleStroke.setAttribute('id', 'invisible-stroke');
+    invisibleStroke.setAttribute('d', 'M10 10L90 10');
+    invisibleStroke.setAttribute('fill', 'none');
+    invisibleStroke.setAttribute('stroke', 'rgba(20, 30, 40, 0)');
+    svg.appendChild(invisibleStroke);
+
+    const styledMarker = document.createElementNS(svgNS, 'rect');
+    styledMarker.setAttribute('id', 'styled-marker');
+    styledMarker.style.setProperty('fill', 'transparent');
+    svg.appendChild(styledMarker);
+
+    const xml = exporter.svgElementToXml(svg, 'transparent-paint-static-export');
+    const exported = new DOMParser().parseFromString(xml, 'image/svg+xml');
+
+    expect(exported.querySelector('#hollow-marker').getAttribute('fill')).toBe('none');
+    expect(exported.querySelector('#hollow-marker').getAttribute('stroke')).toBe('#123456');
+    expect(exported.querySelector('#invisible-stroke').getAttribute('stroke')).toBe('none');
+    expect(exported.querySelector('#styled-marker').style.getPropertyValue('fill')).toBe('none');
+    expect(hollowMarker.getAttribute('fill')).toBe('transparent');
+    expect(invisibleStroke.getAttribute('stroke')).toBe('rgba(20, 30, 40, 0)');
+    expect(styledMarker.style.getPropertyValue('fill')).toBe('transparent');
   });
 });

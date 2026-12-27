@@ -39,6 +39,56 @@ describe('Scatter cancelled draw ownership', () => {
     await new Promise(resolve => setTimeout(resolve, 0));
   });
 
+  test('coalesced Scatter draws settle each attempt but notify queue drain only once', async () => {
+    const scatter = window.Components.scatter;
+    const tab = window.Main.session.getActiveTab();
+    const session = scatter.__testHooks.getSession(tab.id);
+    const shared = window.Shared;
+    const lifecycle = shared.componentLifecycle;
+    document.querySelector('#scatterPage:not([hidden]) #scatterLoadExample').click();
+    await waitForIntegrationOwnerReady({ type: 'scatter', expectedTabId: tab.id, requireIdle: true,
+      condition: () => !session.cache.renderRuntime.dataDirty && !!session.cache.renderRuntime.cachedCollect });
+    const original = shared.jobs.createYieldController;
+    let release, started;
+    const paused = new Promise(resolve => { release = resolve; });
+    const firstCheckpoint = new Promise(resolve => { started = resolve; });
+    let didPause = false;
+    shared.jobs.createYieldController = () => ({ checkpoint: async () => {
+      if (!didPause) { didPause = true; started(); await paused; }
+    } });
+    const cursor = lifecycle.getLifecycleEventCursor();
+    try {
+      scatter.draw({ tabId: tab.id, reason: 'scatter-coalesced-first', force: true, silentOverlay: true });
+      let timer;
+      try {
+        await Promise.race([firstCheckpoint, new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('First Scatter draw did not reach checkpoint')), 30_000);
+        })]);
+      } finally { clearTimeout(timer); }
+      scatter.draw({ tabId: tab.id, reason: 'scatter-coalesced-second', force: true, silentOverlay: true });
+      // The first draw is intentionally paused, so the owner-idle readiness
+      // helper cannot be used to await this intermediate queue state.
+      const deadline = Date.now() + 10_000;
+      while (session.timers.drawRuntime.deferredOptions?.reason !== 'scatter-coalesced-second' && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      expect(session.timers.drawRuntime.deferredOptions?.reason).toBe('scatter-coalesced-second');
+      expect(lifecycle.canReuseOwnerDrawPublication(tab)).toBe(false);
+      release();
+      const final = await lifecycle.waitForLifecycleEvent({ componentKey: 'scatter', tabId: tab.id,
+        action: 'draw-settled', afterCursor: cursor, predicate: event => event.reason === 'scatter-coalesced-second' });
+      const events = lifecycle.getLifecycleEvents(cursor).filter(event => event.componentKey === 'scatter'
+        && event.tabId === tab.id && ['draw-settled', 'draw-attempt-settled'].includes(event.action)
+        && event.reason?.startsWith('scatter-coalesced-'));
+      expect(events.map(event => [event.action, event.reason])).toEqual([
+        ['draw-attempt-settled', 'scatter-coalesced-first'], ['draw-settled', 'scatter-coalesced-second']
+      ]);
+      expect(events[0].details.publication.id).toBeLessThan(final.details.publication.id);
+      expect(final.details.publication).toMatchObject({ current: true, accepted: true });
+      expect(lifecycle.canReuseOwnerDrawPublication(tab)).toBe(true);
+    } finally { release(); shared.jobs.createYieldController = original; }
+  });
+
   test('a delayed draw cancelled by switching tabs leaves its owner data dirty', async () => {
     const scatter = window.Components.scatter;
     const main = window.Main;
@@ -110,6 +160,8 @@ describe('Scatter cancelled draw ownership', () => {
 
       expect(main.session.getActiveTab()?.id).toBe(tabB.id);
       expect(settledEvent.phase).toBe('cancelled');
+      expect(settledEvent.details.publication).toMatchObject({ current: false, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       expect(sessionA.cache.renderRuntime.dataDirty).toBe(true);
       expect(sessionB.cache.renderRuntime.dataRevision).toBe(sessionBRevisionBefore);
       expect(JSON.stringify(tabB.payload || null)).toBe(payloadBBefore);

@@ -405,4 +405,44 @@ describe('Shared.enableLegendDrag viewport bounds', () => {
     expect(secondCommit).toHaveBeenCalledWith({ x: 108, y: 80 }, secondOwner);
     expect(window.Shared.undoManager.recordStateChange.mock.calls[0][0].tabId).toBe('tab-b');
   });
+
+  test('prepared legend gestures commit once and leave refused or cancelled previews unrecorded', () => {
+    const { svg, legend } = createLegend();
+    const owner = { tabId: 'tab-a' };
+    const onCommit = jest.fn(() => false);
+    window.Shared.workspaceTabs = { resolveTab: () => ({ id: owner.tabId }) };
+    const bind = () => window.Shared.bindLegendDragInteraction(legend, svg, {
+      owner, originX:80, originY:40, scaleX:20, scaleY:40,
+      positionAnchor:'right-reserve', preparedPosition:true, onCommit
+    });
+    bind();
+    const key = () => legend.dispatchEvent(new KeyboardEvent('keydown', {
+      key:'ArrowRight', bubbles:true, cancelable:true
+    }));
+    key();
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(legend.getAttribute('transform')).toBe('translate(100,80)');
+    drag(legend,{x:100,y:80},{x:120,y:90});
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(legend.getAttribute('transform')).toBe('translate(100,80)');
+    legend.dispatchEvent(new MouseEvent('pointerdown',{
+      bubbles:true,cancelable:true,button:0,clientX:100,clientY:80
+    }));
+    window.dispatchEvent(new MouseEvent('pointermove',{
+      bubbles:true,cancelable:true,buttons:1,clientX:120,clientY:90
+    }));
+    expect(legend.getAttribute('transform')).toBe('translate(120,90)');
+    window.dispatchEvent(new MouseEvent('pointercancel',{bubbles:true,cancelable:true}));
+    expect(legend.getAttribute('transform')).toBe('translate(100,80)');
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    onCommit.mockReturnValue(true);
+    key();
+    expect(onCommit).toHaveBeenLastCalledWith({x:108,y:80,relX:1.4,relY:1,anchor:'right-reserve'},owner);
+    expect(legend.getAttribute('transform')).toBe('translate(108,80)');
+    legend.setAttribute('transform','translate(-60,80)');
+    bind();
+    expect(legend.getAttribute('transform')).toBe('translate(0,80)');
+    expect(onCommit).toHaveBeenCalledTimes(3);
+    expect(window.Shared.undoManager.recordStateChange).not.toHaveBeenCalled();
+  });
 });

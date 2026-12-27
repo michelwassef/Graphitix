@@ -94,10 +94,19 @@ describe('cross-component statistics ownership normalization', () => {
       /function persistSurvivalStatsTabState/,
       /persistOwnedUserState\?\.\(\s*'survival'/,
       /persistSurvivalStatsTabState\('survival-stats-advisor-toggle', advisorSession\)/,
-      /persistSurvivalStatsTabState\('survival-stats-advisor-apply', advisorSession\)/,
+      /commit:recommendation=>commitSurvivalScientificSettings\(advisorSession,\{[\s\S]{0,300}'survival-advisor-apply',\{lastApplied:/,
       /captureStatsPanelForOwner:/,
       /restoreStatsPanelForOwner:/
     ], 'Survival');
+    const commit = source.match(/function commitSurvivalScientificSettings[\s\S]*?function invalidateSurvivalStats/)?.[0] || '';
+    expectAll(commit, [
+      /if\(!isSurvivalSessionActive\(owner\)\) return false;/,
+      /statsCalculation\.commitSettings\('survival',owner,\{/,
+      /isLive:\(\)=>getSurvivalSession\(owner\.tabId,\{reason\},\{create:false\}\)===owner/,
+      /configChange:\{\.\.\.patch,\.\.\.\(applyingAdvice\?\{advisor:\{lastApplied\}\}:\{\}\)\}/,
+      /invalidateSurvivalStats\(owner,\{settingsPrepared:true\}\)/,
+      /afterCommit\(\)\{scheduleSurvivalDrawForSession\(owner,/
+    ], 'Survival scientific settings');
   });
 
   test('Pie separates owner settings/advisor/results and never projects an inactive runtime owner', () => {
@@ -115,11 +124,20 @@ describe('cross-component statistics ownership normalization', () => {
       /if\(!isPieSessionActive\(applySession\)\)[\s\S]{0,900}inactive runtime snapshot stored without active projection/ ,
       /rememberPieStatsState\('advanced-toggle', \{ syncControls: false, session: ownerSession \}\)/,
       /rememberPieStatsState\('pie-advisor-toggle', \{ syncControls: false, session: advisorSession \}\)/,
-      /requestPieStatsContextRefresh\('advisor-apply', \{ session: advisorSession \}\)/,
+      /commit:recommendation=>commitPieScientificSettings\(advisorSession,recommendation\.apply,'pie-advisor-apply',\{applyingAdvice:true\}\)/,
       /const rememberOptions = \{\s*syncControls: false, session: statsSession,\s*allowDuringPayload: options\.restoring === true,\s*persist: options\.restoring !== true\s*\}/,
       /rememberPieStatsState\('pie-stats-compute-success', rememberOptions\)/,
       /exportPieStatsConfig\(ownerSession\)/
     ], 'Pie');
+    const commit = source.match(/function commitPieScientificSettings[\s\S]*?function primePieStatsComputation/)?.[0] || '';
+    expectAll(commit, [
+      /if\(!isPieSessionActive\(owner\)\) return false;/,
+      /statsCalculation\.commitSettings\('pie',owner,\{/,
+      /isLive:\(\)=>getPieSession\(owner\.tabId,\{reason\},\{create:false\}\)===owner/,
+      /configChange:\{stats:recipe,\.\.\.legacyColumns\(recipe\)\}/,
+      /applyPieStatsConfig\(prepared\.payload\.config\.stats,owner\)/,
+      /requestPieStatsContextRefresh\(reason,\{session:owner,settingsPrepared:true,hadResults,persist:false\}\)/
+    ], 'Pie scientific settings');
     expectNone(source, [
       /function createDefaultPieDurableState\(source = \{\}\)[\s\S]{0,1200}statsDataModel:/,
       /rememberPieStatsState\('advanced-toggle', \{ syncControls: false \}\)/
@@ -146,13 +164,17 @@ describe('cross-component statistics ownership normalization', () => {
       /createAsyncScope\('box-stats'\)/,
       /const isCurrentStatsComputationOwner = \(\) => \{/ ,
       /runtime\.ownerTabId = statsSession\?\.tabId \|\| null/ ,
-      /captureBoxStatsResultsState\('box-stats-success', statsSession, \{ captureLivePanel: true, computed: true \}\)/,
+      /commitBoxMaterializedStatsModel\(statsSession, model, context, publicationOwner,/,
+      /captureBoxStatsPanelModel\(owner\)/,
+      /publishBoxStatsResultPayload\(owner, receipt, serializeBoxStatsResultPayload\(results\),/,
       /currentContext\.signature === context\.signature/,
       /Number\(currentContext\.version\) === Number\(context\.version\)/,
       /const storeDeferredStatsModel = model => \{/ ,
       /publicationApi\?\.captureDerivedPublicationOwner\?\.\(computationOwnerTabId\)/,
-      /if\(!ownerSession \|\| !publicationOwner \|\| publicationOwner\.tab\.id !== ownerSession\.tabId\) return false;/,
-      /publicationApi\.publishDerivedTabPayload\(publicationOwner, \{\s*\x27config\.stats\.deferredModel\x27:/,
+      /if\(!owner \|\| !receipt \|\| receipt\.tab\.id !== owner\.tabId/,
+      /global\.Main\.session\.publishDerivedTabPayload\(receipt, fields,/,
+      /publishBoxStatsResultPayload\(owner, publicationOwner, serializeBoxDeferredStatsResult\(deferred\),/,
+      /commitBoxMaterializedStatsModel\(owner, model, context, receipt,/,
       /function materializeDeferredBoxStatsModel/,
       /expectedVersion = Number\(results\.deferredContextVersion\) \|\| 0/,
       /contextDrifted = \(expectedSignature && context\.signature !== expectedSignature\)/,
@@ -170,19 +192,29 @@ describe('cross-component statistics ownership normalization', () => {
     expectAll(source, [
       /function resolveScatterStatsPanelContext\(session = null\)/,
       /createAsyncScope\('scatter-stats'\)/,
-      /function commitScatterComputedStats\(session, context, meta = \{\}\)/,
+      /function prepareScatterComputedStats\(session, context, completed, meta = \{\}\)/,
       /function runScatterStatsWorker\(payload, session = null\)[\s\S]{0,420}tabId = owner\?\.tabId \|\| null/,
       /markScatterRenderRuntimeDirty\(targetSession, 'scatter-payload-data-load'\)/,
       /setScatterSessionViewState\(targetSession, createScatterOwnedViewStateFromMirrors\(\)/,
       /useLivePanel === false[\s\S]{0,180}existing\.panelModel/,
-      /lastRegressionSummary: cloneSimple\(context\.lastRegressionSummary\)/,
+      /lastRegressionSummary: cloneSimple\(completed\.lastRegressionSummary\)/,
       /function persistScatterDerivedStatsToOwnerPayload/,
-      /publicationApi\?\.captureDerivedPublicationOwner\?\.\(statsSession\.tabId\)/,
+      /publicationApi\?\.captureDerivedPublicationOwner\?\.\(statsSession\.tabId,\s*\{scope:context\.graphType==='scatter'\?'xy-fit':'all'\}\)/,
+      /captureXYPredictionPublication\(\{\s*owner:statsSession,componentKey:'scatter',sourceEvidence:predictionContext\.sourceEvidence/,
       /if\(!owner \|\| !receipt \|\| receipt\.tab\.id !== owner\.tabId\) return false;/,
       /global\.Main\.session\.publishDerivedTabPayload\(receipt, \{\s*\x27config\.stats\.resultsModel\x27:/,
+      /persistScatterDerivedStatsToOwnerPayload\(statsSession, publicationOwner, committedStats, 'scatter-stats-compute-finished', \{[\s\S]{0,1800}installAcceptedOwner\(\)\{[\s\S]{0,1000}setScatterSessionStatsState\(statsSession,committedStats,/,
+      /projectAcceptedOwner\(\)\{\s*if\(ownerActive&&context\.graphType==='scatter'\)\{\s*restoreScatterStatsPanelModel\(committedStats\.panelModel,statsSession\)/,
       /scatter\.__statsAsyncScope = statsAsyncScope/,
       /scatter stats computation retained for inactive owner|scatter stats worker stored for inactive owner/
     ], 'Scatter');
+    const prediction = read('js/shared/statsInference.js');
+    expectAll(prediction, [
+      /const receipt=api\.captureDerivedPublicationOwner\(tab,\{scope:'xy-prediction'\}\)/,
+      /api\.isDerivedPublicationCurrent\(receipt\)/,
+      /samePredictionSource\(readXYPredictionSourceEvidence\(tab\),evidence\)/,
+      /isFitCurrent\(owner\)===true/
+    ], 'Shared XY prediction publication');
     expectNone(source, [
       /isSessionMetaCurrent\([^\n]*statsSessionMeta/
     ], 'Scatter');

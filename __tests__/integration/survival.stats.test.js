@@ -63,6 +63,57 @@ describe('Survival statistics pipeline', () => {
     console.log = originalLog;
   });
 
+  test('capacity-independent signatures admit only exact historical analysis evidence', async () => {
+    const tabId = await selectSurvivalGraph();
+    const survival = window.Components.survival;
+    const hooks = survival.__testHooks;
+    const state = survival.__getState();
+    const controls = { showHazardRatios: true, fitCoxModel: true };
+    const observations = [['A', 1, 1, null], [null, null, null, null], ['B', 2, 0, null]];
+    const allocate = width => observations.map(row => [...row, ...Array(width - row.length).fill(null)]);
+    const old = allocate(12);
+    const reopened = allocate(42);
+    const originalReceipt = version => {
+      const input = JSON.stringify({
+        data: old,
+        groupOrder: state.groupOrder,
+        showHazardRatios: true,
+        fitCoxModel: true,
+        covariateSettings: state.covariateSettings,
+        inferenceLevel: window.Shared.statsInference.getAlpha({ tabId }),
+        delayedEntryRiskSets: true
+      });
+      let a = 2166136261;
+      let b = 2246822519;
+      for (let i = 0; i < input.length; i += 1) {
+        a = Math.imul(a ^ input.charCodeAt(i), 16777619);
+        b = Math.imul(b ^ input.charCodeAt(i), 3266489917);
+      }
+      return 'survival-stats-' + version + '-' + (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36) + '-' + input.length;
+    };
+    const plan = {};
+    const blocked = { message: 'Unavailable requested model' };
+    const legacy = originalReceipt('v5');
+    const legacyBlocked = originalReceipt('v6-blocked-cox');
+    const current = hooks.buildStatsAnalysisSignature(controls, plan, old);
+    expect(current).toMatch(/^survival-stats-v7-/);
+    expect(hooks.buildStatsAnalysisSignature(controls, plan, reopened)).toBe(current);
+    expect(hooks.buildStatsAnalysisSignature(controls, plan, [...reopened, Array(42).fill(null)])).toBe(current);
+    expect(hooks.matchesLegacyCapacitySignature(legacy, controls, plan, reopened)).toBe(true);
+    expect(hooks.matchesLegacyCapacitySignature(legacyBlocked, controls, blocked, reopened)).toBe(true);
+    expect(hooks.matchesLegacyCapacitySignature(legacy, controls, blocked, reopened)).toBe(false);
+    expect(hooks.matchesLegacyCapacitySignature(legacyBlocked, controls, plan, reopened)).toBe(false);
+    const changed = reopened.map(row => row.slice());
+    changed[0][1] = 3;
+    expect(hooks.matchesLegacyCapacitySignature(legacy, controls, plan, changed)).toBe(false);
+    expect(hooks.buildStatsAnalysisSignature(controls, plan, changed)).not.toBe(current);
+    const extra = reopened.map(row => row.slice());
+    extra[0][41] = 1;
+    expect(hooks.matchesLegacyCapacitySignature(legacy, controls, plan, extra)).toBe(false);
+    expect(hooks.matchesLegacyCapacitySignature(legacy, controls, plan, reopened.slice(1))).toBe(false);
+    expect(hooks.matchesLegacyCapacitySignature(legacy, { ...controls, fitCoxModel: false }, plan, reopened)).toBe(false);
+  }, 30000);
+
   test('Cox preparation rejects unavailable requested covariates without changing their type', async () => {
     await selectSurvivalGraph();
     const survival = window.Components.survival;
@@ -112,9 +163,14 @@ describe('Survival statistics pipeline', () => {
     expect(hazardToggle.checked).toBe(false);
     expect(coxToggle.checked).toBe(false);
 
+    // Each accepted control commit projects the full owner control state,
+    // so dispatch the second toggle only after the first commit settles.
     hazardToggle.checked = true;
-    coxToggle.checked = true;
     hazardToggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitForSurvivalOwner(tabId, () => (
+      window.Components?.survival?.__getState?.()?.controls?.showHazardRatios === true
+    ));
+    coxToggle.checked = true;
     coxToggle.dispatchEvent(new Event('change', { bubbles: true }));
     await waitForSurvivalOwner(tabId, () => {
       const controls = window.Components?.survival?.__getState?.()?.controls;
@@ -149,7 +205,7 @@ describe('Survival statistics pipeline', () => {
     expect(payload.stats?.logRank?.available).toBe(true);
     expect(payload.stats?.coxModel?.diagnostics?.proportionalHazards).toBeTruthy();
     expect(document.getElementById('survivalStatsCox')?.textContent).toMatch(/Formal Proportional-Hazards Score Test/i);
-    expect(payload.stats?.analysisSignature).toMatch(/^survival-stats-v5-/);
+    expect(payload.stats?.analysisSignature).toMatch(/^survival-stats-v7-/);
   }, 30000);
 
   test('a selected covariate enables and calculates a one-cohort Cox model', async () => {
@@ -176,7 +232,7 @@ describe('Survival statistics pipeline', () => {
     expect(survival.getPayload()?.stats?.flags?.statisticsCalculated).toBe(true);
   }, 30000);
 
-  test('changing survival correction reuses raw pairwise results', async () => {
+  test('changing survival correction requires confirmation and preserves raw pairwise p-values', async () => {
     const tabId = await selectSurvivalGraph();
     const survival = window.Components.survival;
     const payload = survival.createEmptyPayload();
@@ -202,10 +258,20 @@ describe('Survival statistics pipeline', () => {
     const correction = document.getElementById('survivalPairwiseCorrection');
     correction.value = 'holm';
     correction.dispatchEvent(new Event('change', { bubbles: true }));
+    await waitForSurvivalOwner(tabId, () => (
+      survival.getPayload()?.stats == null
+      && window.Shared.componentLifecycle.statsCalculation.read('survival', tabId)?.confirmationRequired === true
+    ));
+    expect(survival.getPayload()?.stats).toBeNull();
+    const recalculateButton = document.getElementById('survivalComputeStats');
+    expect(recalculateButton).toBeTruthy();
+    expect(recalculateButton.disabled).toBe(false);
+    recalculateButton.click();
     await waitForSurvivalOwner(tabId, () => {
       const comparisons = survival.getPayload()?.stats?.pairwiseComparisons;
       return comparisons?.available === true && comparisons?.correction?.key === 'holm';
     });
+    expect(window.Shared.componentLifecycle.statsCalculation.read('survival', tabId)?.confirmationRequired).toBe(false);
     const after = survival.getPayload()?.stats?.pairwiseComparisons;
 
     expect(after?.available).toBe(true);
@@ -224,7 +290,7 @@ describe('Survival statistics pipeline', () => {
     session.results.stats = legacyStats;
     survival.__getState().lastStats = legacyStats;
     await survival.draw({ tabId, force: true, reason: 'survival-legacy-stat-signature-reuse' });
-    expect(survival.getPayload()?.stats?.analysisSignature).toMatch(/^survival-stats-v5-/);
+    expect(survival.getPayload()?.stats?.analysisSignature).toMatch(/^survival-stats-v7-/);
     expect(survival.getPayload()?.stats?.pairwiseComparisons?.available).toBe(true);
 
     // A previously saved result without its input signature cannot be
@@ -252,11 +318,25 @@ describe('Survival statistics pipeline', () => {
   test('passive cache hydration preserves the durable stats-panel model exactly', async () => {
     const tabId = await selectSurvivalGraph();
 
+    const lifecycle = window.Shared.componentLifecycle;
+    const cursor = lifecycle.getLifecycleEventCursor();
     document.getElementById('survivalLoadExample')?.click();
+    const scheduled = await lifecycle.waitForLifecycleEvent({ componentKey: 'survival', tabId,
+      action: 'draw-settled', afterCursor: cursor,
+      predicate: event => event.details?.publication?.accepted === true
+        && (window.Components.survival.__getState().lastSummary?.series?.length || 0) > 0 });
+    expect(scheduled.phase).toBe('complete');
     await waitForSurvivalOwner(tabId, () => (
       window.Components?.survival?.__getState?.()?.lastSummary?.series?.length || 0
     ) > 0);
-    await window.Components.survival.draw({ tabId, reason: 'survival-passive-cache-hydration-test' });
+    const directCursor = lifecycle.getLifecycleEventCursor();
+    expect(await window.Components.survival.draw({ tabId, reason: 'survival-passive-cache-hydration-test' })).toBe(true);
+    const direct = await lifecycle.waitForLifecycleEvent({ componentKey: 'survival', tabId,
+      action: 'draw-settled', afterCursor: directCursor,
+      predicate: event => event.reason === 'survival-passive-cache-hydration-test' });
+    expect(direct.details.publication).toMatchObject({ current: true, accepted: true });
+    expect(direct.details.publication.id).toBeGreaterThan(scheduled.details.publication.id);
+    expect(lifecycle.canReuseOwnerDrawPublication(window.Main.session.getActiveTab())).toBe(true);
 
     const before = window.Components?.survival?.getPayload?.();
     expect(before?.config?.statsPanels).toBeTruthy();

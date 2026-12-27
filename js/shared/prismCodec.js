@@ -172,6 +172,7 @@
   };
   const CARTESIAN_VISIBILITY_CODES = Object.freeze({ both: 0, x: 0x10, y: 0x08, neither: 0x18 });
   const SCALE_BAR_PATH = '/payload/config/axisPresentation2d/scaleBars/enabled';
+  const SCALE_BAR_AXES_PATH = '/payload/config/axisPresentation2d/scaleBars/axes';
   const OFFSET_GAP_PATH = '/payload/config/axisPresentation2d/offset/gapPx';
 
   function cartesianHeader(outer) {
@@ -179,13 +180,21 @@
     return headers.length === 1 ? headers[0] : null;
   }
 
-  function readCartesianScaleBars(outer, header, presentation) {
+  function supportsIndependentScaleBars(outer, component) {
+    return ['line', 'scatter'].includes(component)
+      && !!Shared.prismBinary.extractCalibratedXYTickPaintProfile(outer);
+  }
+
+  function readCartesianScaleBars(outer, header, presentation, component) {
     if (!header || !presentation) return null;
     const flags = outer.bytes[header.start + 29];
     const enabled = flags & 0x60;
-    if (enabled === 0) return false;
+    if (enabled === 0) return { enabled: false, axes: null };
     const hiddenAxes = CARTESIAN_VISIBILITY_CODES[presentation.axisVisibility];
-    return enabled === (hiddenAxes << 2) ? true : null;
+    if (enabled === (hiddenAxes << 2)) return { enabled: true, axes: null };
+    if (hiddenAxes !== 0x18 || ![0x20, 0x40].includes(enabled)
+      || !supportsIndependentScaleBars(outer, component)) return null;
+    return { enabled: true, axes: enabled === 0x20 ? 'x' : 'y' };
   }
 
   api.readAxisNumericBaseline = function readAxisNumericBaseline(binary, path, options = {}) {
@@ -225,6 +234,10 @@
       }
       const range = reader.extractAxisRanges(outer)?.[axis === 'x' ? 'x' : 'primaryY'];
       if (!range) return { found: false };
+      if(axis === 'y' && range.manual
+        && reader.extractAxisSemantics(outer)?.primaryY?.majorTickSpacing?.mode === 'automatic'){
+        return { found: true, value: null };
+      }
       if(field === 'tickInterval') return { found: true, value: range.majorTickInterval };
       const scale = reader.extractAxisScales(outer)?.[axis === 'x' ? 'x' : 'primaryY'];
       const value = scale?.type === 'log' ? prismLogValueToDomain(range.tickStart, scale.base) : range.tickStart;
@@ -280,9 +293,10 @@
       const value = presentation.offset?.gapPx;
       return Number.isFinite(value) ? { found: true, value } : { found: false };
     }
-    if (path === SCALE_BAR_PATH) {
-      const value = readCartesianScaleBars(outer, cartesianHeader(outer), reader.extractCartesianAxisPresentation(outer));
-      return value === null ? { found: false } : { found: true, value };
+    if (path === SCALE_BAR_PATH || path === SCALE_BAR_AXES_PATH) {
+      const state = readCartesianScaleBars(outer, cartesianHeader(outer), reader.extractCartesianAxisPresentation(outer), component);
+      if (!state || (path === SCALE_BAR_AXES_PATH && !supportsIndependentScaleBars(outer, component))) return { found: false };
+      return { found: true, value: path === SCALE_BAR_PATH ? state.enabled : state.axes };
     }
     if (path === '/payload/config/logScale' || path === '/payload/config/logBase') {
       const scale = reader.extractAxisScales(outer)?.primaryY;
@@ -345,10 +359,25 @@
       ? { ...location, modeRecords: modeRecords || [] } : null;
   };
 
+  // The ordinary scale and density compilers are the only count authority.
+  // Native encoding owns just the independently verified cached scalar.
+  function compileIndependentMinorDensity(range, step, axisLengthPx) {
+    if (!Shared.chartStyle && typeof require === 'function') require('./chartStyle.js');
+    const chart = Shared.chartStyle;
+    if (!chart?.axisTicks?.buildAnchoredMajorTicks || !chart.resolveMinorTickCount
+      || !Number.isFinite(axisLengthPx) || axisLengthPx <= 0) {
+      throw new Error('Prism automatic minor tick density compiler is unavailable.');
+    }
+    const majorTicks = chart.axisTicks.buildAnchoredMajorTicks(range.min, range.max, step, range.tickStart);
+    return chart.resolveMinorTickCount({ subdivisions: 'auto', spacing: 'equal', extent: 'full',
+      scale: 'linear', notation: 'decimal', min: range.min, max: range.max,
+      majorStep: step, majorOrigin: range.tickStart, majorTicks, axisLengthPx });
+  }
+
   // A field is writable only when its Graphitix projection maps to an
   // independently located Prism record. Decoding a field does not by itself
   // establish that changing it is safe. No guessed ranges or preset lists.
-  function planAxisNumericFields(binary, edits, options = {}) {
+  function planAxisNumericFields(binary, edits, options = {}, scaleBarCreation = null) {
     const reader = Shared.prismBinary;
     const before = binary instanceof Uint8Array ? binary : new Uint8Array(binary);
     const original = reader?.parseOuter?.(before);
@@ -365,6 +394,10 @@
     const ranges = [];
     const expectedBytes = new Map();
     const originalRanges = reader.extractAxisRanges(original);
+    const originalAxisSemantics = reader.extractAxisSemantics(original);
+    const originalYSemantics = originalAxisSemantics?.primaryY;
+    const majorSpacing = originalYSemantics?.majorTickSpacing;
+    const automaticMajorSpacing = originalRanges?.primaryY?.manual === true && majorSpacing?.mode === 'automatic';
     const originalGeometry = reader.extractAxisGeometry(original);
     const originalFonts = reader.extractAxisTextStyles(original);
     const fontLocations = Object.fromEntries(['x','y'].map(axis=>[axis,reader.locateAxisTextStyleFields(original,axis)]));
@@ -372,6 +405,14 @@
     const originalTickLengths = reader.extractAxisTickLengths(original);
     const originalThickness = reader.extractAxisThickness(original);
     const sourceXYScales = reader.extractAxisScales(original) || {};
+    const explicitScaleBars = reader.extractGraphObjectTree(original).objects.some(object =>
+      object.kindCode === 3 && (object.flags & 0x3000) !== 0);
+    const sourceBars = explicitScaleBars || scaleBarCreation
+      ? resolveNativeFieldContract(original,SCALE_BAR_PLACEMENT_PATH,reader,options)?.native : null;
+    if(explicitScaleBars && !sourceBars) throw new Error('Prism explicit scale-bar ownership is not verified.');
+    if(scaleBarCreation && (!sourceBars || !sameNativeValue(sourceBars.manualBars,scaleBarCreation.baseline))) {
+      throw new Error('Prism scale-bar placement baseline differs from its owned source.');
+    }
 
     function write(record, value) {
       // Axis mode transitions deliberately compose successive masked writes
@@ -414,6 +455,8 @@
     const touched = new Set();
     let requestedThickness = null;
     const manualRangeAxes = new Set();
+    let independentMajorInterval = null;
+    let independentMinorCount = null;
     const prismYScale = reader.extractAxisScales(original)?.primaryY || null;
     const newYScale = prismYScale ? { enabled: prismYScale.type === 'log', base: prismYScale.base || 10 } : null;
     let changedYScale = false;
@@ -516,6 +559,7 @@
 
     const axisVisibilityEdit = plan.find(edit => edit.path === '/payload/config/axisPresentation2d/axisVisibility');
     const scaleBarEdit = plan.find(edit => edit.path === SCALE_BAR_PATH);
+    const scaleBarAxesEdit = plan.find(edit => edit.path === SCALE_BAR_AXES_PATH);
     const frameStyleEdit = plan.find(edit => edit.path === '/payload/config/axisPresentation2d/frameStyle');
     const showFrameEdit = plan.find(edit => edit.path === '/payload/config/showFrame');
     const offsetGapEdit = plan.find(edit => edit.path === OFFSET_GAP_PATH);
@@ -525,8 +569,10 @@
       && record.depth === 2 && record.size === 10);
     const frameCodes = { none: 0, offset: 0, plain: 1, mirrored: 2, inward: 2 };
     const finalVisibility = axisVisibilityEdit?.value ?? originalPresentation?.axisVisibility;
-    const originalScaleBars = readCartesianScaleBars(original, axisHeader, originalPresentation);
-    const finalScaleBars = scaleBarEdit ? scaleBarEdit.value : originalScaleBars;
+    const originalScaleBars = readCartesianScaleBars(original, axisHeader, originalPresentation, component);
+    const finalScaleBars = scaleBarEdit ? scaleBarEdit.value : originalScaleBars?.enabled;
+    const finalScaleBarAxes = scaleBarAxesEdit ? scaleBarAxesEdit.value ?? null
+      : (finalScaleBars && finalVisibility === 'neither' ? originalScaleBars?.axes ?? null : null);
     let frameStyleWritten = false;
     const finalFrameStyle = frameStyleEdit?.value ?? (showFrameEdit
       ? (showFrameEdit.value && finalVisibility === 'both' ? 'plain' : 'none')
@@ -569,7 +615,7 @@
     if (offsetRelated && plan.some(edit => /^\/layout\/svgBox\/dataset\/cartesianAxisLength[XY]$|^\/payload\/config\/(?:axis\/)?(?:prismAxisTargetPx\/[xy]|[xy](?:Min|Max))$|^\/payload\/config\/(?:log[XY]|logBase[XY]|logScale|logBase)$/.test(edit.path))) {
       throw new Error('Prism offset axis resizing or range changes require verified effective-length geometry.');
     }
-    if (axisVisibilityEdit || scaleBarEdit) {
+    if (axisVisibilityEdit || scaleBarEdit || scaleBarAxesEdit) {
       if (!originalPresentation || !axisHeader || !Object.hasOwn(CARTESIAN_VISIBILITY_CODES, finalVisibility)
         || originalScaleBars === null || typeof finalScaleBars !== 'boolean'
         || (finalScaleBars && finalVisibility === 'both')
@@ -577,11 +623,20 @@
           && (frameStyleEdit?.value ?? originalPresentation.frameStyle) !== 'none')) {
         throw new Error('Prism Cartesian axis visibility is not recognized for this graph.');
       }
+      if ((scaleBarAxesEdit || finalScaleBarAxes !== null || originalScaleBars.axes !== null)
+        && (options.sourceFormat !== 'prism' || !supportsIndependentScaleBars(original, component)
+          || ![null, 'x', 'y'].includes(finalScaleBarAxes)
+          || (finalScaleBarAxes !== null && (!finalScaleBars || finalVisibility !== 'neither')))) {
+        throw new Error('Prism independent scale bars require a qualified continuous XY presentation.');
+      }
       if (axisVisibilityEdit) verifyEnumBaseline(axisVisibilityEdit, originalPresentation.axisVisibility);
-      if (scaleBarEdit) verifyEnumBaseline(scaleBarEdit, originalScaleBars);
+      if (scaleBarEdit) verifyEnumBaseline(scaleBarEdit, originalScaleBars.enabled);
+      if (scaleBarAxesEdit) verifyEnumBaseline(scaleBarAxesEdit, originalScaleBars.axes);
       const offset = axisHeader.start + 29;
       const hiddenAxes = CARTESIAN_VISIBILITY_CODES[finalVisibility];
-      write({ offset, type: 'uint8' }, (original.bytes[offset] & ~0x78) | hiddenAxes | (finalScaleBars ? hiddenAxes << 2 : 0));
+      const barBits = !finalScaleBars ? 0 : finalScaleBarAxes === 'x' ? 0x20
+        : finalScaleBarAxes === 'y' ? 0x40 : hiddenAxes << 2;
+      write({ offset, type: 'uint8' }, (original.bytes[offset] & ~0x78) | hiddenAxes | barBits);
     }
     if (frameStyleEdit || showFrameEdit) {
       const canWriteFrameMirror = originalPresentation?.axisVisibility === 'both'
@@ -622,14 +677,29 @@
       const raw = edit?.value;
       let match;
       if (path === '/payload/config/axisPresentation2d/axisVisibility'
-        || path === '/payload/config/axisPresentation2d/frameStyle' || path === SCALE_BAR_PATH
+        || path === '/payload/config/axisPresentation2d/frameStyle' || path === SCALE_BAR_PATH || path === SCALE_BAR_AXES_PATH
         || path === OFFSET_GAP_PATH) continue;
       const minorPath = Shared.prismCapabilities.parseMinorTickPath(path);
       if(minorPath){
         const {axis, field} = minorPath;
         const role = axis === 'x' ? 'x' : 'primaryY';
+        if (edit.minorDensityAuthority === 'full') {
+          const density = originalAxisSemantics?.[role]?.minorTickDensity;
+          const components = axis === 'x' ? ['scatter', 'line'] : ['scatter', 'line', 'box'];
+          if (field !== 'minorTickSubdivisions' || !components.includes(component) || (axis === 'x' && raw === 'auto')
+            || !density || (axis === 'x' && density.mode === 'automatic')
+            || minorTickEdits.has(axis)) throw new Error('Prism full-edge minor policy is not qualified.');
+          const baseline = density.mode === 'automatic' ? 'auto' : density.subdivisions;
+          verifyEnumBaseline(edit, baseline);
+          if (density.mode === 'automatic' && compileIndependentMinorDensity(originalRanges[role],
+            originalRanges[role].majorTickInterval, originalGeometry?.[axis]?.cssPixelsAt96Dpi) !== density.storedSubdivisions) {
+            throw new Error('Prism stale automatic minor tick cache requires an independently qualified inverse.');
+          }
+          minorTickEdits.set(axis, { enabled: true, subdivisions: raw, spacing: 'equal', fullPolicy: true });
+          continue;
+        }
         const source = reader.extractAxisMinorTicks(original)?.[role];
-        if(!source) throw new Error('Prism minor-tick baseline is not decoded.');
+        if(!source || minorTickEdits.get(axis)?.fullPolicy) throw new Error('Prism minor-tick baseline is not decoded.');
         const baseline = field === 'minorTicks' ? source.enabled
           : field === 'minorTickSubdivisions' ? source.subdivisions ?? null : source.spacing ?? null;
         verifyEnumBaseline(edit, baseline);
@@ -653,7 +723,8 @@
         const located = api.locateAxisThickness(before, options.component);
         const encoded = api.encodeAxisThickness(points);
         if (!located || !encoded) throw new Error('Prism axis thickness mirror records are not recognized.');
-        for (const record of located.records) {
+        const strokeLocations = [...located.records,...Object.values(sourceBars?.owners || {}).map(owner=>owner.strokeLocation)];
+        for (const record of strokeLocations) {
           write({ offset: record.codeOffset, type: 'uint16' }, encoded.code);
           write({ offset: record.mirroredCodeOffset, type: 'uint16' }, encoded.mirroredCode);
           write({ offset: record.valueOffset, type: 'float32' }, encoded.storedValue);
@@ -705,7 +776,56 @@
           }
           const sourceRange = originalRanges[axis === 'x' ? 'x' : 'primaryY'];
           const baseline = name === 'tickInterval' ? sourceRange.majorTickInterval : sourceDomainValue(axis, 'tickStart');
-          verifyBaseline(edit, baseline, 1e-7, !sourceRange.manual);
+          const independentSpacing = axis === 'y' && name === 'tickInterval' &&
+            (automaticMajorSpacing || (records.range.settingsFlags?.value === 1
+              && sourceRange.manual && sourceRange.tickStart === sourceRange.min
+              && majorSpacing?.mode === 'explicit'));
+          if(independentSpacing){
+            // Qualified by independent native interval edits: both bounds
+            // remain manual; only major-spacing authority becomes explicit.
+            // The ordinary default anchor is the manual minimum. Admit only
+            // zero-lattice-aligned minima where the native automatic origin
+            // and that ordinary anchor yield the same ticks.
+            const quotient = sourceRange.min / value;
+            const divisions = (sourceRange.max - sourceRange.min) / value;
+            if(!['line', 'scatter', 'box', 'survival'].includes(component)
+              || ![0, 1].includes(records.range.settingsFlags?.value)
+              || !Number.isSafeInteger(Math.round(quotient))
+              || Math.abs(quotient - Math.round(quotient)) > 1e-10
+              || divisions > 8190
+              || (automaticMajorSpacing && edit.baseline !== null)){
+              throw new Error('Prism automatic major tick spacing requires an independently qualified axis inverse.');
+            }
+            // Native automatic minor subdivisions depend on the effective
+            // major lattice. Independent interval sweeps across XY/Column
+            // frames confirm the bounded dense-lattice case: more than
+            // three divisions keeps disabled automatic minors disabled.
+            // Active automatic minors and sparse lattices need an ordinary
+            // independent minor-count authority before they can be saved.
+            const minor = reader.locateAxisMinorTickFields(original, 'primaryY');
+            if (edit.minorDensityAuthority === 'automatic') {
+              const density = originalYSemantics?.minorTickDensity;
+              if (!minor || !['scatter', 'line', 'box'].includes(component)
+                || density?.mode !== 'automatic' || sourceRange.tickStart !== sourceRange.min
+                || compileIndependentMinorDensity(sourceRange, sourceRange.majorTickInterval, originalGeometry?.y?.cssPixelsAt96Dpi) !== density.storedSubdivisions) {
+                throw new Error('Prism automatic minor tick subdivisions require an independently qualified axis inverse.');
+              }
+              independentMinorCount = compileIndependentMinorDensity(sourceRange, value, originalGeometry?.y?.cssPixelsAt96Dpi);
+              if (![0, 4, 9].includes(independentMinorCount)) {
+                throw new Error('Prism automatic minor tick density is not representable.');
+              }
+              write({ offset: minor.countOffset, type: 'uint16' }, independentMinorCount ? independentMinorCount + 1 : 0);
+            } else if (!minor || ((minor.modeFlags & 1) !== 0 && (minor.decoded.enabled || divisions <= 3))) {
+              throw new Error('Prism automatic minor tick subdivisions require an independently qualified axis inverse.');
+            }
+            if(!automaticMajorSpacing) verifyBaseline(edit, baseline);
+            independentMajorInterval = value;
+            write(records.range.interval, value);
+            write(records.range.tickStart, sourceRange.min);
+            write(records.range.settingsFlags, 1);
+            continue;
+          }
+          verifyBaseline(edit, baseline, 1e-7, !sourceRange.manual || (axis === 'y' && automaticMajorSpacing));
           if(name === 'tickInterval'){
             write(records.range.interval, value);
           }else{
@@ -847,6 +967,15 @@
       }
       write(locations[axis].numberFormat, code);
     }
+    // The historical inverse activates both bounds, the major interval and
+    // the tick origin together. It cannot safely encode a change to this
+    // independently automatic spacing profile. Keep unrelated writers and
+    // explicitly certified legacy profiles unchanged pending native S5.
+    if((automaticMajorSpacing || independentMajorInterval !== null)
+      && (manualRangeAxes.has('y') || scaleSemanticsChanged('y')
+        || (independentMinorCount !== null && (minorTickEdits.has('y') || notationEdits.has('y'))))){
+      throw new Error('Prism automatic major tick spacing requires an independently qualified axis inverse.');
+    }
     const axesToEncodeRanges = new Set([
       ...Object.keys(rangeFieldEdits).filter(axis => Object.keys(rangeFieldEdits[axis]).length),
       ...changedXYScales,
@@ -859,6 +988,11 @@
       // already-logarithmic float32 exponents via domain values introduces
       // rounding drift and makes a no-op readback non-idempotent.
       const scaleChanged = scaleSemanticsChanged(axis);
+      // An ordinary origin edit must not implicitly activate native bounds
+      // and spacing. Retain the existing compound scale-conversion path.
+      if(rangeFieldEdits[axis].tickStart && !scaleChanged){
+        throw new Error('Prism independent tick origin requires an independently qualified axis inverse.');
+      }
       // Prism recomputes automatic bounds when opening a graph. Graphitix
       // also uses the saved bounds as a display hint, so those bounds must
       // use the same coordinates as the newly written scale.
@@ -937,6 +1071,25 @@
       const role = axis === 'x' ? 'x' : 'primaryY';
       const native = reader.locateAxisMinorTickFields(original, role);
       if(!native) throw new Error('Prism numeric minor-tick segment is not writable.');
+      if (requested.fullPolicy) {
+        if (manualRangeAxes.has(axis) || (axis === 'y' && independentMajorInterval !== null)
+          || scaleSemanticsChanged(axis) || notationEdits.has(axis)) {
+          throw new Error('Prism full-edge minor policy cannot compose with an unqualified axis lattice change.');
+        }
+        const automatic = requested.subdivisions === 'auto';
+        const count = automatic ? compileIndependentMinorDensity(originalRanges[role], originalRanges[role].majorTickInterval, originalGeometry?.[axis]?.cssPixelsAt96Dpi)
+          : requested.subdivisions;
+        if (automatic ? ![0, 4, 9].includes(count) : !reader.isFullMinorTickCount(count)) {
+          throw new Error('Prism minor ticks require a representable count and spacing.');
+        }
+        const mode = view.getUint32(native.modeOffset, true);
+        write({ offset: native.modeOffset, type: 'uint32' }, automatic ? mode | 1 : mode & ~1);
+        write({ offset: native.countOffset, type: 'uint16' }, count ? count + 1 : 0);
+        requested.expectedDensity = automatic
+          ? { mode: 'automatic', spacing: 'equal', extent: 'full', storedSubdivisions: count }
+          : { mode: 'explicit', spacing: 'equal', extent: 'full', subdivisions: count };
+        continue;
+      }
       if(requested.enabled && (!Number.isInteger(requested.subdivisions) || requested.subdivisions < 1
         || requested.subdivisions > 12 || !['equal','logarithmic'].includes(requested.spacing))){
         throw new Error('Prism minor ticks require a representable count and spacing.');
@@ -963,12 +1116,67 @@
         if (coordinate.edge !== 'end' || deltas[coordinate.axis] === 0) continue;
         for (const field of coordinate.fields) write(field, coordinate.value + deltas[coordinate.axis]);
       }
+      if(sourceBars && deltas[1] !== 0){
+        // Both the native bottom origin and the automatic corner advance
+        // with the Y far edge. Preserve physical offsets and stale length
+        // caches; the rendered lengths still belong to the axis intervals.
+        const base = [sourceBars.base[0],sourceBars.base[1]+deltas[1]];
+        for(const owner of Object.values(sourceBars.owners)){
+          const target = [owner.anchor[0],owner.anchor[1]+deltas[1]];
+          for(const [field,value] of planScaleBarOwnerPlacement(reader,owner,target,base,owner.manual)) write(field,value);
+        }
+      }
     }
     // Assert the requested settings survive an independent decode of the
     // candidate record layout; source-preservation is checked by the caller.
     const parsed = reader.parseOuter(after);
     const decoded = reader.locateAxisNumericFields(parsed);
+    if(sourceBars){
+      const finalBars = resolveNativeFieldContract(parsed,SCALE_BAR_PLACEMENT_PATH,reader,options)?.native;
+      if(!finalBars || !sameNativeValue(finalBars.manualBars,sourceBars.manualBars)){
+        throw new Error('Prism axis edits failed coherent scale-bar geometry readback.');
+      }
+    }
+    for (const [axis, units] of requestedLengths) {
+      const role = axis === 'x' ? 'x' : 'primaryY';
+      if (units !== originalGeometry?.[axis]?.storedUnits
+        && (originalAxisSemantics?.[role]?.minorTickDensity?.mode === 'automatic'
+          || minorTickEdits.get(axis)?.subdivisions === 'auto')) {
+        // The calibrated hidden-axis profile has independent automatic
+        // density authority. Admit a resize only if both lattices compile
+        // to the very same stored count, leaving the automatic mode and
+        // its cache untouched. Other profiles retain the existing gate.
+        const density = originalAxisSemantics?.[role]?.minorTickDensity;
+        const finalDensity = reader.extractAxisSemantics(parsed)?.[role]?.minorTickDensity;
+        const finalRange = reader.extractAxisRanges(parsed)?.[role];
+        if(!sourceBars || minorTickEdits.has(axis) || density?.mode !== 'automatic'
+          || !sameNativeValue(density,finalDensity) || !finalRange
+          || compileIndependentMinorDensity(originalRanges[role],originalRanges[role].majorTickInterval,
+            originalGeometry[axis].cssPixelsAt96Dpi) !== density.storedSubdivisions
+          || compileIndependentMinorDensity(finalRange,finalRange.majorTickInterval,
+            reader.extractAxisGeometry(parsed)?.[axis]?.cssPixelsAt96Dpi) !== density.storedSubdivisions){
+          throw new Error('Prism automatic minor tick density requires a qualified final-geometry transaction.');
+        }
+      }
+    }
     const decodedXYScales = reader.extractAxisScales(parsed) || {};
+    const finalAxisSemantics = (independentMajorInterval !== null || minorTickEdits.size || requestedThickness != null)
+      ? reader.extractAxisSemantics(parsed) : null;
+    if(independentMajorInterval !== null){
+      const actual = finalAxisSemantics?.primaryY;
+      const range = reader.extractAxisRanges(parsed)?.primaryY;
+      if(actual?.majorTickSpacing?.mode !== 'explicit'
+        || range?.majorTickInterval !== independentMajorInterval
+        || range.min !== originalRanges.primaryY.min || range.max !== originalRanges.primaryY.max
+        || range.tickStart !== originalRanges.primaryY.min){
+        throw new Error('Prism independent major spacing failed semantic readback.');
+      }
+      if (independentMinorCount !== null && !sameNativeValue(actual.minorTickDensity, {
+        ...originalYSemantics.minorTickDensity, storedSubdivisions: independentMinorCount
+      })) {
+        throw new Error('Prism dependent automatic minor density failed semantic readback.');
+      }
+    }
     if (!parsed || (!independentlyLocated && (!decoded || !reader.extractAxisRanges(parsed) || !reader.extractAxisGeometry(parsed)))) {
       throw new Error('Prism numeric settings failed structural readback.');
     }
@@ -988,18 +1196,31 @@
       throw new Error('Prism frame resize failed coherent geometry readback.');
     }
     for(const [axis, expected] of minorTickEdits){
-      const actual = reader.extractAxisMinorTicks(parsed)?.[axis === 'x' ? 'x' : 'primaryY'];
-      const mode = reader.locateAxisMinorTickFields(parsed, axis === 'x' ? 'x' : 'primaryY');
+      const role = axis === 'x' ? 'x' : 'primaryY';
+      if (expected.fullPolicy) {
+        if (!sameNativeValue(finalAxisSemantics?.[role]?.minorTickDensity, expected.expectedDensity)) {
+          throw new Error('Prism full-edge minor policy failed semantic readback.');
+        }
+        continue;
+      }
+      const density = finalAxisSemantics?.[role]?.minorTickDensity;
+      if (density?.mode === 'explicit' && density.storedSubdivisions !== undefined) {
+        throw new Error('Prism minor tick count is not visually representable in this native profile.');
+      }
+      const actual = reader.extractAxisMinorTicks(parsed)?.[role];
+      const mode = reader.locateAxisMinorTickFields(parsed, role);
       if(!mode || (mode.modeFlags & 1) !== 0 || actual?.enabled !== expected.enabled || (expected.enabled &&
         (actual.subdivisions !== expected.subdivisions || actual.spacing !== expected.spacing))){
         throw new Error('Prism minor-tick settings failed semantic readback.');
       }
     }
-    if (axisVisibilityEdit || frameStyleEdit || scaleBarEdit) {
+    if (axisVisibilityEdit || frameStyleEdit || scaleBarEdit || scaleBarAxesEdit) {
       const presentation = reader.extractCartesianAxisPresentation(parsed);
+      const barsChanged = axisVisibilityEdit || scaleBarEdit || scaleBarAxesEdit;
+      const bars = barsChanged ? readCartesianScaleBars(parsed, cartesianHeader(parsed), presentation, component) : null;
       if (presentation?.axisVisibility !== finalVisibility
         || (frameStyleEdit && presentation.frameStyle !== frameStyleEdit.value)
-        || (scaleBarEdit && readCartesianScaleBars(parsed, cartesianHeader(parsed), presentation) !== finalScaleBars)) {
+        || (barsChanged && (bars?.enabled !== finalScaleBars || bars?.axes !== finalScaleBarAxes))) {
         throw new Error('Prism Cartesian axis presentation failed semantic readback.');
       }
     }
@@ -1059,22 +1280,33 @@
         || mode?.some(item => item.flags & 2)) {
         throw new Error('Prism axis thickness failed readback.');
       }
+      // Independent width edits must preserve automatic minor authority and
+      // its effective count, including when combined with other appearance
+      // edits. Intentional minor/lattice edits have their own field contract.
+      for (const [axis, role] of [['x', 'x'], ['y', 'primaryY']]) {
+        const baseline = originalAxisSemantics?.[role]?.minorTickDensity;
+        const changed = minorTickEdits.has(axis) || manualRangeAxes.has(axis) || notationEdits.has(axis)
+          || changedXYScales.has(axis) || (axis === 'y' && (changedYScale || independentMinorCount !== null));
+        if (baseline && !changed && !sameNativeValue(finalAxisSemantics?.[role]?.minorTickDensity, baseline)) {
+          throw new Error('Prism axis thickness changed minor tick authority.');
+        }
+      }
     }
     return {after,ranges,points:reader.extractAxisThickness(parsed)?.points??null,
       labelEdits:[...labelEdits.values()]};
   }
 
   function finishAxisNumericPatch(patch){
-    const {labelEdits,...result}=patch;
-    if(!labelEdits?.length) return result;
+    const {labelEdits=[],nativeSpans=[],...result}=patch;
+    if(!labelEdits.length&&!nativeSpans.length) return result;
     const reader=Shared.prismBinary;
-    const spans=labelEdits.map(({record,style})=>({
+    const spans=[...nativeSpans,...labelEdits.map(({record,style})=>({
       offset:record.offset,beforeLength:record.size+6,
       replacement:encodeNativeRecord(record.type,reader.serializeTextStyle(style))
-    }));
+    }))];
     const replacement=applyNativeSpans(result.after,spans);
     const parsed=reader.parseOuter(replacement.after);
-    if(!parsed) throw new Error('Prism split-axis label replacement failed structural readback.');
+    if(!parsed) throw new Error('Prism geometry replacement failed structural readback.');
     const labels=reader.extractTexts(parsed).texts;
     for(const entry of labelEdits){
       const matches=labels.filter(item=>item.objectId===entry.objectId&&item.role==='');
@@ -1104,7 +1336,174 @@
       && keys.every(key => Object.hasOwn(right,key) && sameNativeValue(left[key],right[key]));
   }
 
+  function scaleBarAnchorUnits(bar, native) {
+    if(bar === undefined) return native.base.slice();
+    if(!bar || Object.keys(bar).length!==1 || !bar.anchor
+      || Object.keys(bar.anchor).length!==2 || !Number.isFinite(bar.anchor.xPx) || !Number.isFinite(bar.anchor.yPx)) {
+      throw new Error('Prism scale-bar lengths are owned by the major intervals; only independent anchors are representable.');
+    }
+    const units=[bar.anchor.xPx/0.16,bar.anchor.yPx/0.16];
+    if(units.some(value=>Math.abs(value-Math.round(value))>1e-6)) {
+      throw new Error('Prism scale-bar anchors require native 0.16 px increments.');
+    }
+    return units.map((value,i)=>native.origin[i]+Math.round(value));
+  }
+
+  const SCALE_BAR_PLACEMENT_PATH = '/payload/config/axisPresentation2d/scaleBars/bars';
+
+  function planScaleBarOwnerPlacement(reader,owner,target,base,manual){
+    const writes=[];
+    const field=(record,offset,type,value)=>writes.push([reader.nativeScalarField(record,offset,type),value]);
+    const shift=target.map((value,i)=>value-owner.anchor[i]);
+    const translation=target.map((value,i)=>value-base[i]);
+    const rectangles=owner.object.rectTuple.flat().map((value,i)=>value+shift[i%2]);
+    if(rectangles.some(value=>!Number.isInteger(value)||value<-32768||value>32767)){
+      throw new Error('Prism scale-bar placement exceeds its native coordinate range.');
+    }
+    rectangles.forEach((value,i)=>{
+      field(owner.parent,2+i*2,'int16',value);
+      field(owner.layout,162+i*4,'int32',value);
+    });
+    const rect=rectangles.slice(8);
+    for(const [index,vertex] of owner.vertices.entries()){
+      field(vertex,4,'int32',rect[index*2]);
+      field(vertex,8,'int32',rect[index*2+1]);
+    }
+    for(const offset of owner.offsets){
+      translation.forEach((value,i)=>field(owner.layout,offset+i*4,'int32',value));
+    }
+    // A manual corner cache may predate the current major interval.
+    // Translate it without replacing its independent cached extent.
+    const [x0,y0,x1,y1]=rect;
+    const corners=!manual?Array(8).fill(0):owner.manual
+      ? owner.corners.map((value,i)=>value+shift[i%2])
+      : [x0,y0,x1,y0,x1,y1,x0,y1];
+    corners.forEach((value,i)=>field(owner.layout,72+i*4,'int32',value));
+    return writes;
+  }
+
+  // The implicit-to-explicit transition is a drawing collection operation,
+  // not a pair of free line insertions. Construct the independently observed
+  // record schema with source-owned stroke and authoritative axis intervals.
+  function planExplicitScaleBars(native, requested) {
+    const {outer,tree,reader}=native;
+    const axes=reader.extractAxisRanges(outer);
+    const strokes=native.spines.map(spine=>outer.nodes.get(spine.recordOffset)?.children.filter(record=>record.type===0x23&&record.size===26));
+    if(!axes || strokes.some(records=>records?.length!==1)) throw new Error('Prism scale-bar source stroke or intervals are unavailable.');
+    const strokeBytes=strokes.map(([record])=>outer.bytes.slice(record.start,record.start+record.size));
+    if(!strokeBytes[0].every((value,i)=>value===strokeBytes[1][i]) || strokeBytes[0][12]!==0
+      || [4,5,6].some(i=>strokeBytes[0][i]!==0)) throw new Error('Prism scale-bar creation requires the verified shared black spine stroke.');
+    const payload=(size,fill)=>{const bytes=new Uint8Array(size);fill(new DataView(bytes.buffer),bytes);return bytes;};
+    const close=type=>payload(2,data=>data.setUint16(0,type,true));
+    const record=(type,size,fill)=>encodeNativeRecord(type,payload(size,fill));
+    const parts=[], writes=[], propertyRows=[];
+    const field=(owner,offset,type,value)=>writes.push([reader.nativeScalarField(owner,offset,type),value]);
+    for(const [index,axis] of ['x','y'].entries()){
+      const range=axes[index?'primaryY':'x'];
+      const extent=Math.floor(native.frame.units[index]*range.majorTickInterval/(range.max-range.min));
+      if(!Number.isSafeInteger(extent)||extent<1) throw new Error('Prism scale-bar interval extent is not representable.');
+      const manual=Object.hasOwn(requested,axis);
+      const anchor=scaleBarAnchorUnits(requested[axis],native);
+      const delta=anchor.map((value,i)=>value-native.base[i]);
+      const rect=index?[anchor[0],anchor[1]-extent,anchor[0],anchor[1]]:[anchor[0],anchor[1],anchor[0]+extent,anchor[1]];
+      const rectangles=[...rect.map((value,i)=>value+(i<2?-72:72)),...rect,...rect];
+      if(rectangles.some(value=>!Number.isInteger(value)||value<-32768||value>32767)) throw new Error('Prism scale-bar placement exceeds its native coordinate range.');
+      const flags=index?0x2000:0x1000;
+      const [x0,y0,x1,y1]=rect;
+      const corners=manual?[x0,y0,x1,y0,x1,y1,x0,y1]:Array(8).fill(0);
+      parts.push(record(0x8020,30,data=>{
+        data.setUint16(0,3,true);rectangles.forEach((value,i)=>data.setInt16(2+i*2,value,true));
+        data.setUint16(26,index*2,true);data.setUint16(28,flags,true);
+      }),record(0x84,2,()=>{}),record(0xDB,210,(data,bytes)=>{
+        data.setUint32(0,11,true);data.setUint32(4,index,true);data.setUint32(12,0xffffffff,true);
+        for(const offset of [16,20,24,28,32])data.setUint32(offset,1,true);
+        data.setUint16(36,flags,true);
+        for(const offset of [40,48,56,64,104,112,120,128])delta.forEach((value,i)=>data.setInt32(offset+i*4,value,true));
+        corners.forEach((value,i)=>data.setInt32(72+i*4,value,true));
+        bytes.fill(255,138,146);bytes.fill(255,158,162);
+        rectangles.forEach((value,i)=>data.setInt32(162+i*4,value,true));
+      }));
+      const stroke=strokeBytes[index].slice();stroke[12]=3;
+      parts.push(encodeNativeRecord(0x23,stroke),record(0x80D8,32,data=>{
+        data.setUint32(0,2,true);data.setUint32(4,index,true);data.setUint32(24,2,true);
+      }));
+      for(let i=0;i<2;i++)parts.push(record(0xD9,20,data=>{
+        data.setUint32(0,2,true);data.setInt32(4,rect[i*2],true);data.setInt32(8,rect[i*2+1],true);data.setUint32(16,0x400+i,true);
+      }));
+      parts.push(close(0x40D8),record(0x78,24,()=>{}),record(0xA9,44,data=>{
+        data.setUint32(0,4,true);data.setUint32(4,0xffffffff,true);data.setUint32(16,1,true);data.setUint32(20,1,true);
+      }),close(0x4020));
+      const rgba=new Map();
+      for(const [key,channel] of [['PCFF_BorderStyle::bordercolor',0],['PCFF_FillStyle::fillcolor',0],
+        ['PCFF_FillStyle::patterncolor',index?0:255],['PCFF_FillStyle::symbolcolor',0],['PCFF_LineStyle::linecolor',0]]) {
+        rgba.set(key,{type:1,bytes:Uint8Array.of(channel,channel,channel,255)});
+      }
+      propertyRows.push(rgba);
+    }
+    for(const spine of native.spines){
+      field(native.records.get(spine.recordOffset),28,'uint16',0x0830);
+      field(native.records.get(spine.child.recordOffset),36,'uint16',0x0830);
+    }
+    field(native.collection,4,'uint32',native.properties.length+2);
+    const replacementTree=new Map(tree);
+    replacementTree.set('SEDObject_Array',[...native.properties,...propertyRows]);
+    const propertyPatch=api.replacePropertyTree(outer.bytes,replacementTree);
+    const propertyRange=propertyPatch.ranges[0];
+    return {writes,spans:[{offset:native.close.offset,beforeLength:0,replacement:concatenateNativeRecords(parts)},
+      {offset:propertyRange.offset,beforeLength:propertyRange.beforeLength,
+        replacement:propertyPatch.after.slice(propertyRange.offset,propertyRange.offset+propertyRange.afterLength)}],expected:requested};
+  }
+
   const nativeFieldContracts = Object.freeze({
+    'scale-bar-placement': Object.freeze({
+      resolve(outer,reader,options){
+        if(options.sourceFormat !== 'prism' || options.formatVersion !== '1-2-0'
+          || !['line','scatter'].includes(options.component)) return null;
+        const presentation=reader.extractCartesianAxisPresentation(outer);
+        if(presentation?.axisVisibility!=='neither'||!presentation.scaleBars?.enabled||presentation.scaleBars.axes) return null;
+        const context=graphStyleContext(outer.bytes);
+        const located=reader.locateCartesianScaleBarPlacement(outer,context.tree);
+        return located ? {...located,outer,tree:context.tree,reader} : null;
+      },
+      read: native=>native.manualBars,
+      plan(native,requested){
+        if(!requested||typeof requested!=='object'||Array.isArray(requested)
+          || Object.keys(requested).some(axis=>!['x','y'].includes(axis))) {
+          throw new Error('Prism scale-bar placement requires the complete independent anchor collection.');
+        }
+        if(!native.owners.x&&!native.owners.y){
+          return Object.keys(requested).length ? planExplicitScaleBars(native,requested) : {writes:[],expected:requested};
+        }
+        const reader=Shared.prismBinary, writes=[];
+        for(const axis of ['x','y']){
+          const owner=native.owners[axis], bar=requested[axis];
+          const manual=Object.hasOwn(requested,axis);
+          const target=scaleBarAnchorUnits(bar,native);
+          if(sameNativeValue(bar,native.manualBars[axis])) continue;
+          writes.push(...planScaleBarOwnerPlacement(reader,owner,target,native.base,manual));
+        }
+        return {writes,expected:requested};
+      }
+    }),
+    'axis-title-distance': Object.freeze({
+      resolve(outer, reader, options, path){
+        if(options.sourceFormat !== 'prism' || options.formatVersion !== '1-2-0' || !['line', 'scatter'].includes(options.component)) return null;
+        return reader.locateAxisTitleDistance(outer, path.endsWith('/xLabel') ? 'xLabel' : 'yLabel');
+      },
+      read: native => native.value,
+      plan(native, requested){
+        const units = requested?.distancePx / native.unit * native.sign;
+        const stored = Math.round(units);
+        if(requested?.mode !== 'distance' || requested.reference !== native.value.reference
+          || Object.keys(requested).length !== 3 || !Number.isFinite(units)
+          || Math.abs(units - stored) > 1e-6 || stored < -32768 || stored > 32767){
+          throw new Error('Prism axis-title placement requires the verified physical reference and native 0.16 px increments.');
+        }
+        return { writes: [[native.field, stored]], expected: {
+          ...native.value, distancePx: Number((native.sign * stored * native.unit).toFixed(4))
+        } };
+      }
+    }),
     'legend-placement': Object.freeze({
       resolve(outer,reader,options){
         return ['box','line','scatter','survival'].includes(options.component)
@@ -1113,6 +1512,7 @@
       read: native => native.value,
       plan(native,requested){
         if (!requested || !['offsetX','offsetY','plotWidth','plotHeight'].every(key => Number.isFinite(requested[key]))
+          || requested.anchor!==native.value.anchor
           || Math.abs(requested.plotWidth - native.value.plotWidth) > 2
           || Math.abs(requested.plotHeight - native.value.plotHeight) > 2) {
           throw new Error('Prism legend placement requires an unchanged, verified native plot frame.');
@@ -1121,6 +1521,14 @@
         const delta = target.map((value,index) => value - native.origin[index]);
         const writes = native.fields.flatMap(({axis,value,fields}) =>
           fields.map(field => [field,value + delta[axis]]));
+        if(native.value.anchor==='sample-start'&&delta.some(Boolean)){
+          if(!native.manualTranslation) throw new Error('Prism connected legend has no verified shared manual placement profile.');
+          for(const row of native.manualTranslation){
+            for(const field of row.modeFields) writes.push([field,0]);
+            for(const {axis,field} of row.displacementFields) writes.push([field,row.translation[axis]+delta[axis]]);
+            for(const {axis,value,field} of row.cornerFields) writes.push([field,value+delta[axis]]);
+          }
+        }
         const expected = { ...native.value,
           offsetX: Number((target[0] * native.unit).toFixed(4)),
           offsetY: Number((target[1] * native.unit).toFixed(4))
@@ -1248,13 +1656,13 @@
     return target?{found:true,value:target.contract.read(target.native)}:{found:false};
   };
 
-  api.patchNativeFieldContracts = function patchNativeFieldContracts(binary,edits,options={}) {
+  function planNativeFieldContracts(binary,edits,options={}) {
     const reader=Shared.prismBinary;
     const before=binary instanceof Uint8Array?binary:new Uint8Array(binary);
     const outer=reader?.parseOuter(before);
     if(!outer||!Array.isArray(edits)||!edits.length) throw new Error('Prism native field transaction is unavailable.');
     const after=new Uint8Array(before);
-    const writes=new Map(),paths=new Set(),verification=[],ranges=[];
+    const writes=new Map(),paths=new Set(),verification=[],ranges=[],nativeSpans=[];
     for(const edit of edits){
       const target=resolveNativeFieldContract(outer,edit.path,reader,options);
       if(!target||paths.has(edit.path)) throw new Error('Prism native field owner or profile is not recognized: ' + edit.path);
@@ -1267,8 +1675,14 @@
       for(const [field,value] of plan.writes){
         writeLocatedScalar(reader,after,field,value,writes,ranges);
       }
+      nativeSpans.push(...(plan.spans||[]));
       verification.push({path:edit.path,expected:plan.expected});
     }
+    return {after,ranges,nativeSpans,verification};
+  }
+
+  function verifyNativeFieldContracts(after,verification,options){
+    const reader=Shared.prismBinary;
     const parsed=reader.parseOuter(after);
     if(!parsed) throw new Error('Prism native field transaction failed structural readback.');
     for(const {path,expected} of verification){
@@ -1277,7 +1691,13 @@
         throw new Error('Prism native field transaction failed semantic readback.');
       }
     }
-    return {after,ranges};
+  }
+
+  api.patchNativeFieldContracts = function patchNativeFieldContracts(binary,edits,options={}) {
+    const {verification,...plan}=planNativeFieldContracts(binary,edits,options);
+    const result=finishAxisNumericPatch(plan);
+    verifyNativeFieldContracts(result.after,verification,options);
+    return result;
   };
 
   const LEGEND_PLACEMENT_PATH = '/payload/config/labelPositions/legend';
@@ -1295,7 +1715,13 @@
       && !sameNativeValue(source.value, legend.baseline)))) {
       throw new Error('Prism legend placement baseline differs from its owned source: ' + legend.path);
     }
-    const axisPatch = axisEdits.length ? planAxisNumericFields(binary,axisEdits,options)
+    const scaleBarEdit = fieldEdits.find(edit => edit.path === SCALE_BAR_PLACEMENT_PATH);
+    // Implicit bars have the same interval authority as explicit bars. Only
+    // grant the combined geometry path when this transaction actually creates
+    // positioned bars from a verified empty placement baseline.
+    const scaleBarCreation = scaleBarEdit && sameNativeValue(scaleBarEdit.baseline,{})
+      && scaleBarEdit.value && Object.keys(scaleBarEdit.value).length ? scaleBarEdit : null;
+    const axisPatch = axisEdits.length ? planAxisNumericFields(binary,axisEdits,options,scaleBarCreation)
       : {after:binary,ranges:[],points:null,labelEdits:[]};
     if (!fieldEdits.length) return finishAxisNumericPatch(axisPatch);
     let nativeEdits = fieldEdits;
@@ -1304,14 +1730,18 @@
       const oldFrame = reader.locateCartesianFrameResize(reader.parseOuter(binary));
       const newFrame = reader.locateCartesianFrameResize(reader.parseOuter(axisPatch.after));
       if (!final.found || !oldFrame || !newFrame
+        || final.value.anchor !== source.value.anchor
         || final.value.offsetX !== source.value.offsetX || final.value.offsetY !== source.value.offsetY
         || !sameNativeValue(newFrame.rectTuple, resizedFrameRectangles(oldFrame, newFrame.units))) {
         throw new Error('Prism legend placement cannot compose with the requested axis geometry: ' + legend.path);
       }
       nativeEdits = fieldEdits.map(edit => edit === legend ? {...edit,baseline:final.value} : edit);
     }
-    const patch = api.patchNativeFieldContracts(axisPatch.after, nativeEdits, options);
-    return finishAxisNumericPatch({...axisPatch,after:patch.after,ranges:[...axisPatch.ranges,...patch.ranges]});
+    const {verification,...patch} = planNativeFieldContracts(axisPatch.after, nativeEdits, options);
+    const result=finishAxisNumericPatch({...axisPatch,after:patch.after,nativeSpans:patch.nativeSpans,
+      ranges:[...axisPatch.ranges,...patch.ranges]});
+    verifyNativeFieldContracts(result.after,verification,options);
+    return result;
   };
 
   function singleTitleRun(item) {
@@ -1974,6 +2404,85 @@
       ? { found: true, value: values[0] } : { found: false };
   }
 
+  function replaceTextRecords(current,replacements,ranges){
+    replacements.sort((left,right) => right.record.offset - left.record.offset);
+    for (const {record,replacement,titleLayout} of replacements) {
+      const layoutRecord = titleLayout?.record;
+      const delta = replacement.length - record.size;
+      const next = new Uint8Array(current.length + delta);
+      next.set(current.subarray(0,record.start));
+      next.set(replacement,record.start);
+      next.set(current.subarray(record.start + record.size),record.start + replacement.length);
+      const nextView = new DataView(next.buffer,next.byteOffset,next.byteLength);
+      nextView.setUint32(record.offset + 2,replacement.length,true);
+      const offset = layoutRecord ? layoutRecord.start + 6 : record.offset;
+      if (layoutRecord) {
+        nextView.setUint16(offset,replacement.byteLength,true);
+        nextView.setUint16(offset + 2,titleLayout.customFlags,true);
+      }
+      ranges.push({offset,beforeLength:record.start + record.size - offset,
+        afterLength:record.start + replacement.length - offset});
+      current = next;
+    }
+    return current;
+  }
+
+  function patchSeriesLegendLabels(binary,edits,labelIntent){
+    const reader = Shared.prismBinary;
+    const before = binary instanceof Uint8Array ? binary : new Uint8Array(binary);
+    const outer = reader.parseOuter(before);
+    const ranges = [], seen = new Set();
+    const replacements = edits.map(edit => {
+      const layout = reader.locateSeriesLegendTextLayout(outer,edit,labelIntent);
+      const item = layout?.text;
+      if (!item || seen.has(item.recordOffset) || item.value !== edit.baseline
+        || item.runs?.length !== 1 || item.codePage !== 1252
+        || typeof edit.value !== 'string' || !/^[\x20-\x7e]+$/.test(edit.value)
+        || edit.value.trim() !== edit.value || edit.value.length > 0xffff) {
+        throw new Error('Prism legend text does not match the qualified physical record and provenance.');
+      }
+      seen.add(item.recordOffset);
+      return {record:{start:item.recordStart,size:item.recordSize,offset:item.recordOffset},
+        replacement:encodePrismText(edit.value,item.codePage),titleLayout:layout};
+    });
+    const after = replaceTextRecords(before,replacements,ranges);
+    const verified = reader.parseOuter(after);
+    for (const edit of edits) {
+      const layout = reader.locateSeriesLegendTextLayout(verified,edit,labelIntent);
+      if (layout?.text.value !== edit.value) throw new Error('Prism legend text failed readback.');
+    }
+    return {after,ranges};
+  }
+
+  api.patchSourceLegendLabels = function patchSourceLegendLabels(binary,edits){
+    return patchSeriesLegendLabels(binary,edits,'source');
+  };
+
+  function customLegendTextTarget(path,options){
+    const match = /^\/payload\/config\/legendText\/([^/]+)$/.exec(path);
+    if (!match || options.sourceFormat !== 'prism' || options.component !== 'scatter'
+      || options.tableFormat !== 'xy' || options.dataFormat !== 'y_sd_n') return null;
+    return options.legendTextTargets?.[match[1].replace(/~1/g,'/').replace(/~0/g,'~')] || null;
+  }
+
+  api.readLegendTextBaseline = function readLegendTextBaseline(binary,path,options = {}){
+    const target = customLegendTextTarget(path,options);
+    const reader = Shared.prismBinary;
+    const layout = target && reader.locateSeriesLegendTextLayout(reader.parseOuter(binary),target,'custom');
+    return layout ? {found:true,value:{mode:'custom',text:layout.text.value}} : {found:false};
+  };
+
+  api.patchLegendTextFields = function patchLegendTextFields(binary,edits,options = {}){
+    const nativeEdits = edits.map(edit => {
+      const target = customLegendTextTarget(edit.path,options);
+      if (!target || edit.baseline?.mode !== 'custom' || edit.value?.mode !== 'custom') {
+        throw new Error('Prism legend text requires an existing qualified custom occurrence; mode conversion is not supported.');
+      }
+      return {...target,baseline:edit.baseline.text,value:edit.value.text};
+    });
+    return patchSeriesLegendLabels(binary,nativeEdits,'custom');
+  };
+
   api.patchTextFields = function patchTextFields(binary, edits, options = {}) {
     const reader = Shared.prismBinary;
     const before = binary instanceof Uint8Array ? binary : new Uint8Array(binary);
@@ -2320,26 +2829,7 @@
       for (const [property, value] of insertions) style.runs[0].properties.set(property, value);
       replacements.push({ record, replacement: reader.serializeTextStyle(style) });
     }
-    replacements.sort((left, right) => right.record.offset - left.record.offset);
-    for (const { record, replacement, titleLayout } of replacements) {
-      const layoutRecord = titleLayout?.record;
-      const delta = replacement.length - record.size;
-      const next = new Uint8Array(current.length + delta);
-      next.set(current.subarray(0, record.start));
-      next.set(replacement, record.start);
-      next.set(current.subarray(record.start + record.size), record.start + replacement.length);
-      const nextView = new DataView(next.buffer, next.byteOffset, next.byteLength);
-      nextView.setUint32(record.offset + 2, replacement.length, true);
-      const offset = layoutRecord ? layoutRecord.start + 6 : record.offset;
-      if (layoutRecord) {
-        // The layout mirrors byte length and selects the custom title text.
-        nextView.setUint16(offset, replacement.byteLength, true);
-        nextView.setUint16(offset + 2, titleLayout.customFlags, true);
-      }
-      ranges.push({ offset, beforeLength: record.start + record.size - offset,
-        afterLength: record.start + replacement.length - offset });
-      current = next;
-    }
+    current = replaceTextRecords(current,replacements,ranges);
     const verified = reader.parseOuter(current);
     const labels = reader.extractTexts(verified).labels;
     const verifiedInfo = reader.extractTexts(verified);
@@ -2597,10 +3087,15 @@
     const plots = (Array.isArray(objects) ? objects : []).filter(item => item instanceof Map
       && item.get('XYPlot_Map') instanceof Map).map(item => item.get('XYPlot_Map'));
     const raw = reader.locateSeriesStyleFields(outer);
+    const physicalMarkerProfile = options.physicalMarkerSize
+      ? reader.extractCalibratedXYMarkerProfile(outer) : null;
+    if(options.physicalMarkerSize && physicalMarkerProfile?.component !== options.component){
+      throw new Error('Prism physical marker source profile is not verified.');
+    }
     const fields = frame ? reader.locateSeriesPlotColorFields(outer, tree, properties) : null;
     const labels = Array.isArray(options.seriesLabels) ? options.seriesLabels : [];
     const slices = plots.map(plot => plot.get('PCFF_PieSlice_Array')).filter(Array.isArray);
-    return { bytes, outer, properties, tree, plots, raw, fields, labels, slices,
+    return { bytes, outer, properties, tree, plots, raw, fields, labels, slices, physicalMarkerProfile,
       options, reader, view: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength) };
   }
 
@@ -2660,9 +3155,91 @@
     return targets;
   }
 
+  // The graph-wide ordinary summary connection control has one value, but
+  // Prism stores it on every physical plot. Admit only the complete witnessed
+  // uniform active or dormant Point profile, and reuse the per-plot style encoder.
+  function summaryConnectionStyleTargets(context, attribute) {
+    const {options,reader,outer,tree,raw,fields,view}=context;
+    const profile=reader.extractColumnGraphPresentation(outer,tree);
+    const style=profile?.summaryConnectionStyle;
+    const indices=options.seriesIndices;
+    const modes=reader.extractSeriesPlotModes(outer) || [];
+    if(options.sourceFormat!=='prism' || options.component!=='box'
+      || options.tableFormat!=='grouped' || options.graphType!=='point'
+      || profile?.presentation!=='grouped-mean-sd-points'
+      || profile.groupLayout!=='superimposed' || !style
+      || !reader.locateSummaryConnectionVisibility(outer,tree)
+      || !Array.isArray(indices) || indices.length!==modes.length
+      || !indices.length || new Set(indices).size!==indices.length
+      || !Array.isArray(options.graphDatasetIds) || options.graphDatasetIds.length!==modes.length) {
+      throw new Error('Prism summary connections require the complete uniform superimposed Point profile.');
+    }
+    return modes.map(mode=>{
+      const index=mode.dataSetIndex, record=raw?.[index], properties=fields?.[index];
+      const width=reader.locateSeriesStrokeWidth(outer,index,'line');
+      if(!indices.includes(index) || !record || !properties
+        || view.getUint16(record.plotRecordStart,true)!==mode.plotObjectId
+        || width?.mode!=='explicit' || width.points!==style.points
+        || properties.colors.connectlinecolor?.color?.hex!==style.color
+        || properties.colors.connectlinecolor?.color?.opacity!==1) {
+        throw new Error('Prism summary connection style has no verified physical plot target.');
+      }
+      return attribute==='color'
+        ? {kind:'color',index,raw:record,fields:properties,color:'connectlinecolor',opaqueOnly:true}
+        : {kind:'lineWidth',index,raw:record,fields:properties};
+    });
+  }
+
   function graphStyleTarget(context, path) {
+    if(context.options.component==='heatmap' && (/^\/payload\/config\/colors\/(?:palette|scale\/(?:min|max))$/.test(path)
+      || path==='/payload/config/matrixAppearance/colorBarTickCount'
+      || path==='/payload/config/matrixExtentPt'
+      || /^\/dataBindings\/0\/computed\/(?:method|rowLabelMode|columnLabelMode|conditionCount)$/.test(path))){
+      const {options,reader,outer}=context;
+      const evidence=reader.extractGraphFamilyEvidence(outer)?.evidence;
+      if(options.sourceFormat!=='prism'||options.tableFormat!=='grouped'||options.dataFormat!=='y_replicates'
+        || !evidence?.heatmapReduction || !evidence.heatmapPreset){
+        throw new Error('Prism grouped Heatmap quantitative style has no verified native owner.');
+      }
+      if(path.endsWith('/palette')) return {kind:'heatmapPreset',...evidence.heatmapPreset};
+      if(path.endsWith('/colorBarTickCount')) return {kind:'heatmapTickCount',legendTickCount:evidence.heatmapReduction.legendTickCount};
+      if(path.endsWith('/conditionCount')||path==='/payload/config/matrixExtentPt'){
+        const shape=reader.locateGroupedHeatmapShape(outer);
+        if(!shape) throw new Error('Prism grouped Heatmap has no verified condition geometry.');
+        return {kind:'heatmapShape',key:path.endsWith('/conditionCount')?'rows':'extentPt',...shape};
+      }
+      if(path.startsWith('/dataBindings/')) return {kind:'heatmapRecipe',key:path.split('/').pop(),...evidence.heatmapReduction};
+      return {kind:'heatmapRangeEndpoint',endpoint:path.endsWith('/min')?'min':'max',...evidence.heatmapReduction};
+    }
+    if(path==='/payload/config/pointPlot/connectSummaries'){
+      const targets=summaryConnectionStyleTargets(context,'color');
+      const visibility=context.reader.locateSummaryConnectionVisibility(context.outer,context.tree);
+      if(!visibility||visibility.plots.length!==targets.length
+        ||!visibility.plots.every(plot=>targets.some(target=>target.index===plot.dataSetIndex
+          &&context.view.getUint16(target.raw.plotRecordStart,true)===plot.plotObjectId))){
+        throw new Error('Prism summary connection visibility requires every physical plot.');
+      }
+      return {kind:'summaryConnectionVisibility',...visibility};
+    }
+    const connectionStyle=/^\/payload\/config\/pointPlot\/connectionStyle\/(color|thickness)$/.exec(path);
+    if(connectionStyle) {
+      return {kind:'summaryConnectionStyle',targets:summaryConnectionStyleTargets(context,connectionStyle[1])};
+    }
     if (path === '/payload/config/errorBarWidth') {
       return { kind: 'xyErrorWidth', targets: xyErrorWidthTargets(context) };
+    }
+    const legendOccurrence=/^\/payload\/config\/legendMembership\/([^/]+)$/.exec(path);
+    if(legendOccurrence){
+      const {options,reader,outer}=context;
+      const id=legendOccurrence[1].replace(/~1/g,'/').replace(/~0/g,'~');
+      const identity=options.legendOccurrenceTargets?.[id];
+      if(options.sourceFormat!=='prism' || options.component!=='line' || !identity){
+        throw new Error('Prism legend occurrence has no verified source identity.');
+      }
+      const entries=reader.extractSeriesLegendObjects(outer)?.filter(entry=>
+        entry.dataSetIndex===identity.dataSetIndex && entry.plotObjectId===identity.plotObjectId);
+      if(entries?.length!==1) throw new Error('Prism legend occurrence has no unique native visibility mirror.');
+      return {kind:'legendVisibility',visible:entries[0].visible,entries};
     }
     if (path === '/payload/config/showLegend') {
       const { options, reader, outer } = context;
@@ -3004,6 +3581,31 @@
         || context.options.seriesIndices?.[sourceIndex] !== index) {
         throw new Error('Prism dataset style does not match its retained plot identity.');
       }
+    } else if (Array.isArray(context.options.xyGroupTargets) && /^group:\d+$/.test(key)
+      && ((component==='line'&&['seriesStyles','labelColors'].includes(collection))
+        || (component==='scatter'&&['labelStyles','labelColors','labelShapes','labelStrokeWidth','labelOpacity'].includes(collection)))) {
+      const groupIndex=Number(key.slice('group:'.length));
+      const targets=context.options.xyGroupTargets.filter(target=>target.groupIndex===groupIndex);
+      if(targets.length!==1) throw new Error('Prism raw XY group slot is not bound to a native dataset.');
+      const target=targets[0],sourceIndex=target.sourceIndex,nativeIndex=target.nativeIndex;
+      const occurrences=(context.options.plotOccurrences||[]).filter(record=>
+        String(record?.plotObjectId??'')===String(target.plotObjectId));
+      const occurrence=occurrences[0];
+      const occurrenceIndex=occurrence?.index??occurrence?.order;
+      const sourceId=context.options.sourceDatasetIds?.[sourceIndex];
+      const graphId=context.options.graphDatasetIds?.[nativeIndex];
+      const records=context.reader.locateSeriesFillPatternFields(context.outer)
+        ?.filter(record=>String(record.plotObjectId)===String(target.plotObjectId))||[];
+      if(!Number.isInteger(sourceIndex)||sourceIndex<0
+        ||String(sourceId??'')!==String(target.sourceId??'')
+        ||context.options.seriesIndices?.[sourceIndex]!==nativeIndex
+        ||String(graphId??'')!==String(sourceId??'')
+        ||occurrences.length!==1||occurrenceIndex!==groupIndex
+        ||String(occurrence.sourceId??occurrence.dataSetId??'')!==String(sourceId??'')
+        ||records.length!==1||records[0].dataSetIndex!==nativeIndex){
+        throw new Error('Prism raw XY group slot does not match its retained plot identity.');
+      }
+      index=nativeIndex;
     } else if (context.options.summaryGroupIndices && /^group:\d+$/.test(key)
       && ((component==='line'&&['seriesStyles','labelColors'].includes(collection))
         || (component==='scatter'&&['labelStyles','labelColors','labelShapes','labelStrokeWidth','labelOpacity'].includes(collection)))) {
@@ -3019,6 +3621,20 @@
     const fields = context.fields?.[index];
     if (!raw || !fields) throw new Error('Prism dataset style is not located.');
     const base = { index, raw, fields, rgbOnly: collection === 'pointStyles' };
+    if (component === 'line' && collection === 'seriesStyles'
+      && ['areaFillColor', 'areaFillOpacity'].includes(attribute)) {
+      const mode = context.reader.extractSeriesPlotModes(context.outer)?.find(item => item.dataSetIndex === index);
+      const style = context.reader.extractSeriesStyles(context.outer, context.tree)?.find(item => item.dataSetIndex === index);
+      if (context.options.sourceFormat !== 'prism' || context.options.tableFormat !== 'xy'
+        || !['solid-fill-only', 'solid-fill-with-sd'].includes(mode?.areaProfile)
+        || style?.plotObjectId !== mode.plotObjectId
+        || context.view.getUint16(raw.plotRecordStart, true) !== mode.plotObjectId
+        || style.fillColorMirrorsAgree !== true || !fields.colors.fillcolor) {
+        throw new Error('Prism Area paint requires a verified native body and concordant fill mirrors.');
+      }
+      return { ...base, kind: attribute === 'areaFillColor' ? 'color' : 'opacity',
+        color: 'fillcolor', rgbOnly: true, areaFill: true };
+    }
     if (component === 'box' && collection === 'pointStyles' && attribute === 'visible') {
       if (context.options.tableFormat !== 'column'
         || context.reader.extractColumnGraphType(context.outer) !== 'box') {
@@ -3104,8 +3720,14 @@
   }
 
   function readGraphStyleTarget(context, target) {
-    if (target.kind === 'xyErrorWidth') return readGraphStyleTarget(context, target.targets[0]);
+    if (target.targets) return readGraphStyleTarget(context, target.targets[0]);
+    if (target.kind === 'heatmapPreset') return target.preset+'-256';
+    if (target.kind === 'heatmapRecipe') return target[target.key];
+    if (target.kind === 'heatmapShape') return target[target.key];
+    if (target.kind === 'heatmapRangeEndpoint') return target.range[target.endpoint==='min'?'autoMin':'autoMax']?null:target.range[target.endpoint];
+    if (target.kind === 'heatmapTickCount') return target.legendTickCount;
     if (target.kind === 'legendVisibility') return target.visible;
+    if (target.kind === 'summaryConnectionVisibility') return target.enabled;
     if (target.kind === 'groupedLayout') return target.groupLayout;
     if (target.kind === 'axisTickTextColor') return target.color.hex;
     if (target.kind === 'axisColor') return target.mirrors[0].color.hex;
@@ -3209,7 +3831,10 @@
       const style = context.reader.extractSeriesStyles(context.outer, context.tree)?.find(item => item.dataSetIndex === target.index);
       return style?.shape === 'triangle-up' ? 'triangle' : style?.shape;
     }
-    if (target.kind === 'size') return target.raw.effectiveSymbolSize?.value ?? target.raw.symbolSize.value;
+    if (target.kind === 'size') {
+      const nominal = target.raw.effectiveSymbolSize?.value ?? target.raw.symbolSize.value;
+      return context.physicalMarkerProfile ? Shared.prismCapabilities.projectCalibratedXYMarkerRadius(nominal) : nominal;
+    }
     if (target.kind === 'xyPresentation') {
       return context.reader.extractSeriesPlotModes(context.outer)?.find(item => item.dataSetIndex === target.index)?.xyPresentation;
     }
@@ -3388,8 +4013,115 @@
     // avoids order-dependent color/alpha composition and identity changes.
     const resolved = edits.flatMap(edit => {
       const target = graphStyleTarget(context, edit.path);
-      return (target.kind === 'xyErrorWidth' ? target.targets : [target]).map(item => ({ edit, target: item }));
+      return (target.targets || [target]).map(item => ({ edit, target: item }));
     });
+    const heatmapRangeEdits=resolved.filter(item=>item.target.kind==='heatmapRangeEndpoint');
+    const heatmapRecipeEdits=resolved.filter(item=>item.target.kind==='heatmapRecipe');
+    const heatmapShapeEdits=resolved.filter(item=>item.target.kind==='heatmapShape');
+    const heatmapTickCountEdits=resolved.filter(item=>item.target.kind==='heatmapTickCount');
+    for(const {edit,target} of heatmapTickCountEdits){
+      if(!Number.isInteger(edit.value)||edit.value<2||edit.value>10
+        ||edit.baseline!==target.legendTickCount||edit.value!==target.legendTickCount){
+        throw new Error('Prism grouped Heatmap can preserve only its existing color-bar tick count.');
+      }
+    }
+    let plannedHeatmapShape=null;
+    if(heatmapShapeEdits.length){
+      const {target}=heatmapShapeEdits[0];
+      const {rows,columns,extent,extentPt,frame}=target;
+      const requested={rows,extentPt};
+      const seen=new Set();
+      for(const item of heatmapShapeEdits){
+        const key=item.target.key;
+        if(seen.has(key)||item.edit.baseline!==requested[key]){
+          throw new Error('Conflicting Prism Heatmap geometry or baseline.');
+        }
+        seen.add(key);
+        requested[key]=item.edit.value;
+      }
+      const nextRows=requested.rows;
+      const nextExtent=seen.has('extentPt')?Math.round(requested.extentPt*600/72):extent;
+      const size=nextExtent/Math.max(nextRows,columns);
+      if(!Number.isSafeInteger(nextRows)||nextRows<2
+        ||!Number.isFinite(requested.extentPt)||requested.extentPt<1
+        ||!Number.isSafeInteger(nextExtent)||requested.extentPt!==nextExtent*72/600
+        ||!Number.isSafeInteger(size)||size<=0) throw new Error('Prism Heatmap condition geometry is not representable.');
+      plannedHeatmapShape={rows:nextRows,columns,extent:nextExtent,size};
+      const units=[size*columns,size*nextRows];
+      const write=(field,value)=>writeLocatedScalar(context.reader,after,field,value,writes,ranges);
+      write(target.rowCountField,nextRows);
+      write(target.rowRangeField,nextRows);
+      for(const field of target.cellFields) write(field,size);
+      target.lengthFields.forEach((fields,i)=>fields.forEach(field=>write(field,units[Math.min(i,1)])));
+      target.ends.forEach((field,i)=>write(field,target.origin[i]+units[i]));
+      for(const coordinate of frame.coordinates){
+        if(coordinate.edge!=='end') continue;
+        const value=coordinate.value+units[coordinate.axis]-frame.units[coordinate.axis];
+        for(const field of coordinate.fields) write(field,value);
+      }
+    }
+    const methodEdit=heatmapRecipeEdits.find(item=>item.target.key==='method');
+    const recipeKeys=new Set();
+    for(const {edit,target} of heatmapRecipeEdits){
+      const {key}=target;
+      const methods=['mean','median','geomean','sd','sem','cv'];
+      const value=key==='method'?methods.indexOf(edit.value)
+        : ['source','ordinal'].includes(edit.value)?(key==='rowLabelMode'?(edit.value==='source'?0x300:0x100):(edit.value==='source'?8:0)):-1;
+      if(recipeKeys.has(key)||readGraphStyleTarget(context,target)!==edit.baseline||value<0){
+        throw new Error('Prism grouped Heatmap recipe or its baseline is invalid.');
+      }
+      recipeKeys.add(key);
+      const field=key==='method'?target.methodField:target.labelFields[key];
+      put(after,field.offset,context.reader.encodeNativeScalar(field.type,value),writes);
+    }
+    let plannedHeatmapRange=null;
+    let plannedHeatmapTickInterval=null;
+    if(heatmapRangeEdits.length||methodEdit){
+      const {range,rangeFields,rangeFlags}=(heatmapRangeEdits[0]||methodEdit).target;
+      const domain=context.options.groupedReductionDomain;
+      if(!Number.isFinite(domain?.min)||!Number.isFinite(domain?.max)||domain.min>domain.max){
+        throw new Error('Prism Heatmap range requires a verified finite reduction domain.');
+      }
+      const next={...range};
+      if(methodEdit){
+        if(next.autoMin) next.min=domain.min;
+        if(next.autoMax) next.max=domain.max;
+      }
+      let flags=rangeFlags;
+      const seen=new Set();
+      for(const {edit,target} of heatmapRangeEdits){
+        const key=target.endpoint, auto=key==='min'?'autoMin':'autoMax', bit=key==='min'?0x40:0x80;
+        if(seen.has(key)||readGraphStyleTarget(context,target)!==edit.baseline
+          || (edit.value!==null&&!Number.isFinite(edit.value))){
+          throw new Error('Prism Heatmap range endpoint or its baseline is invalid.');
+        }
+        seen.add(key);
+        next[auto]=edit.value===null;
+        next[key]=next[auto]?domain[key]:edit.value;
+        flags=next[auto]?flags|bit:flags&~bit;
+      }
+      if(!(next.min<next.max)) throw new Error('Prism Heatmap range must be strictly increasing.');
+      plannedHeatmapRange=next;
+      const fixedTickCount=context.options.heatmapTickCount;
+      if(Number.isInteger(fixedTickCount)){
+        const tickTarget=(heatmapRangeEdits[0]||methodEdit).target;
+        if(fixedTickCount!==3||tickTarget.legendTickCount!==3||!tickTarget.majorTickIntervalSupported){
+          throw new Error('Prism grouped Heatmap range can retain only the verified three-label interval profile.');
+        }
+        const interval=(next.max-next.min)/(fixedTickCount-1);
+        if(!Number.isFinite(interval)||interval<=0){
+          throw new Error('Prism grouped Heatmap range has no representable three-label interval.');
+        }
+        put(after,tickTarget.majorTickModeField.offset,context.reader.encodeNativeScalar('uint32',35),writes);
+        put(after,tickTarget.majorTickIntervalField.offset,context.reader.encodeNativeScalar('float64',interval),writes);
+        plannedHeatmapTickInterval={mode:35,interval};
+      }
+      // Prism regenerates label identities and drawing caches from the owning
+      // interval on load; only the range and interval owners are written here.
+      for(const [field,value] of [[rangeFields.flags,flags],[rangeFields.min,next.min],[rangeFields.max,next.max]]){
+        put(after,field.offset,context.reader.encodeNativeScalar(field.type,value),writes);
+      }
+    }
     for (const { edit, target } of resolved) {
       if (target.kind !== 'xyIndividualConnection') continue;
       const modeEdit = resolved.find(item => item.target.kind === 'xyPresentation'
@@ -4336,6 +5068,8 @@
     const colorChanges = new Map();
     const axisGridChanges = new Map();
     for (const { edit, target } of resolved) {
+        if(target.kind==='heatmapRangeEndpoint'||target.kind==='heatmapRecipe'||target.kind==='heatmapShape'
+          ||target.kind==='heatmapTickCount') continue;
         if (target.kind === 'cartesianAxisVisibility') {
           const codes = { both: 0, x: 0x10, y: 0x08, neither: 0x18 };
           if (!Object.hasOwn(codes, edit.value)) throw new Error('Prism axis visibility must be x, y, both, or neither.');
@@ -4388,6 +5122,12 @@
         const tolerance = target.kind === 'opacity' ? 0.004 : 0.01;
         if (!Number.isFinite(Number(edit.baseline)) || Math.abs(Number(edit.baseline) - baseline) > tolerance) throw new Error('Prism style baseline does not match its source.');
       } else if (baseline !== edit.baseline) throw new Error('Prism style baseline does not match its source.');
+      if(target.kind==='heatmapPreset'){
+        const code=({'magma-256':5,'inferno-256':6,'plasma-256':7,'viridis-256':8})[edit.value];
+        if(!Number.isInteger(code)) throw new Error('Prism Heatmap requires a verified native perceptual preset.');
+        put(after,target.field.offset,context.reader.encodeNativeScalar(target.field.type,code),writes);
+        continue;
+      }
       if (target.kind === 'axisTickTextColor') {
         const rgba = colorBytes(edit.value);
         if (!rgba || rgba[3] !== 255) throw new Error('Prism tick label color must be opaque RGB.');
@@ -4461,6 +5201,16 @@
         number(target.styleOffset, edit.value ? 1 : 0, 1);
         continue;
       }
+      if (target.kind === 'summaryConnectionVisibility') {
+        if(typeof edit.value!=='boolean') throw new Error('Prism summary connection visibility must be Boolean.');
+        const subtype=(target.flipAxes?48:47)+(edit.value?2:0);
+        for(const offset of target.subtypeOffsets) uint16(offset,subtype);
+        for(const plot of target.plots){
+          number(plot.plotOffset,Number(edit.value),1);
+          number(plot.styleOffset,Number(edit.value),4);
+        }
+        continue;
+      }
       if (target.kind === 'xyConnectLines') {
         if (typeof edit.value !== 'boolean') {
           throw new Error('Prism XY connection visibility must be on or off.');
@@ -4476,6 +5226,10 @@
         if (target.kind === 'color') {
           const rgba = colorBytes(edit.value);
           if (!rgba) throw new Error('Prism requires a concrete RGB/RGBA color.');
+          if (target.areaFill && !/^#[0-9a-f]{6}$/i.test(String(edit.value))) {
+            throw new Error('Prism Area fill RGB and opacity must be edited independently.');
+          }
+          if (target.opaqueOnly && rgba[3]!==255) throw new Error('Prism summary connections require an opaque color.');
           if (current.color && !sameColor(current.color, rgba)) throw new Error('Conflicting Prism series colors.');
           current.color = rgba;
           current.rgba = rgba.slice();
@@ -4506,7 +5260,11 @@
         put(after, fields.modern.offset, encoded.modern, writes);
         put(after, fields.legacy.offset, encoded.legacy, writes);
       } else if (target.kind === 'size') {
-        const size = Number(edit.value);
+        const size = context.physicalMarkerProfile
+          ? Shared.prismCapabilities.invertCalibratedXYMarkerRadius(Number(edit.value)) : Number(edit.value);
+        if(context.physicalMarkerProfile && (size === null || edit.baseline !== readGraphStyleTarget(context,target))){
+          throw new Error('Prism physical marker size must match a calibrated nominal choice and baseline.');
+        }
         if (!Number.isInteger(size) || size < 1 || size > 32) throw new Error('Prism marker size must be an integer from 1 to 32.');
         number(target.raw.symbolSize.offset, size, 1);
         number(target.raw.plotRecordStart + 62, size, 1);
@@ -4635,7 +5393,7 @@
       else {
         seriesColor(target, target.color, rgba);
         const outlined = symbolOutlineActive(target);
-        if (target.color === 'fillcolor' && knownSolidFill(target) && !requestedPatterns.has(target.index)) {
+        if (target.color === 'fillcolor' && !target.areaFill && knownSolidFill(target) && !requestedPatterns.has(target.index)) {
           seriesColor(target, 'patterncolor', rgba);
         }
         if (target.color === 'symbolcolor' && !(options.component === 'box' && options.graphType === 'bar')
@@ -4695,10 +5453,30 @@
         }
         continue;
       }
-      const actual = readGraphStyleTarget(verified, graphStyleTarget(verified, edit.path));
-      if (target.kind === 'color') {
+      const verifiedGroup = graphStyleTarget(verified, edit.path);
+      const physicalTarget = verifiedGroup.targets
+        ? verifiedGroup.targets.find(item=>item.index===target.index && item.kind===target.kind)
+        : verifiedGroup;
+      if (!physicalTarget) throw new Error('Prism graph style lost a physical target during readback.');
+      const actual = readGraphStyleTarget(verified, physicalTarget);
+      const tickIntervalMatches=!plannedHeatmapTickInterval
+        ||(physicalTarget.majorTickMode===plannedHeatmapTickInterval.mode
+          &&physicalTarget.majorTickInterval===plannedHeatmapTickInterval.interval
+          &&physicalTarget.legendTickCount===3);
+      if(target.kind==='heatmapShape'){
+        if(actual!==edit.value||Object.keys(plannedHeatmapShape).some(key=>physicalTarget[key]!==plannedHeatmapShape[key])){
+          throw new Error('Prism Heatmap shape failed exact geometry readback.');
+        }
+      } else if(target.kind==='heatmapRangeEndpoint'||target.kind==='heatmapRecipe'){
+        if(actual!==edit.value||(plannedHeatmapRange&&Object.keys(plannedHeatmapRange).some(key=>
+          plannedHeatmapRange[key]!==physicalTarget.range[key]))||!tickIntervalMatches){
+          throw new Error('Prism Heatmap recipe, range or tick interval failed exact semantic readback.');
+        }
+      } else if(target.kind==='heatmapTickCount'){
+        if(actual!==edit.value) throw new Error('Prism Heatmap tick count failed exact readback.');
+      } else if (target.kind === 'color') {
         const planned = colorChanges.get(target.leaf ? `leaf:${target.leaf.bytes.byteOffset}` : `${target.index}:${target.color}`).rgba;
-        const verifiedTarget = graphStyleTarget(verified, edit.path);
+        const verifiedTarget = physicalTarget;
         const actualColor = verifiedTarget.leaf?.bytes
           || verifiedTarget.fields.colors[verifiedTarget.color].color.rgba;
         if (!sameColor(Array.from(actualColor), planned)) throw new Error('Prism graph color failed property readback.');

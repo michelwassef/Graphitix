@@ -264,6 +264,7 @@ describe('PCA view controls — redraw and render cache', () => {
       await flushUntil(() => Number(sessionA.timers.drawRuntime.inFlight) === 0, { limit: 80, step: 2 });
 
       expect(sessionA.cache.renderRuntime.viewDirty).toBe(true);
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       shared.lazySvd = previousLazySvd;
       const expectedGridVisibility = showGrid.checked;
       const reactivateResult = main.tabs.activateTab(tabA.id, { reason: 'pca-cancelled-view-draw-recovery' });
@@ -277,6 +278,7 @@ describe('PCA view controls — redraw and render cache', () => {
         && sessionA.cache.renderRuntime.viewDirty === false
         && Number(sessionA.timers.drawRuntime.inFlight) === 0, { limit: 80, step: 2 });
 
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(true);
       expect(showGrid.checked).toBe(expectedGridVisibility);
       expect(!!document.querySelector('#pcaPlot #pcaSvg [data-grid-control="1"]')).toBe(expectedGridVisibility);
     } finally {

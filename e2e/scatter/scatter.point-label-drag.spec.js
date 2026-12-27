@@ -5,7 +5,7 @@ const {
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
-const { assertPointLabelCacheArchiveRebind } = require('../helpers/pointLabelArchive');
+const { assertPointLabelCacheArchiveRebind, readPointLabelFontSizes } = require('../helpers/pointLabelArchive');
 
 const FIXTURE = [
   ['Sample', 'X', 'Y'],
@@ -88,9 +88,7 @@ async function setScatterPointLabelFontSize(page, labelText, scope, sizePt) {
 }
 
 async function readScatterLabelFontSizes(page) {
-  return page.evaluate(() => Object.fromEntries(Array.from(
-    document.querySelectorAll('#scatterPlot svg [data-point-label-key]')
-  ).map(node => [String(node.textContent || '').trim(), Number.parseFloat(node.getAttribute('font-size'))])));
+  return readPointLabelFontSizes(page, '#scatterPlot svg [data-point-label-key]');
 }
 
 test('Scatter point-label drag is local, pinned, persisted, and tab isolated', async ({ page }) => {
@@ -141,7 +139,7 @@ test('Scatter point-label drag is local, pinned, persisted, and tab isolated', a
   const beforeFontA = await readGeometry(page, 'A');
   const beforeFontB = await readGeometry(page, 'B');
   await setScatterPointLabelFontSize(page, 'A', 'labels', 16);
-  await expect.poll(() => readScatterLabelFontSizes(page)).toEqual({ A: 21.33, B: 21.33 });
+  await expect.poll(() => readScatterLabelFontSizes(page)).toEqual({ A: 16 * (96 / 72), B: 16 * (96 / 72) });
   const afterAllFontA = await readGeometry(page, 'A');
   const afterAllFontB = await readGeometry(page, 'B');
   expect(afterAllFontA.relX).toBeCloseTo(beforeFontA.relX, 6);
@@ -149,11 +147,11 @@ test('Scatter point-label drag is local, pinned, persisted, and tab isolated', a
   expect(afterAllFontB.relX).toBeCloseTo(beforeFontB.relX, 6);
   expect(afterAllFontB.relY).toBeCloseTo(beforeFontB.relY, 6);
   await setScatterPointLabelFontSize(page, 'A', 'selection', 12);
-  await expect.poll(() => readScatterLabelFontSizes(page)).toEqual({ A: 16, B: 21.33 });
+  await expect.poll(() => readScatterLabelFontSizes(page)).toEqual({ A: 12 * (96 / 72), B: 16 * (96 / 72) });
   const scatterFontStyles = await page.evaluate(() => window.Components?.scatter?.getPayload?.()?.config?.fontStyles || null);
-  expect(scatterFontStyles?.__labels__?.fontSize).toBe('21.33px');
+  expect(scatterFontStyles?.__labels__?.fontSize).toBe('16pt');
   const individualLabelKey = Object.keys(scatterFontStyles || {}).find(key => key.startsWith('pointLabel:') && key.endsWith('|A'));
-  expect(scatterFontStyles?.[individualLabelKey]?.fontSize).toBe('16px');
+  expect(scatterFontStyles?.[individualLabelKey]?.fontSize).toBe('12pt');
 
   const beforeA = await readGeometry(page, 'A');
   const beforeB = await readGeometry(page, 'B');

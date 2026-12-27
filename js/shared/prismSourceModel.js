@@ -115,8 +115,9 @@
       const row = record.raw ?? record.cells.map((value, column) =>
         record.rawFields?.[column] ?? serializeCsvCell(value)).join(',');
       const recordEnding = record.ending || (index < records.length - 1 || trailing ? ending : '');
-      // An unterminated zero-byte record would disappear when parsed again.
-      return (row === '' && recordEnding === '' ? '""' : row) + recordEnding;
+      // An empty row disappears at EOF or when its LF joins the preceding CR.
+      const joinsCR = recordEnding === '\n' && records[index - 1]?.ending === '\r';
+      return (row === '' && (recordEnding === '' || joinsCR) ? '""' : row) + recordEnding;
     }).join('');
   }
 
@@ -169,6 +170,30 @@
     return { firstRow, lastRow };
   }
 
+  // Classify physical source effects before granting analysis-specific
+  // cache invalidation. The terminal clear profile retains every row and
+  // column, changes exactly one populated numeric field and has no holes.
+  function classifyFixedShapeNumericSourceEdit(before,after){
+    if(!Array.isArray(before)||!Array.isArray(after)||!before.length||before.length!==after.length) return null;
+    const numeric=value=>String(value).trim()!==''&&Number.isFinite(Number(value));
+    let numericOnly=true,changes=0,terminalClear=false;
+    for(let i=0;i<before.length;i++){
+      const a=before[i].cells,b=after[i].cells;
+      if(a.length!==b.length) return null;
+      for(let j=0;j<a.length;j++){
+        if(a[j]===b[j]) continue;
+        changes++;
+        if(!numeric(a[j])||!numeric(b[j])){
+          numericOnly=false;
+          terminalClear=i===before.length-1&&j===0&&a.length===1&&numeric(a[j])&&b[j]==='';
+        }
+      }
+    }
+    if(numericOnly) return 'numeric-replacement';
+    return changes===1&&terminalClear&&before.every(row=>row.cells.length===1&&numeric(row.cells[0]))
+      ?'terminal-numeric-clear':null;
+  }
+
   // The editable display label is normalized, while the retained native
   // title remains literal. Use the same projection in both directions.
   function normalizeDisplayText(value){
@@ -216,6 +241,200 @@
     }
     return result;
   }
+  function parsePrismRowSelectors(value, rowCount, options = {}){
+    const count = Number(rowCount);
+    const maxExpansion = Number.isSafeInteger(options.maxExpansion) && options.maxExpansion >= 0
+      ? options.maxExpansion : 100000;
+    const rows = new Set();
+    const invalid = [];
+    const tokens = String(value ?? '').trim().split(/[\s,;]+/).filter(Boolean);
+    tokens.forEach(token => {
+      const match = /^(\d+)(?:~(\d+))?$/.exec(token);
+      if(!match){
+        invalid.push({ token, reason: 'invalid-row-selector' });
+        return;
+      }
+      const start = Number(match[1]);
+      const end = match[2] == null ? start : Number(match[2]);
+      if(!Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+        || start < 0 || end < 0 || start > end){
+        invalid.push({ token, reason: 'invalid-row-range' });
+        return;
+      }
+      if(!Number.isSafeInteger(count) || count < 0 || end >= count){
+        invalid.push({ token, reason: 'row-out-of-bounds' });
+        return;
+      }
+      if(end - start + 1 > maxExpansion || rows.size + end - start + 1 > maxExpansion){
+        invalid.push({ token, reason: 'row-range-too-large' });
+        return;
+      }
+      for(let row = start; row <= end; row += 1) rows.add(row);
+    });
+    return { rows: [...rows].sort((left, right) => left - right), invalid };
+  }
+
+  // The explicitly qualified reversible metadata effect is one populated
+  // numeric observation in a single-column source. A blank, a formatting
+  // flag, common exclusion, compressed range, or multi-cell effect is NOT
+  // interchangeable with this profile. Import can read more than we can
+  // currently write. (#1865/#1866)
+  function readNativeSingleColumnExclusionRows(dataset){
+    const rep=dataset?.replicates?.[0];
+    if(dataset?.['@class']!=='DataSet'||dataset.format!=='y_single'
+      ||typeof dataset.uid!=='string'||!dataset.uid
+      ||!Array.isArray(dataset.replicates)||dataset.replicates.length!==1
+      ||dataset['replicate ranges']!=null
+      ||rep?.['@class']!=='DriverReplicate'||rep.valueType!=='real'
+      ||JSON.stringify(rep.commonAttributes)!=='["NUMERIC"]'
+      ||rep.firstRow!==0||!Number.isSafeInteger(rep.lastRow)||rep.lastRow<1
+      ||Object.keys(rep).some(key=>!['@class','valueType','commonAttributes',
+        'decimalsLength','significantDigitsCount','firstRow','lastRow','cellAttributes'].includes(key))) return null;
+    if(!Object.hasOwn(rep,'cellAttributes')) return [];
+    const attrs=rep.cellAttributes;
+    if(!Array.isArray(attrs)||attrs.length!==1) return null;
+    const attr=attrs[0];
+    if(Object.keys(attr||{}).sort().join(',')!=='attributes,rows'
+      ||JSON.stringify(attr.attributes)!=='["EXCLUDED"]'||typeof attr.rows!=='string') return null;
+    const parsed=parsePrismRowSelectors(attr.rows,rep.lastRow+1);
+    return !parsed.invalid.length&&parsed.rows.length===1&&String(parsed.rows[0])===attr.rows?parsed.rows:null;
+  }
+
+  function planNativeSingleColumnExclusionEffect(dataset,targetRows){
+    const origin=readNativeSingleColumnExclusionRows(dataset);
+    if(!origin||!Array.isArray(targetRows)||targetRows.length>1
+      ||targetRows.length===origin.length
+      ||targetRows.some(row=>!Number.isSafeInteger(row)||row<0||row>dataset.replicates[0].lastRow)) return null;
+    const target=JSON.parse(JSON.stringify(dataset)),rep=target.replicates[0];
+    if(targetRows.length) rep.cellAttributes=[{rows:String(targetRows[0]),attributes:['EXCLUDED']}];
+    else delete rep.cellAttributes;
+    return {kind:'single-cell-exclusion-toggle',datasetId:dataset.uid,
+      originRows:origin,targetRows:targetRows.slice(),dataset:target};
+  }
+
+  // Independently re-derive the exact field mutation from the retained
+  // original and proposed JSON. Cache assembly must not trust the caller's
+  // effect marker or accept an arbitrary metadata replacement.
+  function classifyNativeSingleColumnExclusionEffect(before,after){
+    const rows=readNativeSingleColumnExclusionRows(after);
+    const plan=rows&&planNativeSingleColumnExclusionEffect(before,rows);
+    return plan&&JSON.stringify(plan.dataset)===JSON.stringify(after)?plan:null;
+  }
+
+  // Verified grouped numeric profile: each populated real replicate owns
+  // independent cell exclusions. Do not reinterpret formatting attributes
+  // or common attributes as an exclusion mask.
+  function readGroupedReplicateExclusions(dataset,count,rowCount){
+    if(dataset?.['@class']!=='DataSet'||dataset.format!=='y_replicates'
+      ||!Number.isSafeInteger(rowCount)||rowCount<1) return null;
+    const reps=readReplicateMetadata(dataset,count);
+    const rows=[];
+    for(const rep of reps){
+      if(rep?.['@class']!=='DriverReplicate'||rep.valueType!=='real'
+        ||JSON.stringify(rep.commonAttributes)!=='["NUMERIC"]'
+        ||rep.firstRow!==0||rep.lastRow!==rowCount-1) return null;
+      if(rep.cellAttributes==null){rows.push([]);continue;}
+      if(!Array.isArray(rep.cellAttributes)||rep.cellAttributes.length!==1) return null;
+      const attr=rep.cellAttributes[0];
+      if(Object.keys(attr||{}).sort().join(',')!=='attributes,rows'
+        ||JSON.stringify(attr.attributes)!=='["EXCLUDED"]'||typeof attr.rows!=='string') return null;
+      const parsed=parsePrismRowSelectors(attr.rows,rowCount);
+      if(parsed.invalid.length||!parsed.rows.length) return null;
+      rows.push(parsed.rows);
+    }
+    return rows;
+  }
+
+  function planGroupedReplicateExclusions(dataset,count,rowCount,target){
+    const origin=readGroupedReplicateExclusions(dataset,count,rowCount);
+    if(!origin||!Array.isArray(target)||target.length!==count||target.some(rows=>
+      !Array.isArray(rows)||rows.some((row,i)=>!Number.isSafeInteger(row)||row<0||row>=rowCount
+        ||(i>0&&row<=rows[i-1])))) return null;
+    const changed=target.map((rows,i)=>JSON.stringify(rows)!==JSON.stringify(origin[i]));
+    if(!changed.some(Boolean)) return {dataset,origin,changed:false};
+    const next=JSON.parse(JSON.stringify(dataset));
+    const reps=readReplicateMetadata(next,count).map(rep=>({...rep}));
+    for(let i=0;i<count;i++){
+      if(!changed[i]) continue;
+      if(target[i].length) reps[i].cellAttributes=[{rows:target[i].join(','),attributes:['EXCLUDED']}];
+      else delete reps[i].cellAttributes;
+    }
+    setGroupedReplicateMetadata(next,reps);
+    return {dataset:next,origin,changed:true};
+  }
+
+  function setGroupedReplicateMetadata(dataset,reps){
+    if(Array.isArray(dataset.replicates)) dataset.replicates=reps;
+    else {
+      const ranges=[];
+      for(let start=0;start<reps.length;){
+        let end=start;
+        while(end+1<reps.length&&stableValue(reps[end+1])===stableValue(reps[start])) end++;
+        ranges.push({range:start===end?String(start):`${start}~${end}`,replicate:reps[start]});
+        start=end+1;
+      }
+      dataset['replicate ranges']=ranges;
+    }
+  }
+
+  // Physical condition edits remap row-specific attributes by observation
+  // identity, not display position. An empty attribute entry is retained
+  // native row metadata, not an excluded observation. Only the independently
+  // observed numeric/row-title profile and EXCLUDED flag are admitted.
+  function planGroupedReplicateStructure(dataset,count,{before,after,sourceRows,start,role,targetExclusions}){
+    const text=role==='row-title';
+    if(!['row-title','y'].includes(role)||dataset?.['@class']!=='DataSet'
+      ||dataset.format!==(text?'text':'y_replicates')||(text&&count!==1)
+      ||!Number.isSafeInteger(start)||start<0||!Array.isArray(before)||!Array.isArray(after)
+      ||!Array.isArray(sourceRows)||sourceRows.length!==after.length
+      ||!Array.isArray(targetExclusions)||targetExclusions.length!==count) return null;
+    const retained=sourceRows.filter(row=>row!==null);
+    if(retained.some((row,i)=>!Number.isSafeInteger(row)||row<0||row>=before.length
+      ||(i>0&&row<=retained[i-1]))) return null;
+    const reps=readReplicateMetadata(dataset,count),next=[],origin=[];
+    const keys=new Set(['@class','valueType','maxWidth','commonAttributes','decimalsLength',
+      'significantDigitsCount','firstRow','lastRow','cellAttributes']);
+    for(let i=0;i<count;i++){
+      const rep=reps[i],column=start+i;
+      const bounds=nativeReplicateBounds(before,column);
+      if(rep?.['@class']!=='DriverReplicate'||rep.valueType!==(text?'string':'real')
+        ||JSON.stringify(rep.commonAttributes)!=='["NUMERIC"]'
+        ||rep.firstRow!==bounds.firstRow||rep.lastRow!==bounds.lastRow
+        ||Object.keys(rep).some(key=>!keys.has(key))) return null;
+      const flags=new Map();
+      if(rep.cellAttributes!=null&&!Array.isArray(rep.cellAttributes)) return null;
+      for(const attr of rep.cellAttributes||[]){
+        const excluded=JSON.stringify(attr?.attributes)==='["EXCLUDED"]';
+        if(Object.keys(attr||{}).sort().join(',')!=='attributes,rows'
+          ||(!excluded&&JSON.stringify(attr.attributes)!=='[]')||(text&&excluded)) return null;
+        const parsed=parsePrismRowSelectors(attr.rows,before.length);
+        if(parsed.invalid.length||!parsed.rows.length||parsed.rows.some(row=>flags.has(row)
+          ||(excluded&&String(before[row].cells[column]??'')===''))) return null;
+        for(const row of parsed.rows) flags.set(row,excluded);
+      }
+      origin.push([...flags].filter(([,excluded])=>excluded).map(([row])=>row).sort((a,b)=>a-b));
+      const requested=targetExclusions[i];
+      if(!Array.isArray(requested)||(text&&requested.length)||requested.some((row,j)=>
+        !Number.isSafeInteger(row)||row<0||row>=after.length||(j>0&&row<=requested[j-1])
+        ||String(after[row].cells[column]??'')==='')) return null;
+      const excluded=new Set(requested),empty=[];
+      sourceRows.forEach((previous,row)=>{
+        if(!excluded.has(row)&&previous!==null&&(flags.has(previous)
+          ||(previous!==row&&String(after[row].cells[column]??'')!==''))) empty.push(row);
+      });
+      const updated={...rep,...nativeReplicateBounds(after,column)};
+      const attributes=[];
+      if(empty.length) attributes.push({rows:empty.join(','),attributes:[]});
+      if(requested.length) attributes.push({rows:requested.join(','),attributes:['EXCLUDED']});
+      if(attributes.length) updated.cellAttributes=attributes;
+      else delete updated.cellAttributes;
+      next.push(updated);
+    }
+    const result={...dataset};
+    setGroupedReplicateMetadata(result,next);
+    return {dataset:result,origin,changed:stableValue(result)!==stableValue(dataset)};
+  }
+
   // Sheet identity is unique within its declared inventory. A physical
   // archive member or a repeated identifier cannot establish authority.
   function resolveUniqueSheet(items, matches){
@@ -1519,7 +1738,107 @@
     return table;
   }
 
-  const api = Object.freeze({ parseNativeCsvRecords, parseNativeCsvRows, setCsvRecordCell, serializeCsvRecords, createNativeCsvCellWriter, nativeReplicateBounds, normalizeDisplayText, resolveEditableSourceTable, supportsEditableSourceFormat, readReplicateMetadata, sheetTitle, resolveUniqueSheet, requireUniqueSheetIdentities, declaredSheetIds, buildModernIndex, buildPzfxIndex, resolveGraphInputs, resolveGraphLineage, resolveGraphComparisonDependencies, resolveGraphPlotOccurrences,
+  // The bounded direct XY profile admits exactly one physical Y column
+  // for every native plot. Establish the association at source acceptance,
+  // never from a later displayed index, label or equal-valued column.
+  function bindDirectXYLegendOccurrences(binding, source, records, objects) {
+    if(binding?.sourceFormat !== 'prism' || binding.prismProfile?.formatVersion !== '1-2-0'
+      || binding.component !== 'line' || binding.tableType !== 'xy' || binding.dataFormat !== 'y_single'
+      || binding.sourceComputation || binding.derivedTransform || binding.derivedFrequency) return null;
+    const evidence = source?.sourceEvidence;
+    const ids = binding.viewDatasetIds;
+    const graphIds = binding.graphDatasetIds;
+    const plotIds = binding.graphPlotIds;
+    const cells = binding.sourceCellMap?.sourceCells;
+    const projection = binding.sourceProjection;
+    const count = ids?.length;
+    if(!count || !Array.isArray(records) || records.length !== count || !Array.isArray(objects)
+      || objects.length !== count || graphIds?.length !== count || plotIds?.length !== count
+      || new Set(ids).size !== count || new Set(graphIds).size !== count || new Set(plotIds).size !== count
+      || plotIds.some(id=>!id) || !ids.every(id=>graphIds.includes(id))
+      || !Array.isArray(cells) || !cells.length || projection?.width !== count+1
+      || projection.cells?.length !== cells.length || projection.hasRepeatedCells
+      || evidence?.columnIds?.length !== count+1) return null;
+    const expected = [binding.xDatasetId,...ids];
+    if(!expected[0] || new Set(expected).size !== expected.length) return null;
+    if(!cells.every((row,r)=>row?.length === expected.length && row.every((cell,c)=>
+      cell?.tableUid === binding.tableId && cell.datasetUid === expected[c]
+      && cell.role === (c === 0 ? 'x' : 'y') && cell.subcolumnIndex === 0 && cell.replicateIndex === 0
+      && cell.viewRow === r && cell.viewColumn === c && cell.physicalColumn === c
+      && cell.physicalRow === (r === 0 ? null : r-1)
+      && projection.cells[r]?.[c] === r*expected.length+c))) return null;
+    const summary = Shared.summaryData;
+    const model = Shared.datasetPresentation.legendOccurrences;
+    const datasets = summary.bindXYSourceDatasets(evidence,{kind:'raw',xColumns:[0],
+      responseBlocks:ids.map((_,index)=>[index+1])});
+    const bound = records.map(record=>{
+      const index = ids.indexOf(record.sourceId);
+      const graphIndex = graphIds.indexOf(record.sourceId);
+      const matches = objects.filter(item=>item.dataSetIndex === graphIndex
+        && String(item.plotObjectId) === record.plotObjectId && typeof item.visible === 'boolean');
+      if(index < 0 || !datasets[index] || record.role !== 'dataset-series' || record.connectLines !== true
+        || record.plotObjectId !== plotIds[graphIndex] || matches.length !== 1) return null;
+      const next = {...record,sourceDatasetId:datasets[index].datasetId};
+      return {record:next,id:model.key(datasets[index],next),visible:matches[0].visible};
+    });
+    if(bound.some(item=>!item?.id) || new Set(bound.map(item=>item.id)).size !== count
+      || new Set(bound.map(item=>item.record.sourceId)).size !== count) return null;
+    return {records:bound.map(item=>item.record),membership:model.normalize(Object.fromEntries(
+      bound.filter(item=>!item.visible).map(item=>[item.id,'hidden'])))};
+  }
+
+  // A typed response block owns several physical statistic-role columns.
+  // Bind the native plot only after each role has been proven against the
+  // admitted source projection, independently of its displayed title.
+  function bindSummaryXYPlotOwners(binding, source, records, schema, columns) {
+    const projection = binding?.sourceProjection;
+    const evidence = source?.sourceEvidence;
+    const ids = binding?.viewDatasetIds;
+    const graphIds = binding?.graphDatasetIds;
+    const plotIds = binding?.graphPlotIds;
+    if(binding?.sourceFormat !== 'prism' || binding.tableType !== 'xy' || binding.dataFormat !== 'y_sd_n'
+      || binding.sourceComputation || binding.derivedTransform || binding.derivedFrequency
+      || !schema || !['xy','xy-labelled'].includes(schema.layout)
+      || !Array.isArray(ids) || !ids.length || !Array.isArray(graphIds) || !Array.isArray(plotIds)
+      || !Array.isArray(records) || records.length !== ids.length
+      || graphIds.length !== ids.length || plotIds.length !== graphIds.length
+      || new Set(ids).size !== ids.length || new Set(graphIds).size !== graphIds.length
+      || new Set(plotIds).size !== plotIds.length || plotIds.some(id=>!id)
+      || !projection || projection.hasRepeatedCells || !Array.isArray(columns)
+      || columns.length !== projection.width || !Array.isArray(projection.sourceColumnIds)
+      || !Array.isArray(projection.cells) || !evidence) return null;
+    const reader = Shared.summaryData.createSourceReader(schema);
+    if(reader.blocks.length !== ids.length || reader.blockWidth !== 3 || projection.cells.length <= reader.headerRows
+      || evidence.columnIds.length !== reader.width) return null;
+    const checkColumn = (viewColumn,datasetUid,role,summaryRole) => {
+      const candidates = columns.flatMap((column,index)=>column?.datasetUid === datasetUid
+        && column.role === role && (summaryRole == null || column.summaryRole === summaryRole) ? [index] : []);
+      if(candidates.length !== 1) return false;
+      const physical = candidates[0];
+      if(evidence.columnIds[viewColumn] !== projection.sourceColumnIds[physical]) return false;
+      return projection.cells.every((row,r)=>r < reader.headerRows
+        ? row[viewColumn] == null || row[viewColumn] % projection.width === physical
+        : Number.isSafeInteger(row[viewColumn]) && row[viewColumn] % projection.width === physical);
+    };
+    if(!checkColumn(reader.xColumn,binding.xDatasetId,'x')) return null;
+    const roles = fixedMeanSummaryFormat(binding.dataFormat).columnRoles;
+    if(!reader.blocks.every(block=>roles.every((role,i)=>
+      checkColumn(block.firstColumn+i,ids[block.dataset],'y',role)))) return null;
+    const datasets = Shared.summaryData.bindXYSummarySourceDatasets(evidence,reader);
+    const bound = records.map(record=>{
+      const index = ids.indexOf(record.sourceId);
+      const graphIndex = graphIds.indexOf(record.sourceId);
+      if(index < 0 || graphIndex < 0 || !datasets[index] || record.role !== 'dataset-series'
+        || record.plotObjectId !== String(plotIds[graphIndex])) return null;
+      return {...record,sourceDatasetId:datasets[index].datasetId};
+    });
+    if(bound.some(record=>!record) || new Set(bound.map(record=>record.sourceId)).size !== ids.length) return null;
+    return bound;
+  }
+
+  const api = Object.freeze({ parseNativeCsvRecords, parseNativeCsvRows, setCsvRecordCell, serializeCsvRecords, createNativeCsvCellWriter, nativeReplicateBounds, classifyFixedShapeNumericSourceEdit, parsePrismRowSelectors, readNativeSingleColumnExclusionRows,
+    bindDirectXYLegendOccurrences, bindSummaryXYPlotOwners,
+    planNativeSingleColumnExclusionEffect, classifyNativeSingleColumnExclusionEffect, readGroupedReplicateExclusions, planGroupedReplicateExclusions, planGroupedReplicateStructure, normalizeDisplayText, resolveEditableSourceTable, supportsEditableSourceFormat, readReplicateMetadata, sheetTitle, resolveUniqueSheet, requireUniqueSheetIdentities, declaredSheetIds, buildModernIndex, buildPzfxIndex, resolveGraphInputs, resolveGraphLineage, resolveGraphComparisonDependencies, resolveGraphPlotOccurrences,
     resolveGraphRecordInputs, plotIdsFromBinaryInfo, affectedByDatasetChanges, dependencyImpact, createSourceCell,
     describeTableDataFormat, fixedMeanSummaryFormat, isFixedMeanRoleMetadata, isFixedSummaryRowLabelMetadata, isLegacySummaryNumericXMask, isUnlabelledSummaryFormattedX, nativeTableDisplayValue, projectNativeTemporalX, isProjectedTemporalX, formatTemporalXTick });
   Shared.prismSourceModel = api;

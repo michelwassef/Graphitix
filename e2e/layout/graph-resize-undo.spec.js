@@ -46,19 +46,20 @@ async function disableAxisLengthConstraints(page, pageId) {
 }
 
 async function setLockRatio(page, pageId, checked) {
-  await page.waitForSelector(`#${pageId}:not([hidden]) .svgbox .resizer-aspect-checkbox`, {
+  await page.waitForSelector(`#${pageId}:not([hidden]) .resizer-aspect-checkbox`, {
     timeout: 30_000,
     state: 'attached'
   });
   await disableAxisLengthConstraints(page, pageId);
-  await page.evaluate(({ pageId, checked }) => {
-    const root = document.querySelector(`#${pageId}:not([hidden])`);
-    const checkbox = root?.querySelector?.('.svgbox .resizer-aspect-checkbox');
-    if(checkbox && !checkbox.disabled && checkbox.checked !== checked){
-      checkbox.checked = checked;
-      checkbox.dispatchEvent(new Event('change', { bubbles: true }));
-    }
-  }, { pageId, checked });
+  const root = page.locator(`#${pageId}:not([hidden])`);
+  const checkbox = root.locator('.resizer-aspect-checkbox');
+  if(!(await checkbox.isDisabled()) && (await checkbox.isChecked()) !== checked){
+    const wasVisible = await checkbox.isVisible();
+    const summary = root.locator('.resizer-options-summary');
+    if(!wasVisible) await summary.click();
+    await checkbox.setChecked(checked);
+    if(!wasVisible) await summary.click();
+  }
   const component = COMPONENT_MATRIX.find(entry => entry.pageId === pageId);
   if (!component) throw new Error(`Unknown component page: ${pageId}`);
   await waitForComponentOwnerReady(page, component.type, { requireMountedRoot: true, requireIdle: true, timeout: 30_000 });
@@ -74,7 +75,7 @@ async function collectResizeState(page, pageId) {
   return page.evaluate(({ pageId }) => {
     const root = document.querySelector(`#${pageId}:not([hidden])`);
     const svgBox = root?.querySelector?.('.svgbox');
-    const checkbox = svgBox?.querySelector?.('.resizer-aspect-checkbox');
+    const checkbox = root?.querySelector?.('.resizer-aspect-checkbox');
     const rect = svgBox?.getBoundingClientRect?.();
     if(!svgBox || !rect){
       return null;
@@ -145,7 +146,7 @@ test('svgbox drag resize undo and redo restore dimensions in every component', a
       await waitForGraphSvg(page, component.pageId);
       const pcaMetricResize = component.type === 'pca';
       if (pcaMetricResize) {
-        await expect(page.locator(`#${component.pageId}:not([hidden]) .svgbox .resizer-aspect-checkbox`)).toHaveCount(0);
+        await expect(page.locator(`#${component.pageId}:not([hidden]) .resizer-aspect-checkbox`)).toHaveCount(0);
       } else {
         await setLockRatio(page, component.pageId, false);
         await waitForGraphSvg(page, component.pageId);

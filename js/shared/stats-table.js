@@ -237,6 +237,55 @@
     return chosen;
   };
 
+  const readStatsTablePlainText = node => {
+    if(!node){
+      return '';
+    }
+    const chartStyle = Shared.chartStyle;
+    if(chartStyle && typeof chartStyle.readMathText === 'function'){
+      try {
+        return chartStyle.readMathText(node);
+      }catch(_err){}
+    }
+    return String(node.textContent || '');
+  };
+
+  const setRichTableCellText = (node, value) => {
+    if(!node){
+      return node;
+    }
+    const text = value == null ? '' : String(value);
+    const chartStyle = Shared.chartStyle;
+    if(typeof node === 'object' && node.nodeType === 1 && chartStyle && typeof chartStyle.setHtmlMathText === 'function'){
+      return chartStyle.setHtmlMathText(node, text);
+    }
+    node.textContent = text;
+    return node;
+  };
+
+  const svgRichTextMarkup = value => {
+    const chartStyle = Shared.chartStyle;
+    if(chartStyle && typeof chartStyle.getSvgMathTextMarkup === 'function'){
+      return chartStyle.getSvgMathTextMarkup(value == null ? '' : value);
+    }
+    return escapeXml(value == null ? '' : value);
+  };
+
+  const svgRichTextAriaAttr = value => {
+    const chartStyle = Shared.chartStyle;
+    if(!chartStyle || typeof chartStyle.splitPower10Runs !== 'function'){
+      return '';
+    }
+    const text = value == null ? '' : String(value);
+    if(!chartStyle.splitPower10Runs(text).some(run => run.superscript)){
+      return '';
+    }
+    const label = typeof chartStyle.getAccessibleMathText === 'function'
+      ? chartStyle.getAccessibleMathText(text)
+      : text;
+    return ` aria-label="${escapeXml(label)}"`;
+  };
+
   const escapeXml = value => {
     return String(value ?? '')
       .replace(/&/g, '&amp;')
@@ -773,7 +822,7 @@
         return formatted == null ? '' : String(formatted);
       });
       normalizedRows.push(normalized);
-      cellMetaRows.push(rowMeta);
+      cellMetaRows.push(Array.from(rowMeta, value => value ?? null));
     });
     return { rows: normalizedRows, cellMetaRows };
   };
@@ -840,6 +889,14 @@
     logDebug('buildModel', { columnCount: columns.length, rowCount: rows.length, caption: caption || null });
     return model;
   };
+
+  // The persisted report and its mounted card use the very same table
+  // model. Calculation owners can construct it without mounting any DOM.
+  statsTable.buildPanelNode = config => ({
+    type:'stats-table',model:buildModel(config),
+    className:'stats-table-card'+(config.className?' '+config.className:''),
+    ...(config.section?{section:config.section}:{})
+  });
 
   const computeLayout = model => {
     const { columns, rows, options, caption } = model;
@@ -964,7 +1021,7 @@
     }
     svg.push(`<rect width="${width}" height="${height}" fill="${backgroundFill}" rx="0" ry="0"/>`);
     if (caption) {
-      svg.push(`<text x="${outerPadding}" y="${captionY}" font-family="${escapeXml(fontFamily)}" font-size="${captionFontSize}" font-weight="600" fill="${textColor}">${escapeXml(caption)}</text>`);
+      svg.push(`<text x="${outerPadding}" y="${captionY}" font-family="${escapeXml(fontFamily)}" font-size="${captionFontSize}" font-weight="600" fill="${textColor}"${svgRichTextAriaAttr(caption)}>${svgRichTextMarkup(caption)}</text>`);
     }
     svg.push(`<rect x="${outerPadding}" y="${tableTop}" width="${tableWidth}" height="${headerHeight + rowAreaHeight}" fill="none" rx="0" ry="0"/>`);
     svg.push(`<rect x="${outerPadding}" y="${tableTop}" width="${tableWidth}" height="${headerHeight}" fill="${headerFill}"/>`);
@@ -980,7 +1037,7 @@
     columns.forEach((col, index) => {
       const x = colPositions[index] + cellPaddingX;
       const y = tableTop + headerHeight / 2;
-      svg.push(`<text x="${x}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${headerFontSize}" font-weight="600" fill="${textColor}" text-anchor="start" dominant-baseline="middle">${escapeXml(col.label)}</text>`);
+      svg.push(`<text x="${x}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${headerFontSize}" font-weight="600" fill="${textColor}" text-anchor="start" dominant-baseline="middle"${svgRichTextAriaAttr(col.label)}>${svgRichTextMarkup(col.label)}</text>`);
     });
 
     rows.forEach((row, rowIndex) => {
@@ -992,7 +1049,7 @@
         // Force left alignment for cell text in exported SVGs
         const x = colPositions[colIndex] + cellPaddingX;
         const y = rowY + rowHeight / 2;
-        svg.push(`<text x="${x}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${bodyFontSize}" fill="${textColor}" text-anchor="start" dominant-baseline="middle">${escapeXml(row[colIndex])}</text>`);
+        svg.push(`<text x="${x}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${bodyFontSize}" fill="${textColor}" text-anchor="start" dominant-baseline="middle"${svgRichTextAriaAttr(row[colIndex])}>${svgRichTextMarkup(row[colIndex])}</text>`);
       });
     });
 
@@ -1016,7 +1073,7 @@
     if (footnoteLines.length) {
       let y = footnoteStart + footnoteFontSize;
       footnoteLines.forEach(line => {
-        svg.push(`<text x="${outerPadding}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${footnoteFontSize}" fill="${textColor}" opacity="0.85">${escapeXml(line)}</text>`);
+        svg.push(`<text x="${outerPadding}" y="${y}" font-family="${escapeXml(fontFamily)}" font-size="${footnoteFontSize}" fill="${textColor}" opacity="0.85"${svgRichTextAriaAttr(line)}>${svgRichTextMarkup(line)}</text>`);
         y += footnoteFontSize + 4;
       });
     }
@@ -1043,33 +1100,69 @@
     && model.rows.every(row => Array.isArray(row))
   );
 
+  const unwrapAbbreviationElements = element => {
+    if(!element || typeof element.querySelectorAll !== 'function'){
+      return;
+    }
+    const documentRef = element.ownerDocument;
+    Array.from(element.querySelectorAll('.stats-table-abbr')).forEach(abbr => {
+      const parent = abbr.parentNode;
+      if(!parent || !documentRef){
+        return;
+      }
+      parent.replaceChild(documentRef.createTextNode(abbr.textContent || ''), abbr);
+    });
+    element.normalize?.();
+  };
+
   const renderAbbreviationsInElement = element => {
     if(!element || element.nodeType !== 1 || !element.ownerDocument){
       return 0;
     }
-    const text = String(element.textContent || '');
-    const matches = findAbbreviationMatches(text);
-    if(!matches.length){
-      return 0;
-    }
+    unwrapAbbreviationElements(element);
     const documentRef = element.ownerDocument;
-    element.textContent = '';
-    let cursor = 0;
-    matches.forEach(match => {
-      if(match.start > cursor){
-        element.appendChild(documentRef.createTextNode(text.slice(cursor, match.start)));
+    const walker = documentRef.createTreeWalker?.(element, 4, null, false) || null;
+    const textNodes = [];
+    if(walker){
+      let current = walker.nextNode();
+      while(current){
+        textNodes.push(current);
+        current = walker.nextNode();
       }
-      const abbr = documentRef.createElement('abbr');
-      abbr.className = 'stats-table-abbr';
-      abbr.title = match.definition.expansion;
-      abbr.textContent = text.slice(match.start, match.end);
-      element.appendChild(abbr);
-      cursor = match.end;
-    });
-    if(cursor < text.length){
-      element.appendChild(documentRef.createTextNode(text.slice(cursor)));
+    }else{
+      Array.from(element.childNodes || []).forEach(node => {
+        if(node.nodeType === 3){
+          textNodes.push(node);
+        }
+      });
     }
-    return matches.length;
+    let termCount = 0;
+    textNodes.forEach(textNode => {
+      const text = String(textNode.nodeValue || '');
+      const matches = findAbbreviationMatches(text);
+      if(!matches.length){
+        return;
+      }
+      const fragment = documentRef.createDocumentFragment();
+      let cursor = 0;
+      matches.forEach(match => {
+        if(match.start > cursor){
+          fragment.appendChild(documentRef.createTextNode(text.slice(cursor, match.start)));
+        }
+        const abbr = documentRef.createElement('abbr');
+        abbr.className = 'stats-table-abbr';
+        abbr.title = match.definition.expansion;
+        abbr.textContent = text.slice(match.start, match.end);
+        fragment.appendChild(abbr);
+        cursor = match.end;
+      });
+      if(cursor < text.length){
+        fragment.appendChild(documentRef.createTextNode(text.slice(cursor)));
+      }
+      textNode.parentNode?.replaceChild(fragment, textNode);
+      termCount += matches.length;
+    });
+    return termCount;
   };
 
   const getSemanticLabelCells = table => {
@@ -1105,18 +1198,18 @@
     const values = [];
     const caption = table.querySelector('caption');
     if(caption){
-      values.push(caption.textContent || '');
+      values.push(readStatsTablePlainText(caption));
     }
-    table.querySelectorAll('th').forEach(cell => values.push(cell.textContent || ''));
-    getSemanticLabelCells(table).forEach(cell => values.push(cell.textContent || ''));
+    table.querySelectorAll('th').forEach(cell => values.push(readStatsTablePlainText(cell)));
+    getSemanticLabelCells(table).forEach(cell => values.push(readStatsTablePlainText(cell)));
     const card = table.closest?.('.stats-table-card') || null;
     if(card){
       const cardCaption = card.querySelector(':scope > .stats-table-caption');
       if(cardCaption){
-        values.push(cardCaption.textContent || '');
+        values.push(readStatsTablePlainText(cardCaption));
       }
       card.querySelectorAll('.stats-table-footnote:not([data-stats-auto-abbreviations="1"])')
-        .forEach(note => values.push(note.textContent || ''));
+        .forEach(note => values.push(readStatsTablePlainText(note)));
     }
     return collectAbbreviationDefinitions(values);
   };
@@ -1208,10 +1301,7 @@
       : Array.from(root.querySelectorAll('.stats-report-panel > pre'));
     let count = 0;
     elements.forEach(element => {
-      if(element.querySelector?.('.stats-table-abbr')){
-        const text = element.textContent || '';
-        element.textContent = text;
-      }
+      unwrapAbbreviationElements(element);
       count += renderAbbreviationsInElement(element);
     });
     return count;
@@ -1241,10 +1331,7 @@
         ...getSemanticLabelCells(table)
       ];
       Array.from(new Set(labelCells)).forEach(cell => {
-        if(cell.querySelector?.('.stats-table-abbr')){
-          const text = cell.textContent || '';
-          cell.textContent = text;
-        }
+        unwrapAbbreviationElements(cell);
         termCount += renderAbbreviationsInElement(cell);
       });
       ensureTableAbbreviationFootnote(table);
@@ -1293,7 +1380,7 @@
     if (model.caption) {
       const captionEl = doc.createElement('div');
       captionEl.className = 'stats-table-caption';
-      captionEl.textContent = model.caption;
+      setRichTableCellText(captionEl, model.caption);
       wrapper.appendChild(captionEl);
     }
     const table = doc.createElement('table');
@@ -1304,7 +1391,7 @@
       const th = doc.createElement('th');
       th.scope = 'col';
       th.className = `stats-table__cell stats-table__header stats-table__cell--${col.align}`;
-      th.textContent = col.label;
+      setRichTableCellText(th, col.label);
       if(col.tooltip){
         th.title = col.tooltip;
         th.dataset.tooltip = col.tooltip;
@@ -1321,7 +1408,7 @@
         const cell = index === 0 ? doc.createElement('th') : doc.createElement('td');
         cell.className = `stats-table__cell stats-table__cell--${col.align}`;
         if(index === 0) cell.scope = 'row';
-        cell.textContent = value;
+        setRichTableCellText(cell, value);
         const metadata = model.cellMetaRows?.[rowIndex]?.[index];
         const numericPValue = toNumericPValue(metadata?.pValueRaw);
         if(metadata && isValidPValue(numericPValue)){
@@ -1358,7 +1445,7 @@
           item.__statsTextParts = parts;
           item.dataset.statsReportStructured = '1';
         }
-        item.textContent = note;
+        setRichTableCellText(item, note);
         footnoteList.appendChild(item);
       });
       wrapper.appendChild(footnoteList);
@@ -1409,7 +1496,7 @@
       const align = cls.includes('stats-table__cell--center')
         ? 'center'
         : (cls.includes('stats-table__cell--right') ? 'right' : 'left');
-      return { label: (th.textContent || '').trim(), align, tooltip: th.getAttribute('title') || '' };
+      return { label: (readStatsTablePlainText(th) || '').trim(), align, tooltip: th.getAttribute('title') || '' };
     });
     if (!rawColumns.length) {
       return null;
@@ -1440,15 +1527,15 @@
                 pValueOperator: td.dataset.statsPvalueOperator || '='
               };
         }
-        return td.textContent != null ? td.textContent : '';
+        return readStatsTablePlainText(td);
       });
-      cellMetaRows[rowIndex] = metaRow;
+      cellMetaRows[rowIndex] = Array.from(metaRow, value => value ?? null);
       return values;
     });
     const caption = card.getAttribute('data-stats-caption')
-      || (card.querySelector('.stats-table-caption')?.textContent || '').trim();
+      || (readStatsTablePlainText(card.querySelector('.stats-table-caption')) || '').trim();
     const footnotes = Array.from(card.querySelectorAll('.stats-table-footnote:not([data-stats-auto-abbreviations="1"])'))
-      .map(node => (node.textContent || '').trim())
+      .map(node => (readStatsTablePlainText(node) || '').trim())
       .filter(Boolean);
     const columns = normalizeColumns(rawColumns);
     const pValueScientific = getPValueScientificForTarget(card);
@@ -1571,7 +1658,7 @@
             }
           }
           if(model.rows?.[rowIndex]?.[colIndex] != null){
-            td.textContent = String(model.rows[rowIndex][colIndex]);
+            setRichTableCellText(td, String(model.rows[rowIndex][colIndex]));
           }
         });
       });
@@ -1583,7 +1670,7 @@
           node.dataset.statsReportStructured = '1';
         }
         if(model.footnotes?.[index] != null){
-          node.textContent = String(model.footnotes[index]);
+          setRichTableCellText(node, String(model.footnotes[index]));
         }
       });
       refreshed += 1;
@@ -1657,7 +1744,7 @@
 
   logDebug('module ready', { hasExporter: !!Shared.exporter });
   // Consume the completed numerical result. Reporting never fits a model.
-  statsTable.renderXYComparison = (target,result,{tabId,component}={}) => {
+  statsTable.buildXYComparisonConfig = (result,{tabId,component}={}) => {
     if(!result) return null;
     const token=(value,method='none')=>({type:'pValue',value,
       __statsInference:Shared.statsInference.createDecisionSpec({tabId,method,
@@ -1673,9 +1760,13 @@
       :result.ok?[{test:result.intent==='common'?'Common vs separate curves':'Equal slopes',
         f:result.overall.fStatistic,df1:result.overall.df1,df2:result.overall.df2,
         p:token(result.overall.pValue)}]:[{reason:result.reason}];
-    return statsTable.render({target,caption:'Between-dataset comparisons',section:'comparisons',columns,rows,
+    return {caption:'Between-dataset comparisons',section:'comparisons',columns,rows,
       footnotes:result.ok?[result.assumption,...(result.pairs?['All planned slope contrasts share the full model residual variance; Holm controls family-wise error.']:[])]:[],
-      options:{fileName:component+'-xy-comparisons',contextLabel:component+'-xy-comparisons'},append:true});
+      options:{fileName:component+'-xy-comparisons',contextLabel:component+'-xy-comparisons'},append:true};
+  };
+  statsTable.renderXYComparison = (target,result,options) => {
+    const config=statsTable.buildXYComparisonConfig(result,options);
+    return config?statsTable.render({target,...config}):null;
   };
 
 })(typeof window !== 'undefined' ? window : globalThis);

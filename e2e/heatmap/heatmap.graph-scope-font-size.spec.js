@@ -156,8 +156,8 @@ test.describe('Heatmap graph-scope font sizing', () => {
     });
 
     const settled = await waitForHeatmapDrawAdvance(page, before?.timestamp || 0);
-    await expect(page.locator('#heatmapPage:not([hidden]) #heatmapSvg .heatmap-color-scale text[data-font-role="scaleTick"]').first())
-      .toHaveAttribute('font-size', '26.67px');
+    await expect.poll(() => tick.evaluate(node => Number.parseFloat(getComputedStyle(node).fontSize)))
+      .toBeCloseTo(20 * 4 / 3, 2);
     const observation = await observeStableValue(page,
       async () => (await getHeatmapDrawPerf(page))?.sequence,
       {

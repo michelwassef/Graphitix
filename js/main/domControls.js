@@ -335,11 +335,32 @@
     return moduleState.workspaceLayoutDefaults[type];
   }
 
-  function mergePayloadWithDefaultsRecursive(defaultValue, payloadValue, cloneFn) {
+  // These are complete owner maps, not records of structural defaults.
+  // A present map (including {}) is authoritative at hydration; an omitted
+  // field still inherits its default for older archives. Use full paths so
+  // similarly named structural objects (e.g. Heatmap colors) remain mergeable.
+  const COMPLETE_OWNER_MAP_PATHS = new Set([
+    'config.labelColors', 'config.labelShapes', 'config.labelStyles',
+    'config.seriesStyles', 'config.seriesColors', 'config.labelPointStyles',
+    'config.shapeStyles', 'config.pointStyles', 'config.summaryStyles',
+    'config.overlayStyles.bySeries', 'config.pointStyleScopes.groups',
+    'config.pointStyleScopes.points'
+  ]);
+
+  function isCompleteOwnerMap(path, type) {
+    return COMPLETE_OWNER_MAP_PATHS.has(path)
+      || (type === 'pie' && path === 'config.colors');
+  }
+
+  function childPayloadPath(path, key) {
+    return path ? path + '.' + key : key;
+  }
+
+  function mergePayloadWithDefaultsRecursive(defaultValue, payloadValue, cloneFn, type, path = '') {
     if (payloadValue === undefined) {
       return cloneValue(defaultValue, cloneFn);
     }
-    if (defaultValue === undefined) {
+    if (defaultValue === undefined || isCompleteOwnerMap(path, type)) {
       return cloneValue(payloadValue, cloneFn);
     }
     if (payloadValue === null || defaultValue === null) {
@@ -360,21 +381,21 @@
           merged[key] = cloneValue(defaultValue[key], cloneFn);
           return;
         }
-        merged[key] = mergePayloadWithDefaultsRecursive(defaultValue[key], payloadValue[key], cloneFn);
+        merged[key] = mergePayloadWithDefaultsRecursive(defaultValue[key], payloadValue[key], cloneFn, type, childPayloadPath(path, key));
       });
       return merged;
     }
     return cloneValue(payloadValue, cloneFn);
   }
 
-  function mergePayloadWithDefaults(payload, defaults, cloneFn) {
+  function mergePayloadWithDefaults(payload, defaults, cloneFn, type) {
     if (!payload || typeof payload !== 'object') {
       return cloneValue(defaults, cloneFn);
     }
     if (!defaults || typeof defaults !== 'object') {
       return cloneValue(payload, cloneFn);
     }
-    return mergePayloadWithDefaultsRecursive(defaults, payload, cloneFn);
+    return mergePayloadWithDefaultsRecursive(defaults, payload, cloneFn, type);
   }
 
   const WORKSPACE_ENSURE_TIMEOUT_MS = 12000;
@@ -425,18 +446,18 @@
     return cloneValue(value, cloneFn);
   }
 
-  function mergeWorkspaceApplyPayloadWithDefaults(payload, defaults, cloneFn, key = null, prepared = false) {
+  function mergeWorkspaceApplyPayloadWithDefaults(payload, defaults, cloneFn, type, path = '', prepared = false) {
     if (payload === undefined) {
-      return cloneWorkspaceApplyValue(defaults, cloneFn, key);
+      return cloneWorkspaceApplyValue(defaults, cloneFn);
     }
-    if (defaults === undefined || payload === null || defaults === null) {
-      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn, key);
+    if (defaults === undefined || payload === null || defaults === null || isCompleteOwnerMap(path, type)) {
+      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn);
     }
     if (Array.isArray(payload)) {
-      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn, key);
+      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn);
     }
     if (Array.isArray(defaults)) {
-      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn, key);
+      return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn);
     }
     if (isPlainObject(defaults) && isPlainObject(payload)) {
       const merged = {};
@@ -444,12 +465,12 @@
       keys.forEach(childKey => {
         const hasPayloadKey = Object.prototype.hasOwnProperty.call(payload, childKey);
         merged[childKey] = hasPayloadKey
-          ? mergeWorkspaceApplyPayloadWithDefaults(payload[childKey], defaults[childKey], cloneFn, childKey, prepared)
+          ? mergeWorkspaceApplyPayloadWithDefaults(payload[childKey], defaults[childKey], cloneFn, type, childPayloadPath(path, childKey), prepared)
           : cloneWorkspaceApplyValue(defaults[childKey], cloneFn, childKey);
       });
       return merged;
     }
-    return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn, key);
+    return prepared ? payload : cloneWorkspaceApplyValue(payload, cloneFn);
   }
 
   function resolveWorkspaceConfigForType(type) {
@@ -551,7 +572,7 @@
 
   namespace.mergePayloadWithDefaults = function mergePayloadWithDefaultsForWorkspace(type, payload, defaults, options = {}) {
     const cloneFn = options.cloneFn;
-    const merged = mergePayloadWithDefaults(payload, defaults, cloneFn);
+    const merged = mergePayloadWithDefaults(payload, defaults, cloneFn, type);
     console.debug('Debug: mergePayloadWithDefaults applied', {
       type,
       hasPayload: !!payload,
@@ -573,7 +594,7 @@
     Object.values(workspaces).forEach(namespace.hideWorkspaceElement);
   };
 
-  namespace.ensureDefaultPayload = function ensureDefaultPayload(session, type, config) {
+  namespace.ensureDefaultPayload = function ensureDefaultPayload(session, type, config, { allowUnmounted = false } = {}) {
     const cloneRaw = session?.fastClonePayload || session?.clonePayload;
     const cloneFn = typeof cloneRaw === 'function'
       ? value => cloneRaw.call(session, value)
@@ -603,7 +624,7 @@
     }
     const workspaceInitialized = namespace.isWorkspaceInitialized(type);
     const requiresWorkspaceInitialization = !!config?.element;
-    if (requiresWorkspaceInitialization && !workspaceInitialized) {
+    if (requiresWorkspaceInitialization && !workspaceInitialized && !allowUnmounted) {
       console.debug('Debug: ensureDefaultPayload deferred until workspace initialization', { type });
       return null;
     }
@@ -629,6 +650,11 @@
       if (!payload) {
         console.debug('Debug: ensureDefaultPayload payload unavailable', { type });
         return null;
+      }
+      // The immutable factory is sufficient for a cold linked owner. Do not
+      // capture a layout from a component that has not mounted yet.
+      if (requiresWorkspaceInitialization && !workspaceInitialized) {
+        return normalizeDefaultPayloadForType(type, enforceImmutableDefaultTheme(type, cloneValue(payload, cloneFn)));
       }
       cacheWorkspaceDefaultPayload(type, payload, cloneFn);
       console.debug('Debug: workspace default captured', { type, hasPayload: !!moduleState.workspaceDefaults[type] });
@@ -760,7 +786,7 @@
   namespace.applyWorkspacePayload = function applyWorkspacePayload(config, payload, options = {}) {
     if (!config || payload === undefined) {
       console.debug('Debug: applyWorkspacePayload skipped', { hasConfig: !!config, hasPayload: payload !== undefined });
-      return;
+      return false;
     }
     const label = config.type || 'workspace';
     // Capture sizing ownership before loadFromPayload/loadFromFile can cross an async boundary.
@@ -780,66 +806,41 @@
         reason: 'authoritative-layout-state'
       });
     }
-    if (typeof config.loadFromPayload === 'function') {
-      try {
-        const result = config.loadFromPayload(payload, options || {});
-        if (result && typeof result.then === 'function') {
-          result
-            .then(() => {
-              if (shouldApplyPayloadSizing && (payloadSizingOwner.tabId || payloadSizingOwner.element)) {
-                Shared.graphSizing.applyPayloadSizingForType(
-                  label,
-                  payload,
-                  buildWorkspacePayloadSizingOptions(options, payloadSizingOwner, hasAuthoritativeLayoutState, `workspace-payload-${label}`)
-                );
-              } else if (shouldApplyPayloadSizing) {
-                console.debug('Debug: deferred workspace payload sizing skipped', {
-                  type: label,
-                  reason: 'missing-owner-before-async-boundary'
-                });
-              }
-            })
-            .catch(err => console.error('applyWorkspacePayload async error', { type: label, err }));
-        } else if (shouldApplyPayloadSizing) {
-          Shared.graphSizing.applyPayloadSizingForType(
-            label,
-            payload,
-            buildWorkspacePayloadSizingOptions(options, payloadSizingOwner, hasAuthoritativeLayoutState, `workspace-payload-${label}`)
-          );
-        }
-        console.debug('Debug: workspace payload applied via custom handler', { type: label });
-      } catch (err) {
-        console.error('applyWorkspacePayload custom handler error', { type: label, err });
+    const complete = (result, asyncLoad, reason) => {
+      if (result === false || options.canCommit?.() === false) return false;
+      if (shouldApplyPayloadSizing && (!asyncLoad || payloadSizingOwner.tabId || payloadSizingOwner.element)) {
+        Shared.graphSizing.applyPayloadSizingForType(label, payload,
+          buildWorkspacePayloadSizingOptions(options, payloadSizingOwner, hasAuthoritativeLayoutState, reason));
       }
-      return;
-    }
-    if (typeof config.loadFromFile === 'function') {
-      try {
-        const serialized = JSON.stringify(payload);
-        const BlobCtor = window.Blob || Blob;
-        const blob = new BlobCtor([serialized], { type: 'application/json' });
-        if (Shared.fileIO?.registerPayloadBlob) {
-          Shared.fileIO.registerPayloadBlob(blob, payload);
-        }
-        config.loadFromFile(blob, options || {});
-        if (Shared.graphSizing?.applyPayloadSizingForType && !skipManagedPayloadSizing) {
-          Shared.graphSizing.applyPayloadSizingForType(
-            label,
-            payload,
-            buildWorkspacePayloadSizingOptions(options, payloadSizingOwner, hasAuthoritativeLayoutState, `workspace-blob-${label}`)
-          );
-        }
-        console.debug('Debug: workspace payload applied via blob', { type: label, length: serialized.length });
-      } catch (err) {
-        console.error('applyWorkspacePayload error', { type: label, err });
+      return true;
+    };
+    const failed = err => {
+      console.error('applyWorkspacePayload error', { type: label, err });
+      return false;
+    };
+    try {
+      let result;
+      let reason;
+      if (typeof config.loadFromPayload === 'function') {
+        result = config.loadFromPayload(payload, options);
+        reason = 'workspace-payload-' + label;
+      } else if (typeof config.loadFromFile === 'function') {
+        const blob = new (window.Blob || Blob)([JSON.stringify(payload)], { type: 'application/json' });
+        Shared.fileIO?.registerPayloadBlob?.(blob, payload);
+        result = config.loadFromFile(blob, options);
+        reason = 'workspace-blob-' + label;
+      } else {
+        return false;
       }
-      return;
+      return result && typeof result.then === 'function'
+        ? Promise.resolve(result).then(value => complete(value, true, reason)).catch(failed)
+        : complete(result, false, reason);
+    } catch (err) {
+      return failed(err);
     }
-    console.warn('Workspace payload application unavailable', { type: label });
   };
 
   namespace.showWorkspaceForTab = function showWorkspaceForTab(params) {
-    const activationStartedAt = Date.now();
     const {
       tab,
       options = {},
@@ -848,6 +849,8 @@
       session,
       workspaceState
     } = params || {};
+    const activationErrorAtStart = tab?.activationError;
+    const hasNewActivationError = () => !!tab?.activationError && tab.activationError !== activationErrorAtStart;
     if (!tab || !tab.type) {
       namespace.showGraphSelection({ dom, workspaces, reason: 'no-type' });
       return;
@@ -864,7 +867,6 @@
     }
     const config = workspaces ? workspaces[tab.type] : null;
     const activationToken = ++moduleState.activationSequence;
-    Main.workspacePresentation?.stage(tab);
     if (!config) {
       console.warn('Unknown workspace type', { type: tab?.type });
       namespace.showGraphSelection({ dom, workspaces, reason: 'unknown-type' });
@@ -880,6 +882,12 @@
     let fallbackDrawReason = null;
     let renderCacheRestored = false;
     const cachedWorkspace = loadedWorkspaces[tab.id] || null;
+    // New owners can create their payload during hydration (e.g. Venn), but
+    // must not expose controls before the matching layout is initialized.
+    const canonicalBootstrap = tab.payload == null || (!tab.loadedFromArchive && !cachedWorkspace
+      && tab.layoutState === null && tab.layoutSignature === null);
+    Main.workspacePresentation?.stage(tab, { canonicalBootstrap });
+    const requiresLinkedSummaryAdmission = session?.hasPendingLinkedSummaryTable?.(tab) === true;
     const renderedWorkspaceByType = workspaceState?.renderedWorkspaceByType || {};
     const renderedTabForType = renderedWorkspaceByType[tab.type] || null;
     const targetPayloadSignature = tab.payloadSignature !== undefined ? tab.payloadSignature : null;
@@ -1124,8 +1132,9 @@
     // A reopened cold root stays measurable, but its unfinished controls/table
     // cannot be seen or edited before the owning graph is published.
     const coldRestore = tab.loadedFromArchive === true && !cachedWorkspace;
-    const finishPresentation = coldRestore && visibleWorkspaceElement
+    const finishPresentation = (coldRestore || canonicalBootstrap) && visibleWorkspaceElement
       ? Main.workspacePresentation?.beginActivation(tab, visibleWorkspaceElement, {
+          canonicalBootstrap,
           restoreRenderCache: canRestoreRender,
           prepared: !!prepared,
           preparedBytes: prepared?.bytes || 0,
@@ -1388,6 +1397,13 @@
         return false;
       }
     };
+    const tabShowsGraph = () => {
+      try {
+        return session?.readPanelVisibility?.(tab)?.graph !== false;
+      } catch (_err) {
+        return true;
+      }
+    };
     const canReuseWorkspaceForActivation = () => {
       const runtimeAlreadyBoundToTarget = config.perTabDomInstances !== true
         || !config.__activeRuntimeTabId
@@ -1395,7 +1411,7 @@
       const mountedTabRoot = config.perTabDomInstances === true
         ? (Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || activeWorkspaceElement || null)
         : null;
-      const mountedTabRootHasGraph = hasPublishedWorkspaceGraphContent(
+      const mountedTabRootHasGraph = !tabShowsGraph() || hasPublishedWorkspaceGraphContent(
         mountedTabRoot,
         'workspace-reuse-publication-check'
       );
@@ -1406,7 +1422,9 @@
           reason: options.reason || 'workspace-view'
         });
       }
-      return !didRuntimeRebindForActivation
+      return !tab.activationError && !requiresLinkedSummaryAdmission
+        && Shared.componentLifecycle?.canReuseOwnerDrawPublication?.(tab) !== false
+        && !didRuntimeRebindForActivation
         && runtimeAlreadyBoundToTarget
         && mountedTabRootHasGraph
         && !options.forceReload
@@ -1426,7 +1444,7 @@
         || reasonText.includes('recovery')
         || reasonText.includes('capture-cache')
         || reasonText.includes('cache-prime');
-      if (options.forceReload || captureLikeReason || config.perTabDomInstances !== true || canRestoreRender) {
+      if (tab.activationError || requiresLinkedSummaryAdmission || options.forceReload || captureLikeReason || config.perTabDomInstances !== true || canRestoreRender) {
         return false;
       }
       const currentCachedWorkspace = cachedWorkspace && cachedWorkspace.tabId === tab.id ? cachedWorkspace : null;
@@ -1449,7 +1467,7 @@
       // A newly imported tab can already contain a mounted grid and decorative
       // SVG elements without having published its graph. Only the owning
       // component can certify that the plot itself is ready for DOM reuse.
-      if (!hasPublishedWorkspaceGraphContent(root, 'workspace-live-dom-fast-path-eligibility')) {
+      if (tabShowsGraph() && !hasPublishedWorkspaceGraphContent(root, 'workspace-live-dom-fast-path-eligibility')) {
         console.debug('Debug: workspace live DOM reuse blocked: owning graph unpublished', {
           tabId: tab.id,
           type: tab.type,
@@ -1512,7 +1530,7 @@
       try {
         applyReusedWorkspaceSharedPayloadState(`${fastReason}-shared-payload`);
         if (Shared.workspaceTabs?.activateWorkspace) {
-          Shared.workspaceTabs.activateWorkspace(tab, config, {
+          const activated = Shared.workspaceTabs.activateWorkspace(tab, config, {
             reason: fastReason,
             liveDomFastPath: true,
             liveDomReuse: true,
@@ -1522,6 +1540,7 @@
             suppressResizeDraw: true,
             suppressStatsRecompute: true
           });
+          if (activated === false) throw new Error('Workspace activation hook rejected the owner.');
         }
         // Important: re-run the component's activation hook in passive mode. Reattaching
         // the stored DOM alone leaves shared layout registries and toolbar bindings stale,
@@ -1529,7 +1548,7 @@
         // suppresses any draw/autodraw work that a component activation might otherwise schedule.
         if (typeof config.activateTab === 'function') {
           try {
-            config.activateTab(tab, {
+            const activated = config.activateTab(tab, {
               tabId: tab.id,
               type: tab.type,
               componentKey: tab.type,
@@ -1541,6 +1560,7 @@
               suppressStatsRecompute: true,
               liveDomFastPath: true
             });
+            if (activated === false) throw new Error('Workspace passive activation rejected the owner.');
           } catch (err) {
             console.debug('Debug: workspace live DOM passive activation error', {
               tabId: tab.id,
@@ -1548,6 +1568,7 @@
               reason: fastReason,
               err: err?.message || String(err)
             });
+            throw err;
           }
         }
         if (Shared.componentLayout?.captureStateFor && !Shared.componentLayout.captureStateFor(tab.type, { tabId: tab.id, exact: true, reason: `${fastReason}-registry-probe` })) {
@@ -1807,448 +1828,468 @@
               ? Shared.componentLifecycle.beginRestoreTransaction(tab.type, transactionMeta)
               : () => {}));
       earlyRenderRestoreTransactionEnd = null;
-      try {
-      const canReuseWorkspace = canReuseWorkspaceForActivation();
-      let sessionRecord = null;
-      if (canReuseWorkspace) {
-        applyReusedWorkspaceSharedPayloadState(`${options.reason || 'workspace-view'}-shared-payload`);
-      }
-      if (Shared.workspaceTabs?.activateWorkspace) {
-        Shared.workspaceTabs.activateWorkspace(tab, config, {
-          reason: options.reason || 'workspace-view'
-        });
-        sessionRecord = Shared.workspaceTabs.getSessionRecord?.(tab, tab.type) || null;
-      }
-      workspaceSessionGeneration = Number(sessionRecord?.generation) || 0;
-      const sessionGeneration = workspaceSessionGeneration;
-      const drawMeta = buildWorkspaceDrawMeta(options.reason || 'workspace-view');
-      if (canRestoreRender) {
-        const postEnsureCanRestore = validateRenderCacheForRestore('post-ensure');
-        if (postEnsureCanRestore !== canRestoreRender || renderCacheValidationDeferred) {
-          canRestoreRender = postEnsureCanRestore;
-          console.debug('Debug: workspace render cache validation finalized', {
-            tabId: tab.id,
-            type: tab.type,
-            canRestoreRender,
-            validationDeferred: renderCacheValidationDeferred
-          });
-          if (!canRestoreRender) {
-            if (typeof endRestoreTransaction === 'function') {
-              endRestoreTransaction({ reason: 'render-cache-restore-validation-failed', cancelPostSuppress: true });
-            }
-            Shared.componentLifecycle?.clearPostRestoreDrawSuppression?.(tab.type, { tabId: tab.id, reason: 'render-cache-restore-validation-failed' });
-            if (Shared.componentLayout?.releaseSuppressedSchedulesFor) {
-              Shared.componentLayout.releaseSuppressedSchedulesFor(tab.type, {
-                tabId: tab.id,
-                reason: 'render-cache-restore-validation-failed'
-              });
-            }
-          }
+      const project = () => {
+        const canReuseWorkspace = canReuseWorkspaceForActivation();
+        let sessionRecord = null;
+        if (canReuseWorkspace) {
+          applyReusedWorkspaceSharedPayloadState(`${options.reason || 'workspace-view'}-shared-payload`);
         }
-      }
-      const resolveBaselineResetPayload = () => {
-        if (typeof config.createEmptyPayload === 'function') {
-          try {
-            const freshPayload = config.createEmptyPayload();
-            if (freshPayload && typeof freshPayload === 'object') {
-              console.debug('Debug: workspace baseline reset payload created from empty payload', {
-                tabId: tab.id,
-                type: tab.type,
-                reason: options.reason || 'workspace-view'
-              });
-              return cloneWorkspaceApplyValue(freshPayload, cloneFn);
-            }
-          } catch (err) {
-            console.error('workspace baseline reset createEmptyPayload error', { type: tab.type, err });
-          }
-        }
-        const ensuredDefaults = namespace.ensureDefaultPayload(session, tab.type, config);
-        if (ensuredDefaults) {
-          console.debug('Debug: workspace baseline reset payload using ensured defaults', {
-            tabId: tab.id,
-            type: tab.type,
+        if (Shared.workspaceTabs?.activateWorkspace) {
+          const activated = Shared.workspaceTabs.activateWorkspace(tab, config, {
             reason: options.reason || 'workspace-view'
           });
-          return cloneWorkspaceApplyValue(ensuredDefaults, cloneFn);
+          if (activated === false) throw new Error('Workspace activation hook rejected the owner.');
+          sessionRecord = Shared.workspaceTabs.getSessionRecord?.(tab, tab.type) || null;
         }
-        console.debug('Debug: workspace baseline reset payload unavailable', {
-          tabId: tab.id,
-          type: tab.type,
-          reason: options.reason || 'workspace-view'
-        });
-        return null;
-      };
-      if (canReuseWorkspace) {
-        loadedWorkspaces[tab.id] = {
-          tabId: tab.id,
-          type: tab.type,
-          payloadSignature: targetPayloadSignature,
-          layoutSignature: targetLayoutSignature
-        };
-        if (workspaceState) {
-          workspaceState.lastActiveGraphId = tab.id;
-          workspaceState.renderedWorkspaceByType[tab.type] = tab.id;
-        }
-        // A reusable per-tab workspace already contains the live graph DOM. Do not
-        // restore a fragment cache over it during ordinary in-session switching:
-        // component captureRenderCache() implementations move children into fragments,
-        // and consuming a cache here can blank a tab if the restored fragment is stale
-        // or if only non-plot fragments are present. Cache restore is still used in the
-        // non-reuse path, e.g. after reopening from file or when the mounted DOM is empty.
-        console.debug('Debug: workspace reuse without redraw', {
-          tabId: tab.id,
-          type: tab.type,
-          reason: options.reason || 'reuse-live-dom',
-          renderCacheAvailable: !!(renderCache && renderCache.cache),
-          renderCacheRestored: false,
-          liveDomReused: true
-        });
-        if (canRestoreRender && renderCacheIsArchiveBacked) {
-          emitRenderCacheEvent({
-            tabId: tab.id,
-            component: tab.type,
-            phase: 'hydrate',
-            outcome: 'hit',
-            reason: 'archive-backed-live-dom-reused',
-            source: 'archive',
-            cacheOwnerTabId: renderCacheOwnerTabId,
-            payloadSignature: renderPayloadSignature,
-            layoutSignature: renderLayoutSignature,
-            details: { liveDomReused: true }
-          });
-        }
-        return;
-      }
-      const defaultPayload = namespace.ensureDefaultPayload(session, tab.type, config);
-      // Capture component defaults from the pristine root before projecting the
-      // archive owner's layout. Otherwise the first reopened tab defines the
-      // defaults used by every subsequent blank tab of this component.
-      if (config.perTabDomInstances === true && activeWorkspaceElement && preparedLayoutState && Shared.componentLayout?.hydrateRootFromState) {
-        Shared.componentLayout.hydrateRootFromState(tab.type, activeWorkspaceElement, preparedLayoutState, {
-          tabId: tab.id,
-          reason: options.reason || 'workspace-view-prepare'
-        });
-        if (Shared.workspaceTabs?.stampWorkspaceScopeDeep) {
-          Shared.workspaceTabs.stampWorkspaceScopeDeep(activeWorkspaceElement, tab.id);
-        }
-      }
-      const shouldResetSharedComponentState = isSameComponentTabSwitch
-        && !options.skipApply
-        && options.skipBaselineReset !== true
-        // Per-tab DOM components either reuse their own already-loaded live DOM or run
-        // a real component init for the target root before payload restore. Applying an
-        // empty baseline payload in that path is both redundant and harmful: it briefly
-        // resets the target tab to defaults, triggers component table normalizers, and
-        // can mark the reopened file dirty before the saved payload is applied. Keep the
-        // old defensive baseline reset only for legacy singleton-DOM components.
-        && config.perTabDomInstances !== true
-        && !didRuntimeRebindForActivation;
-      if (shouldResetSharedComponentState) {
-        const baselineResetPayload = resolveBaselineResetPayload();
-        if (baselineResetPayload && guardWorkspaceMutation('baseline-reset')) {
-          namespace.applyWorkspacePayload(config, baselineResetPayload, {
-            tabId: tab.id,
-            componentKey: tab.type,
-            type: tab.type,
-            skipDraw: true,
-            skipDataLoad: true,
-            skipPayloadSizing: true,
-            reason: 'workspace-baseline-reset',
-            baselineReset: true
-          });
-          console.debug('Debug: workspace shared state baseline reset applied', {
-            tabId: tab.id,
-            type: tab.type,
-            reason: options.reason || 'workspace-view'
-          });
-        }
-      } else if (isSameComponentTabSwitch && !options.skipApply) {
-        console.debug('Debug: workspace baseline reset skipped', {
-          tabId: tab.id,
-          type: tab.type,
-          reason: 'same-component-reset-not-required'
-        });
-      }
-      if (!options.skipApply) {
-        const sourcePayload = tab.payload ? (prepared?.payload || tab.payload) : defaultPayload;
-        let payload = tab.payload
-          ? mergeWorkspaceApplyPayloadWithDefaults(sourcePayload, defaultPayload, cloneFn, null, !!prepared)
-          : cloneWorkspaceApplyValue(defaultPayload, cloneFn);
-        if (!payload && typeof config.createEmptyPayload === 'function') {
-          try {
-            const emptyPayload = config.createEmptyPayload();
-            if (!moduleState.workspaceDefaults[tab.type]) {
-              cacheWorkspaceDefaultPayload(tab.type, emptyPayload, cloneFn);
-            }
-            payload = cloneFn?.(emptyPayload) || emptyPayload;
-            console.debug('Debug: workspace payload rebuilt from empty template', { tabId: tab.id, type: tab.type });
-          } catch (err) {
-            console.error('workspace payload empty rebuild error', { type: tab.type, err });
-          }
-        }
-        if (Shared.workspaceTabs?.applySharedPayloadState) {
-          Shared.workspaceTabs.applySharedPayloadState(tab, tab.type, payload, config, {
-            reason: options.reason || 'workspace-view'
-          });
-        }
-        if (guardWorkspaceMutation('apply-payload')) {
-          namespace.applyWorkspacePayload(config, payload, {
-            skipDraw: deferInitialDraw,
-            skipInitialDraw: deferInitialDraw,
-            restoreRenderCache: canRestoreRender,
-            skipPayloadSizing: canRestoreRender || !!tab.layoutState,
-            authoritativeLayoutState: !!tab.layoutState,
-            layoutStatePresent: !!tab.layoutState,
-            suppressAutoDraw: deferInitialDraw,
-            suppressResizeDraw: deferInitialDraw,
-            suppressStatsRecompute: deferInitialDraw,
-            passiveControls: deferInitialDraw,
-            // Some persisted preferences distinguish absent from explicit defaults.
-            // Expose the source config only during this owner-scoped hydration.
-            unmergedConfig: sourcePayload?.config || payload?.config || {},
-            ...drawMeta
-          });
-        }
-        // Payload hydration may reset component projections to archive/default values.
-        // Runtime state is the live owner after hydration, so apply it again at the
-        // owner boundary before layout/cache projection can capture the reset mirror.
-        if (guardWorkspaceMutation('apply-runtime-after-payload')
-          && Shared.workspaceTabs?.applyRuntimeState) {
-          Shared.workspaceTabs.applyRuntimeState(tab, tab.type, config, {
-            ...drawMeta,
-            tabId: tab.id,
-            type: tab.type,
-            reason: `${options.reason || 'workspace-view'}:apply-runtime-after-payload`,
-            passiveControls: deferInitialDraw,
-            suppressDraw: deferInitialDraw,
-            suppressAutoDraw: deferInitialDraw,
-            suppressResizeDraw: deferInitialDraw,
-            suppressStatsRecompute: deferInitialDraw,
-            preservePayloadState: true
-          });
-        }
-      }
-      if (typeof config.applyLayoutState === 'function') {
-        let defaultLayout = moduleState.workspaceLayoutDefaults[tab.type] || null;
-        if (!defaultLayout && typeof config.getDefaultLayoutState === 'function') {
-          try {
-            defaultLayout = config.getDefaultLayoutState({ tabId: tab.id });
-            if (defaultLayout) {
-              cacheWorkspaceDefaultLayout(tab.type, defaultLayout, cloneFn);
-            }
-          } catch (err) {
-            console.error('workspace layout default fallback error', { type: tab.type, err });
-          }
-        }
-        const hasAuthoritativeLayoutState = !!tab.layoutState;
-        let layoutSource = hasAuthoritativeLayoutState
-          ? cloneFn?.(tab.layoutState)
-          : (defaultLayout ? cloneFn?.(defaultLayout) : null);
-        if (Shared.componentLayout?.withTabLayoutOverrides) {
-          layoutSource = Shared.componentLayout.withTabLayoutOverrides(layoutSource, tab);
-        }
-        if (Shared.graphSizing?.mergePayloadSizingIntoLayout) {
-          if (hasAuthoritativeLayoutState) {
-            console.debug('Debug: workspace layout graph sizing merge skipped', {
+        workspaceSessionGeneration = Number(sessionRecord?.generation) || 0;
+        const sessionGeneration = workspaceSessionGeneration;
+        const drawMeta = buildWorkspaceDrawMeta(options.reason || 'workspace-view');
+        if (canRestoreRender) {
+          const postEnsureCanRestore = validateRenderCacheForRestore('post-ensure');
+          if (postEnsureCanRestore !== canRestoreRender || renderCacheValidationDeferred) {
+            canRestoreRender = postEnsureCanRestore;
+            console.debug('Debug: workspace render cache validation finalized', {
               tabId: tab.id,
               type: tab.type,
-              reason: 'authoritative-layout-state'
+              canRestoreRender,
+              validationDeferred: renderCacheValidationDeferred
             });
-          } else {
-            try {
-              layoutSource = Shared.graphSizing.mergePayloadSizingIntoLayout(layoutSource, tab.payload, {
-                context: `workspace-layout-${tab.type}`
-              });
-            } catch (err) {
-              console.error('workspace layout graph sizing merge error', { tabId: tab.id, type: tab.type, err });
+            if (!canRestoreRender) {
+              if (typeof endRestoreTransaction === 'function') {
+                endRestoreTransaction({ reason: 'render-cache-restore-validation-failed', cancelPostSuppress: true });
+              }
+              Shared.componentLifecycle?.clearPostRestoreDrawSuppression?.(tab.type, { tabId: tab.id, reason: 'render-cache-restore-validation-failed' });
+              if (Shared.componentLayout?.releaseSuppressedSchedulesFor) {
+                Shared.componentLayout.releaseSuppressedSchedulesFor(tab.type, {
+                  tabId: tab.id,
+                  reason: 'render-cache-restore-validation-failed'
+                });
+              }
             }
           }
         }
-        const applied = guardWorkspaceMutation('apply-layout')
-          ? config.applyLayoutState(layoutSource, {
+        const resolveBaselineResetPayload = () => {
+          if (typeof config.createEmptyPayload === 'function') {
+            try {
+              const freshPayload = config.createEmptyPayload();
+              if (freshPayload && typeof freshPayload === 'object') {
+                console.debug('Debug: workspace baseline reset payload created from empty payload', {
+                  tabId: tab.id,
+                  type: tab.type,
+                  reason: options.reason || 'workspace-view'
+                });
+                return cloneWorkspaceApplyValue(freshPayload, cloneFn);
+              }
+            } catch (err) {
+              console.error('workspace baseline reset createEmptyPayload error', { type: tab.type, err });
+            }
+          }
+          const ensuredDefaults = namespace.ensureDefaultPayload(session, tab.type, config);
+          if (ensuredDefaults) {
+            console.debug('Debug: workspace baseline reset payload using ensured defaults', {
               tabId: tab.id,
-              reason: options.reason || 'workspace-view',
-              resetStyles: true,
-              resetDataset: true,
-              skipSchedule: deferInitialDraw,
+              type: tab.type,
+              reason: options.reason || 'workspace-view'
+            });
+            return cloneWorkspaceApplyValue(ensuredDefaults, cloneFn);
+          }
+          console.debug('Debug: workspace baseline reset payload unavailable', {
+            tabId: tab.id,
+            type: tab.type,
+            reason: options.reason || 'workspace-view'
+          });
+          return null;
+        };
+        if (canReuseWorkspace) {
+          loadedWorkspaces[tab.id] = {
+            tabId: tab.id,
+            type: tab.type,
+            payloadSignature: targetPayloadSignature,
+            layoutSignature: targetLayoutSignature
+          };
+          if (workspaceState) {
+            workspaceState.lastActiveGraphId = tab.id;
+            workspaceState.renderedWorkspaceByType[tab.type] = tab.id;
+          }
+          // A reusable per-tab workspace already contains the live graph DOM. Do not
+          // restore a fragment cache over it during ordinary in-session switching:
+          // component captureRenderCache() implementations move children into fragments,
+          // and consuming a cache here can blank a tab if the restored fragment is stale
+          // or if only non-plot fragments are present. Cache restore is still used in the
+          // non-reuse path, e.g. after reopening from file or when the mounted DOM is empty.
+          console.debug('Debug: workspace reuse without redraw', {
+            tabId: tab.id,
+            type: tab.type,
+            reason: options.reason || 'reuse-live-dom',
+            renderCacheAvailable: !!(renderCache && renderCache.cache),
+            renderCacheRestored: false,
+            liveDomReused: true
+          });
+          if (canRestoreRender && renderCacheIsArchiveBacked) {
+            emitRenderCacheEvent({
+              tabId: tab.id,
+              component: tab.type,
+              phase: 'hydrate',
+              outcome: 'hit',
+              reason: 'archive-backed-live-dom-reused',
+              source: 'archive',
+              cacheOwnerTabId: renderCacheOwnerTabId,
+              payloadSignature: renderPayloadSignature,
+              layoutSignature: renderLayoutSignature,
+              details: { liveDomReused: true }
+            });
+          }
+          return;
+        }
+        const defaultPayload = namespace.ensureDefaultPayload(session, tab.type, config);
+        // Capture component defaults from the pristine root before projecting the
+        // archive owner's layout. Otherwise the first reopened tab defines the
+        // defaults used by every subsequent blank tab of this component.
+        if (config.perTabDomInstances === true && activeWorkspaceElement && preparedLayoutState && Shared.componentLayout?.hydrateRootFromState) {
+          Shared.componentLayout.hydrateRootFromState(tab.type, activeWorkspaceElement, preparedLayoutState, {
+            tabId: tab.id,
+            reason: options.reason || 'workspace-view-prepare'
+          });
+          if (Shared.workspaceTabs?.stampWorkspaceScopeDeep) {
+            Shared.workspaceTabs.stampWorkspaceScopeDeep(activeWorkspaceElement, tab.id);
+          }
+        }
+        const shouldResetSharedComponentState = isSameComponentTabSwitch
+          && !options.skipApply
+          && options.skipBaselineReset !== true
+          // Per-tab DOM components either reuse their own already-loaded live DOM or run
+          // a real component init for the target root before payload restore. Applying an
+          // empty baseline payload in that path is both redundant and harmful: it briefly
+          // resets the target tab to defaults, triggers component table normalizers, and
+          // can mark the reopened file dirty before the saved payload is applied. Keep the
+          // old defensive baseline reset only for legacy singleton-DOM components.
+          && config.perTabDomInstances !== true
+          && !didRuntimeRebindForActivation;
+        const completeProjection = () => {
+          if (!options.skipApply) {
+            // Payload hydration may reset component projections to archive/default values.
+            // Runtime state is the live owner after hydration, so apply it again at the
+            // owner boundary before layout/cache projection can capture the reset mirror.
+            if (guardWorkspaceMutation('apply-runtime-after-payload')
+              && Shared.workspaceTabs?.applyRuntimeState) {
+              Shared.workspaceTabs.applyRuntimeState(tab, tab.type, config, {
+                ...drawMeta,
+                tabId: tab.id,
+                type: tab.type,
+                reason: `${options.reason || 'workspace-view'}:apply-runtime-after-payload`,
+                passiveControls: deferInitialDraw,
+                suppressDraw: deferInitialDraw,
+                suppressAutoDraw: deferInitialDraw,
+                suppressResizeDraw: deferInitialDraw,
+                suppressStatsRecompute: deferInitialDraw,
+                preservePayloadState: true
+              });
+            }
+          }
+          if (typeof config.applyLayoutState === 'function') {
+            let defaultLayout = moduleState.workspaceLayoutDefaults[tab.type] || null;
+            if (!defaultLayout && typeof config.getDefaultLayoutState === 'function') {
+              try {
+                defaultLayout = config.getDefaultLayoutState({ tabId: tab.id });
+                if (defaultLayout) {
+                  cacheWorkspaceDefaultLayout(tab.type, defaultLayout, cloneFn);
+                }
+              } catch (err) {
+                console.error('workspace layout default fallback error', { type: tab.type, err });
+              }
+            }
+            const hasAuthoritativeLayoutState = !!tab.layoutState;
+            let layoutSource = hasAuthoritativeLayoutState
+              ? cloneFn?.(tab.layoutState)
+              : (defaultLayout ? cloneFn?.(defaultLayout) : null);
+            if (Shared.componentLayout?.withTabLayoutOverrides) {
+              layoutSource = Shared.componentLayout.withTabLayoutOverrides(layoutSource, tab);
+            }
+            if (Shared.graphSizing?.mergePayloadSizingIntoLayout) {
+              if (hasAuthoritativeLayoutState) {
+                console.debug('Debug: workspace layout graph sizing merge skipped', {
+                  tabId: tab.id,
+                  type: tab.type,
+                  reason: 'authoritative-layout-state'
+                });
+              } else {
+                try {
+                  layoutSource = Shared.graphSizing.mergePayloadSizingIntoLayout(layoutSource, tab.payload, {
+                    context: `workspace-layout-${tab.type}`
+                  });
+                } catch (err) {
+                  console.error('workspace layout graph sizing merge error', { tabId: tab.id, type: tab.type, err });
+                }
+              }
+            }
+            const applied = guardWorkspaceMutation('apply-layout')
+              ? config.applyLayoutState(layoutSource, {
+                  tabId: tab.id,
+                  reason: options.reason || 'workspace-view',
+                  resetStyles: true,
+                  resetDataset: true,
+                  skipSchedule: deferInitialDraw,
+                  suppressAutoDraw: deferInitialDraw,
+                  suppressResizeDraw: deferInitialDraw,
+                  suppressStatsRecompute: deferInitialDraw,
+                  passiveControls: deferInitialDraw,
+                  ...drawMeta
+                })
+              : false;
+            console.debug('Debug: workspace layout applied', {
+              tabId: tab.id,
+              type: tab.type,
+              hasState: !!layoutSource,
+              applied
+            });
+          }
+          let restored = false;
+          if (canRestoreRender) {
+            try {
+              const restoreCachePayload = typeof session?.cloneRenderCacheForRestore === 'function'
+                ? (session.cloneRenderCacheForRestore(renderCache.cache) || renderCache.cache)
+                : renderCache.cache;
+              restored = guardWorkspaceMutation('restore-render-cache') && !!config.restoreRenderCache(restoreCachePayload, {
+                tab,
+                tabId: tab.id,
+                type: tab.type,
+                payload: tab.payload || null,
+                payloadSignature: targetPayloadSignature,
+                layoutSignature: targetLayoutSignature,
+                suppressDraw: canRestoreRender,
+                suppressAutoDraw: canRestoreRender,
+                suppressResizeDraw: canRestoreRender,
+                suppressStatsRecompute: canRestoreRender,
+                passiveControls: canRestoreRender,
+                reason: canRestoreRender ? 'workspace-render-cache-restore' : (options.reason || 'workspace-view'),
+                sessionGeneration
+              });
+              if (restored && config.perTabDomInstances === true) {
+                const restoredRoot = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || activeWorkspaceElement || null;
+                const graphReady = hasPublishedWorkspaceGraphContent(
+                  restoredRoot,
+                  'workspace-render-cache-post-restore-validation'
+                );
+                if (!graphReady) {
+                  console.warn('workspace render cache restore produced invalid graph; falling back to draw', {
+                    tabId: tab.id,
+                    type: tab.type,
+                    reason: options.reason || 'workspace-view'
+                  });
+                  emitRenderCacheEvent({
+                    tabId: tab.id,
+                    component: tab.type,
+                    phase: 'visual-validation',
+                    outcome: 'rejected',
+                    reason: 'published-frame-empty',
+                    source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
+                    cacheOwnerTabId: renderCacheOwnerTabId,
+                    payloadSignature: renderPayloadSignature,
+                    layoutSignature: renderLayoutSignature
+                  });
+                  restored = false;
+                }
+              }
+              if(restored && cartesianCacheProvenance){
+                const restoredRoot = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || activeWorkspaceElement || null;
+                const restoredSvgBox = restoredRoot?.querySelector?.('.svgbox') || null;
+                const cartesianRehydrated = !!(restoredSvgBox
+                  && Shared.cartesianLayout?.rehydratePublishedLayout?.(restoredSvgBox, restoredRoot, {
+                    tabId: tab.id,
+                    component: tab.type,
+                    generation: sessionGeneration,
+                    payloadSignature: targetPayloadSignature,
+                    layoutSignature: targetLayoutSignature,
+                    canCommit: () => guardWorkspaceMutation('rehydrate-cartesian-layout')
+                  }));
+                const componentGeometryRehydrated = !cartesianRehydrated
+                  ? false
+                  : (typeof config.rehydrateCartesianLayoutState !== 'function'
+                    ? true
+                    : guardWorkspaceMutation('rehydrate-component-cartesian-state')
+                      && config.rehydrateCartesianLayoutState({
+                        tab,
+                        tabId: tab.id,
+                        type: tab.type,
+                        root: restoredRoot,
+                        svgBox: restoredSvgBox,
+                        cartesianPlan: restoredSvgBox?.__cartesianLayoutPlan || null,
+                        reason: 'workspace-cartesian-layout-rehydrate',
+                        sessionGeneration
+                      }) !== false);
+                if(!cartesianRehydrated || !componentGeometryRehydrated){
+                  console.warn('workspace render cache Cartesian publication rejected; falling back to draw', {
+                    tabId: tab.id,
+                    type: tab.type,
+                    publicationGeneration: cartesianCacheProvenance.publicationGeneration || null,
+                    cartesianRehydrated,
+                    componentGeometryRehydrated
+                  });
+                  emitRenderCacheEvent({
+                    tabId: tab.id,
+                    component: tab.type,
+                    phase: 'cartesian-layout-rehydrate',
+                    outcome: 'rejected',
+                    reason: 'cartesian-publication-rehydrate-failed',
+                    source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
+                    cacheOwnerTabId: renderCacheOwnerTabId,
+                    payloadSignature: renderPayloadSignature,
+                    layoutSignature: renderLayoutSignature
+                  });
+                  restored = false;
+                }
+              }
+              if (restored) {
+                if (renderCacheIsArchiveBacked && typeof session?.promoteArchiveRenderCacheToRuntime === 'function') {
+                  session.promoteArchiveRenderCacheToRuntime(tab, renderCache, { reason: 'render-cache-restored' });
+                } else if (renderCacheIsArchiveBacked && typeof session?.clearTabArchiveRenderCache === 'function') {
+                  session.clearTabArchiveRenderCache(tab, { reason: 'render-cache-restored' });
+                } else if (typeof session?.clearTabRenderCache === 'function') {
+                  // Keep the runtime cache after a successful restore so a future activation can
+                  // reuse it if the live DOM has been discarded. It is pruned by the normal cache
+                  // budget rather than consumed immediately.
+                  console.debug('Debug: workspace runtime render cache retained after restore', { tabId: tab.id, type: tab.type, reason: 'render-cache-restored' });
+                }
+              }
+            } catch (err) {
+              console.error('workspace render cache restore error', { type: tab.type, err });
+              setWorkspaceActivationError(tab, { reason: 'render-cache-restore-error', err });
+              restored = false;
+            }
+          }
+          if (!restored) {
+            if (canRestoreRender && renderCacheIsArchiveBacked && typeof session?.clearTabArchiveRenderCache === 'function') {
+              session.clearTabArchiveRenderCache(tab, { reason: 'render-cache-restore-fallback' });
+            }
+            if (canRestoreRender && typeof session?.clearTabRenderCache === 'function') {
+              session.clearTabRenderCache(tab, { reason: 'render-cache-restore-fallback' });
+            }
+            // Hydration must settle before the single payload redraw starts.
+            fallbackDrawReason = drawMeta.reason || options.reason || 'workspace-view';
+          } else {
+            renderCacheRestored = true;
+            Shared.componentLifecycle?.acceptRestoredOwnerDrawPublication?.(tab);
+            Shared.componentLifecycle?.emitLifecycleEvent?.({ componentKey: tab.type, tabId: tab.id, action: renderCacheIsArchiveBacked ? 'saved-render-cache-restored' : 'runtime-render-cache-restored', reason: 'workspace-render-cache-restored' });
+            emitRenderCacheEvent({
+              tabId: tab.id,
+              component: tab.type,
+              phase: 'hydrate',
+              outcome: 'hit',
+              reason: 'workspace-render-cache-restored',
+              source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
+              cacheOwnerTabId: renderCacheOwnerTabId,
+              payloadSignature: renderPayloadSignature,
+              layoutSignature: renderLayoutSignature
+            });
+            console.debug('Debug: workspace render cache restored', { tabId: tab.id, type: tab.type });
+          }
+          if (Shared.componentLayout?.syncTabStateToControlsFor) {
+            Shared.componentLayout.syncTabStateToControlsFor(tab.type, {
+              tabId: tab.id,
+              reason: options.reason || 'workspace-view'
+            });
+          }
+          if (workspaceState) {
+            workspaceState.lastActiveGraphId = tab.id;
+            workspaceState.renderedWorkspaceByType[tab.type] = tab.id;
+          }
+          // Apply persisted workspace UI state (toolbar sub-page + per-component table
+          // scroll/selection). The session helper isolates each leg behind try/catch so a
+          // flaky component cannot block the rest of the activation path.
+          if (tab.uiState && typeof session?.applyWorkspaceUiState === 'function') {
+            session.applyWorkspaceUiState(tab, { reason: options.reason || 'workspace-view' });
+          }
+          if (!hasNewActivationError()) {
+            clearWorkspaceActivationError(tab, { reason: options.reason || 'workspace-displayed' });
+          }
+          console.debug('Debug: workspace state projected', {
+            tabId: tab.id,
+            type: tab.type,
+            activationError: tab.activationError?.reason || null
+          });
+          return true;
+        };
+        const loadPayload = () => {
+          if (!options.skipApply) {
+            const sourcePayload = tab.payload ? (prepared?.payload || tab.payload) : defaultPayload;
+            let payload = tab.payload
+              ? mergeWorkspaceApplyPayloadWithDefaults(sourcePayload, defaultPayload, cloneFn, tab.type, '', !!prepared)
+              : cloneWorkspaceApplyValue(defaultPayload, cloneFn);
+            if (!payload && typeof config.createEmptyPayload === 'function') {
+              try {
+                const emptyPayload = config.createEmptyPayload();
+                if (!moduleState.workspaceDefaults[tab.type]) {
+                  cacheWorkspaceDefaultPayload(tab.type, emptyPayload, cloneFn);
+                }
+                payload = cloneFn?.(emptyPayload) || emptyPayload;
+                console.debug('Debug: workspace payload rebuilt from empty template', { tabId: tab.id, type: tab.type });
+              } catch (err) {
+                console.error('workspace payload empty rebuild error', { type: tab.type, err });
+              }
+            }
+            if (Shared.workspaceTabs?.applySharedPayloadState) {
+              Shared.workspaceTabs.applySharedPayloadState(tab, tab.type, payload, config, {
+                reason: options.reason || 'workspace-view'
+              });
+            }
+            if (!guardWorkspaceMutation('apply-payload')) return false;
+            return namespace.applyWorkspacePayload(config, payload, {
+              skipDraw: deferInitialDraw,
+              skipInitialDraw: deferInitialDraw,
+              restoreRenderCache: canRestoreRender,
+              skipPayloadSizing: canRestoreRender || !!tab.layoutState,
+              authoritativeLayoutState: !!tab.layoutState,
+              layoutStatePresent: !!tab.layoutState,
               suppressAutoDraw: deferInitialDraw,
               suppressResizeDraw: deferInitialDraw,
               suppressStatsRecompute: deferInitialDraw,
               passiveControls: deferInitialDraw,
-              ...drawMeta
-            })
-          : false;
-        console.debug('Debug: workspace layout applied', {
-          tabId: tab.id,
-          type: tab.type,
-          hasState: !!layoutSource,
-          applied
-        });
-      }
-      let restored = false;
-      if (canRestoreRender) {
-        try {
-          const restoreCachePayload = typeof session?.cloneRenderCacheForRestore === 'function'
-            ? (session.cloneRenderCacheForRestore(renderCache.cache) || renderCache.cache)
-            : renderCache.cache;
-          restored = guardWorkspaceMutation('restore-render-cache') && !!config.restoreRenderCache(restoreCachePayload, {
-            tab,
-            tabId: tab.id,
-            type: tab.type,
-            payload: tab.payload || null,
-            payloadSignature: targetPayloadSignature,
-            layoutSignature: targetLayoutSignature,
-            suppressDraw: canRestoreRender,
-            suppressAutoDraw: canRestoreRender,
-            suppressResizeDraw: canRestoreRender,
-            suppressStatsRecompute: canRestoreRender,
-            passiveControls: canRestoreRender,
-            reason: canRestoreRender ? 'workspace-render-cache-restore' : (options.reason || 'workspace-view'),
-            sessionGeneration
-          });
-          if (restored && config.perTabDomInstances === true) {
-            const restoredRoot = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || activeWorkspaceElement || null;
-            const graphReady = hasPublishedWorkspaceGraphContent(
-              restoredRoot,
-              'workspace-render-cache-post-restore-validation'
-            );
-            if (!graphReady) {
-              console.warn('workspace render cache restore produced invalid graph; falling back to draw', {
+              // Some persisted preferences distinguish absent from explicit defaults.
+              // Expose the source config only during this owner-scoped hydration.
+              unmergedConfig: sourcePayload?.config || payload?.config || {},
+              ...drawMeta,
+              canCommit: () => isWorkspaceActivationCurrent('payload-loader-completion')
+            });
+          }
+          return true;
+        };
+        const resetBaseline = () => {
+          if (shouldResetSharedComponentState) {
+            const baselineResetPayload = resolveBaselineResetPayload();
+            if (baselineResetPayload && guardWorkspaceMutation('baseline-reset')) {
+              return namespace.applyWorkspacePayload(config, baselineResetPayload, {
                 tabId: tab.id,
+                componentKey: tab.type,
                 type: tab.type,
-                reason: options.reason || 'workspace-view'
+                skipDraw: true,
+                skipDataLoad: true,
+                skipPayloadSizing: true,
+                reason: 'workspace-baseline-reset',
+                baselineReset: true,
+                canCommit: () => isWorkspaceActivationCurrent('baseline-loader-completion')
               });
-              emitRenderCacheEvent({
-                tabId: tab.id,
-                component: tab.type,
-                phase: 'visual-validation',
-                outcome: 'rejected',
-                reason: 'published-frame-empty',
-                source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
-                cacheOwnerTabId: renderCacheOwnerTabId,
-                payloadSignature: renderPayloadSignature,
-                layoutSignature: renderLayoutSignature
-              });
-              restored = false;
+
             }
+          } else if (isSameComponentTabSwitch && !options.skipApply) {
+            console.debug('Debug: workspace baseline reset skipped', {
+              tabId: tab.id,
+              type: tab.type,
+              reason: 'same-component-reset-not-required'
+            });
           }
-          if(restored && cartesianCacheProvenance){
-            const restoredRoot = Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type) || activeWorkspaceElement || null;
-            const restoredSvgBox = restoredRoot?.querySelector?.('.svgbox') || null;
-            const cartesianRehydrated = !!(restoredSvgBox
-              && Shared.cartesianLayout?.rehydratePublishedLayout?.(restoredSvgBox, restoredRoot, {
-                tabId: tab.id,
-                component: tab.type,
-                generation: sessionGeneration,
-                payloadSignature: targetPayloadSignature,
-                layoutSignature: targetLayoutSignature,
-                canCommit: () => guardWorkspaceMutation('rehydrate-cartesian-layout')
-              }));
-            const componentGeometryRehydrated = !cartesianRehydrated
-              ? false
-              : (typeof config.rehydrateCartesianLayoutState !== 'function'
-                ? true
-                : guardWorkspaceMutation('rehydrate-component-cartesian-state')
-                  && config.rehydrateCartesianLayoutState({
-                    tab,
-                    tabId: tab.id,
-                    type: tab.type,
-                    root: restoredRoot,
-                    svgBox: restoredSvgBox,
-                    cartesianPlan: restoredSvgBox?.__cartesianLayoutPlan || null,
-                    reason: 'workspace-cartesian-layout-rehydrate',
-                    sessionGeneration
-                  }) !== false);
-            if(!cartesianRehydrated || !componentGeometryRehydrated){
-              console.warn('workspace render cache Cartesian publication rejected; falling back to draw', {
-                tabId: tab.id,
-                type: tab.type,
-                publicationGeneration: cartesianCacheProvenance.publicationGeneration || null,
-                cartesianRehydrated,
-                componentGeometryRehydrated
-              });
-              emitRenderCacheEvent({
-                tabId: tab.id,
-                component: tab.type,
-                phase: 'cartesian-layout-rehydrate',
-                outcome: 'rejected',
-                reason: 'cartesian-publication-rehydrate-failed',
-                source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
-                cacheOwnerTabId: renderCacheOwnerTabId,
-                payloadSignature: renderPayloadSignature,
-                layoutSignature: renderLayoutSignature
-              });
-              restored = false;
-            }
-          }
-          if (restored) {
-            if (renderCacheIsArchiveBacked && typeof session?.promoteArchiveRenderCacheToRuntime === 'function') {
-              session.promoteArchiveRenderCacheToRuntime(tab, renderCache, { reason: 'render-cache-restored' });
-            } else if (renderCacheIsArchiveBacked && typeof session?.clearTabArchiveRenderCache === 'function') {
-              session.clearTabArchiveRenderCache(tab, { reason: 'render-cache-restored' });
-            } else if (typeof session?.clearTabRenderCache === 'function') {
-              // Keep the runtime cache after a successful restore so a future activation can
-              // reuse it if the live DOM has been discarded. It is pruned by the normal cache
-              // budget rather than consumed immediately.
-              console.debug('Debug: workspace runtime render cache retained after restore', { tabId: tab.id, type: tab.type, reason: 'render-cache-restored' });
-            }
-          }
-        } catch (err) {
-          console.error('workspace render cache restore error', { type: tab.type, err });
-          setWorkspaceActivationError(tab, { reason: 'render-cache-restore-error', err });
-          restored = false;
-        }
-      }
-      if (!restored) {
-        if (canRestoreRender && renderCacheIsArchiveBacked && typeof session?.clearTabArchiveRenderCache === 'function') {
-          session.clearTabArchiveRenderCache(tab, { reason: 'render-cache-restore-fallback' });
-        }
-        if (canRestoreRender && typeof session?.clearTabRenderCache === 'function') {
-          session.clearTabRenderCache(tab, { reason: 'render-cache-restore-fallback' });
-        }
-        // Hydration must settle before the single payload redraw starts.
-        fallbackDrawReason = drawMeta.reason || options.reason || 'workspace-view';
-      } else {
-        renderCacheRestored = true;
-        Shared.componentLifecycle?.emitLifecycleEvent?.({ componentKey: tab.type, tabId: tab.id, action: renderCacheIsArchiveBacked ? 'saved-render-cache-restored' : 'runtime-render-cache-restored', reason: 'workspace-render-cache-restored' });
-        emitRenderCacheEvent({
-          tabId: tab.id,
-          component: tab.type,
-          phase: 'hydrate',
-          outcome: 'hit',
-          reason: 'workspace-render-cache-restored',
-          source: renderCacheIsArchiveBacked ? 'archive' : 'runtime',
-          cacheOwnerTabId: renderCacheOwnerTabId,
-          payloadSignature: renderPayloadSignature,
-          layoutSignature: renderLayoutSignature
-        });
-        console.debug('Debug: workspace render cache restored', { tabId: tab.id, type: tab.type });
-      }
-      if (Shared.componentLayout?.syncTabStateToControlsFor) {
-        Shared.componentLayout.syncTabStateToControlsFor(tab.type, {
-          tabId: tab.id,
-          reason: options.reason || 'workspace-view'
-        });
-      }
-      if (workspaceState) {
-        workspaceState.lastActiveGraphId = tab.id;
-        workspaceState.renderedWorkspaceByType[tab.type] = tab.id;
-      }
-      // Apply persisted workspace UI state (toolbar sub-page + per-component table
-      // scroll/selection). The session helper isolates each leg behind try/catch so a
-      // flaky component cannot block the rest of the activation path.
-      if (tab.uiState && typeof session?.applyWorkspaceUiState === 'function') {
-        session.applyWorkspaceUiState(tab, { reason: options.reason || 'workspace-view' });
-      }
-      if (!(tab.activationError && Number(tab.activationError.at) >= activationStartedAt)) {
-        clearWorkspaceActivationError(tab, { reason: options.reason || 'workspace-displayed' });
-      }
-      console.debug('Debug: workspace state projected', {
-        tabId: tab.id,
-        type: tab.type,
-        activationError: tab.activationError?.reason || null
-      });
-      } finally {
+          return true;
+        };
+        const accept = (result, stage, next) => {
+          const proceed = value => {
+            if (!isWorkspaceActivationCurrent(stage)) return false;
+            if (value === false) throw new Error('Workspace ' + stage + ' rejected the owner payload.');
+            return next();
+          };
+          return result && typeof result.then === 'function' ? Promise.resolve(result).then(proceed) : proceed(result);
+        };
+        return accept(resetBaseline(), 'baseline-reset', () => accept(loadPayload(), 'payload-hydration', completeProjection));
+      };
+      const release = () => {
         if (fallbackDrawReason) {
           deferredRestoreTransactionEnd = endRestoreTransaction;
         } else {
@@ -2257,7 +2298,12 @@
             cancelPostSuppress: true
           });
         }
-      }
+      };
+      let result;
+      try { result = project(); } catch (err) { release(); throw err; }
+      if (result && typeof result.then === 'function') return result.finally(release);
+      release();
+      return result;
     };
 
     const resolveMountedWorkspaceRoot = () => Shared.workspaceTabs?.getMountedRoot?.(tab, tab.type)
@@ -2271,6 +2317,10 @@
     };
 
     const tabRequiresPublishedGraph = () => {
+      // A hidden Graph region is not a projection target. Activation proves the
+      // interactive table and owner controls without requesting or requiring a
+      // painted figure; showing Graph resumes ordinary publication.
+      if (!tabShowsGraph()) return false;
       if (typeof config?.hasRenderablePayload === 'function') {
         try {
           return !!config.hasRenderablePayload(tab?.payload || null, {
@@ -2405,6 +2455,36 @@
     };
 
 
+    // Graph-off activation requires the owner's interactive table and mounted
+    // projection instead of a painted figure. It never requests a fallback draw.
+    const isWorkspaceReadyWithoutGraph = reason => {
+      const root = resolveMountedWorkspaceRoot();
+      if (!root?.isConnected || root.hidden) return false;
+      let renderable = false;
+      if (typeof config?.hasRenderablePayload === 'function') {
+        try {
+          renderable = !!config.hasRenderablePayload(tab?.payload || null, {
+            tab,
+            tabId: tab?.id || null,
+            type: tab?.type || null,
+            reason: reason || 'workspace-hidden-graph-ready'
+          });
+        } catch (_err) {
+          renderable = false;
+        }
+      }
+      if (renderable) {
+        const table = Shared.hot?.getOwnedTable?.(tab) || null;
+        if (!table || table.__destroyed) return false;
+      }
+      return true;
+    };
+    const ensureWorkspaceReadyAfterRestore = reason => {
+      if (tabShowsGraph()) return ensureWorkspaceGraphPublishedAfterRestore(reason);
+      if (!isWorkspaceActivationCurrent('workspace-hidden-graph-ready')) return Promise.resolve(false);
+      return Promise.resolve(isWorkspaceReadyWithoutGraph(reason));
+    };
+
     const finishWorkspaceActivation = () => {
       if (!isWorkspaceActivationCurrent('workspace-activation-finish-start')) {
         return cancelStaleWorkspaceActivation('stale-workspace-activation');
@@ -2416,6 +2496,12 @@
         if (result === false || tab.activationError) {
           finishPresentation?.('This workspace could not be restored. Switch tabs to try again.');
           return false;
+        }
+        // A newly hydrated blank workspace is an ordinary editable owner.
+        // Install its canonical endpoint before certifying activation or
+        // releasing the interaction barrier. Never recapture an existing owner.
+        if (canonicalBootstrap && session.initializeCanonicalWorkspace(tab) !== true) {
+          return failActivation(new Error('Workspace canonical initialization refused.'));
         }
         // This record certifies a completed activation, never an intermediate
         // payload projection awaiting an asynchronous graph publication.
@@ -2446,7 +2532,7 @@
               cancelPostSuppress: true
             });
             deferredRestoreTransactionEnd = null;
-            return ensureWorkspaceGraphPublishedAfterRestore(originReason);
+            return ensureWorkspaceReadyAfterRestore(originReason);
           })
           .then(publishPresentation);
       }
@@ -2457,8 +2543,33 @@
       // not by snapshot-idle state. Snapshot readiness may legitimately remain false
       // while owner-scoped layout or statistics work is queued, and waiting for it
       // here can deadlock the document-open transaction behind its own restore gate.
-      return ensureWorkspaceGraphPublishedAfterRestore('workspace-activation-finish')
+      return ensureWorkspaceReadyAfterRestore('workspace-activation-finish')
         .then(publishPresentation);
+    };
+
+    const failActivation = err => {
+      if (!isWorkspaceActivationCurrent('workspace-hydration-error')) {
+        return cancelStaleWorkspaceActivation('stale-workspace-activation');
+      }
+      delete loadedWorkspaces[tab.id];
+      setWorkspaceActivationError(tab, { reason: 'workspace-hydration-failed', err });
+      earlyRenderRestoreTransactionEnd?.({ reason: 'workspace-hydration-failed', cancelPostSuppress: true });
+      deferredRestoreTransactionEnd?.({ reason: 'workspace-hydration-failed', cancelPostSuppress: true });
+      earlyRenderRestoreTransactionEnd = deferredRestoreTransactionEnd = null;
+      finishPresentation?.('This workspace could not be restored. Switch tabs to try again.');
+      return false;
+    };
+    const applyAndFinish = () => {
+      const finish = result => result === false
+        ? cancelStaleWorkspaceActivation('stale-workspace-activation')
+        : finishWorkspaceActivation();
+      try {
+        if (hasNewActivationError() && tab.activationError.reason !== 'live-dom-fast-path-empty-graph') {
+          return failActivation(new Error(tab.activationError.message));
+        }
+        const result = applyWorkspaceState();
+        return result && typeof result.then === 'function' ? result.then(finish, failActivation) : finish(result);
+      } catch (err) { return failActivation(err); }
     };
 
     const activateWorkspace = () => {
@@ -2469,111 +2580,74 @@
         cancelStaleWorkspaceActivation('workspace-source-changed-during-ensure');
         return namespace.showWorkspaceForTab(params);
       }
-      if (applyLiveDomFastPath('pre-ensure-live-dom-fast-path')) {
-        return finishWorkspaceActivation();
-      }
+      try {
+        if (applyLiveDomFastPath('pre-ensure-live-dom-fast-path')) return finishWorkspaceActivation();
+      } catch (err) { return failActivation(err); }
 
       beginEarlyRenderRestoreTransaction();
 
-      let ensurePromise = null;
-      if (!alreadyInitialized) {
-        if (typeof config.ensure === 'function') {
-          try {
-            const ensureResult = config.ensure(buildWorkspaceEnsureOptions(options.reason || 'workspace-ensure'));
-            if (ensureResult && typeof ensureResult.then === 'function') {
-              ensurePromise = workspacePromiseWithTimeout(ensureResult, WORKSPACE_ENSURE_TIMEOUT_MS, {
-                label: 'workspace-ensure',
-                tabId: tab.id,
-                type: tab.type
-              }).then(outcome => {
-                if (!isWorkspaceActivationCurrent('workspace-ensure-async-complete')) {
-                  cancelStaleWorkspaceActivation('stale-workspace-activation');
-                  return;
-                }
-                if (outcome?.timedOut) {
-                  setWorkspaceActivationError(tab, {
-                    reason: 'workspace-ensure-timeout',
-                    message: `Workspace ensure timed out after ${WORKSPACE_ENSURE_TIMEOUT_MS} ms.`
-                  });
-                  return;
-                }
-                markInitialized('tab-activation');
-                bindPerTabRootIfNeeded('tab-activation-async');
-                console.debug('Debug: workspace ensure resolved (async)', { tabId: tab.id, type: tab.type });
-              }).catch(err => {
-                console.error('workspace ensure async error', { type: tab.type, err });
-                if (isWorkspaceActivationCurrent('workspace-ensure-async-error')) {
-                  setWorkspaceActivationError(tab, { reason: 'workspace-ensure-async-error', err });
-                } else {
-                  cancelStaleWorkspaceActivation('stale-workspace-activation');
-                }
-              });
-            } else {
-              markInitialized('tab-activation');
-              bindPerTabRootIfNeeded('tab-activation');
-              console.debug('Debug: workspace ensure invoked', { tabId: tab.id, type: tab.type });
-            }
-          } catch (err) {
-            console.error('workspace ensure error', { type: tab.type, err });
-            setWorkspaceActivationError(tab, { reason: 'workspace-ensure-error', err });
-          }
-        } else {
-          markInitialized('no-ensure-handler');
-          console.debug('Debug: workspace ensure unavailable', { tabId: tab.id, type: tab.type });
-        }
-      } else {
-        console.debug('Debug: workspace ensure skipped (cached)', { tabId: tab.id, type: tab.type });
-        if (bindPerTabRootIfNeeded('cached-workspace-bind')) {
-          // The tab-specific root has just been initialized.
-        } else if (typeof config.ensure === 'function') {
-          try {
-            const maybePromise = config.ensure(buildWorkspaceEnsureOptions(options.reason || 'workspace-ensure-cached'));
-            if (maybePromise && typeof maybePromise.then === 'function') {
-              ensurePromise = workspacePromiseWithTimeout(maybePromise, WORKSPACE_ENSURE_TIMEOUT_MS, {
-                label: 'workspace-ensure-cached',
-                tabId: tab.id,
-                type: tab.type
-              }).then(outcome => {
-                if (!isWorkspaceActivationCurrent('workspace-ensure-cached-async-complete')) {
-                  cancelStaleWorkspaceActivation('stale-workspace-activation');
-                  return;
-                }
-                if (outcome?.timedOut) {
-                  setWorkspaceActivationError(tab, {
-                    reason: 'workspace-ensure-cached-timeout',
-                    message: `Cached workspace ensure timed out after ${WORKSPACE_ENSURE_TIMEOUT_MS} ms.`
-                  });
-                }
-              }).catch(err => {
-                console.error('workspace ensure async error', { type: tab.type, err });
-              });
-            }
-          } catch (err) {
-            console.error('workspace ensure error', { type: tab.type, err });
-            setWorkspaceActivationError(tab, { reason: 'workspace-ensure-error', err });
-          }
+      if (requiresLinkedSummaryAdmission) {
+        try {
+          session.admitLinkedSummaryTable(tab);
+        } catch (err) {
+          // Failed source admission must not certify the old editor under the
+          // new payload signature, or proceed into readers of that editor.
+          delete loadedWorkspaces[tab.id];
+          setWorkspaceActivationError(tab, { reason: 'workspace-source-admission-failed', err });
+          earlyRenderRestoreTransactionEnd?.({ reason: 'workspace-source-admission-failed', cancelPostSuppress: true });
+          earlyRenderRestoreTransactionEnd = null;
+          finishPresentation?.('This workspace could not be restored. Switch tabs to try again.');
+          return false;
         }
       }
 
-      if (ensurePromise && typeof ensurePromise.then === 'function') {
-        const applyAfterEnsure = () => {
-          if (!isWorkspaceActivationCurrent('workspace-apply-after-ensure')) {
-            return cancelStaleWorkspaceActivation('stale-workspace-activation');
+      const afterEnsure = value => {
+        if (!isWorkspaceActivationCurrent('workspace-apply-after-ensure')) {
+          return cancelStaleWorkspaceActivation('stale-workspace-activation');
+        }
+        if (value === false || value === null) {
+          return failActivation(new Error('Workspace initialization refused.'));
+        }
+        if (activationSourceKeys.some((key, index) => tab[key] !== activationSource[index])) {
+          // Owner work can finish while its bundle loads. Restart from its
+          // latest canonical checkpoint, never the older prepared payload.
+          cancelStaleWorkspaceActivation('workspace-source-changed-during-ensure');
+          return namespace.showWorkspaceForTab(params);
+        }
+        if (!alreadyInitialized) {
+          if (typeof config.ensure === 'function') {
+            bindPerTabRootIfNeeded('tab-activation');
           }
-          if (activationSourceKeys.some((key, index) => tab[key] !== activationSource[index])) {
-            // Owner work can finish while its bundle loads. Restart from the latest
-            // canonical checkpoint instead of projecting an earlier prepared copy.
-            cancelStaleWorkspaceActivation('workspace-source-changed-during-ensure');
-            return namespace.showWorkspaceForTab(params);
-          }
-          applyWorkspaceState();
-          return finishWorkspaceActivation();
-        };
-        return ensurePromise.then(applyAfterEnsure, applyAfterEnsure);
-      }
+          if (hasNewActivationError()) return failActivation(new Error(tab.activationError.message));
+          markInitialized(typeof config.ensure === 'function' ? 'tab-activation' : 'no-ensure-handler');
+        }
+        return applyAndFinish();
+      };
 
-      applyWorkspaceState();
-      return finishWorkspaceActivation();
+      try {
+        if (alreadyInitialized && bindPerTabRootIfNeeded('cached-workspace-bind')) {
+          return applyAndFinish();
+        }
+        if (hasNewActivationError() && tab.activationError.reason !== 'live-dom-fast-path-empty-graph') {
+          return failActivation(new Error(tab.activationError.message));
+        }
+        if (typeof config.ensure !== 'function') return afterEnsure(undefined);
+        const label = alreadyInitialized ? 'workspace-ensure-cached' : 'workspace-ensure';
+        const result = config.ensure(buildWorkspaceEnsureOptions(options.reason || label));
+        if (result && typeof result.then === 'function') {
+          return workspacePromiseWithTimeout(result, WORKSPACE_ENSURE_TIMEOUT_MS, {
+            label, tabId: tab.id, type: tab.type
+          }).then(outcome => {
+            if (outcome.timedOut) {
+              return failActivation(new Error(`Workspace ensure timed out after ${WORKSPACE_ENSURE_TIMEOUT_MS} ms.`));
+            }
+            return afterEnsure(outcome.value);
+          }).catch(failActivation);
+        }
+        return afterEnsure(result);
+      } catch (err) {
+        return failActivation(err);
+      }
     };
     return Main.workspacePresentation
       ? Main.workspacePresentation.run(tab, activateWorkspace)

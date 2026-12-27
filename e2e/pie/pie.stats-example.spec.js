@@ -5,6 +5,7 @@ const {
 } = require('../helpers/workspaceDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { saveWorkspaceArchive, openWorkspaceArchive } = require('../helpers/archiveDriver');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 
 test('Pie biomedical example calculates its two-cohort comparison', async ({ page }) => {
   await installLocalCdnOverrides(page);
@@ -87,34 +88,53 @@ test('Pie one-column data calculates against equal proportions', async ({ page }
 });
 
 
-test('Pie Calculate uses current included observations and clears failed results from owner state', async ({ page }) => {
+test('Pie Calculate uses current included observations and clears failed results from owner state', async ({ page }, testInfo) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'pie', pageId: 'piePage' }, { first: true });
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     const pie = window.Components.pie;
     const payload = pie.createEmptyPayload();
     payload.data = [['Category', 'Observed'], ['A', 10], ['B', 20], ['C', 30]];
-    pie.loadFromPayload(payload);
+    const tab = Main.session.getActiveTab();
+    Main.session.assignTabPayload(tab, payload, { reason: 'pie-stats-live-fixture' });
+    await pie.loadFromPayload(payload, { tabId: tab.id });
   });
+  await waitForComponentOwnerReady(page, 'pie', { requireMountedRoot: true, requirePublished: true, requireIdle: true });
   await expect(page.locator('#pieValueColumn')).toHaveValue('1');
+  await expect(page.locator('#pieComputeStats')).toBeEnabled();
 
   // Deliberately do not wait for the graph's scheduled redraw after the edit.
   // The statistical calculation must read current HOT data, not the previous draw's model.
-  await page.evaluate(() => {
+  const immediate = await page.evaluate(() => {
     const tabId = window.Main.session.getActiveTab().id;
     const hot = window.Components.pie.__testHooks.getSession(tabId).managers.hot;
-    hot.setDataAtCell(1, 1, 50, 'pie-stats-live-edit-test');
-    document.getElementById('pieComputeStats').click();
+    hot.setDataAtCell(1, 1, 50, 'edit');
+    if (Number(hot.getDataAtCell(1, 1)) !== 50) throw new Error('Current observation edit was not admitted');
+    const button = document.getElementById('pieComputeStats');
+    if (button.disabled) throw new Error('Calculate became disabled immediately after the observation edit');
+    button.click();
+    const session = Components.pie.__testHooks.getSession(tabId);
+    return { text: document.getElementById('pieStatsResults').textContent, lastRunSignature: session.state.stats.lastRunSignature, model: session.results.statsPanelModel.resultsModel };
   });
-  await expect(page.locator('#pieStatsResults')).toContainText('14.0000');
+  await testInfo.attach('immediate-calculation',{body:JSON.stringify(immediate,null,2),contentType:'application/json'});
+  try {
+    await expect(page.locator('#pieStatsResults')).toContainText('14.0000');
+  } finally {
+    const settled = await page.evaluate(()=>{
+      const owner=Components.pie.__testHooks.getSession(Main.session.getActiveTab().id);
+      return {text:document.getElementById('pieStatsResults').textContent,lastRunSignature:owner.state.stats.lastRunSignature,model:owner.results.statsPanelModel.resultsModel};
+    });
+    await testInfo.attach('settled-calculation',{body:JSON.stringify(settled,null,2),contentType:'application/json'});
+  }
 
   // A failed recalculation must not leave the old computed report in durable
   // session state, where it could reappear after switching tabs or reopening.
   await page.evaluate(() => {
     const tabId = window.Main.session.getActiveTab().id;
     const hot = window.Components.pie.__testHooks.getSession(tabId).managers.hot;
-    hot.setDataAtCell([[1, 1, 0], [2, 1, 0], [3, 1, 0]], 'pie-stats-invalid-edit-test');
+    hot.setDataAtCell([[1, 1, 0], [2, 1, 0], [3, 1, 0]], 'edit');
+    if ([1, 2, 3].some(row => Number(hot.getDataAtCell(row, 1)) !== 0)) throw new Error('Zero observation edits were not admitted');
     document.getElementById('pieComputeStats').click();
   });
   await expect(page.locator('#pieStatsResults')).toContainText('Observed total must be greater than zero');

@@ -24,15 +24,12 @@
   }
 
   function assertRecoveryInteractionAvailable(context, policy, stage) {
-    if (policy?.snapshotKind !== 'recovery') {
-      return;
-    }
     const Shared = context?.Shared || window.Shared;
-    if (Shared?.plot3d?.hasActiveRotationGesture?.() !== true) {
-      return;
-    }
-    const error = new Error('Recovery checkpoint deferred while a 3D rotation gesture is active.');
+    const blocker = Main.snapshotPolicy?.getAutomaticSnapshotBlocker(policy?.snapshotKind, Shared);
+    if (!blocker) return;
+    const error = new Error(`Automatic checkpoint deferred: ${blocker}.`);
     error.code = RECOVERY_INTERACTION_ACTIVE_CODE;
+    error.reason = blocker;
     error.stage = stage || 'checkpoint';
     throw error;
   }
@@ -512,7 +509,8 @@
     const cachedLayoutSignature = envelope.layoutSignature ?? tab?.renderCacheLayoutSignature ?? null;
     const provenanceValid = window.Shared?.renderCacheSchema?.matches?.(envelope.cache, {
       tabId,
-      component: expectedComponentType
+      component: expectedComponentType,
+      payload: tab.payload
     }, {
       // Archived caches are reusable only when they were captured under the
       // current restore contract. Older caches remain safe to open through the
@@ -539,7 +537,7 @@
     const sourceChanged = !!source && (tab.linkedDatasetProjectionPending === true
       || tab.linkedDatasetRevision !== source.revision);
     const projection = source && tab.dataBindings?.[0]
-      ? window.Shared.linkedDatasets.projectBinding(tab.payload, tab.dataBindings[0], source)
+      ? session.readLinkedOwnerProjection(tab, source)
       : { payload: tab.payload, binding: tab.dataBindings?.[0] };
     const dataBindings = (tab.dataBindings || []).map((binding, index) => index === 0 ? projection.binding : binding);
     if (!source) session?.projectLinkedDatasetTab?.(tab);
@@ -549,8 +547,7 @@
     // persistence has already captured and normalized live payload/layout state.
     // Re-enriching layout here creates a second, archive-only geometry commit after
     // the render cache was captured and invalidates otherwise exact provenance.
-    const capturedPayload = source ? window.Shared.linkedDatasets.projectPayload(projection.payload, source.cells,
-      { stale: sourceChanged, binding: dataBindings[0] }) : tab.payload;
+    const capturedPayload = projection.payload;
     const payload = deferArchiveNormalization
       ? (capturedPayload || null)
       : cloneWithSession(session, capturedPayload || null);
@@ -611,10 +608,15 @@
     }
 
     const archiveRenderCache = cacheSnapshot?.cache || null;
-    const hasUsablePreview = typeof context?.previews?.hasUsableStoredPreview === 'function'
+    // A hidden Graph owner contributes no preview to the snapshot. Skip the
+    // missing-preview regeneration as well; the boundary stays at the owner.
+    const previewAllowed = typeof context?.previews?.mayShowTabPreview === 'function'
+      ? context.previews.mayShowTabPreview(tab)
+      : true;
+    const hasUsablePreview = previewAllowed && (typeof context?.previews?.hasUsableStoredPreview === 'function'
       ? context.previews.hasUsableStoredPreview(tab)
-      : !!(tab.previewMarkup && String(tab.previewMarkup).trim());
-    if (!hasUsablePreview && archiveRenderCache && config && context?.previews?.updateTabPreviewFromWorkspace) {
+      : !!(tab.previewMarkup && String(tab.previewMarkup).trim()));
+    if (previewAllowed && !hasUsablePreview && archiveRenderCache && config && context?.previews?.updateTabPreviewFromWorkspace) {
       const previousRenderCache = tab.renderCache || null;
       const previousRenderCacheSignature = tab.renderCacheSignature || null;
       const previousRenderCacheLayoutSignature = tab.renderCacheLayoutSignature || null;
@@ -662,19 +664,20 @@
       linkGroupId: tab.linkGroupId || null,
       dataBindings: cloneWithSession(session, dataBindings),
       linkedSourceData: source?.cells || null,
+      linkedSourceRevision: source?.revision ?? null,
       linkedSourceRows: source ? { ids: source.rowIds, nextId: source.nextRowId } : null,
       linkedSourceColumns: source ? { ids: source.columnIds, nextId: source.nextColumnId } : null,
       linkedSourceSchema: source?.schema || null,
       matrixSignatures: archiveMatrixSignatures,
       payload: archivePayloadForSignature,
       layout: archiveLayoutForSignature,
-      previewMarkup: !sourceChanged && typeof tab.previewMarkup === 'string'
+      previewMarkup: previewAllowed && !sourceChanged && typeof tab.previewMarkup === 'string'
         ? (deferArchiveNormalization ? tab.previewMarkup : rehomeArchiveString(session, tab.previewMarkup, tab.id))
         : null,
-      previewSignature: sourceChanged ? null : tab.previewSignature || null,
-      previewMeta: sourceChanged ? null : deferArchiveNormalization
+      previewSignature: previewAllowed && !sourceChanged ? tab.previewSignature || null : null,
+      previewMeta: previewAllowed && !sourceChanged ? (deferArchiveNormalization
         ? (tab.previewMeta || null)
-        : rehomeArchiveValue(session, tab.previewMeta || null, tab.id),
+        : rehomeArchiveValue(session, tab.previewMeta || null, tab.id)) : null,
       archiveRenderCache: archiveRenderCache && typeof archiveRenderCache === 'object'
         ? rehomeArchiveValue(session, archiveRenderCache, tab.id)
         : null,
@@ -1058,7 +1061,9 @@
       const existingSnapshot = existingCheckpoint?.snapshot || null;
       const existingTabs = Array.isArray(existingSnapshot?.tabs) ? existingSnapshot.tabs : [];
       existingTabCount = existingTabs.length;
-      const incomingTabs = Array.isArray(sessionPayload.tabs) ? sessionPayload.tabs : [];
+      const incoming = Array.isArray(sessionPayload.tabs) ? sessionPayload.tabs : [];
+      const incomingTabs = incoming.some(tab => tab?.datasetId || tab?.payload?.sourceAxes)
+        ? window.Shared.linkedDatasets.namespaceArchiveSources(existingTabs, incoming) : incoming;
       if (archiveSourceDocuments.length && typeof prismDocuments?.namespaceArchiveForAppend === 'function') {
         const namespaced = prismDocuments.namespaceArchiveForAppend({
           documents: archiveSourceDocuments,
@@ -1086,6 +1091,7 @@
           linkedSourceData: tab?.linkedSourceData || null,
           linkedSourceRows: tab?.linkedSourceRows || null,
           linkedSourceColumns: tab?.linkedSourceColumns || null,
+          linkedSourceRevision: tab?.linkedSourceRevision ?? null,
           linkedSourceSchema: tab?.linkedSourceSchema || null,
           payload: cloneWithSession(session, tab?.payload || null),
           layout: cloneWithSession(session, tab?.layout || null),
@@ -1102,11 +1108,9 @@
             : null
         });
       });
-      // An archive can be appended more than once. Rehome its workspace-owned
-      // dataset and visual-group identities so unrelated documents never link.
-      const existingDatasetIds = new Set(existingTabs.map(tab => tab.datasetId).filter(Boolean));
+      // Scientific source identities were resolved together above. Visual
+      // groups have their own namespace and cannot join unrelated documents.
       const existingGroupIds = new Set(existingTabs.map(tab => tab.linkGroupId).filter(Boolean));
-      const incomingDatasetMap = new Map();
       const incomingGroupMap = new Map();
       const uniqueAppendId = () => {
         if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -1121,20 +1125,18 @@
         return next;
       };
       incomingTabs.forEach(tab => {
-        const remappedDatasetId = namespaceIncomingId(tab.datasetId, existingDatasetIds, incomingDatasetMap);
         const remappedGroupId = namespaceIncomingId(tab.linkGroupId, existingGroupIds, incomingGroupMap);
         mergedTabs.push({
           title: tab?.title || 'Workspace',
           type: tab?.type || tab?.payload?.type || null,
           archiveRuntimeTabId: tab?.archiveRuntimeTabId || tab?.runtimeTabId || null,
-          datasetId: remappedDatasetId,
+          datasetId: tab.datasetId || null,
           linkGroupId: remappedGroupId,
-          dataBindings: remappedDatasetId ? (tab.dataBindings || []).map(binding => ({
-            ...cloneWithSession(session, binding), datasetId: remappedDatasetId
-          })) : [],
+          dataBindings: tab.datasetId ? cloneWithSession(session, tab.dataBindings || []) : [],
           linkedSourceData: tab?.linkedSourceData || null,
           linkedSourceRows: tab?.linkedSourceRows || null,
           linkedSourceColumns: tab?.linkedSourceColumns || null,
+          linkedSourceRevision: tab?.linkedSourceRevision ?? null,
           linkedSourceSchema: tab?.linkedSourceSchema || null,
           payload: cloneWithSession(session, tab?.payload || null),
           layout: cloneWithSession(session, tab?.layout || null),
@@ -1401,6 +1403,9 @@
       try {
         await prepareCheckpoint();
       } catch (err) {
+        if (err?.code === RECOVERY_INTERACTION_ACTIVE_CODE) {
+          return { status: 'skipped', reason: err.reason };
+        }
         if (err?.code === 'GRAPHITIX_SNAPSHOT_NOT_READY') {
           return { status: 'skipped', reason: 'snapshot-not-ready' };
         }

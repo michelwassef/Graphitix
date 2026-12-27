@@ -30,6 +30,41 @@ describe('Venn cancelled draw ownership', () => {
     await flush();
   });
 
+  test('Venn direct refresh invalidates derived analysis without a new user revision', async () => {
+    const venn = window.Components.venn;
+    const shared = window.Shared;
+    const tab = window.Main.session.getActiveTab();
+    const session = venn.__testHooks.getSession(tab.id);
+    const state = venn.__testHooks.state;
+    expect(venn && session && state.ui.inputs).toBeTruthy();
+
+    state.ui.inputs.A.value = 'BRCA1\nATM\nBAP1';
+    state.ui.inputs.B.value = 'BRCA1\nBAP1\nRING1B';
+    state.ui.inputs.C.value = '';
+    state.analysis.lastDrawMode = 'lists';
+    state.ui.syncTableFromInputs?.({ refresh: true, scheduleDraw: false, scheduleSpecies: false });
+    const baselineCursor = shared.componentLifecycle.getLifecycleEventCursor();
+    const initialRevision = tab.userRevision;
+    const writes = [];
+    const api = window.Main.session;
+    const originalUpdate = api.updateTabPayload;
+    const mutation = jest.spyOn(api, 'updateTabPayload').mockImplementation((target, updater, meta) => {
+      const before = target.userRevision;
+      const result = originalUpdate(target, updater, meta);
+      if(target === tab && target.userRevision !== before) writes.push({ reason: meta?.reason, origin: meta?.origin,
+        before, after: target.userRevision });
+      return result;
+    });
+    try {
+      expect(await venn.refreshDiagram({ tabId: tab.id, reason: 'venn-cancelled-draw-baseline' })).toBe(true);
+    } finally { mutation.mockRestore(); }
+    expect({ revision: tab.userRevision, writes }).toEqual({ revision: initialRevision, writes: [] });
+    const baseline = await shared.componentLifecycle.waitForLifecycleEvent({ componentKey: 'venn', tabId: tab.id,
+      action: 'draw-settled', afterCursor: baselineCursor, predicate: event => event.reason === 'venn-cancelled-draw-baseline' });
+    expect(baseline.details.publication).toMatchObject({ current: true, accepted: true });
+
+  });
+
   test('a cancelled draw cannot clear a newer queued request for its owner', async () => {
     const venn = window.Components.venn;
     const shared = window.Shared;
@@ -107,6 +142,8 @@ describe('Venn cancelled draw ownership', () => {
       const settledEvent = await settled;
 
       expect(settledEvent.phase).toBe('cancelled');
+      expect(settledEvent.details.publication.accepted).toBe(false);
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tab)).toBe(false);
       expect(session.state.drawPending).toBe(true);
       expect(session.timers.pendingDrawOptions.reason).toBe('venn-cancelled-draw-newer');
     } finally {
@@ -215,6 +252,8 @@ describe('Venn cancelled draw ownership', () => {
       const settledEvent = await settled;
 
       expect(settledEvent.phase).toBe('cancelled');
+      expect(settledEvent.details.publication).toMatchObject({ current: false, accepted: false });
+      expect(shared.componentLifecycle.canReuseOwnerDrawPublication(tabA)).toBe(false);
       expect(sessionB.state.drawPending).toBe(true);
       expect(sessionB.timers.pendingDrawOptions.reason).toBe('venn-removed-draw-pending-b');
       expect(venn.__boundTabId).toBe(tabB.id);

@@ -86,4 +86,40 @@ describe('graph archive render cache serialization', () => {
     expect(session.consumeArchiveRenderCache(tab, { reason: 'owner-mismatch-test' })).toBeNull();
     expect(tab.archiveRenderCache).toBe(serialized);
   });
+
+  test('round trips owner-scoped vector capabilities and rejects incomplete scene records', () => {
+    const session = window.Main.session;
+    const schema = window.Shared.renderCacheSchema;
+    const make = (id, x) => {
+      const fragment = document.createDocumentFragment();
+      const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      fragment.appendChild(layer);
+      const data = {mode:'indexed',cxValues:new Float64Array([x]),cyValues:new Float64Array([4]),
+        buckets:new Map([['diamond',{shape:'diamond',fill:'#123456',stroke:'#000000',fixedSize:true,
+          radius:3,strokeWidth:1,fillOpacity:1,strokeOpacity:1,indices:[0]}]])};
+      expect(schema.attachSceneCapability(layer,'markers','marker-vector-geometry',data)).toBe(true);
+      const serialized = session.serializeRenderCacheForArchive({plot:{fragment,count:1},
+        __graphitixRenderCache:schema.createMetadata({component:'scatter',tabId:id,complete:true})});
+      return {data,serialized};
+    };
+    const a=make('owner-a',2), b=make('owner-b',9);
+    const consume = (id, serialized) => session.consumeArchiveRenderCache({id,type:'scatter',
+      payloadSignature:'payload',layoutSignature:'layout',archiveRenderCache:serialized,
+      archiveRenderCacheSignature:'payload',archiveRenderCacheLayoutSignature:'layout'},{reason:'test'});
+    for(const [id,fixture] of [['owner-a',a],['owner-b',b]]){
+      const restored=consume(id,fixture.serialized);
+      const fragment=restored.cache.plot.fragment;
+      const data=schema.readSceneCapability(fragment.firstElementChild,'marker-vector-geometry');
+      expect(data).toEqual(fixture.data);
+      expect(data).not.toBe(fixture.data);
+      const copy=fragment.cloneNode(true);
+      expect(schema.copySceneCapabilities(fragment,copy)).toBe(true);
+      expect(schema.readSceneCapability(copy.firstElementChild,'marker-vector-geometry')).toEqual(fixture.data);
+      expect(schema.hydrateSceneCapabilities(fragment.cloneNode(true),[])).toBe(false);
+      const records=schema.collectSceneCapabilities(fragment);
+      expect(schema.hydrateSceneCapabilities(fragment.cloneNode(true),[...records,...records])).toBe(false);
+      expect(schema.hydrateSceneCapabilities(fragment.cloneNode(true),[{...records[0],version:99}])).toBe(false);
+    }
+    expect(consume('owner-b',a.serialized)).toBeNull();
+  });
 });

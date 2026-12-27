@@ -147,6 +147,30 @@ describe('fontControls tab-scoped style isolation', () => {
     expect(text.getAttribute('fill')).toBe('#cc0000');
   });
 
+  test('wrapped label inline styles follow canonical source offsets across omitted break whitespace', () => {
+    const fontControls = window.Shared.fontControls;
+    const text = createSvgText('');
+    text.dataset.fontPreserveStructure = 'children';
+    text.dataset.fontStructureSource = 'Mean  reaction time';
+    for(const [value,start] of [['Mean',0],['reaction time',6]]){
+      const line=document.createElementNS(NS,'tspan');
+      line.dataset.fontStructurePart='line';
+      line.dataset.fontStructureText=value;
+      line.dataset.fontStructureStart=String(start);
+      line.textContent=value;
+      text.appendChild(line);
+    }
+    setActiveTab('tab-box-1');
+    fontControls.markText(text,{scopeId:'line',role:'legend',key:'legend-0'});
+    fontControls.importScopeStyles('line',{'legend-0':{inlineSegments:[{start:6,end:14,style:{fontWeight:'700'}}]}},{prune:true});
+    expect(text.children[0].children).toHaveLength(0);
+    expect(text.children[1].querySelector('tspan').textContent).toBe('reaction');
+    expect(text.children[1].querySelector('tspan').getAttribute('font-weight')).toBe('700');
+    fontControls.importScopeStyles('line',{'legend-0':{fontSize:'18px'}},{prune:true});
+    expect(Array.from(text.children).map(line=>line.textContent)).toEqual(['Mean','reaction time']);
+    expect(text.children[1].children).toHaveLength(0);
+  });
+
   test('a collection color broadcast changes paint without flattening multiline text', () => {
     const fontControls = window.Shared?.fontControls;
     const makeMultiline = values => {
@@ -225,7 +249,7 @@ describe('fontControls tab-scoped style isolation', () => {
     color.value = '#123456';
     color.dispatchEvent(new Event('input', { bubbles: true }));
 
-    expect(window.Shared.undoManager.undo()).toBe(true);
+    expect(window.Shared.undoManager.undo({tabId:'tab-box-1'})).toBe(true);
     expect(first.getAttribute('fill')).toBeNull();
     expect(second.getAttribute('fill')).toBeNull();
     expect(Array.from(first.children).map(node => node.textContent)).toEqual(['First result', 'Second result']);
@@ -233,7 +257,7 @@ describe('fontControls tab-scoped style isolation', () => {
     expect(first.children).toHaveLength(2);
     expect(second.children).toHaveLength(2);
 
-    expect(window.Shared.undoManager.redo()).toBe(true);
+    expect(window.Shared.undoManager.redo({tabId:'tab-box-1'})).toBe(true);
     expect(first.getAttribute('fill')).toBe('#123456');
     expect(second.getAttribute('fill')).toBe('#123456');
     expect(first.children).toHaveLength(2);
@@ -337,7 +361,7 @@ describe('fontControls tab-scoped style isolation', () => {
     expect(title.getAttribute('font-size')).toBe('16pt');
     expect(axis.getAttribute('font-size')).toBe('16pt');
 
-    expect(window.Shared.undoManager.undo()).toBe(true);
+    expect(window.Shared.undoManager.undo({tabId:'tab-box-1'})).toBe(true);
     expect(title.getAttribute('font-size')).toBe('18px');
     expect(axis.getAttribute('font-size')).toBe('12px');
     expect(title.getAttribute('font-family')).toBe('Georgia');
@@ -371,10 +395,10 @@ describe('fontControls tab-scoped style isolation', () => {
       .toEqual([[expectedLeftEdge, 'start'], [expectedLeftEdge, 'start']]);
     expect(fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' }).graphTitle.textAlign).toBe('left');
 
-    expect(window.Shared.undoManager.undo()).toBe(true);
+    expect(window.Shared.undoManager.undo({tabId:'tab-box-1'})).toBe(true);
     expect(title.dataset.titleTextAlign).toBe('center');
     expect(title.getAttribute('text-anchor')).toBe('middle');
-    expect(window.Shared.undoManager.redo()).toBe(true);
+    expect(window.Shared.undoManager.redo({tabId:'tab-box-1'})).toBe(true);
     expect(fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' }).graphTitle.textAlign).toBe('left');
   });
 
@@ -418,14 +442,14 @@ describe('fontControls tab-scoped style isolation', () => {
     expect(axisTitle.dataset.titleTextAlign).toBe('left');
     expect(tick.getAttribute('text-anchor')).toBe('middle');
 
-    expect(window.Shared.undoManager.undo()).toBe(true);
+    expect(window.Shared.undoManager.undo({tabId:'tab-box-1'})).toBe(true);
     styles = fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' });
     expect(styles.__graph__).toBeUndefined();
     expect(styles.graphTitle.textAlign).toBe('right');
     expect(graphTitle.dataset.titleTextAlign).toBe('right');
     expect(axisTitle.dataset.titleTextAlign).toBe('center');
 
-    expect(window.Shared.undoManager.redo()).toBe(true);
+    expect(window.Shared.undoManager.redo({tabId:'tab-box-1'})).toBe(true);
     styles = fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' });
     expect(styles.__graph__.textAlign).toBe('left');
     expect(styles.graphTitle).toBeUndefined();
@@ -469,6 +493,36 @@ describe('fontControls tab-scoped style isolation', () => {
     const exported = fontControls.exportScopeStyles('box', { tabId: 'tab-box-1' });
     expect(exported?.__labels__?.fontSize).toBe('16pt');
     expect(exported?.['pointLabel:a']?.fontSize).toBeUndefined();
+  });
+
+  test('legend collection history owns dormant occurrences without replaying unrelated styles', () => {
+    require('../../js/shared/linkedDatasets.js');
+    require('../../js/shared/datasetPresentation.js');
+    const model = window.Shared.datasetPresentation.legendOccurrences;
+    const fontControls = window.Shared.fontControls;
+    const manager = window.Shared.undoManager;
+    const key = role => model.fontKey(model.key({datasetId:JSON.stringify(['xy-source-dataset-v1','source','raw',[role]])}));
+    const visible = key(1), dormant = key(2);
+    const tabId = 'tab-box-1';
+    const node = createSvgText('Visible legend');
+    fontControls.markText(node,{scopeId:'box',role:'legend',collection:'legend',key:visible,tabId});
+    const before = {[visible]:{fontFamily:'Georgia'},[dormant]:{fontFamily:'Verdana'}};
+    fontControls.importScopeStyles('box',before,{tabId,prune:true});
+    fontControls.openForElement(node,{scopeId:'box',key:visible,tabId});
+    setToolbarScope('legend');
+    setToolbarFontFamily('Arial');
+    const read=()=>fontControls.exportScopeStyles('box',{tabId});
+    const after=read();
+    expect(after.__legend__.fontFamily).toBe('Arial');
+    expect(after[visible]).toBeUndefined();
+    expect(after[dormant]).toBeUndefined();
+    fontControls.importScopeStyles('box',{graphTitle:{fontFamily:'Courier New'}},{tabId,prune:false});
+    expect(manager.undo({tabId})).toBe(true);
+    expect(read()).toEqual({...before,graphTitle:{fontFamily:'Courier New'}});
+    expect(manager.redo({tabId})).toBe(true);
+    expect(read()).toEqual({...after,graphTitle:{fontFamily:'Courier New'}});
+    expect(manager.discardOwnerTopology(tabId)).toBe(1);
+    expect(manager.undo({tabId})).toBe(false);
   });
 
   test('named collections expose a dynamic bulk scope and remain tab-isolated', () => {

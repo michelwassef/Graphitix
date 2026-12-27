@@ -117,4 +117,13 @@ describe('chartStyle.formatScientific', () => {
     expect(formatter(5.5)).toBe('5.5');
     expect(formatter(0)).toBe('0');
   });
+
+  test.each([
+    [Number.MIN_VALUE, '4.94×10⁻³²⁴'],
+    [-Number.MIN_VALUE, '−4.94×10⁻³²⁴'],
+    [2 * Number.MIN_VALUE, '9.88×10⁻³²⁴'],
+    [1e-320, '10⁻³²⁰']
+  ])('formats finite subnormal %s without underflowing its decimal scale', (value, expected) => {
+    expect(window.Shared.chartStyle.formatScientific(value)).toBe(expected);
+  });
 });

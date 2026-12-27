@@ -358,10 +358,35 @@
     return tabs.find(candidate => candidate?.id === tab.id) || null;
   }
 
+  // Graph visibility is the owner's committed UI preference. Missing means on.
+  // Projections use mayShowTabPreview; publication additionally requires the
+  // exact live workspace owner.
+  function mayShowTabPreview(tab) {
+    return !!tab && !tab.isWelcome && (!!tab.type || !!tab.id)
+      && tab.uiState?.panelVisibility?.graph !== false;
+  }
+
+  function isPreviewEligible(tab) {
+    return mayShowTabPreview(tab) && resolveCurrentPreviewOwner(tab) === tab;
+  }
+
+  function enforcePreviewEligibility(tab, meta = {}) {
+    if (isPreviewEligible(tab)) return true;
+    clearTabPreview(tab, { reason: meta.reason || 'graph-hidden' });
+    return false;
+  }
+
+  function hideTooltipForTab(tab, reason) {
+    if (tabPreviewTooltipEl && tabPreviewTooltipEl.dataset.tabId === tab?.id) {
+      hideTabPreviewTooltip(reason);
+    }
+  }
+
   function previewRequestStillMatches(tab, request) {
     const currentTab = resolveCurrentPreviewOwner(tab);
     return !!(
       currentTab === tab
+      && isPreviewEligible(currentTab)
       && currentTab.type === request.type
       && (currentTab.payloadSignature || null) === request.payloadSignature
       && (currentTab.layoutSignature || null) === request.layoutSignature
@@ -373,6 +398,10 @@
   }
 
   function updateVisiblePreviewTooltip(tab, markup) {
+    if (!mayShowTabPreview(tab)) {
+      hideTooltipForTab(tab, 'graph-hidden');
+      return;
+    }
     if (!tabPreviewTooltipEl
       || tabPreviewTooltipEl.dataset.tabId !== tab.id
       || tabPreviewTooltipEl.style.display === 'none') {
@@ -395,6 +424,9 @@
       || !exporter
       || typeof exporter.svgElementToPngBlob !== 'function'
       || typeof exporter.blobToDataUrl !== 'function') {
+      return false;
+    }
+    if (!enforcePreviewEligibility(tab, meta)) {
       return false;
     }
     const rasterScale = resolvePngPreviewRasterScale();
@@ -444,7 +476,7 @@
           contextLabel: `tab-preview-${tab.type || 'unknown'}`
         });
       })
-      .then(blob => blob ? exporter.blobToDataUrl(blob) : null)
+      .then(blob => blob && previewRequestStillMatches(tab, request) ? exporter.blobToDataUrl(blob) : null)
       .then(dataUrl => {
         if (!dataUrl || !previewRequestStillMatches(tab, request)) {
           return false;
@@ -516,6 +548,10 @@
   }
 
   function captureWorkspacePreview(config, tab, meta = {}) {
+    if (!enforcePreviewEligibility(tab, meta)) {
+      console.debug('Debug: preview capture skipped', { reason: 'graph-hidden', type: tab?.type || null, tabId: tab?.id || null });
+      return null;
+    }
     const previewRoot = resolvePreviewRoot(config, tab);
     if (!config) {
       console.debug('Debug: preview capture skipped', { reason: 'no-config', type: config?.type || null, tabId: tab?.id || null });
@@ -669,6 +705,7 @@
   }
 
   function capturePreviewFromSvg(svg, tab, type) {
+    if (!enforcePreviewEligibility(tab)) return null;
     if (!previewSvgHasRenderableContent(svg)) return null;
     const sizing = resolvePreviewSizing(svg);
     const clone = svg.cloneNode(true);
@@ -740,6 +777,9 @@
   }
 
   function resolvePreviewSvgFromTabRenderCache(tab, type) {
+    if (!mayShowTabPreview(tab)) {
+      return null;
+    }
     const cache = Main.session?.getCurrentRenderCacheCheckpoint?.(tab);
     if (!cache) {
       return null;
@@ -882,12 +922,13 @@
     if (!btn) {
       return;
     }
-    if (tab.previewMarkup) {
+    const hasPreview = mayShowTabPreview(tab) && !!tab.previewMarkup;
+    if (hasPreview) {
       btn.dataset.hasPreview = 'true';
     } else {
       delete btn.dataset.hasPreview;
     }
-    console.debug('Debug: preview indicator synced', { tabId: tab.id, hasPreview: !!tab.previewMarkup });
+    console.debug('Debug: preview indicator synced', { tabId: tab.id, hasPreview });
   }
 
   function previewSvgHasRenderableContent(svg) {
@@ -967,6 +1008,10 @@
   function updateTabPreviewFromWorkspace(tab, config, meta = {}) {
     if (!tab || tab.isWelcome || !tab.type || !config) {
       console.debug('Debug: preview update skipped', { reason: 'invalid-tab', tabId: tab?.id || null, type: tab?.type || null, meta });
+      return false;
+    }
+    if (!enforcePreviewEligibility(tab, meta)) {
+      console.debug('Debug: preview update skipped', { reason: 'graph-hidden', tabId: tab.id, type: tab.type, meta });
       return false;
     }
     if (tab.previewSuppressedSignature
@@ -1143,6 +1188,7 @@
   }
 
   function commitPreview(tab, markup, signature, meta) {
+    if (!enforcePreviewEligibility(tab, meta)) return;
     const changed = !hasUsableStoredPreview(tab) || tab.previewMarkup !== markup
       || tab.previewSignature !== signature
       || tab.previewMeta?.layoutSignature !== meta.layoutSignature
@@ -1150,14 +1196,16 @@
       || tab.previewMeta?.layoutVersion !== meta.layoutVersion;
     tab.previewMarkup = markup;
     tab.previewSignature = signature;
-    tab.previewMeta = meta;
+    tab.previewMeta = { ...meta,
+      minorDensityGeometryVersion: window.Shared?.renderCacheSchema?.MINOR_DENSITY_GEOMETRY_VERSION };
     // Publication is not a user mutation. Consumers may persist the completed
     // artifact without changing the document revision or triggering another draw.
     syncTabPreviewIndicator(tab, { changed: changed && hasUsableStoredPreview(tab) });
   }
 
   function publishCapturedPreview(tab, preview, meta = {}) {
-    if (!preview?.markup || resolveCurrentPreviewOwner(tab) !== tab) return false;
+    if (!enforcePreviewEligibility(tab, meta)) return false;
+    if (!preview?.markup) return false;
     commitPreview(tab, preview.markup, tab.payloadSignature || null, {
       width: preview.width,
       height: preview.height,
@@ -1367,6 +1415,10 @@
     if (!tooltip || !tab || !anchorEl) {
       return;
     }
+    if (!mayShowTabPreview(tab)) {
+      hideTooltipForTab(tab, 'graph-hidden');
+      return;
+    }
     const appearance = resolvePreviewAppearance(tab);
     tooltip.style.background = appearance.background;
     tooltip.style.borderColor = appearance.isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.15)';
@@ -1404,6 +1456,11 @@
     }
     if (resolvedTab.isRenaming) {
       hideTabPreviewTooltip('renaming');
+      return;
+    }
+    if (!mayShowTabPreview(resolvedTab)) {
+      enforcePreviewEligibility(resolvedTab, { reason: 'hover-hidden' });
+      hideTooltipForTab(resolvedTab, 'graph-hidden');
       return;
     }
     console.debug('Debug: preview hover enter', { tabId: resolvedTab.id, type: resolvedTab.type });
@@ -1455,7 +1512,7 @@
   // Capture only an already completed, current owner artifact. No DOM access,
   // render-cache hydration, or waiting for asynchronous work is needed.
   function captureCurrentPreview(tab) {
-    if (!tab || resolveCurrentPreviewOwner(tab) !== tab
+    if (!tab || resolveCurrentPreviewOwner(tab) !== tab || !mayShowTabPreview(tab)
       || tab.payloadDirty === true || tab.layoutDirty === true
       || (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature)
       || !hasUsableStoredPreview(tab) || !storedPreviewMatchesState(tab)) return null;
@@ -1470,6 +1527,7 @@
   // image document, not inserted as live SVG/HTML into the workspace DOM.
   function getGalleryPreview(tab) {
     if (!tab || resolveCurrentPreviewOwner(tab) !== tab) return { status: 'unavailable' };
+    if (!mayShowTabPreview(tab)) return { status: 'hidden' };
     const request = tabPreviewPngRequests.get(tab.id);
     if (request?.tab === tab && previewRequestStillMatches(tab, request)) return { status: 'pending' };
     if (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature) {
@@ -1504,8 +1562,9 @@
   }
 
   function refreshGalleryPreview(tab) {
-    if (!tab?.type || resolveCurrentPreviewOwner(tab) !== tab
-      || (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature)) return false;
+    if (!tab?.type || resolveCurrentPreviewOwner(tab) !== tab) return false;
+    if (!enforcePreviewEligibility(tab, { reason: 'gallery-hidden' })) return false;
+    if (tab.previewSuppressedSignature && tab.previewSuppressedSignature === tab.payloadSignature) return false;
     const { status } = getGalleryPreview(tab);
     if (status === 'ready' || status === 'pending') return false;
     // Inactive owners are read exclusively through their validated checkpoint.
@@ -1542,6 +1601,8 @@
   namespace.updateTabPreviewFromWorkspace = updateTabPreviewFromWorkspace;
   namespace.awaitPendingCaptures = awaitPendingCaptures;
   namespace.hasUsableStoredPreview = hasUsableStoredPreview;
+  namespace.mayShowTabPreview = mayShowTabPreview;
+  namespace.isPreviewEligible = isPreviewEligible;
   namespace.ensureTabPreviewTooltipElement = ensureTabPreviewTooltipElement;
   namespace.hideTabPreviewTooltip = hideTabPreviewTooltip;
   namespace.showTabPreviewTooltip = showTabPreviewTooltip;

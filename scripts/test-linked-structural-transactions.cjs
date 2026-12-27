@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { attachLinkedSourceEditor } = require('../test-support/linkedSourceEditorFixture.cjs');
 global.window = global;
 global.Main = {};
 global.Shared = {};
@@ -28,15 +29,15 @@ function fixture(data, types = ['box', 'box']) {
       exclusions: { rows: [], cols: [], cells: [] } } }));
   session.workspaceState.tabs.push(...tabs);
   store.makeLink(tabs[0], tabs[1]);
-  const pools = {};
+  const pools = Shared.hot.__tabTablePools;
+  for (const type of Object.keys(pools)) delete pools[type];
   const grids = tabs.map(tab => {
-    const grid = { __workspaceTabId: tab.id, matrix: copy(data), exclusions: copy(tab.payload.exclusions),
+    const grid = attachLinkedSourceEditor({ __workspaceTabId: tab.id, matrix: copy(data), exclusions: copy(tab.payload.exclusions),
       getSourceData() { return this.matrix; }, loadData(next) { this.matrix = copy(next); },
-      exportExclusions() { return this.exclusions; }, applyExclusions(next) { this.exclusions = copy(next || {}); } };
+      exportExclusions() { return this.exclusions; }, applyExclusions(next) { this.exclusions = copy(next || {}); } });
     (pools[tab.type] ||= { byTab: {} }).byTab[tab.id] = { instance: grid };
     return grid;
   });
-  Shared.hot = { resolveTableTabId: ({ hotInstance }) => hotInstance.__workspaceTabId, __tabTablePools: pools };
   session.workspaceState.activeTabId = tabs[0].id;
   return { tabs, grids, id: tabs[0].datasetId, activate(i) {
     session.workspaceState.activeTabId = tabs[i].id;
@@ -104,7 +105,7 @@ test('spare capacity expands only edited source extent, in a single undo entry',
   const { grids, id, tabs } = fixture(source);
   grids[0].matrix = Array.from({ length: 10 }, (_, r) => Array.from({ length: 12 }, (_, c) => source[r]?.[c] ?? ''));
   grids[0].matrix[4][3] = 77;
-  assert.equal(session.commitLinkedSourceMutation(grids[0], { changes: [{ row: 4, col: 3 }], source: 'edit' }).changed, true);
+  assert.equal(session.commitLinkedSourceMutation(grids[0], { matrix: grids[0].matrix, changes: [{ row: 4, col: 3 }], source: 'edit' }).changed, true);
   assert.equal(store.get(id).cells.length, 5);
   assert.equal(store.get(id).columnIds.length, 4);
   assert.equal(store.get(id).cells[4][3], 77);
@@ -115,7 +116,7 @@ test('spare capacity expands only edited source extent, in a single undo entry',
   const nextRowId = store.get(id).nextRowId;
   grids[0].matrix.push(['', '', '', 99]);
   assert.equal(grids[0].matrix[3][3], 99);
-  session.commitLinkedSourceMutation(grids[0], { changes: [{ row: 3, col: 3 }], source: 'edit' });
+  session.commitLinkedSourceMutation(grids[0], { matrix: grids[0].matrix, changes: [{ row: 3, col: 3 }], source: 'edit' });
   assert.equal(store.get(id).rowIds.at(-1), nextRowId);
   assert.equal(undo.canRedo({ tabId: tabs[1].id }), false);
 });
@@ -124,8 +125,9 @@ test('unsupported sibling layout rejects structure before canonical publication'
   const { tabs, grids, id } = fixture(source, ['box', 'heatmap']);
   const before = store.get(id);
   const payloads = tabs.map(tab => copy(tab.payload));
-  grids[0].matrix[1].push(99);
-  const blocked = session.commitLinkedSourceMutation(grids[0], { changes: [{ row: 1, col: 3 }], source: 'paste' });
+  const matrix = copy(grids[0].matrix);
+  matrix[1].push(99);
+  const blocked = session.commitLinkedSourceMutation(grids[0], { matrix, changes: [{ row: 1, col: 3 }], source: 'paste' });
   assert.equal(blocked.blocked, true);
   assert.equal(store.get(id), before);
   assert.deepEqual(grids[0].matrix, source);
@@ -149,7 +151,7 @@ test('mapped append remaps existing block exclusions before advancing row identi
   tabs[0].payload.exclusions = { rows: [3], cols: [], cells: [[3, 1]] };
   grids[0].exclusions = copy(tabs[0].payload.exclusions);
   grids[0].matrix.push(['Custom', 88, 99]);
-  const result = session.commitLinkedSourceMutation(grids[0], { changes: [0, 1, 2].map(col => ({ row: 5, col })), source: 'paste' });
+  const result = session.commitLinkedSourceMutation(grids[0], { matrix: grids[0].matrix, changes: [0, 1, 2].map(col => ({ row: 5, col })), source: 'paste' });
   assert.equal(result.changed, true);
   const id = tabs[0].datasetId;
   assert.deepEqual(store.get(id).cells.at(-1), ['', 88, '', 99]);
@@ -280,7 +282,7 @@ test('pending linked recovery retains selected replayable descendants against th
   inactive.payload.dataViews = manager.serialize({includeData:true});
   inactive.payload.activeDataViewId = derived.view.id;
   grids[0].matrix[1][0] = 50;
-  assert.ok(session.commitLinkedSourceMutation(grids[0], {changes:[{row:1,col:0,value:50}], source:'edit'}));
+  assert.ok(session.commitLinkedSourceMutation(grids[0], { matrix: grids[0].matrix,changes:[{row:1,col:0,value:50}], source:'edit'}));
   assert.equal(inactive.linkedDatasetProjectionPending, true);
   const record = store.get(id);
   const snapshot = session.captureRecoveryTabState(inactive);
@@ -313,7 +315,7 @@ test('mixed source and local-coordinate history reports the actual affected owne
   try {
     grids[0].matrix[1][0] = 20;
     grids[0].matrix[1][1] = 50;
-    assert.ok(session.commitLinkedSourceMutation(grids[0],{changes:[{row:1,col:0},{row:1,col:1}],source:'edit'}));
+    assert.ok(session.commitLinkedSourceMutation(grids[0],{ matrix: grids[0].matrix,changes:[{row:1,col:0},{row:1,col:1}],source:'edit'}));
     assert.equal(tabs[0].dataBindings[0].projection.local[1][0],20);
     activate(1);
     assert.equal(undo.undo(),true);

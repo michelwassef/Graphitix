@@ -6,7 +6,58 @@ const { activateTab } = require('../helpers/uiDriver');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 const JSZip = require('../../libs/jszip.min.js');
 
+// The Line signature includes versioned inference/comparison fields after
+// its observation collection. Locate the exact series tuple, not a trailing
+// offset which changes when a scientific contract is added.
+function signedObservationRows(signature,type){
+  if(type==='scatter') return signature[2][0][4];
+  const collections=signature.filter(entry=>Array.isArray(entry)&&entry.length>0&&entry.every(series=>
+    Array.isArray(series)&&Number.isInteger(series[0])&&typeof series[3]==='string'&&Array.isArray(series[4])
+      &&series[4].every(point=>Array.isArray(point)&&Array.isArray(point[0]))));
+  expect(collections).toHaveLength(1);
+  return collections[0][0][4];
+}
+
 for (const type of ['scatter', 'line']) {
+  test('GTX-014 '+type+' raw single-dataset physical identity follows a user replacement and reopen',async({page})=>{
+    test.setTimeout(120000);
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html',{waitUntil:'domcontentloaded'});
+    await openComponentFromWelcome(page,{type,pageId:type+'Page'},{first:true});
+    const ready=()=>waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requireIdle:true});
+    await ready();
+    const matrix=[['X','Y'],[1,2],[2,5],[3,7],[4,8]].map((row,i)=>type==='scatter'?[i?'p'+i:'Label',...row]:row);
+    await page.evaluate(({matrix})=>{
+      const tab=Main.session.getActiveTab(),table=Shared.hot.getOwnedTable(tab);
+      table.loadData(matrix,{source:'e2e-raw-source-identity',recordUndo:true});
+    },{matrix});
+    await ready();
+    await page.locator('#'+type+'RegressionMode').selectOption('linear');
+    await page.locator('#'+type+'ComputeStats').click();
+    await expect(page.locator('#'+type+'StatsStatus')).toContainText('Statistics up to date.',{timeout:40000});
+    const read=()=>page.evaluate(type=>{
+      const tab=Main.session.getActiveTab(),owner=Components[type].__testHooks.getSession(tab.id);
+      const context=type==='scatter'?owner.cache.statsRuntime.context:owner.state.statsState.context;
+      const series=type==='scatter'?{sourceDataset:context.sourceDataset,points:context.points}:context.series[0];
+      return {axes:tab.payload.sourceAxes,dataset:series.sourceDataset,
+        bindings:series.points.map(point=>point.sourceBinding)};
+    },type);
+    const original=await read();
+    expect(original.axes?.sourceId).toBeTruthy();
+    expect(original.dataset.sourceIdentity).toBe(original.axes.sourceId);
+    expect(original.dataset.sourceRevision).toBe(original.axes.revision);
+    const prefix=type==='scatter'?2:1;
+    expect(original.dataset.columnIds).toEqual(original.axes.columnIds.slice(prefix,prefix+1));
+    expect(original.dataset.xColumnIds).toEqual(original.axes.columnIds.slice(prefix-1,prefix));
+    expect(original.bindings).toEqual(original.axes.rowIds.slice(1,5).map(rowId=>({
+      rowId,columnIds:original.dataset.columnIds,xColumnIds:original.dataset.xColumnIds
+    })));
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',snapshotKind:'document-snapshot',compression:'STORE',useWorker:false});
+    await openWorkspaceArchiveBuffer(page,Buffer.from(archive.base64,'base64'),{reload:false,componentType:type});
+    await ready();
+    await expect(page.locator('#'+type+'StatsStatus')).toContainText('Statistics up to date.',{timeout:40000});
+    expect(await read()).toEqual(original);
+  });
   test('GTX-014 '+type+' observation units remain owner-local and migrate old results', async ({page}) => {
     test.setTimeout(150000);
     const errors = [];
@@ -16,15 +67,23 @@ for (const type of ['scatter', 'line']) {
     const component = {type,pageId:type+'Page'};
     const ready = () => waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requireIdle:true});
     const control = () => page.locator('#'+type+'ObservationUnit');
-    const read = () => page.evaluate(type => {
+    const read = async () => {
+      const result = await page.evaluate(type => {
       const id=window.Main.session.getActiveTab().id;
       const owner=window.Components[type].__testHooks.getSession(id);
       const stats=type==='scatter'?owner.state.stats:owner.state.statsState;
       const signature=JSON.parse(type==='scatter'?stats.contextSignature:stats.signature);
-      const points=type==='scatter'?signature[2][0][4]:signature.at(-1)[0][4].map(entry=>entry[0]);
-      return {id,signature,points,lastRunVersion:stats.lastRunVersion,
+      const context=type==='scatter'?owner.cache.statsRuntime.context:stats.context;
+      const sourceSeries=type==='scatter'?context.groupedSeries:context.series;
+      const axes=window.Main.session.getActiveTab().payload.sourceAxes;
+      const source=sourceSeries.map(entry=>({dataset:entry.sourceDataset,
+        bindings:entry.points.map(point=>point.sourceBinding)}));
+      return {id,signature,source,axes,lastRunVersion:stats.lastRunVersion,
         unit:type==='scatter'?owner.state.analysisSettings.observationUnit:owner.state.controls.regressionObservationUnit};
-    },type);
+      },type);
+      const rows=signedObservationRows(result.signature,type);
+      return {...result,points:type==='scatter'?rows:rows.map(entry=>entry[0])};
+    };
     async function setup(first) {
       await openComponentFromWelcome(page,component,{first});
       await ready();
@@ -39,7 +98,8 @@ for (const type of ['scatter', 'line']) {
         :[['X','A',''],[1,2,4],[2,5,7],[3,8,''],[4,10,14]];
       await page.evaluate(({type,matrix})=>{
         const owner=window.Components[type].__testHooks.getSession(window.Main.session.getActiveTab().id);
-        owner.managers.hot.loadData(matrix,{source:'e2e-gtx014',recordUndo:false});
+        // Exercise the real user replacement transaction, not hydration.
+        owner.managers.hot.loadData(matrix,{source:'e2e-gtx014',recordUndo:true});
       },{type,matrix});
       await ready();
       await expect(control()).toBeVisible();
@@ -53,6 +113,22 @@ for (const type of ['scatter', 'line']) {
       const result=await read();
       expect(result.unit).toBe(unit);
       expect(result.points).toHaveLength(count);
+      expect(result.axes?.sourceId).toBeTruthy();
+      expect(result.source).toHaveLength(1);
+      const {dataset,bindings}=result.source[0];
+      expect(dataset?.sourceIdentity).toBe(result.axes.sourceId);
+      expect(dataset.sourceRevision).toBe(result.axes.revision);
+      const prefix=type==='scatter'?2:1;
+      expect(dataset.columnIds).toEqual(result.axes.columnIds.slice(prefix,prefix+2));
+      expect(dataset.xColumnIds).toEqual(result.axes.columnIds.slice(prefix-1,prefix));
+      expect(bindings).toHaveLength(count);
+      for(const binding of bindings){
+        expect(result.axes.rowIds).toContain(binding.rowId);
+        expect(binding.xColumnIds).toEqual(dataset.xColumnIds);
+        expect(binding.columnIds.length).toBeGreaterThan(0);
+        if(unit==='individual')expect(binding.columnIds).toHaveLength(1);
+        for(const column of binding.columnIds)expect(dataset.columnIds).toContain(column);
+      }
       expect(result.lastRunVersion).toBeGreaterThan(0);
       return result;
     }
@@ -88,10 +164,12 @@ for (const type of ['scatter', 'line']) {
       expect(residual.data[1][1]-residual.data[1][2]).toBeCloseTo(2,10);
     }
     expect(a.id).not.toBe(b.id);
+    expect(a.axes.sourceId).not.toBe(b.axes.sourceId);
     await activateTab(page,a.id,type,{requireMountedRoot:true});
     await ready();
     await expect(control()).toHaveValue('individual');
     expect((await read()).signature).toEqual(a.signature);
+    expect((await read()).source).toEqual(a.source);
     await activateTab(page,b.id,type,{requireMountedRoot:true});
     await ready();
     await expect(control()).toHaveValue('mean');
@@ -108,7 +186,7 @@ for (const type of ['scatter', 'line']) {
         parsed[0]=type==='scatter'?'scatter-stats-v3':'line-stats-v2';
         if(type==='scatter') parsed.pop();
         // A pre-fix signature can describe a different set of observations.
-        const points=type==='scatter'?parsed[2][0][4]:parsed.at(-1)[0][4];
+        const points=signedObservationRows(parsed,type);
         if(points.length) points.pop();
         replaced++;
         return JSON.stringify(parsed);
@@ -140,6 +218,8 @@ for (const type of ['scatter', 'line']) {
     const reopened=await read();
     expect(reopened.unit).toBe('mean');
     expect(reopened.signature).toEqual(b.signature);
+    expect(reopened.axes).toEqual(b.axes);
+    expect(reopened.source).toEqual(b.source);
     const tabIds=await page.evaluate(type=>window.Main.session.workspaceState.tabs.filter(t=>t.type===type).map(t=>t.id),type);
     await activateTab(page,tabIds.find(id=>id!==reopened.id),type,{requireMountedRoot:true});
     await ready();

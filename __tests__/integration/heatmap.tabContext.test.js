@@ -87,6 +87,41 @@ describe('Heatmap tab context isolation', () => {
     }
   });
 
+  test.each(['first edit', 'undo', 'redo'])('refused quantitative publication must not change owner state or history: %s', async phase => {
+    const Main = window.Main;
+    await handleGraphSelection(Main, 'heatmap');
+    const component = window.Components.heatmap;
+    const tab = Main.tabs.getActiveTab();
+    const owner = component.__testHooks.getSession(tab.id);
+    expect(owner).toBeTruthy();
+    const capture = () => ({
+      style: component.getQuantitativeStyle(tab.id),
+      payload: JSON.stringify(tab.payload),
+      revision: tab.userRevision,
+      history: window.Shared.undoManager.getTabHistoryInfo(tab.id)
+    });
+    const initial = capture();
+    expect(initial.style).toBeTruthy();
+    const palette = initial.style.palette === 'plasma' ? 'magma' : 'plasma';
+    const manager = window.Shared.undoManager;
+    if (phase !== 'first edit') {
+      expect(component.changeQuantitativeStyle(tab.id, { palette })).toBe(true);
+      expect(component.getQuantitativeStyle(tab.id).palette).toBe(palette);
+      if (phase === 'redo') expect(manager.undo({ tabId: tab.id })).toBe(true);
+    }
+    const before = capture();
+    const commit = jest.spyOn(Main.session, 'commitTabPayload').mockReturnValue(false);
+    try {
+      const result = phase === 'first edit'
+        ? component.changeQuantitativeStyle(tab.id, { palette })
+        : manager[phase]({ tabId: tab.id });
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect({ result, state: capture() }).toEqual({ result: false, state: before });
+    } finally {
+      commit.mockRestore();
+    }
+  });
+
   test('empty Heatmap preserves its default sample extent and value visibility across activation', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'heatmap');
@@ -110,7 +145,7 @@ describe('Heatmap tab context isolation', () => {
     expect(capture()).toEqual(expected);
   });
 
-  test('heatmap restores tab-scoped non-payload state when switching between heatmap tabs', async () => {
+  test('heatmap restores runtime filenames and source-owned clustering policy across tabs', async () => {
     const Main = window.Main;
     await handleGraphSelection(Main, 'heatmap');
 
@@ -120,11 +155,15 @@ describe('Heatmap tab context isolation', () => {
     const tabA = Main.tabs.getActiveTab();
     expect(tabA?.type).toBe('heatmap');
 
-    heatmap.applyRuntimeState({
-      fileName: 'heatmap-a.graph',
-      clusterControlsTouched: true,
-      clusterDefaultsAutoApplied: true
-    }, { tabId: tabA.id, reason: 'test-seed-heatmap-a' });
+    heatmap.applyRuntimeState({ fileName: 'heatmap-a.graph' },
+      { tabId: tabA.id, reason: 'test-seed-heatmap-a' });
+    const owner = heatmap.__testHooks.getSession(tabA.id);
+    owner.managers.hot.setDataAtCell(1, 1, 7, 'edit');
+    expect(tabA.payload.config.clusterDefaultsAutoApplied).toBe(true);
+    const columns = owner.refs.root.querySelector('#heatmapClusterArrays');
+    expect(columns.disabled).toBe(false);
+    columns.click();
+    expect(tabA.payload.config.clusterControlsTouched).toBe(true);
 
     Main.tabs.handleAddTabClick();
     await flush();
@@ -134,11 +173,9 @@ describe('Heatmap tab context isolation', () => {
     expect(tabB?.type).toBe('heatmap');
     expect(tabB?.id).not.toBe(tabA?.id);
 
-    heatmap.applyRuntimeState({
-      fileName: 'heatmap-b.graph',
-      clusterControlsTouched: false,
-      clusterDefaultsAutoApplied: false
-    }, { tabId: tabB.id, reason: 'test-seed-heatmap-b' });
+    heatmap.applyRuntimeState({ fileName: 'heatmap-b.graph' },
+      { tabId: tabB.id, reason: 'test-seed-heatmap-b' });
+    expect(tabB.payload.config).toMatchObject({ clusterControlsTouched: false, clusterDefaultsAutoApplied: false });
 
     await activateTabById(Main, tabA.id, 'test-heatmap-return-a');
     const restoredA = heatmap.__getState();
@@ -281,15 +318,18 @@ describe('Heatmap tab context isolation', () => {
     heatmap.loadFromPayload({
       type: 'heatmap',
       data: [['', 'A', 'B'], ['row-1', 1, 2]],
-      config: { title: 'Recovered title', view: 'values', colorScheme: 'viridis' }
+      config: { title: 'Recovered title', view: 'values', colorScheme: 'viridis',
+        clusterControlsTouched: true, clusterDefaultsAutoApplied: true }
     }, { tabId: tab.id, skipDraw: true, source: 'stale-runtime-test' });
     heatmap.applyRuntimeState({
       titleText: 'Heatmap',
+      clusterControlsTouched: false, clusterDefaultsAutoApplied: false,
       controls: { view: 'corr-columns' },
       colorScheme: 'scientific'
     }, { tabId: tab.id, preservePayloadState: true, reason: 'stale-runtime-test' });
 
     const session = heatmap.__testHooks.getSession(tab.id);
+    expect(session.state).toMatchObject({ clusterControlsTouched: true, clusterDefaultsAutoApplied: true });
     expect(session.state.titleText).toBe('Recovered title');
     expect(session.state.controls.view).toBe('values');
     expect(session.state.colorScheme).toBe('viridis');
@@ -500,6 +540,15 @@ describe('Heatmap tab context isolation', () => {
     expect(svg).toBeTruthy();
     expect(svg.querySelector('[data-export-layer="heatmap-cells"]')).toBeTruthy();
 
+    const tab = Main.tabs.getActiveTab();
+    const lifecycle = window.Shared.componentLifecycle;
+    await waitForHeatmapOwner(tab.id);
+    const cursor = lifecycle.getLifecycleEventCursor();
+    expect(await heatmap.draw({ tabId: tab.id, viewOnly: true, reason: 'heatmap-view-only-publication' })).toBe(true);
+    const settled = await lifecycle.waitForLifecycleEvent({ componentKey: 'heatmap', tabId: tab.id,
+      action: 'draw-settled', afterCursor: cursor, predicate: event => event.reason === 'heatmap-view-only-publication' });
+    expect(settled.details.publication).toMatchObject({ current: true, accepted: true });
+    expect(lifecycle.canReuseOwnerDrawPublication(tab)).toBe(true);
     const cache = heatmap.captureRenderCache();
     expect(cache?.renderState?.lastRenderModel).toBeTruthy();
     expect(svg.querySelector('[data-export-layer="heatmap-cells"]')).toBeTruthy();

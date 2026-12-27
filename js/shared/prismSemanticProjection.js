@@ -106,6 +106,19 @@
           }
           continue;
         }
+        if(kind === 'majorTickSpacing'){
+          const spacing = legacyStyle.axisMajorTickSpacing?.[axis];
+          prefix = `axisMajorTickSpacing.${axis}`;
+          add(field, 'mode', `${prefix}.mode`, spacing?.mode,
+            typeof spacing?.mode === 'string', field.valueMode);
+          if(field.displayObservation){
+            for(const property of ['tickInterval', 'tickStart']){
+              add(field, property, `${prefix}.observation.${property}`, spacing?.observation?.[property],
+                Number.isFinite(spacing?.observation?.[property]), field.displayObservation[property]);
+            }
+          }
+          continue;
+        }
         if(kind === 'numberFormat'){
           targetValue = legacyStyle.axisNumberFormats?.[axis];
           prefix = `axisNumberFormats.${axis}`;
@@ -259,9 +272,14 @@
       const range = axisStyle.ranges?.[axis] || autoRange;
       destination.tickStart = Number.isFinite(range?.tickStart) ? range.tickStart : null;
       const interval = axisStyle.tickIntervals?.[axis];
-      if(Number.isFinite(interval) && interval > 0) destination.tickInterval = interval;
-      const length = axisStyle.tickLengths?.[axis];
+      if(interval === null || (Number.isFinite(interval) && interval > 0)) destination.tickInterval = interval;
+      const paint = axisStyle.calibratedXYTickPaint?.[axis];
+      const length = paint?.majorTickLength ?? axisStyle.tickLengths?.[axis];
       if(Number.isFinite(length) && length > 0) destination.majorTickLength = length;
+      for(const field of ['minorTickLengthPercent', 'minorTickStroke', 'tickLengthReference']){
+        if(paint) destination[field] = paint[field];
+        else delete destination[field];
+      }
       if(component === 'scatter'){
         // An automatic Prism range must never become an observation filter.
         const manualRange = axisStyle.ranges?.[axis];
@@ -271,7 +289,8 @@
       }
     }
     if(axisStyle.color) next.color = axisStyle.color;
-    if(axisStyle.strokeWidth != null) next.strokeWidth = axisStyle.strokeWidth;
+    const strokeWidth = axisStyle.calibratedXYTickPaint?.strokeWidth ?? axisStyle.strokeWidth;
+    if(strokeWidth != null) next.strokeWidth = strokeWidth;
     if(axisStyle.axisTargetPx){
       next.prismAxisTargetPx = { x: axisStyle.axisTargetPx.x, y: axisStyle.axisTargetPx.y };
     }
@@ -287,6 +306,7 @@
   function serializeXYAxisSettings(component, axisSettings){
     if(!XY_COMPONENTS.has(component)) throw new TypeError('Line or Scatter component required');
     const result = {
+      ...Shared.chartStyle.serializeAxisTickAppearance(axisSettings),
       strokeWidth: axisSettings.strokeWidth, color: axisSettings.color,
       prismAxisTargetPx: axisSettings.prismAxisTargetPx || null,
       cartesianFrameLayout: axisSettings.cartesianFrameLayout || null,
@@ -304,6 +324,7 @@
       result['minorTicks'+suffix]=state.minorTicks===true;
       result['minorTickSubdivisions'+suffix]=state.minorTickSubdivisions??null;
       result['minorTickSpacing'+suffix]=state.minorTickSpacing??null;
+      if (state.minorTickExtent === 'full') result['minorTickExtent' + suffix] = 'full';
       if(axis==='x'&&Number.isFinite(state.labelAngle)) result.xLabelAngle=state.labelAngle;
       result[`logBase${suffix}`] = state.logBase;
       if(component === 'scatter'){
@@ -354,6 +375,34 @@
       || (!manualZero && atMinimum && !log && min < 0 && max > 0));
   }
 
+  // Read the same independent ordinary spacing fields for every owner.
+  // The raw native interval/anchor is provenance, not an applied field.
+  function readMajorTickSpacingOwner({ sourceAxis, state, hint, paths, divisor = 1 }){
+    const result = { applied: [], ambiguous: [] };
+    if(hint?.min !== null || hint.max !== null || hint.logBase !== 0
+      || !Number.isFinite(hint.tickInterval) || !state) return result;
+    const prefix = 'graph.axes.majorTickSpacing.' + sourceAxis;
+    const actualHint = state.autoRangeHint;
+    const automatic = state.tickInterval === null && state.tickStart === null
+      && actualHint?.min === null && actualHint.max === null && actualHint.logBase === 0;
+    const record = (property, targetPath, actual, matches) => {
+      result[matches ? 'applied' : 'ambiguous'].push({
+        sourcePath: prefix + '.' + property, targetPath, value: actual ?? null,
+        evidence: { kind: 'owner-state-readback' },
+        ...(!matches ? { reason: 'owner-state-mismatch' } : {})
+      });
+    };
+    record('mode', paths.tickInterval, automatic ? 'automatic' : null, automatic);
+    for(const key of ['tickInterval', 'tickStart']){
+      const expected = hint[key] / divisor;
+      const actual = actualHint?.[key];
+      record('observation.' + key, paths.hint + '.' + key, actual,
+        automatic && Number.isFinite(actual)
+          && Math.abs(actual - expected) <= 1e-10 * Math.max(1, Math.abs(expected)));
+    }
+    return result;
+  }
+
   // E2 evidence must be a readback from the *actual owning session*, never a
   // copy of the intended patch. E3 (SVG) and E4 (.graph reopen) are separate.
   function readXYAxisOwner({ component, style, axisStyle, axisSettings, controls } = {}){
@@ -389,6 +438,17 @@
       const sourceRange = style.axisRanges?.[sourceAxis];
       const manual = axisStyle.ranges?.[axis];
       const automatic = axisStyle.autoRanges?.[axis];
+      const spacing = readMajorTickSpacingOwner({
+        sourceAxis, state, hint: automatic,
+        paths: { tickInterval: `session.state.axisSettings.${axis}.tickInterval`,
+          hint: `session.state.axisSettings.${axis}.autoRangeHint` }
+      });
+      result.applied.push(...spacing.applied);
+      result.ambiguous.push(...spacing.ambiguous);
+      const minor = readMinorTickDensityOwner({ sourceAxis, state, minor: axisStyle.minorTicks?.[axis],
+        pathFor: field => `session.state.axisSettings.${axis}.${field}` });
+      result.applied.push(...minor.applied);
+      result.ambiguous.push(...minor.ambiguous);
       if(sourceRange?.manual === true && manual){
         const valueOf = prop => component === 'scatter'
           ? state[`manual${prop}`] : controls[`${axis}${prop}`];
@@ -427,11 +487,21 @@
             `session.state.axisSettings.${axis}.logBase`, state.logBase, scale.base);
         }
       }
-      if(Number.isFinite(axisStyle.tickLengths?.[axis])){
+      const paint = axisStyle.calibratedXYTickPaint?.[axis];
+      if(paint){
+        for(const [field, value] of Object.entries(paint)){
+          check(`graph.axes.calibratedTickPaint.${axis}.${field}`,
+            `session.state.axisSettings.${axis}.${field}`, state[field], value);
+        }
+      }else if(Number.isFinite(axisStyle.tickLengths?.[axis])){
         check(`graph.axes.tickLengths.${axis}.lengthPx`,
           `session.state.axisSettings.${axis}.majorTickLength`,
           state.majorTickLength, axisStyle.tickLengths[axis]);
       }
+    }
+    if(axisStyle.calibratedXYTickPaint){
+      check('graph.axes.calibratedTickPaint.strokeWidth', 'session.state.axisSettings.strokeWidth',
+        axisSettings.strokeWidth, axisStyle.calibratedXYTickPaint.strokeWidth);
     }
     if(axisStyle.axisTargetPx){
       for(const axis of ['x','y']){
@@ -525,7 +595,7 @@
     };
     const thickness = object => Number.isFinite(object?.cssPixels) && object.cssPixels >= 0
       ? object.cssPixels : null;
-    const symbolSize = Number(series.symbolSize);
+    const symbolSize = Number(series.physicalMarkerRadius ?? series.symbolSize);
     const symbolColor = validColor(series.symbolColor);
     const symbolBorderColor = validColor(series.symbolBorderColor) || symbolColor;
     const lineColor = validColor(series.lineColor);
@@ -542,11 +612,88 @@
       markerOutlineAlpha: alpha(series.symbolBorderColor),
       markerStroke: symbolBorderColor,
       markerStrokeWidth: thickness(series.symbolBorderThickness),
+      ...(validColor(series.areaFill) && Number.isFinite(series.areaFill.opacity) ? {
+        areaFill: { color: series.areaFill.hex, opacity: series.areaFill.opacity }
+      } : {}),
       lineStroke: lineColor,
       lineAlpha: alpha(series.lineColor),
       lineStrokeWidth: Number.isFinite(lineWidth) && lineWidth >= 0 ? lineWidth : null
     });
   }
+  function projectXYRegressionTrendAppearance(series){
+    const paint=series?.nativeFitLineColor;
+    const thickness=series?.nativeFitLineThickness?.cssPixels;
+    if(!/^#[0-9a-f]{6}$/i.test(paint?.hex||'')||paint.opacity!==1
+      ||!Number.isFinite(thickness)||thickness<=0) return null;
+    return freeze({color:paint.hex,thickness,transparency:0,colorIntent:'explicit'});
+  }
+
+  // The caller supplies the bounded, visually witnessed modern OLS profile.
+  // This is not a decoder for arbitrary native stroke-pattern selectors.
+  function projectVerifiedOlsConfidenceAppearance(paint,thickness){
+    if(!/^#[0-9a-f]{6}$/i.test(paint?.hex||'')||paint.opacity!==1
+      ||!Number.isFinite(thickness)||thickness<=0) return null;
+    return freeze({boundaryMode:'curves',boundaryColor:paint.hex,
+      boundaryTransparency:0,boundaryVisible:true,fillVisible:false,thickness,pattern:'dotted'});
+  }
+
+  // Assemble only the decoded edits in the existing ordinary owner map.
+  // Legacy Scatter fit paint takes precedence over a common width, but never
+  // over an explicit decoded trend appearance.
+  function projectXYRegressionOverlayStyles({
+    style, currentStyles, commonFitThickness = null, legacyTrendAppearance,
+    normalizeStyles, normalizeEntry
+  }){
+    const trend = style.regressionTrendAppearance || legacyTrendAppearance
+      || (commonFitThickness !== null ? { thickness: commonFitThickness } : null);
+    const confidence = style.regressionConfidenceAppearance;
+    const support = Shared.chartStyle.normalizeXYRegressionDisplaySupport(style.regressionDisplaySupport);
+    if(!trend && !confidence && !support) return null;
+    const overlays = normalizeStyles(currentStyles);
+    if(trend){
+      overlays.trend = normalizeEntry({ ...overlays.trend, ...trend }, 'trend');
+    }
+    if(confidence){
+      overlays.confidence = normalizeEntry({ ...overlays.confidence, ...confidence }, 'confidence');
+    }
+    if(support) overlays.displaySupport = support;
+    return overlays;
+  }
+
+  // Verify decoded fields against the actual ordinary owner, not the
+  // requested patch or the currently visible controls. Never acknowledge
+  // absent, unknown or mismatched fields as applied.
+  function readXYRegressionOverlayOwner({ style, overlayStyles } = {}){
+    if(!isObject(style)){
+      throw new TypeError('Decoded XY style required');
+    }
+    const result = { applied: [], ambiguous: [] };
+    const fields = [
+      ['regressionTrendAppearance', 'trend', ['color', 'thickness', 'transparency', 'colorIntent', 'pattern']],
+      ['regressionConfidenceAppearance', 'confidence', ['boundaryMode', 'boundaryColor',
+        'boundaryTransparency', 'boundaryVisible', 'fillVisible', 'thickness', 'pattern']],
+      ['regressionDisplaySupport', 'displaySupport', ['mode', 'minX', 'maxX']]
+    ];
+    for(const [sourceKey, role, keys] of fields){
+      const expected = style[sourceKey];
+      if(!isObject(expected)) continue;
+      const owner = overlayStyles?.[role];
+      for(const key of keys){
+        if(!hasOwn(expected, key) || expected[key] === undefined) continue;
+        const actual = owner?.[key];
+        const matched = hasOwn(owner, key) && Object.is(actual, expected[key]);
+        result[matched ? 'applied' : 'ambiguous'].push({
+          sourcePath: 'graph.' + sourceKey + '.' + key,
+          targetPath: 'config.overlayStyles.' + role + '.' + key,
+          value: actual ?? null,
+          evidence: { kind: 'owner-state-readback' },
+          ...(!matched ? { reason: 'owner-state-mismatch' } : {})
+        });
+      }
+    }
+    return result;
+  }
+
   // Both ordinary XY renderers expose a single error-bar width. Project it
   // only when every visible native uncertainty plot has the same width.
   function projectXYErrorBarWidth(style){
@@ -584,15 +731,60 @@
   function projectMinorTickSettings(destination, minor){
     if(!destination || !minor) return;
     destination.minorTicks = minor.enabled === true;
+    if (minor.extent === 'full' || hasOwn(destination, 'minorTickExtent')) {
+      destination.minorTickExtent = minor.extent === 'full' ? 'full' : null;
+    }
     if(minor.enabled){
       destination.minorTickSubdivisions = minor.subdivisions;
       destination.minorTickSpacing = minor.spacing;
     }
   }
 
-  const api = Object.freeze({ projectMinorTickSettings, markerOpacityLimitations, graphPresentationLimitations, compare, projectXYAxisSettings, projectXYOriginControls, resolveXYReferenceTicks, readXYAxisOwner,
+  // Verify the ordinary owner fields, rather than reporting the cached
+  // native count as an applied control or a verified rendered observation.
+  function readMinorTickDensityOwner({ sourceAxis, state, minor, pathFor }) {
+    const result = { applied: [], ambiguous: [] };
+    if (!state || minor?.extent !== 'full') return result;
+    const automatic = minor.subdivisions === 'auto';
+    const ownedCount = state.minorTicks === true ? state.minorTickSubdivisions : null;
+    const fields = [
+      ['mode', 'minorTickSubdivisions', automatic ? ownedCount : Number.isInteger(ownedCount) ? 'explicit' : null, automatic ? 'auto' : 'explicit'],
+      ['spacing', 'minorTickSpacing', state.minorTickSpacing, minor.spacing],
+      ['extent', 'minorTickExtent', state.minorTickExtent, minor.extent]
+    ];
+    if (!automatic) fields.push(['subdivisions', 'minorTickSubdivisions', ownedCount, minor.subdivisions]);
+    for (const [property, field, actual, expected] of fields) {
+      const match = actual === expected;
+      result[match ? 'applied' : 'ambiguous'].push({
+        sourcePath: `graph.axes.minorTickDensity.${sourceAxis}.${property}`,
+        targetPath: pathFor(field), value: actual ?? null,
+        evidence: { kind: 'owner-state-readback' },
+        ...(!match ? { reason: 'owner-state-mismatch' } : {})
+      });
+    }
+    return result;
+  }
+
+  function readXYTitlePositionOwner({ style, positions }) {
+    const result = { applied: [], ambiguous: [] };
+    for (const [role, expected] of Object.entries(style.axisTitlePositions || {})) {
+      for (const field of ['mode', 'reference', 'distancePx']) {
+        const actual = positions?.[role]?.[field];
+        const match = Object.is(actual, expected[field]);
+        result[match ? 'applied' : 'ambiguous'].push({
+          sourcePath: `graph.axes.titlePositions.${role}.${field}`,
+          targetPath: `config.labelPositions.${role}.${field}`, value: actual ?? null,
+          evidence: { kind: 'owner-state-readback' },
+          ...(!match ? { reason: 'owner-state-mismatch' } : {})
+        });
+      }
+    }
+    return result;
+  }
+
+  const api = Object.freeze({ projectMinorTickSettings, readMinorTickDensityOwner, markerOpacityLimitations, graphPresentationLimitations, compare, projectXYAxisSettings, projectXYOriginControls, resolveXYReferenceTicks, readXYAxisOwner, readMajorTickSpacingOwner, readXYTitlePositionOwner,
     projectXYGraphVisibility, readXYGraphVisibilityOwner, serializeXYAxisSettings, projectXYRangeControls,
-    normalizeXYGridAxes, resolveXYGridAxes, projectXYSeriesAppearance, projectXYErrorBarWidth, VERSION });
+    normalizeXYGridAxes, resolveXYGridAxes, projectXYSeriesAppearance, projectXYRegressionTrendAppearance, projectVerifiedOlsConfidenceAppearance, projectXYRegressionOverlayStyles, readXYRegressionOverlayOwner, projectXYErrorBarWidth, VERSION });
   Shared.prismSemanticProjection = api;
   if(typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

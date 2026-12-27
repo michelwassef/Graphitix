@@ -25,6 +25,11 @@ function installScrollByPolyfill(target = globalThis) {
   };
 }
 
+// JSDOM also omits scrollIntoView, used by toolbar reveal helpers.
+if (globalThis.Element?.prototype && typeof globalThis.Element.prototype.scrollIntoView !== 'function') {
+  globalThis.Element.prototype.scrollIntoView = function scrollIntoView() {};
+}
+
 installScrollByPolyfill();
 
 module.exports = { installScrollByPolyfill };

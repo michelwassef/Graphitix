@@ -38,15 +38,18 @@ async function waitForBoxSvg(iterations = 80){
   return null;
 }
 
-async function waitForStatsButtonText(text, iterations = 120){
-  for(let i = 0; i < iterations; i += 1){
-    const button = getBoxStatsButton();
-    if(button?.textContent === text){
-      return button;
+async function expectBoxStatsCurrent(boxComponent){
+  const tab = window.Main.session.getActiveTab();
+  await waitForIntegrationOwnerReady({
+    type: 'box', expectedTabId: tab.id, requireMountedRoot: true,
+    condition: () => {
+      const state = boxComponent.__getState();
+      return state.statsLastRunVersion > 0
+        && state.statsLastRunVersion === state.statsContextVersion
+        && window.Shared.componentLifecycle.statsCalculation.presentation('box', tab)?.phase === 'current';
     }
-    await settleBoxOwner();
-  }
-  return getBoxStatsButton();
+  });
+  expect(getBoxStatsButton()?.textContent).toBe('Calculate statistics again');
 }
 
 async function advanceAsyncTime(ms){
@@ -115,7 +118,12 @@ async function loadSeedPayloadForActiveTab(boxComponent, source){
   expect(activeTab?.type).toBe('box');
   window.Shared?.workspaceTabs?.activateSession?.(activeTab, 'box', { reason: `${source}-activate-session` });
   await boxComponent.activateTab?.(activeTab, { reason: `${source}-activate-box-tab` });
-  await boxComponent.loadFromPayload(createSeedPayload(boxComponent), {
+  const payload = createSeedPayload(boxComponent);
+  const session = window.Main.session;
+  session.commitTabPayload(activeTab, payload, { reason: source, origin: 'lifecycle' });
+  expect(activeTab.payload?.type).toBe('box');
+  expect(activeTab.payload?.data).toEqual(payload.data);
+  await boxComponent.loadFromPayload(payload, {
     source,
     tabId: activeTab.id,
     tab: activeTab
@@ -149,7 +157,7 @@ async function computeBoxStatsForActiveTab(boxComponent){
   expect(statsButton.disabled).toBe(false);
   statsButton.click();
   await settleBoxOwner();
-  expect((await waitForStatsButtonText('Calculate statistics'))?.textContent).toBe('Calculate statistics');
+  await expectBoxStatsCurrent(boxComponent);
 }
 
 function getBoxStatsButton(){
@@ -638,13 +646,13 @@ describe('Box stats controls tab isolation with render cache', () => {
     expect(getBoxNodeInActiveTab('#statsCorrectionNote')?.textContent || '').toMatch(/2 tests/);
 
     const calculateButton = getBoxStatsButton();
-    expect(calculateButton?.textContent).toBe('Calculate statistics');
+    expect(calculateButton?.textContent).toBe('Recalculate statistics');
     pairInput.dispatchEvent(new window.Event('change', { bubbles: true }));
     expect(getBoxStatsButton()).toBe(calculateButton);
     calculateButton.click();
 
     await settleBoxOwner();
-    expect((await waitForStatsButtonText('Calculate statistics'))?.textContent).toBe('Calculate statistics');
+    await expectBoxStatsCurrent(boxComponent);
     expect(boxComponent.__getState().statsLastRunVersion).toBeGreaterThan(0);
     expect(boxComponent.__getState().statsLastRunVersion).toBe(boxComponent.__getState().statsContextVersion);
   });
@@ -666,7 +674,7 @@ describe('Box stats controls tab isolation with render cache', () => {
 
     await settleBoxOwner();
     expect(getBoxStatsButton()).toBe(calculateButton);
-    expect((await waitForStatsButtonText('Calculate statistics'))?.textContent).toBe('Calculate statistics');
+    await expectBoxStatsCurrent(boxComponent);
     expect(boxComponent.__getState().statsLastRunVersion).toBeGreaterThan(0);
     expect(boxComponent.__getState().statsLastRunVersion).toBe(boxComponent.__getState().statsContextVersion);
   });
@@ -712,7 +720,8 @@ describe('Box stats controls tab isolation with render cache', () => {
     expect(statsButtonA.disabled).toBe(false);
     statsButtonA.click();
     await settleBoxOwner();
-    expect(statsButtonA.textContent).toBe('Calculate statistics');
+    await expectBoxStatsCurrent(boxComponent);
+    expect(getBoxStatsButton()).toBe(statsButtonA);
     expect(boxComponent.__getState().statsComputationPending).toBe(false);
 
     await activateTabById(tabB.id, 'test-switch-to-b-after-a-compute');
@@ -721,7 +730,8 @@ describe('Box stats controls tab isolation with render cache', () => {
     expect(statsButtonB.disabled).toBe(false);
     statsButtonB.click();
     await settleBoxOwner();
-    expect(statsButtonB.textContent).toBe('Calculate statistics');
+    await expectBoxStatsCurrent(boxComponent);
+    expect(getBoxStatsButton()).toBe(statsButtonB);
     expect(boxComponent.__getState().statsComputationPending).toBe(false);
   }, 60000);
 
@@ -767,8 +777,8 @@ describe('Box stats controls tab isolation with render cache', () => {
 
     expect(main.session.getActiveTab()?.id).toBe(tabA.id);
     expect(renderSpy.mock.calls.length).toBeLessThanOrEqual(1);
-    expect(document.querySelector('#statsResults .stats-table-card, #statsTable .stats-table-card')).toBeTruthy();
-    expect(getBoxStatsButton()?.textContent).toBe('Calculate statistics');
+    expect(window.Shared.workspaceTabs.getMountedRoot(window.Main.session.getActiveTab().id, 'box')?.querySelector('#statsResults .stats-table-card, #statsTable .stats-table-card')).toBeTruthy();
+    await expectBoxStatsCurrent(boxComponent);
   });
 
   test('delayed dark theme repaint cannot cross-contaminate another box tab cache', async () => {

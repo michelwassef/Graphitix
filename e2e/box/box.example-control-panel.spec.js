@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
@@ -50,9 +51,9 @@ test('Box example loading keeps the graph controls visible', async ({ page }) =>
   expect(before.controlsDisplay).not.toBe('none');
   expect(before.controlsRight).toBeLessThanOrEqual(before.graphRight + 1);
 
-  await page.locator('#boxLoadExample').click();
+  await clickExampleButton(page, 'box');
   await page.waitForFunction(() => document.querySelectorAll('#boxPlot svg circle').length > 0);
-  await expect.poll(() => controlPanelGeometry(page)).toMatchObject({ controlsDisplay: 'flex' });
+  await expect.poll(() => controlPanelGeometry(page)).toMatchObject({ controlsDisplay: 'grid' });
 
   const after = await controlPanelGeometry(page);
   expect(after.controlsWidth).toBeGreaterThan(0);

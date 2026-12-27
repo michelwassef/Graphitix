@@ -1089,21 +1089,25 @@ for (const kind of ['go', 'string']) {
     expect(secondPayload.goResult.some(term => String(term).includes('ALPHA'))).toBe(false);
     expect(secondPayload.stringEnrichment.some(term => String(term).includes('ALPHA'))).toBe(false);
 
+    const readActiveSpeciesState = () => page.evaluate(() => {
+      const tabId = window.Main.session.getActiveTab().id;
+      const owner = window.Components.venn.__testHooks.getSession(tabId);
+      const entries = owner.state.runtime.analysis.speciesDetection.cacheEntries;
+      return {
+        tabId,
+        species: document.querySelector('#vennPage:not([hidden]) #speciesSelect')?.value || '',
+        guesses: entries.map(([, entry]) => entry?.guess || '')
+      };
+    });
     await activateTabById(page, firstId);
-    const firstActiveSpeciesState = await page.evaluate(() => ({
-      species: document.querySelector('#vennPage:not([hidden]) #speciesSelect')?.value || '',
-      guesses: Array.from(window.Components?.venn?.__getState?.()?.analysis?.speciesDetection?.cache?.values?.() || [])
-        .map(entry => entry?.guess || '')
-    }));
+    const firstActiveSpeciesState = await readActiveSpeciesState();
+    expect(firstActiveSpeciesState.tabId).toBe(firstId);
     expect(firstActiveSpeciesState.species).toBe('hsapiens');
     expect(firstActiveSpeciesState.guesses).toContain('hsapiens');
 
     await activateTabById(page, secondId);
-    const secondActiveSpeciesState = await page.evaluate(() => ({
-      species: document.querySelector('#vennPage:not([hidden]) #speciesSelect')?.value || '',
-      guesses: Array.from(window.Components?.venn?.__getState?.()?.analysis?.speciesDetection?.cache?.values?.() || [])
-        .map(entry => entry?.guess || '')
-    }));
+    const secondActiveSpeciesState = await readActiveSpeciesState();
+    expect(secondActiveSpeciesState.tabId).toBe(secondId);
     expect(secondActiveSpeciesState.species).toBe('mmusculus');
     expect(secondActiveSpeciesState.guesses).not.toContain('hsapiens');
   });

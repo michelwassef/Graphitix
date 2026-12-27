@@ -105,7 +105,7 @@ describe('Box architecture ownership contract', () => {
   test('frame finalization remains in the renderer execution turn', () => {
     const renderer = extractModuleFunction(boxSource(), 'renderBoxPreparedFrame');
     expect(renderer).toContain('const finalization = finalizeBoxRenderedFrame({');
-    expect(renderer).toMatch(/const orientationResult = isFlipped\s*\? await renderBoxHorizontalFrame\(orientationFrameContext\)\s*:\s*await renderBoxVerticalFrame\(orientationFrameContext\);\s*const finalization = finalizeBoxRenderedFrame\(/);
+    expect(renderer).toMatch(/const orientationGeometry = isFlipped\s*\? await renderBoxHorizontalFrame\(orientationFrameContext\)\s*:\s*await renderBoxVerticalFrame\(orientationFrameContext\);\s*const orientationResult = orientationGeometry && isBoxDrawTokenCurrent\(drawSession, token\)\s*\? prepareBoxSignificanceGeometry\(orientationGeometry, significanceGeometryOptions\)\s*:\s*null;\s*const finalization = finalizeBoxRenderedFrame\(/);
     expect(renderer).toContain('finalization\n    };'.replace('\\n', '\n'));
   });
 
@@ -116,8 +116,9 @@ describe('Box architecture ownership contract', () => {
       'usesGroupedSpacing',
       'traces',
       'gridStrokeStyle',
-      'showFrame'
+      'axisPresentation2d'
     ].forEach(marker => expect(renderer).toContain(marker));
+    expect(renderer).not.toContain('showFrame');
   });
 
   test('statistics controls delegate model, selection and options ownership', () => {
@@ -152,6 +153,53 @@ describe('Box architecture ownership contract', () => {
     expect(pipeline).not.toContain('const isFlipped = !!els.boxFlipAxes?.checked');
     expect(activation).toContain('activate-tab-rebind-owned-runtime');
     expect(payload).toContain('flipAxes: controlSnapshot.flipAxes');
+  });
+
+  test('descriptive table publication is owner and context bound; restoration only projects', () => {
+    const source = boxSource();
+    const commit = extractModuleFunction(source, 'commitBoxStatsSummaryTableForSession');
+    const render = extractModuleFunction(source, 'renderBoxStatsTableModel');
+    expect(commit).toContain('context.tabId !== owner.tabId');
+    expect(commit).toContain('current.signature !== context.signature');
+    expect(commit).toContain('current.version !== context.version');
+    expect(commit).toContain('resolveBoxCommittedRawDescriptiveSource(owner)');
+    const admit = extractModuleFunction(source, 'resolveBoxCommittedRawDescriptiveSource');
+    const publish = extractModuleFunction(source, 'publishBoxRawDescriptiveModel');
+    const restore = extractModuleFunction(source, 'admitBoxRestoredDescriptiveModel');
+    expect(admit).toContain('committedOnly: true');
+    expect(admit).toContain('tab.payloadDirty');
+    expect(publish).toContain('api.isDerivedPublicationCurrent(receipt)');
+    expect(publish).toContain("'config.stats.tableModel': model");
+    expect(restore).toContain('matchesComputedResultSignature');
+    expect(commit.indexOf('publishBoxRawDescriptiveModel(')).toBeLessThan(commit.indexOf('setBoxStatsTableModelState('));
+    expect(commit.indexOf('setBoxStatsTableModelState(')).toBeLessThan(commit.indexOf('renderBoxStatsTableModel('));
+    expect(render).toContain('isBoxSessionActiveForModuleState(owner)');
+    expect(render).toContain('owner.root.contains(tableDiv)');
+    expect(render).not.toContain('setBoxStatsTableModelState');
+    expect(render).not.toContain('getActiveBoxSessionForState');
+    expect(render).not.toContain('els.statsTable');
+    expect(source).not.toContain('renderStatsTableForSession(');
+  });
+
+  test('raw calculation settles committed owner source before acquiring publication authority', () => {
+    const compute = extractModuleFunction(boxSource(), 'handleStatsComputeClickForSession');
+    const checkpoint = "Shared.componentLifecycle.statsCalculation.prepareCommittedSource('box', statsSession)";
+    expect(compute).toContain(checkpoint);
+    expect(compute.indexOf(checkpoint)).toBeLessThan(compute.indexOf('captureDerivedPublicationOwner'));
+    expect(compute).not.toContain('payloadDirty = false');
+  });
+
+  test('quartile method and descriptive report share the ordinary owner transaction', () => {
+    const source = boxSource();
+    const edit = extractModuleFunction(source, 'commitBoxQuartileMethod');
+    expect(edit).toContain('resolveBoxCommittedRawDescriptiveSource(owner)');
+    expect(edit).toContain('buildBoxRawDescriptiveModel(source, method)');
+    expect(edit).toContain('api.updateTabPayload(tab,');
+    expect(edit).toContain('config.stats = {...config.stats,tableModel:model}');
+    expect(edit).toContain('isDerivedPublicationCurrent(receipt)');
+    expect(edit).not.toContain('handleStatsComputeClick');
+    expect(edit).not.toContain('clearBoxStatsResultsState');
+    expect(extractModuleFunction(source,'editBoxQuartileMethod')).toContain('sessionCommit:false');
   });
 
   test('the undefined legacy workspace identifier cannot return', () => {

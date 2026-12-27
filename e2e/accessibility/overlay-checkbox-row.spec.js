@@ -96,8 +96,17 @@ for (const type of ['scatter', 'line']) {
     await expect(trend).toBeChecked();
     await expectChanges(trend, 3);
     await expect(menu).toBeVisible();
+    // Dataset-specific fitted-curve toggles follow the three global options.
+    const fitToggles = menu.locator('input[data-fit-curve-key]:enabled');
     await page.keyboard.press('Tab');
+    await expect(ci).toBeFocused();
     await page.keyboard.press('Tab');
+    await expect(pi).toBeFocused();
+    for (const toggle of await fitToggles.all()) {
+      await page.keyboard.press('Tab');
+      await expect(toggle).toBeFocused();
+      await expect(menu).toBeVisible();
+    }
     await page.keyboard.press('Tab');
     await expect(menu).toBeHidden();
 

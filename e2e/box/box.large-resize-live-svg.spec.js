@@ -85,8 +85,8 @@ test.describe('Box large strip resize behavior', () => {
       return {
         tag,
         ok: true,
-        plotW: Number(svg.dataset.boxPlotW) || Number(svg.getAttribute('width')) || 0,
-        plotH: Number(svg.dataset.boxPlotH) || Number(svg.getAttribute('height')) || 0,
+        plotW: Number(svg.dataset.cartesianPlotWidth) || Number(svg.getAttribute('width')) || 0,
+        plotH: Number(svg.dataset.cartesianPlotHeight) || Number(svg.getAttribute('height')) || 0,
         axisHorizontalLength: maxHorizontalAxisLength,
         hasCanvasLayer,
         hasResizeReuseClone

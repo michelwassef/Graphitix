@@ -1,6 +1,8 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
+const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helpers/archiveDriver');
 
 async function waitForBoxRender(page, flipAxes, expectedLengths = null) {
   await page.waitForFunction(({ flipAxes: expectedFlip, expectedLengths: expected }) => {
@@ -148,4 +150,55 @@ test('Box flipped Y tick length moves the Y category labels', async ({ page }) =
   expect(after.rendered.y).toBe(41);
   expect(after.axisSettings.y).toBe(41);
   expect(after.yAxisX - after.categoryLabelX).toBeGreaterThan(before.yAxisX - before.categoryLabelX + 20);
+});
+
+test('Box flip preserves independent minor extent preferences by axis role', async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await installLocalCdnOverrides(page);
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await loadBoxExample(page);
+  const ready = () => waitForComponentOwnerReady(page, 'box', {
+    requireMountedRoot: true, requirePublished: true, requireIdle: true
+  });
+  await ready();
+  const root = page.locator('#boxPage:not([hidden])');
+  const read = () => page.evaluate(() => {
+    const tab = Main.session.getActiveTab();
+    const owner = Components.box.__testHooks.getSession(tab.id);
+    const axis = owner.state.layout.axisSettings;
+    const saved = tab.payload.config.axis.minorTickExtent || {};
+    const live = Components.box.getPayload({ tabId: tab.id }).config.axis.minorTickExtent || {};
+    return { flip: owner.state.controls.flipAxes,
+      extent: { x: axis.x.minorTickExtent ?? null, y: axis.y.minorTickExtent ?? null },
+      saved, live, data: tab.payload.data };
+  });
+  await root.locator('[data-axis-hit-target="1"][data-axis-key="y"]').first().click();
+  const toggle = page.getByRole('checkbox', { name: 'Toggle minor ticks' });
+  if (!(await toggle.isChecked())) await toggle.check();
+  await ready();
+  const extent = page.getByRole('combobox', { name: 'Minor tick extent' });
+  await extent.selectOption('full');
+  await ready();
+  await page.keyboard.press('Escape');
+  const initial = await read();
+  expect(initial.extent).toEqual({ x: null, y: 'full' });
+  expect(initial.saved).toEqual({ y: 'full' });
+  expect(initial.live).toEqual(initial.saved);
+  const flip = root.locator('#boxFlipAxes');
+  await flip.check();
+  await ready();
+  const flipped = await read();
+  expect(flipped).toEqual({ ...initial, flip: true, extent: { x: 'full', y: null },
+    saved: { x: 'full' }, live: { x: 'full' } });
+  await root.locator('[data-axis-hit-target="1"][data-axis-key="x"]').first().click();
+  await expect(extent).toHaveValue('full');
+  await page.screenshot({ path: testInfo.outputPath('flipped-minor-extent.png') });
+  await page.keyboard.press('Escape');
+  const archive = await buildWorkspaceArchive(page, { useWorker: false });
+  await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
+  await ready();
+  expect(await read()).toEqual(flipped);
+  await flip.uncheck();
+  await ready();
+  expect(await read()).toEqual(initial);
 });

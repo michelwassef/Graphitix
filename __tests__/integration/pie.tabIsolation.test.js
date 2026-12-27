@@ -22,6 +22,12 @@ describe('Pie tab host isolation', () => {
       }
     }
     await flush();
+    const activeTabId = Main.session?.getActiveTab?.()?.id || null;
+    await waitForIntegrationOwnerReady({
+      type: 'pie',
+      ...(activeTabId ? { expectedTabId: activeTabId } : {}),
+      requireMountedRoot: true
+    });
   }
 
   beforeEach(() => {
@@ -106,10 +112,12 @@ describe('Pie tab host isolation', () => {
 
     await Main.tabs.activateTab(tabA.id, { reason: 'pie-bound-owner-regression-a' });
     await flush();
+    await waitForIntegrationOwnerReady({ type: 'pie', expectedTabId: tabA.id, requireMountedRoot: true });
     expect(pie.__boundTabId).toBe(tabA.id);
 
     await Main.tabs.activateTab(tabB.id, { reason: 'pie-bound-owner-regression-b' });
     await flush();
+    await waitForIntegrationOwnerReady({ type: 'pie', expectedTabId: tabB.id, requireMountedRoot: true });
     expect(pie.__boundTabId).toBe(tabB.id);
   });
 

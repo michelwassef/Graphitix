@@ -56,6 +56,59 @@ describe('Scatter point Fill/Shape overrides', () => {
     });
   });
 
+  test('typed Scatter uncertainty uses each physical dataset setting',()=>{
+    const hooks=window.Components.scatter.__testHooks;
+    const summary=window.Shared.summaryData;
+    const schema={layout:'xy',datasets:2,format:{version:1,kind:'summary',center:'mean',uncertainty:'sd',sampleSize:true}};
+    const matrix=summary.emptySource(schema);
+    const reader=summary.createSourceReader(schema);
+    matrix[1]=Array(reader.width).fill('');
+    matrix[0][reader.xColumn]='X';
+    reader.blocks.forEach((block,index)=>{
+      matrix[0][block.firstColumn]=index?'Treatment':'Control';
+      matrix[1][reader.xColumn]=1;
+      matrix[1][block.firstColumn]=index?20:10;
+      matrix[1][block.firstColumn+1]=2;
+      matrix[1][block.firstColumn+2]=3;
+    });
+    const evidence={sourceIdentity:'scatter-typed-xy',sourceRevision:1,
+      rowIds:matrix.map((_,index)=>index),columnIds:matrix[0].map((_,index)=>index)};
+    const datasets=summary.bindXYSummarySourceDatasets(evidence,reader);
+    const model=hooks.buildSummaryPoints({schema,matrix,sourceEvidence:evidence,
+      rowIds:evidence.rowIds,columnIds:evidence.columnIds,rowOrder:[1]}, {
+      display:'entered',confidenceLevel:0.95,
+      uncertaintySeries:[
+        {key:datasets[0].datasetId,displayEffective:'bars',metricEffective:'entered',confidenceLevel:0.95},
+        {key:datasets[1].datasetId,displayEffective:'none',metricEffective:'entered',confidenceLevel:0.95}
+      ]
+    });
+    expect(model.points).toHaveLength(2);
+    expect(model.points[0]).toMatchObject({datasetIndex:0,prismErrorBars:true,uncertaintyStatus:'valid'});
+    expect(model.points[0].lower).toBeLessThan(model.points[0].y);
+    expect(model.points[1]).toMatchObject({datasetIndex:1,prismErrorBars:false,lower:null,upper:null});
+  });
+
+  test('group style remapping follows source order and restores only its owner snapshot',()=>{
+    const hooks=window.Components.scatter.__testHooks;
+    const owner={tabId:'scatter-a',state:{grouped:{seriesGroupLabels:['A','B']},styles:{
+      labelColors:{'group:0':'#aa0000','group:1':'#0000bb'},
+      labelShapes:{'group:0':'triangle','group:1':'square'},
+      labelStyles:{'group:0':{fill:'#aa0000',xyUncertaintyDisplay:'none'},
+        'group:1':{fill:'#0000bb',xyUncertaintyMetric:'sem'},legacy:{opacity:0.5}}
+    }}};
+    const sibling={tabId:'scatter-b',state:{styles:{labelStyles:{'group:0':{fill:'#00aa00'}}}}};
+    const snapshot=hooks.captureSourceStructureState(owner);
+    expect(hooks.remapGroupPresentation(owner,[0,1],[1,0])).toBeUndefined();
+    expect(owner.state.styles.labelStyles).toMatchObject({
+      'group:0':{fill:'#0000bb',xyUncertaintyMetric:'sem'},
+      'group:1':{fill:'#aa0000',xyUncertaintyDisplay:'none'},legacy:{opacity:0.5}
+    });
+    expect(owner.state.styles.labelColors).toEqual({'group:0':'#0000bb','group:1':'#aa0000'});
+    expect(hooks.restoreSourceStructureState(owner,snapshot)).toBe(true);
+    expect(owner.state.styles.labelStyles['group:0']).toMatchObject({fill:'#aa0000',xyUncertaintyDisplay:'none'});
+    expect(sibling.state.styles.labelStyles).toEqual({'group:0':{fill:'#00aa00'}});
+  });
+
   test('applies Global shape when unique-label shape maps are empty', () => {
     const hooks = window.Components.scatter.__testHooks;
     expect(hooks.applyGlobalShape('square')).toBe('square');

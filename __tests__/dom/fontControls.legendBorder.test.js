@@ -55,9 +55,21 @@ describe('fontControls legend border formatting', () => {
     require('../../js/shared/styleUndo.js');
     require('../../js/shared/workspaceToolbarAccess.js');
     require('../../js/shared/workspaceToolbar.js');
+    require('../../js/shared/chartStyle.js');
+    require('../../js/shared/datasetPresentation.js');
+    require('../../js/shared/cartesianAxisPresentation.js');
+    require('../../js/shared/graphPresentationToolbar.js');
     require('../../js/shared/gridControls.js');
     require('../../js/shared/fontControls.js');
     window.Shared.undoManager.clear();
+    window.Main = { session: { getActiveTab: () => ({ id: 'tab-line-1', type: 'line' }) } };
+    window.Shared.graphPresentationToolbar.register('line', {
+      legendLayout: () => ({ value: null, available: true })
+    });
+  });
+
+  afterEach(() => {
+    delete window.Main;
   });
 
   test('legend click extends the font toolbar and edits one shared SVG frame', () => {
@@ -79,8 +91,9 @@ describe('fontControls legend border formatting', () => {
     const color = document.querySelector('input[aria-label="Legend border color"]');
     const pattern = document.querySelector('select[aria-label="Legend border style"]');
     const transparency = document.querySelector('input[aria-label="Legend border transparency"]');
+    const legendPanel = document.querySelector('[data-presentation-panel="legend"]');
     expect(panel?.dataset.open).toBe('1');
-    expect(panel?.dataset.legendControls).toBe('1');
+    expect(legendPanel?.hidden).toBe(false);
     expect(scope?.value).toBe('legend');
     expect(Array.from(scope?.options || []).map(option => option.textContent)).toEqual([
       'Selection', 'Labels', 'Legend', 'Scale', 'Collection', 'Graph'
@@ -92,6 +105,12 @@ describe('fontControls legend border formatting', () => {
     expect(width.closest('.font-controls-panel__field').hidden).toBe(false);
     expect(pattern.closest('.font-controls-panel__field').hidden).toBe(false);
     expect(transparency.closest('.font-controls-panel__field').hidden).toBe(false);
+    expect(legendPanel.contains(width)).toBe(true);
+    expect(legendPanel.contains(pattern)).toBe(true);
+    expect(legendPanel.contains(transparency)).toBe(true);
+    expect(panel.contains(width)).toBe(false);
+    expect(panel.contains(pattern)).toBe(false);
+    expect(panel.contains(transparency)).toBe(false);
 
     const styleEvents = [];
     const onStyleChanged = event => {
@@ -193,6 +212,7 @@ describe('fontControls legend border formatting', () => {
     ticks[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
     const scopeSelect = document.querySelector('select.font-controls-panel__select');
     expect(scopeSelect.value).toBe('scale');
+    expect(document.querySelector('[data-presentation-panel="legend"]')?.hidden).toBe(true);
     expect(document.querySelector('input[aria-label="Legend border width"]').closest('label').hidden).toBe(true);
     expect(document.querySelector('select[aria-label="Legend border style"]').closest('label').hidden).toBe(true);
     expect(document.querySelector('input[aria-label="Legend border transparency"]').closest('label').hidden).toBe(true);

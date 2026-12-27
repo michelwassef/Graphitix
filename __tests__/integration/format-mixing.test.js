@@ -1,4 +1,4 @@
-const { loadProductionBootstrap } = require('../../test-support/productionLoader');
+const { loadProductionBootstrap, resetProductionNamespaces } = require('../../test-support/productionLoader');
 
 // Full production-derived bootstrap is intentionally covered here. Its
 // startup budget is explicit and local to this integration case; assertions
@@ -13,6 +13,7 @@ describe('Format toolbar exclusivity', () => {
   jest.setTimeout(FULL_BOOTSTRAP_TEST_TIMEOUT_MS);
 
   beforeEach(() => {
+    resetProductionNamespaces();
     jest.resetModules();
   });
 

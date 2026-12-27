@@ -88,11 +88,14 @@ describe('chartStyle statistical annotation helper', () => {
       'R² = 0.96; p < 0.0001'
     ]);
     expect(fragments[0].getAttribute('data-stats-line-start')).toBe('1');
-    expect(fragments[1].getAttribute('baseline-shift')).toBe('super');
+    expect(fragments[1].getAttribute('baseline-shift')).toBeNull();
+    expect(fragments[1].getAttribute('data-math-script')).toBe('super');
+    expect(fragments[1].getAttribute('font-size')).toBe('0.75em');
+    expect(Number.parseFloat(fragments[1].getAttribute('dy'))).toBeCloseTo(-0.4667, 4);
     expect(fragments[1].getAttribute('data-stats-math-script-depth')).toBe('1');
     expect(fragments[1].hasAttribute('x')).toBe(false);
     expect(fragments[2].getAttribute('data-stats-line-start')).toBe('1');
-    expect(fragments[2].getAttribute('dy')).toBe('1.2em');
+    expect(fragments[2].getAttribute('dy')).toBe('1.55em');
     expect(node.getAttribute('data-font-preserve-structure')).toBe('children');
 
     const dragOptions = window.Shared.enableLabelDrag.mock.calls[0][2];
@@ -112,6 +115,27 @@ describe('chartStyle statistical annotation helper', () => {
       { text: 'y = ax', scriptDepth: 0 },
       { text: '2.5', scriptDepth: 1 }
     ]);
+  });
+
+  test('typesets power-of-ten annotations as true raised runs with accessible labels', () => {
+    const chartStyle = window.Shared.chartStyle;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const node = chartStyle.renderStatsAnnotation(svg, {
+      lines: ['p < 1.2 × 10⁻⁴', 'p = 10⁻⁶²'],
+      x: 100,
+      y: 20,
+      fontSize: 10
+    });
+    const fragments = Array.from(node.children);
+    expect(fragments.map(fragment => fragment.textContent)).toEqual([
+      'p < 1.2 × 10', '−4', 'p = 10', '−62'
+    ]);
+    expect(fragments[1].getAttribute('data-math-script')).toBe('super');
+    expect(fragments[1].getAttribute('font-size')).toBe('0.75em');
+    expect(fragments[2].getAttribute('dy')).toBe('1.55em');
+    expect(fragments[3].getAttribute('data-math-script')).toBe('super');
+    expect(fragments[3].getAttribute('dy')).toBe('-0.4667em');
+    expect(node.getAttribute('aria-label')).toBe('p < 1.2 × 10^(-4) p = 10^(-62)');
   });
 
   test('normalizes the default statistical annotation font size', () => {

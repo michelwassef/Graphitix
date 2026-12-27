@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
@@ -28,7 +29,7 @@ test('Line reserves rotated x-label space before rotation and keeps its x title 
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'line', pageId: 'linePage' }, { first: true, loadExample: true });
-  await page.locator('#lineLoadExample').click();
+  await clickExampleButton(page, 'line');
   await page.waitForFunction(() => !!document.querySelector('#linePage:not([hidden]) .svgbox')?.__cartesianLayoutPlan);
   await page.evaluate(() => {
     window.Components.line.__getState().hot.setDataAtCell(9, 0, 911, 'e2e-proactive-axis-reserve');

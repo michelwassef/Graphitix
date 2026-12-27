@@ -16,6 +16,89 @@ describe('Shared Box statistics model ownership', () => {
     model = (typeof window !== 'undefined' ? window.Shared : global.Shared).boxStatsModel;
   });
 
+  test('descriptive quartile methods use the admitted observations, not a differently computed trace cache', () => {
+    const trace = Object.freeze({ name: 'A', rawY: Object.freeze([4, 1, 3, 2]),
+      summary: Object.freeze({ count: 4, q1: 99, q3: 101 }) });
+    const traces = Object.freeze([trace, Object.freeze({ name: 'Empty', rawY: Object.freeze([]) })]);
+    const linear = model.buildDescriptiveSummary(traces, 'linear');
+    const prism = model.buildDescriptiveSummary(traces, 'prism');
+    expect(linear.rows[0]).toEqual({
+      name: 'A', n: '4', mean: '2.50', median: '2.50', sd: '1.29',
+      min: '1.00', q1: '1.75', q3: '3.25', max: '4.00'
+    });
+    expect(prism.rows[0]).toEqual({ ...linear.rows[0], q1: '1.25', q3: '3.75' });
+    expect(linear.footnotes[0]).toContain('type 7');
+    expect(prism.footnotes[0]).toContain('type 6');
+    expect(prism.rows[1]).toEqual({
+      name: 'Empty', n: '0', mean: '—', median: '—', sd: '—',
+      min: '—', q1: '—', q3: '—', max: '—'
+    });
+    expect(model.buildDescriptiveSummary(traces, 'linear')).toEqual(linear);
+    expect(trace.rawY).toEqual([4, 1, 3, 2]);
+    expect(trace.summary).toEqual({ count: 4, q1: 99, q3: 101 });
+  });
+
+  test('entered summaries never acquire observation-level quartiles', () => {
+    const traces = [{ name: 'Entered mean', enteredSummary: { centerKind: 'mean',
+      centerValue: 5, sampleCount: 4 }, summaryMoments: { n: 4, M2: 12 } }];
+    const result = model.buildDescriptiveSummary(traces, 'linear');
+    expect(result.columnKeys).toEqual(['name', 'n', 'mean', 'sd']);
+    expect(result.rows).toEqual([{ name: 'Entered mean', n: '4', mean: '5', sd: '2' }]);
+    expect(model.buildDescriptiveSummary(traces, 'prism')).toEqual(result);
+    expect(result.footnotes[0]).toContain('No observation-level');
+  });
+
+  test('raw column observation ranges preserve physical rows and chunk parity', () => {
+    require('../../js/shared/dataTransforms.js');
+    const parseValue = window.Shared.dataTransforms.toFiniteNumber;
+    const matrix = [
+      ['Group A', 'Group B'], ['Condition A', 'Condition B'],
+      [4, 17], [null, 8], [-2], ['', 99], ['1,5', 9], [Infinity, 11],
+      [0, 0], ['invalid', 6], [3, 3]
+    ];
+    const before = matrix.map(row => row.slice());
+    const full = model.collectRawColumnObservations(matrix, 0, {
+      startRow: 2, endRow: matrix.length, parseValue
+    });
+    expect(full).toEqual({ rawY: [4, -2, 1.5, 0, 3], rowIndices: [2, 4, 6, 8, 10], hasNonPositiveRaw: true });
+    let chunked;
+    for(const [startRow, endRow] of [[2, 4], [4, 7], [7, 9], [9, 11]]){
+      chunked = model.collectRawColumnObservations(matrix, 0, { startRow, endRow, parseValue }, chunked);
+    }
+    expect(chunked).toEqual(full);
+    expect(model.collectRawColumnObservations(matrix, 1, {
+      startRow: 2, endRow: matrix.length, parseValue
+    })).toEqual({ rawY: [17, 8, 99, 9, 11, 0, 6, 3], rowIndices: [2, 3, 5, 6, 7, 8, 9, 10], hasNonPositiveRaw: true });
+    expect(model.collectRawColumnObservations(matrix, 2, {
+      startRow: 2, endRow: matrix.length, parseValue
+    })).toEqual({ rawY: [], rowIndices: [], hasNonPositiveRaw: false });
+    expect(matrix).toEqual(before);
+  });
+
+  test('grouped raw projection preserves physical identity, gaps and layout order without changing observations', () => {
+    const cell = (g,c,values) => ({ groupName: 'Same group', groupIndex: g,
+      replicateName: c === 0 ? 'Day 1' : 'Day 3', replicateIndex: c,
+      columnIndex: g*3+c, rawY: values, rowIndices: values.map((_,i)=>2+i*2) });
+    const entries = [cell(1,2,[8]),cell(0,0,[1,3]),cell(1,0,[5]),cell(0,2,[])];
+    const before = structuredClone(entries);
+    for(const layout of ['interleaved','stacked','superimposed','separated']){
+      const separated = layout === 'separated';
+      const projected = model.projectGroupedRawTraces(entries, layout);
+      expect(projected.axisLabels).toEqual(separated ? ['Day 1','Day 1','Day 3'] : ['Day 1','Day 3']);
+      expect(projected.axisGroupIndices).toEqual(separated ? [0,1,1] : [null,null]);
+      expect(projected.traces.map(t=>t.columnIndex)).toEqual([0,3,5]);
+      expect(projected.traces.map(t=>t.categoryIndex)).toEqual(separated ? [0,1,2] : [0,0,1]);
+      expect(projected.traces.map(t=>t.rawY)).toEqual([[1,3],[5],[8]]);
+      expect(projected.traces.map(t=>t.rowIndices)).toEqual([[2,4],[2],[2]]);
+      expect(projected.traceLabels).toEqual(separated ? ['Day 1','Day 1','Day 3'] : ['Same group – Day 1','Same group – Day 1','Same group – Day 3']);
+    }
+    const cross = [cell(0,2,[7]),cell(1,0,[5]),cell(0,0,[1])];
+    expect(model.projectGroupedRawTraces(cross,'separated').traces.map(t=>t.columnIndex)).toEqual([0,2,3]);
+    expect(model.projectGroupedRawTraces(cross,'interleaved').traces.map(t=>t.columnIndex)).toEqual([0,3,2]);
+    expect(model.projectGroupedRawTraces([],'separated')).toEqual({ traces: [],axisLabels: [],axisGroupIndices: [],traceLabels: [] });
+    expect(entries).toEqual(before);
+  });
+
   test('post-hoc metadata has one complete shared owner', () => {
     const options = model.listPostHocOptions();
     expect(options.map(option => option.value)).toEqual([

@@ -65,4 +65,47 @@ async function makeObservationFixture({ labels: labelMode = 'all' } = {}){
   return { buffer: await zip.generateAsync({ type: 'nodebuffer' }), plotObjectId };
 }
 
-module.exports = { makeObservationFixture };
+async function makeGroupedObservationFixture({component='line'}={}){
+  const fixture=component==='line'?'line-replicates-exchange-native.prism'
+    :component==='scatter'?'scatter-exchange-native.prism':null;
+  if(!fixture) throw new Error('Grouped XY observation fixture requires a supported component.');
+  const file=path.join(__dirname,`../__tests__/fixtures/prism-binary/v10/saveback/${fixture}`);
+  const zip=await JSZip.loadAsync(await fs.readFile(file));
+  const graphMember=Object.keys(zip.files).find(name=>/^graphs\/[^/]+\/data\.bin$/.test(name));
+  const sheetMember=Object.keys(zip.files).find(name=>/^data\/sheets\/[^/]+\/sheet\.json$/.test(name));
+  if(!graphMember||!sheetMember) throw new Error('Grouped XY observation source fixture is incomplete.');
+  const sheet=JSON.parse(await zip.file(sheetMember).async('string'));
+  const table=sheet.table;
+  const csv=await zip.file(`data/tables/${table.uid}/data.csv`).async('string');
+  const rowCount=csv.trim().split(/\r?\n/).length;
+  if(!Number.isSafeInteger(rowCount)||rowCount<2) throw new Error('Grouped XY observation source has no rows.');
+  const bytes=Buffer.from(await zip.file(graphMember).async('uint8array'));
+  const outer=binary.parseOuter(bytes);
+  const styles=binary.extractSeriesStyles(outer,null).filter(item=>Number.isSafeInteger(item.plotObjectId)
+    &&Number.isSafeInteger(item.dataSetIndex)).sort((left,right)=>left.dataSetIndex-right.dataSetIndex);
+  if(styles.length!==table.dataSets.length||new Set(styles.map(item=>item.plotObjectId)).size!==styles.length){
+    throw new Error('Grouped XY source plot identities are incomplete.');
+  }
+  const record=(type,data)=>{
+    const header=Buffer.alloc(6);
+    header.writeUInt16LE(type);header.writeUInt32LE(data.length,2);
+    return Buffer.concat([header,data]);
+  };
+  const colors=[[251,1,6,255],[0,0,255,255],[0,128,0,255],[255,128,0,255]];
+  const markers=styles.map((style,series)=>{
+    const data=Buffer.alloc(12+rowCount*249);
+    data.writeUInt32LE(style.plotObjectId,0);data.writeUInt32LE(rowCount,4);data.writeUInt32LE(249,8);
+    for(let row=0;row<rowCount;row++){
+      const start=12+row*249;
+      data.writeUInt32LE(row,start+8);
+      Buffer.from(colors[series%colors.length]).copy(data,start+165);
+    }
+    return record(0x00AE,data);
+  });
+  const insertion=outer.records.find(item=>item.type===0x0852)?.offset;
+  if(!Number.isSafeInteger(insertion)) throw new Error('Grouped XY source has no presentation insertion boundary.');
+  zip.file(graphMember,Buffer.concat([bytes.subarray(0,insertion),...markers,bytes.subarray(insertion)]));
+  return {buffer:await zip.generateAsync({type:'nodebuffer'}),rowCount,plotObjectIds:styles.map(item=>item.plotObjectId)};
+}
+
+module.exports = { makeObservationFixture, makeGroupedObservationFixture };
