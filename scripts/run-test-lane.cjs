@@ -547,6 +547,13 @@ function runLane(lane, options = {}) {
   for (const [commandIndex, command] of getLaneSpec(lane).entries()) {
     const commandStartedAt = Date.now();
     let commandToRun = command;
+    if (lane === 'full-chromium' && options.playwrightShard) {
+      const { index, total } = options.playwrightShard;
+      commandToRun = {
+        ...commandToRun,
+        args: [...commandToRun.args, `--shard=${index}/${total}`]
+      };
+    }
     if (options.reportFile && lane === 'integration' && command.args[0] === JEST_SHARD_RUNNER) {
       commandToRun = {
         ...command,
@@ -597,7 +604,10 @@ function runLane(lane, options = {}) {
   if (initialStatus !== 0 && options.diagnosticRetry === true) {
     diagnostic = getDiagnosticSpecs(lane).map(retry => {
       const retryStartedAt = Date.now();
-      return { ...retry, ...execute(retry, {
+      const retryCommand = lane === 'full-chromium' && options.playwrightShard
+        ? { ...retry, args: [...retry.args, `--shard=${options.playwrightShard.index}/${options.playwrightShard.total}`] }
+        : retry;
+      return { ...retryCommand, ...execute(retryCommand, {
         ...options,
         captureCaseEvidence: false,
         caseEvidenceCollector: null,
@@ -671,6 +681,9 @@ function runLane(lane, options = {}) {
   const report = {
     schemaVersion: 1,
     lane,
+    ...(lane === 'full-chromium' && options.playwrightShard
+      ? { playwrightShard: { ...options.playwrightShard } }
+      : {}),
     initialStatus,
     diagnosticStatus: diagnostic.length > 0
       ? (diagnostic.some(result => result.status !== 0) ? 1 : 0)
@@ -718,7 +731,7 @@ function runLane(lane, options = {}) {
 }
 
 function parseArgs(argv) {
-  const options = { diagnosticRetry: false, json: false, reportFile: null };
+  const options = { diagnosticRetry: false, json: false, reportFile: null, playwrightShard: null };
   let lane = null;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -730,10 +743,23 @@ function parseArgs(argv) {
       options.json = true;
     } else if (arg === '--report-file') {
       options.reportFile = String(argv[++index] || '').trim() || null;
+    } else if (arg === '--playwright-shard') {
+      const value = String(argv[++index] || '').trim();
+      const match = /^(\d+)\/(\d+)$/.exec(value);
+      const indexValue = match ? Number(match[1]) : NaN;
+      const totalValue = match ? Number(match[2]) : NaN;
+      if (!Number.isInteger(indexValue) || !Number.isInteger(totalValue)
+        || totalValue < 2 || indexValue < 1 || indexValue > totalValue) {
+        throw new Error('--playwright-shard must be an index/total pair, such as 1/4.');
+      }
+      options.playwrightShard = { index: indexValue, total: totalValue };
     }
   }
   if (!lane) {
-    throw new Error('Usage: node scripts/run-test-lane.cjs --lane <lane> [--diagnostic-retry] [--json] [--report-file path]');
+    throw new Error('Usage: node scripts/run-test-lane.cjs --lane <lane> [--diagnostic-retry] [--json] [--report-file path] [--playwright-shard index/total]');
+  }
+  if (options.playwrightShard && lane !== 'full-chromium') {
+    throw new Error('--playwright-shard is only supported by the full-chromium lane.');
   }
   return { lane, options };
 }

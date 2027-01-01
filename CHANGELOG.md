@@ -1,3 +1,7 @@
+## 2027-01-01 - Nightly test run reliability
+
+- Split the nightly full Chromium suite into four balanced shards and merge their case evidence, rejecting missing or overlapping shard results. Increased the nightly Jest coverage time limit to four hours.
+
 ## 2026-12-31 - Linked Heatmap publication and 3D Grid interaction
 
 - Linked Log10 Heatmaps now publish the actual correlation matrix, statistics and report together. The source is compared across compact and hydrated representations without admitting unrelated data or metadata changes. Existing correlation semantics are unchanged.

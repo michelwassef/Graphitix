@@ -11,9 +11,13 @@ concurrency:
 
 jobs:
   browser:
-    name: Full Chromium suite
+    name: Full Chromium suite (${{ matrix.shard }}/4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -30,14 +34,78 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Run full browser lane
-        run: npm run test:lane -- --lane full-chromium --report-file artifacts/test-reports/full-chromium.json
+      - name: Run full browser shard
+        run: npm run test:lane -- --lane full-chromium --report-file artifacts/test-reports/full-chromium-shard-${{ matrix.shard }}.json --playwright-shard ${{ matrix.shard }}/4
+
+      - name: Upload shard lane report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-report-full-chromium-shard-${{ matrix.shard }}
+          path: |
+            artifacts/test-reports/full-chromium-shard-${{ matrix.shard }}.json
+            artifacts/test-reports/full-chromium-shard-${{ matrix.shard }}.manifest.json
+            artifacts/test-reports/full-chromium-shard-${{ matrix.shard }}.skips.json
+            artifacts/test-reports/full-chromium-shard-${{ matrix.shard }}.cases.json
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload optional Playwright diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-full-chromium-shard-${{ matrix.shard }}
+          path: |
+            playwright-report
+            test-results
+            artifacts/perf-summaries
+          if-no-files-found: ignore
+          retention-days: 14
+
+  merge:
+    name: Merge Chromium reports
+    if: always()
+    needs: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download shard lane reports
+        if: always()
+        uses: actions/download-artifact@v8
+        with:
+          pattern: test-report-full-chromium-shard-*
+          path: artifacts/test-reports/shards
+          merge-multiple: false
+
+      - name: Download shard diagnostics
+        if: always()
+        uses: actions/download-artifact@v8
+        with:
+          pattern: playwright-full-chromium-shard-*
+          path: artifacts/test-reports/playwright-diagnostics
+          merge-multiple: false
+
+      - name: Merge and validate shard reports
+        if: always()
+        run: node scripts/merge-playwright-shard-reports.cjs --input-dir artifacts/test-reports/shards --output artifacts/test-reports/full-chromium.json --shards 4
 
       - name: Aggregate nightly test trend report
         if: always()
-        run: node scripts/aggregate-test-trends.cjs --report artifacts/test-reports/full-chromium.json --artifact-root test-results --artifact-root playwright-report --artifact-root artifacts/perf-summaries --output artifacts/test-reports/full-chromium-trend.json
+        run: node scripts/aggregate-test-trends.cjs --report artifacts/test-reports/full-chromium.json --artifact-root artifacts/test-reports/playwright-diagnostics --output artifacts/test-reports/full-chromium-trend.json
 
-      - name: Upload required lane report
+      - name: Upload merged lane report
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -51,14 +119,11 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-      - name: Upload optional Playwright diagnostics
+      - name: Upload merged Playwright diagnostics
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: playwright-full-chromium
-          path: |
-            playwright-report
-            test-results
-            artifacts/perf-summaries
+          path: artifacts/test-reports/playwright-diagnostics
           if-no-files-found: ignore
           retention-days: 14
