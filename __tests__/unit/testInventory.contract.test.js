@@ -16,10 +16,10 @@ const { summarizeTestOrganization, validateTestOrganization } = require('../../t
 const { renderInventoryCsv } = require('../../scripts/generate-testing-inventory.cjs');
 
 describe('test inventory static contract', () => {
-  test('generated CSV retains CRLF line endings', () => {
+  test('generated CSV uses LF line endings on every platform', () => {
     const csv = renderInventoryCsv({ manifest: { entries: [] } });
-    expect(csv.endsWith('\r\n')).toBe(true);
-    expect(csv.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(csv.endsWith('\n')).toBe(true);
+    expect(csv).not.toContain('\r');
   });
 
   test('has no undiscovered Jest-style specs and uses the canonical catalog', () => {

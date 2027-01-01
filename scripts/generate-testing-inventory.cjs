@@ -57,7 +57,7 @@ function renderInventoryCsv(inventory) {
       entry.provenance
     ].map(escapeCsv).join(','));
   }
-  return `${rows.join('\r\n')}\r\n`;
+  return `${rows.join('\n')}\n`;
 }
 
 function generate({ check = false, rootDir = ROOT_DIR } = {}) {
@@ -67,7 +67,9 @@ function generate({ check = false, rootDir = ROOT_DIR } = {}) {
   }
   const outputPath = path.join(rootDir, 'docs', 'development', 'testing-suite-inventory.csv');
   const expected = renderInventoryCsv(inventory);
-  const current = fs.existsSync(outputPath) ? fs.readFileSync(outputPath, 'utf8') : null;
+  const current = fs.existsSync(outputPath)
+    ? fs.readFileSync(outputPath, 'utf8').replace(/\r\n/g, '\n')
+    : null;
   if (check) {
     if (current !== expected) throw new Error('testing-suite-inventory.csv is stale; run docs:testing-inventory');
     return { inventory, outputPath, changed: false };

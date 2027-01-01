@@ -343,7 +343,7 @@ describe('shared dataset presentation contract', () => {
       { min: -2, max: 3, originMode: 'zero' })).toHaveLength(0);
   });
 
-  test('decodes bounded native observation records without mistaking label sequence for row identity', async () => {
+  privateNativePresentationTest('decodes bounded native observation records without mistaking label sequence for row identity', async () => {
     const { buffer, plotObjectId } = await require('../../test-support/prismObservationFixture').makeObservationFixture();
     const zip = await require('../../libs/jszip.min').loadAsync(buffer);
     const member = Object.keys(zip.files).find(name => /^graphs\/[^/]+\/data\.bin$/.test(name));
@@ -370,7 +370,7 @@ describe('shared dataset presentation contract', () => {
       .every(record => record.observations.every(item => !item.label?.visible))).toBe(true);
   });
 
-  test('requires plot activation and honors per-row label overrides even with cached rectangles', async () => {
+  privateNativePresentationTest('requires plot activation and honors per-row label overrides even with cached rectangles', async () => {
     const binary = require('../../js/shared/prismBinary');
     for(const [mode, expected] of [['none', []], ['one', [2]], ['all', [1,2,3,4,5,6,7,8,9,10]]]){
       const { buffer } = await require('../../test-support/prismObservationFixture').makeObservationFixture({ labels: mode });
