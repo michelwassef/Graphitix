@@ -1,9 +1,12 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
+const { clickPaintedSvgTarget } = require('../helpers/svgGeometry');
 
 const CASES = [
   { type: 'box', axis: 'y', bounds: [15, 25] },
@@ -13,6 +16,48 @@ const CASES = [
   { type: 'line', axis: 'x', bounds: [3, 7] },
   { type: 'line', axis: 'y', bounds: [270, 330] }
 ];
+
+const evidenceRoot = path.resolve(process.cwd(), 'artifacts/toolbar-body-grouping-2026-12-28/review/dropdown-composition/conditional-final-2026-12-30/axis-line');
+const lineMenuCaptures = [];
+
+async function captureAdditionalLineMenu(page, graph) {
+  const toolbar = page.locator(`#${graph.type}Page:not([hidden]) .workspace-toolbar`);
+  const formatTab = toolbar.getByRole('tab', { name: 'Format', exact: true });
+  if (await formatTab.getAttribute('aria-selected') !== 'true') await formatTab.click();
+  const trigger = toolbar.locator('.workspace-toolbar__section--active [data-ribbon-provider="additional-line"] [data-ribbon-disclosure="1"]');
+  await expect(trigger, `${graph.type} ${graph.axis} additional-line disclosure`).toBeVisible();
+  const provider = await trigger.evaluate(node => node.closest('.workspace-toolbar__panel')?.dataset.ribbonProvider || 'unknown');
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const tray = toolbar.locator('.workspace-toolbar__section--active .ribbon-tray:not([hidden])');
+  await expect(tray).toBeVisible();
+  const geometry = await tray.evaluate(element => ({
+    x: element.getBoundingClientRect().x,
+    y: element.getBoundingClientRect().y,
+    width: element.getBoundingClientRect().width,
+    height: element.getBoundingClientRect().height,
+    anchorGap: element.getBoundingClientRect().top - element.previousElementSibling.getBoundingClientRect().bottom,
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
+    rowLabels: Array.from(element.querySelectorAll('.ribbon-form-row')).filter(row => row.getClientRects().length)
+      .map(row => row.querySelector('span')?.textContent.trim() || row.textContent.trim().replace(/\s+/g, ' '))
+  }));
+  expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+  expect(geometry.anchorGap).toBeGreaterThanOrEqual(0.5);
+  expect(geometry.anchorGap).toBeLessThanOrEqual(1.5);
+  expect(geometry.rowLabels).toEqual(['Scope', 'Style', 'Thickness', 'Pattern', 'Transparency']);
+  fs.mkdirSync(evidenceRoot, { recursive: true });
+  const file = `${graph.type}-${graph.axis}${graph.flipped ? '-flipped' : ''}-line-320x560.png`;
+  await page.screenshot({ path: path.join(evidenceRoot, file) });
+  lineMenuCaptures.push({ component: graph.type, axis: graph.axis, flipped: !!graph.flipped,
+    ownerId: await page.evaluate(() => Main.session.getActiveTab().id), caption: 'Line', provider,
+    viewport: { width: 320, height: 560 }, geometry, file });
+  await page.keyboard.press('Escape');
+  await expect(tray).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.evaluate(type => window.Shared?.toolbarOverflow?.refresh?.(
+    document.querySelector(`#${type}Page:not([hidden]) .workspace-toolbar`)), graph.type);
+}
 
 for (const graph of CASES) {
   test(`${graph.type} ${graph.axis}${graph.flipped ? ' flipped' : ''}: reference-line shading renders, reopens and remains tab-isolated`, async ({ page }) => {
@@ -135,21 +180,31 @@ for (const graph of CASES) {
     if (graph.type === 'box') {
       // References remain editable even when the optional grid is above them.
       await page.locator('#boxShowGrid').check();
+      await page.setViewportSize({ width: 320, height: 560 });
+      await page.evaluate(() => window.Shared?.toolbarOverflow?.refresh?.(document.querySelector('#boxPage:not([hidden]) .workspace-toolbar')));
       const reference = page.locator('#boxPage g[data-layer="axis-reference-lines"] line[data-additional-line-control="1"]').first();
       await reference.click({ force: true });
       await expect(page.locator('.additional-line-controls-panel[data-open="1"]')).toBeVisible();
       await page.keyboard.press('Escape');
       await page.locator('#boxShowGrid').uncheck();
+      const lineHitTarget = page.locator('#boxPage g[data-layer="axis-reference-lines"] rect[data-additional-line-overlay="1"]').last();
+      await clickPaintedSvgTarget(page, lineHitTarget);
+      await expect(page.locator('.additional-line-controls-panel[data-open="1"]')).toBeVisible();
+      await captureAdditionalLineMenu(page, graph);
+      await page.locator('#boxShowGrid').uncheck();
     } else {
       // The transparent interaction target must remain usable even though
       // reference lines now paint underneath the plotted data.
+      await page.setViewportSize({ width: 320, height: 560 });
+      await page.evaluate(type => window.Shared?.toolbarOverflow?.refresh?.(
+        document.querySelector(`#${type}Page:not([hidden]) .workspace-toolbar`)), graph.type);
       const lineHitTarget = page.locator(
         `#${graph.type}Page g[data-layer="axis-reference-lines"] rect[data-additional-line-overlay="1"]`
       ).last();
       await expect(lineHitTarget).toBeAttached();
-      await lineHitTarget.click({ force: true });
+      await clickPaintedSvgTarget(page, lineHitTarget);
       await expect(page.locator('.additional-line-controls-panel[data-open="1"]')).toBeVisible();
-      await page.keyboard.press('Escape');
+      await captureAdditionalLineMenu(page, graph);
     }
 
     const restored = await page.evaluate(async ({ type, axis }) => {
@@ -215,3 +270,9 @@ for (const graph of CASES) {
     expect(issues.critical).toEqual([]);
   });
 }
+
+test.afterAll(() => {
+  if (lineMenuCaptures.length) {
+    fs.writeFileSync(path.join(evidenceRoot, 'line-conditional-ledger.json'), JSON.stringify(lineMenuCaptures, null, 2) + '\n');
+  }
+});

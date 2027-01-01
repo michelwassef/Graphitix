@@ -768,6 +768,7 @@ test('custom formula editor focus follows its pointer or keyboard opener', async
   await openComponentFromWelcome(page, { type: 'scatter', pageId: 'scatterPage' }, { first: true });
   await activateToolbarSection(page, 'scatter', 'Data');
 
+  await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
   const trigger = page.locator('#scatterTransformCustom');
   const editor = page.locator('#scatterTransformCustomExpr');
   const close = page.locator('#scatterTransformCustomClose');
@@ -1078,6 +1079,7 @@ test('pointer-focused value controls stay ring-free across all graph workspaces'
   await pointerAppearance(numericValueField);
 
   await activateToolbarSection(page, scatter, 'Data');
+  await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
   await page.locator(`${scatterRoot} .workspace-toolbar__button[data-transform-option="custom"]`).click();
   const formulaValueField = page.locator(`${scatterRoot} input[data-transform-custom-input="1"]`);
   await expect(formulaValueField).toBeVisible();

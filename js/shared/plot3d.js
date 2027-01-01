@@ -155,6 +155,12 @@
     }
   }
 
+  plot3d.cancelRotationGesturesForTab = function(tabId, reason){
+    for(const control of activeRotationControls){
+      if(getRotationGestureOwner(control).tabId === tabId) control.cancelActiveGesture(reason);
+    }
+  };
+
   plot3d.getActiveRotationGestureCount = function(){
     reconcileActiveRotationControls();
     return activeRotationControls.size;
@@ -942,7 +948,7 @@
         if(!existingControl.pointerState?.active){
           clearManagedRotationClickSuppression(existingControl);
         }
-        svgEl.style.cursor = existingControl.pointerState?.active ? 'grabbing' : 'grab';
+        svgEl.style.cursor = existingControl.pointerState?.startingRotation ? 'grabbing' : 'grab';
         svgEl.style.touchAction = 'none';
         svgEl.style.userSelect = 'none';
         svgEl.style.webkitUserSelect = 'none';
@@ -1086,14 +1092,37 @@
         });
       }
     };
+    const recordRotation = (binding, from, to) => {
+      const { ownerSession, componentKey } = binding;
+      const tabId = ownerSession?.tabId;
+      const manager = Shared.undoManager;
+      if(!binding.managesGraphEditGesture || !tabId || !componentKey || !manager?.recordStateChange) return;
+      manager.recordStateChange({
+        label: `${componentKey}:rotation`, tabId, from, to,
+        equals: (a,b) => JSON.stringify(a) === JSON.stringify(b),
+        apply(value){
+          // Tab restoration may replace the SVG and its live callbacks.
+          const svg = ownerSession.refs?.rotationSvg || ownerSession.refs?.svg;
+          const live = svg?.__plot3dRotationControl;
+          if(!live || live.ownerSession !== ownerSession || live.componentKey !== componentKey
+            || live.pointerState?.active || !plot3d.isRotationOwnerActive(ownerSession,componentKey,svg)) return manager.BLOCKED;
+          restoreRotationState(live.state,value);
+          invokeBindingCallback(live,'onChange',[null,live.state,{reason:'history'}]);
+          invokeBindingCallback(live,'onEnd',[null,live.state,{reason:'history',didMove:true,canceled:false}]);
+          return true;
+        }
+      });
+    };
     const stopDrag = (event, reason, options = {}) => {
       if(!pointerState.active){ return false; }
       if(event && event.pointerId !== pointerState.pointerId){ return false; }
       const binding = pointerState.binding || captureBinding();
       control.endingGesture = true;
       pointerState.active = false;
+      const startingRotation = pointerState.startingRotation;
+      const started = startingRotation !== null;
       const didMove = pointerState.moved === true;
-      const canceled = options.canceled === true;
+      const canceled = options.canceled === true || !isBindingOwnerActive(binding);
       let rolledBack = false;
       if(canceled && didMove && pointerState.startingRotation){
         rolledBack = restoreRotationState(binding.state, pointerState.startingRotation);
@@ -1124,7 +1153,7 @@
       }
       restoreSelection();
       const finalReason = reason || 'unknown';
-      if(didMove && finalReason === 'pointerup' && binding.managesGraphEditGesture === true){
+      if(!canceled && didMove && finalReason === 'pointerup' && binding.managesGraphEditGesture === true){
         // Browser click follows pointerup in the same interaction turn. Keep the
         // exemption alive for only that turn so a later ordinary click cannot be
         // mistaken for part of the rotation gesture.
@@ -1139,12 +1168,13 @@
         rotation: { x: binding.state.x, y: binding.state.y, z: binding.state.z }
       });
       try{
-        invokeBindingCallback(binding, 'onEnd', [event, binding.state, {
+        if(started) invokeBindingCallback(binding, 'onEnd', [event, binding.state, {
           reason: finalReason,
           didMove,
           canceled,
           rolledBack
         }]);
+        if(!canceled && didMove) recordRotation(binding,startingRotation,cloneRotationState(binding.state));
       }finally{
         control.endingGesture = false;
         unregisterActiveRotationControl(control, {
@@ -1157,8 +1187,8 @@
       return true;
     };
     control.cancelActiveGesture = reason => stopDrag(null, reason || 'canceled', { canceled: true });
-    const startDrag = (event) => {
-      if(!event){ return; }
+    const pressRotation = (event) => {
+      if(!event || event.button !== 0 || event.isPrimary === false){ return; }
       if(pointerState.active){
         return;
       }
@@ -1184,8 +1214,10 @@
       pointerState.captured = false;
       pointerState.moved = false;
       pointerState.binding = binding;
-      pointerState.startingRotation = cloneRotationState(binding.state);
       clearManagedRotationClickSuppression(control);
+    };
+    const startDrag = (event, binding) => {
+      pointerState.startingRotation = cloneRotationState(binding.state);
       if(typeof svgEl.setPointerCapture === 'function'){
         try {
           svgEl.setPointerCapture(event.pointerId);
@@ -1215,6 +1247,12 @@
       }
       const dx = event.clientX - pointerState.lastX;
       const dy = event.clientY - pointerState.lastY;
+      if(!pointerState.startingRotation){
+        // Keep the native click target until movement establishes drag intent.
+        if(dx * dx + dy * dy < 16) return;
+        startDrag(event, binding);
+        if(!pointerState.active || pointerState.binding !== binding) return;
+      }
       pointerState.lastX = event.clientX;
       pointerState.lastY = event.clientY;
       const scale = binding.rotationScale || 0.01;
@@ -1237,7 +1275,7 @@
       });
       invokeBindingCallback(binding, 'onChange', [event, state]);
     };
-    svgEl.addEventListener('pointerdown', startDrag);
+    svgEl.addEventListener('pointerdown', pressRotation);
     svgEl.addEventListener('pointermove', moveDrag);
     svgEl.addEventListener('pointerup', function(evt){ stopDrag(evt, 'pointerup'); });
     svgEl.addEventListener('pointercancel', function(evt){ stopDrag(evt, 'pointercancel', { canceled: true }); });
@@ -1247,7 +1285,10 @@
       }
       stopDrag(evt, 'pointerleave', { canceled: true });
     });
-    svgEl.addEventListener('lostpointercapture', function(evt){ stopDrag(evt, 'lostpointercapture', { canceled: true }); });
+    svgEl.addEventListener('lostpointercapture', function(evt){
+      // Touch transfers implicit capture from the pressed child to this SVG.
+      if(evt.target === svgEl) stopDrag(evt, 'lostpointercapture', { canceled: true });
+    });
     svgEl.addEventListener('keydown', function(evt){
       if(evt?.target === svgEl){
         control.rotateByKeyboard?.(evt);

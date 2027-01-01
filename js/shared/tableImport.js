@@ -3298,6 +3298,8 @@
         || connections.some(series => series.connectLines) ? 'line' : 'scatter';
     }
     if(format === 'column'){
+      if(binaryInfo?.graphFamilyEvidence?.family === 'heatmap'
+        && binaryInfo.graphFamilyEvidence.evidence?.rawValueHeatmap) return 'heatmap';
       if(binaryInfo?.columnGraphType){ return binaryInfo.columnGraphType; }
       if(hasUnresolvedPrismMatchedPresentation(binaryInfo)) return '';
       const connections = prismSeriesConnections(binaryInfo, graphSheet, dataSetIds, dataSetTitles, tableFormat);
@@ -3469,7 +3471,7 @@
   }
 
   function prismNativeGraphPresentationIssue(tableFormat, binaryInfo, graphType = '', sourcePlotIds = null,
-    recomputedPlotIds = [], nativeRocGraphPlan = null){
+    recomputedPlotIds = [], nativeRocGraphPlan = null, sourceDataFormat = ''){
     // This is the one admission contract used by native graph inventory and
     // editable import. A readable source table is never proof of a graph.
     if(!binaryInfo?.graphFamilyEvidence?.evidence){
@@ -3491,6 +3493,25 @@
     const nativePlots = binaryInfo.graphFamilyEvidence.evidence.plotCount;
     const recomputed = new Set(recomputedPlotIds.map(String));
     const occurrences = binaryInfo.plotOccurrences;
+    if(format === 'column' && graphType === 'heatmap'){
+      const heatmap = binaryInfo.graphFamilyEvidence.evidence.rawValueHeatmap;
+      const references = binaryInfo.sourceReferences;
+      const plots = Array.isArray(occurrences) ? occurrences : [];
+      if(binaryInfo.graphFamilyEvidence.family !== 'heatmap' || !heatmap
+        || sourceDataFormat !== 'y_single'
+        || references?.status !== 'present'
+        || !Array.isArray(references.ids) || references.ids.length !== heatmap.columns
+        || references.ids.some((id, index) => id !== heatmap.sourceDataSetIds[index])
+        || plots.length !== heatmap.columns
+        || plots.some((plot, index) => String(plot.plotObjectId) !== String(heatmap.plotObjectIds[index])
+          || plot.dataSetIndex !== index || plot.nativeDataSetId !== heatmap.sourceDataSetIds[index]
+          || plot.role !== 'dataset')
+        || (sourcePlotSet && (sourcePlotSet.size !== heatmap.columns
+          || heatmap.plotObjectIds.some(id => !sourcePlotSet.has(String(id)))))){
+        return 'The native raw Heatmap profile is incomplete or does not bind every matrix column to its source dataset.';
+      }
+      return 'Raw Heatmap column ticks, inward color bar ticks and native title placement require ordinary Heatmap support.';
+    }
     // Partial decoding is admissible only when the independently verified
     // analysis plan accounts for every omitted plot, with no overlapping or
     // unbound identities. Do not treat a partially decoded ordinary graph
@@ -3661,6 +3682,9 @@
   function resolvePrismGraphTypeSource(tableFormat, binaryInfo, graphType){
     if(!graphType){ return ''; }
     const format = normalizePrismString(tableFormat).toLowerCase();
+    if(graphType === 'heatmap' && binaryInfo?.graphFamilyEvidence?.evidence?.rawValueHeatmap){
+      return 'raw-heatmap-record-profile';
+    }
     if(binaryInfo?.columnGraphType || (format === 'parts_of_whole' && binaryInfo?.partsOfWholeGraphType)){
       return 'pcff-record';
     }
@@ -5147,6 +5171,40 @@
     }
     return { supported: false,
       reason: 'The native grouped Heatmap frame style has no exact ordinary matrix-border mapping.' };
+  }
+
+  function resolveNativeRawHeatmapPresentation(info){
+    const evidence = info?.graphFamilyEvidence?.evidence?.rawValueHeatmap;
+    if(info?.graphFamilyEvidence?.family !== 'heatmap' || !evidence) return null;
+    const styles = tableImport.resolvePrismFontStyles(info);
+    const fontStyles = Object.fromEntries([
+      ['graphTitle', styles.graphTitle],
+      ['yTitle', styles.yTitle],
+      ['__collection__:columnLabels', styles.xTick],
+      ['__collection__:rowLabels', styles.yTick]
+    ].filter(([, style]) => style && Object.keys(style).length));
+    return {
+      view: 'values',
+      title: info.graphTitleVisible === false ? '' : normalizePrismString(info.labels?.title || ''),
+      yLabel: normalizePrismString(info.labels?.yLabel || ''),
+      showValues: false,
+      showValuesUserOverride: true,
+      matrixExtentPt: evidence.matrixExtentPt,
+      colors: { negative: '#0000ff', zero: '#ffffff', positive: '#ff6304' },
+      valueScale: { min: evidence.min, max: evidence.max },
+      matrixAppearance: {
+        colorBarWidthPx: evidence.colorBarWidthPx, colorBarGapPx: evidence.colorBarGapPx,
+        squareFrame: true, rowLabels: 'hidden', columnLabels: 'bottom', columnRotation: 'horizontal',
+        cellGrid: false, matrixBorder: true, colorBarTickCount: evidence.legendTickCount
+      },
+      clustering: {
+        rows: { enabled: false, showDendrogram: false },
+        columns: { enabled: false, showDendrogram: false },
+        linkage: 'average'
+      },
+      clusterControlsTouched: true,
+      ...(Object.keys(fontStyles).length ? { fontStyles } : {})
+    };
   }
 
   function planGroupedHeatmapView(view, native, sourceView){
@@ -9212,7 +9270,8 @@
                 : association.sourceLineagePlan && graphType ? 'verified-native-source-lineage'
                   : resolvePrismGraphTypeSource(candidateTableType, graphBinary?.info, graphType);
               const categoricalXY = candidateTableType === 'xy' && ['strip', 'box', 'bar', 'violin'].includes(graphType);
-              const component = rowBars ? 'hist' : graphType === 'line' ? 'line' : graphType === 'roc' ? 'roc'
+              const component = rowBars ? 'hist' : graphType === 'heatmap' ? 'heatmap'
+                : graphType === 'line' ? 'line' : graphType === 'roc' ? 'roc'
                 : (categoricalXY ? 'box'
                   : (candidateTableType === 'xy' ? (graphType || 'scatter')
                     : (candidateTableType === 'survival' ? 'survival'
@@ -9222,6 +9281,7 @@
                 graphDataSetIds, candidateDataSetIds, graph.inputDataSetTitles, candidateTitles,
                 association.method, candidateTableType
               );
+              const resolution = association.sourceResolution;
               const sourceLineageSeries = association.sourceLineagePlan && graphBinary?.info
                 ? projectPrismDerivedXYSeries(graphBinary.info, graph,
                     association.sourceLineagePlan,
@@ -9239,13 +9299,25 @@
               const nativePresentationIssue = prismNativeGraphPresentationIssue(candidateTableType,
                 graphBinary?.info, graphType, association.sourceLineagePlan
                   ? association.sourcePlotIds : (nativeSurvivalGraphPlan?.plotIds || nativeRocGraphPlan?.plotIds || null),
-                mixedGraphPlan?.plan?.recomputedPlotIds || [], nativeRocGraphPlan)
+                mixedGraphPlan?.plan?.recomputedPlotIds || [], nativeRocGraphPlan, candidateTable?.dataFormat || '')
                 || groupedHeatmapFrame?.reason || '';
+              const rawHeatmap = graphBinary?.info?.graphFamilyEvidence?.evidence?.rawValueHeatmap;
+              const rawHeatmapSourceIssue = graphType === 'heatmap'
+                && (!rawHeatmap || resolution?.status !== 'resolved'
+                  || resolution.sourceTableOwners.length !== 1
+                  || resolution.sourceTableOwners[0] !== candidateTable.uid
+                  || JSON.stringify(resolution.orderedDatasetUids) !== JSON.stringify(candidateDataSetIds)
+                  || resolution.inputs.length !== rawHeatmap.columns
+                  || resolution.inputs.some((input, index) => input.role !== 'source'
+                    || input.tableUid !== candidateTable.uid
+                    || input.datasetUid !== candidateDataSetIds[index]
+                    || String(input.plotId) !== String(rawHeatmap.plotObjectIds[index])))
+                ? 'The native Heatmap columns do not map one-to-one, in order, to this source table.' : '';
               const supported = table.prismMeta?.supported !== false && !association.inputConflict && !!sourceProjection
-                && !nativePresentationIssue && !sourceLineageProjectionIssue && !mixedGraphPlanIssue;
+                && !nativePresentationIssue && !rawHeatmapSourceIssue
+                && !sourceLineageProjectionIssue && !mixedGraphPlanIssue;
               const heatmapShape = reduction && candidateTableType==='grouped' && document.formatVersion==='1-2-0'
                 ? prismBinary.locateGroupedHeatmapShape(prismBinary.parseOuter(graphBinary.bytes)) : null;
-              const resolution = association.sourceResolution;
               // Heatmap matrix labels are the native X/Y tick text collections,
               // not independent free-text objects. Reuse the common font
               // resolver, including unresolved-font handling, for both axes.
@@ -9277,12 +9349,17 @@
                     tableType:'grouped',dataFormat:table.prismMeta.dataFormat, rowTitlesDatasetId:candidateTable.rowTitlesDataSet || '',
                     ...(table.prismMeta.dataFormat==='y_replicates'?{tableRetentionOnly:true}:{retentionOnly:true})}
                 } : null;
+              // Retain decoded ordinary settings for inventory even when an
+              // unrepresentable part of the native graph blocks admission.
+              const rawValueHeatmapPresentation = graphType === 'heatmap' && !rawHeatmapSourceIssue
+                ? resolveNativeRawHeatmapPresentation(graphBinary?.info) : null;
               if(supported) importableGraphViewCount += 1;
               prismImportViews.push({
                 id: `${table.id}:${graph.id}`,
                 tableId: table.id,
                 graphId: graph.id,
                 ...(groupedReductionCandidate ? {groupedReductionCandidate} : {}),
+                ...(rawValueHeatmapPresentation ? {rawValueHeatmapPresentation} : {}),
                 // Explicit native navigator names outrank the existing
                 // display-label fallback; the plot's drawing text stays in
                 // its separate native style/config projection.
@@ -9330,6 +9407,7 @@
                   ...(!supported ? {
                     unsupportedReason: (association.multiSource || association.inputConflict ? association.reason : nativePresentationIssue)
                       || association.reason
+                      || rawHeatmapSourceIssue
                       || mixedGraphPlanIssue
                       || sourceLineageProjectionIssue
                       || 'This graph dataset selection cannot be mapped to its source table safely.'
@@ -9677,7 +9755,7 @@
                 legendVisible: typeof selectedNativeRocGraphPlan?.legendVisible === 'boolean'
                   ? selectedNativeRocGraphPlan.legendVisible : null };
             }
-            const markerProfile = binaryInfo.calibratedXYMarkerProfile;
+            const markerProfile = binaryInfo?.calibratedXYMarkerProfile;
             // Only ordinary source-only y_single owners with an exact
             // occurrence mapping receive the physical radius projection.
             if(document.formatVersion === '1-2-0' && tableFormat === 'xy'
@@ -9800,7 +9878,8 @@
             ? (sourceLineageProjectionIssue || prismNativeGraphPresentationIssue(
                 tableFormat, selectedPrismBinaryInfo, barPlan?.presentation?.basis === 'rows' ? 'row-bars' : prismPreferredGraphType,
                 selectedSourceLineagePlan ? graphAssociation.sourcePlotIds : (selectedNativeRocGraphPlan?.plotIds || null),
-                selectedMixedGraphPlan?.plan?.recomputedPlotIds || [], selectedNativeRocGraphPlan)) : '',
+                selectedMixedGraphPlan?.plan?.recomputedPlotIds || [], selectedNativeRocGraphPlan,
+                tableInfo?.dataFormat || '')) : '',
           categoricalRowsAsObservations: prismGraphBinary?.categoricalRowsAsObservations === true,
           rocSeries
         });

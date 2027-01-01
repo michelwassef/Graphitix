@@ -181,6 +181,7 @@
         scopeId: 'roc',
         target,
         panelTitle: 'Curve',
+        ribbonProvider: 'roc-curve',
         controls: {
           showSummary: false,
           showScope: true,

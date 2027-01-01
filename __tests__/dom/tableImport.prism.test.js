@@ -75,6 +75,42 @@ describe('tableImport Prism import mappings', () => {
     expect(result.prismWorkspaceImport.views.find(view=>view.id===graph.groupedReductionPlan.sourceViewId)?.prismMeta).toMatchObject({supported:true,component:'box',tableFormat:'grouped'});
   });
 
+  privateWitnessTest(test,'GRAPHITIX_PRISM_RAW_HEATMAP_FIXTURE','file',PRIVATE_WITNESS_REASON)('recognizes source-bound raw Heatmaps while gating native tick and title placement',async()=>{
+    const bytes=fs.readFileSync(process.env.GRAPHITIX_PRISM_RAW_HEATMAP_FIXTURE);
+    const result=await importPrismBuffer(bytes,'heatmap-tests.prism',{}, {inspectPrismOnly:true,suppressPrismBatch:true,renameTab:false});
+    const graphIds=[
+      '96FE1785-C3B8-4ECF-8755-86BBEF5865D8',
+      '7EE201D8-A34C-46AC-99A4-92CF0686B476'
+    ];
+    const graphs=graphIds.map(graphId=>result.prismWorkspaceImport.views.find(view=>view.graphId===graphId));
+    expect(graphs).toHaveLength(2);
+    for(const graph of graphs){
+      expect(graph.prismMeta).toMatchObject({supported:false,unsupportedReason:expect.stringContaining('inward color bar ticks')});
+      expect(graph.graphDataSetIds).toHaveLength(3);
+      expect(graph.graphPlotIds).toHaveLength(3);
+      expect(graph.rawValueHeatmapPresentation).toMatchObject({view:'values',showValues:false,matrixExtentPt:144,
+        matrixAppearance:{squareFrame:true,colorBarWidthPx:24,colorBarGapPx:24,rowLabels:'hidden',columnLabels:'bottom',columnRotation:'horizontal',
+          cellGrid:false,matrixBorder:true,colorBarTickCount:3},
+        clusterControlsTouched:true,
+        valueScale:{min:-5,max:5},
+        colors:{negative:'#0000ff',zero:'#ffffff',positive:'#ff6304'}});
+    }
+    expect(graphs.map(graph=>graph.rawValueHeatmapPresentation.yLabel)).toEqual([
+      'H3K27me3 signal norm. to mock','genes'
+    ]);
+
+    const zip=await window.JSZip.loadAsync(bytes);
+    const graphBytes=await zip.file(`graphs/${graphIds[0]}/data.bin`).async('nodebuffer');
+    const prismBinary=require('../../js/shared/prismBinary');
+    const outer=prismBinary.parseOuter(graphBytes);
+    const selector=outer.records.find(record=>record.type===0x00fe&&record.size===12);
+    expect(selector).toBeTruthy();
+    graphBytes.writeUInt32LE(9,selector.start+4);
+    const unsupported=prismBinary.extractGraphFamilyEvidence(prismBinary.parseOuter(graphBytes));
+    expect(unsupported.family).toBe('series');
+    expect(unsupported.evidence.rawValueHeatmap).toBeNull();
+  });
+
   privateWitnessTest(test,'GRAPHITIX_PRISM_INSERTED_CONDITIONS_DIR','directory',DIRECTORY_WITNESS_REASON)('retains the physical condition extent of native grouped blank and labelled insertions',async()=>{
     require('../../js/shared/linkedDatasets.js');
     require('../../js/shared/numericMoments.js');

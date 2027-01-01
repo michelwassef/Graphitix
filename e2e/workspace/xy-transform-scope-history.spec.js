@@ -24,7 +24,10 @@ for(const type of ['scatter','line']){
         sourceViewId:v.sourceViewId,options:v.transformOptions,data:v.data})),readOnly:table.__dataViewsReadOnly};
     },type);
     const toolbar=()=>page.locator('#'+type+'Page:not([hidden]) .workspace-toolbar');
-    const showData=()=>toolbar().getByRole('tab',{name:'Data',exact:true}).click();
+    const showData=async()=>{
+      await toolbar().getByRole('tab',{name:'Data',exact:true}).click();
+      await toolbar().getByRole('button', { name: 'Transform', exact: true }).click();
+    };
     await showData();
     const scope=()=>toolbar().getByRole('combobox',{name:'Transform target'});
     await expect(scope()).toBeVisible();

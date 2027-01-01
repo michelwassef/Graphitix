@@ -99,6 +99,10 @@ describe('Shared line controls and complete-panel transitions', () => {
     const thicknessInput = Array.from(panel.querySelectorAll('input[type="number"]'))
       .find(input => input.step === '0.1');
     expect(thicknessInput).toBeTruthy();
+    expect(thicknessInput.closest('.additional-line-controls-panel__field').hidden).toBe(false);
+    expect(panel.querySelector('.additional-line-controls-panel__field--style .shared-border-style-chip-value').hidden).toBe(true);
+    expect(panel.querySelector('.additional-line-controls-panel__field--style .shared-border-style-chip')
+      .getAttribute('aria-label')).toBe('Style color');
     thicknessInput.value = '4.5';
     thicknessInput.dispatchEvent(new Event('change', { bubbles: true }));
 

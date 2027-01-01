@@ -414,13 +414,16 @@ for(const type of ['line', 'scatter']) {
     expect(before.accepted.layout).toBeNull();
     expect(before.accepted.policy).toBeNull();
     expect(before.accepted.stats.ordinaryFitArchive || before.accepted.stats.hasResults || before.accepted.stats.precomputedStats).toBeTruthy();
-    const {field}=await legendLayoutControls(page,type);
+    const layout=await legendLayoutControls(page,type);
+    const {field}=layout;
     await field('sampleWidthPx').fill('32');await field('sampleWidthPx').press('Tab');await ready();
-    await field('sampleGapPx').fill('16');await field('sampleGapPx').press('Tab');await ready();
+    await field('sampleGapPx').fill('16');await field('sampleGapPx').press('Shift+Tab');await ready();
+    await layout.openGroup('Spacing');
     await field('rowSpacingMode').selectOption('rowGapPx');await ready();
     await field('rowGapPx').fill('10');await field('rowGapPx').press('Tab');await ready();
     await field('labelWidthPx').fill('90');await field('labelWidthPx').press('Tab');await ready();
-    await field('lineSpacingPx').fill('24');await field('lineSpacingPx').press('Tab');await ready();
+    await field('lineSpacingPx').fill('24');await field('lineSpacingPx').press('Shift+Tab');await ready();
+    await layout.openGroup('Samples');
     await field('matchMarkers').check();await ready();
     const policy=await markerPolicyControl(page,type);
     await policy.check();await ready();
@@ -463,11 +466,13 @@ for(const type of ['line', 'scatter']) {
       await activateTab(page,id,type,{requireMountedRoot:true});await ready();
       expect(await read(id)).toEqual(snapshot);
       expect(await page.evaluate(id=>Shared.renderCacheDiagnostics.getEvents().some(event=>event.tabId===id&&event.phase==='hydrate'&&event.outcome==='hit'),id)).toBe(true);
-      await legendLayoutControls(page,type);
-      await expect(field('sampleWidthPx')).toHaveValue(snapshot.accepted.layout?.sampleWidthPx?.toString()??'');
-      await expect(field('labelWidthPx')).toHaveValue(snapshot.accepted.layout?.labelWidthPx?.toString()??'');
-      await expect(field('lineSpacingPx')).toHaveValue(snapshot.accepted.layout?.lineSpacingPx?.toString()??'');
-      await expect(field('matchMarkers')).toBeChecked({checked:snapshot.accepted.layout?.matchMarkers===true});
+      const restoredLayout=await legendLayoutControls(page,type);
+      const restoredField=restoredLayout.field;
+      await expect(restoredField('sampleWidthPx')).toHaveValue(snapshot.accepted.layout?.sampleWidthPx?.toString()??'');
+      await expect(restoredField('matchMarkers')).toBeChecked({checked:snapshot.accepted.layout?.matchMarkers===true});
+      await restoredLayout.openGroup('Spacing');
+      await expect(restoredField('labelWidthPx')).toHaveValue(snapshot.accepted.layout?.labelWidthPx?.toString()??'');
+      await expect(restoredField('lineSpacingPx')).toHaveValue(snapshot.accepted.layout?.lineSpacingPx?.toString()??'');
       const policyInput = await markerPolicyControl(page, type);
       await expect(policyInput).toBeChecked({checked:snapshot.accepted.policy==='fixed'});
     }

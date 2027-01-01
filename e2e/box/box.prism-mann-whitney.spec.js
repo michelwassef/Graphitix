@@ -1,3 +1,4 @@
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const { test, expect } = require('@playwright/test');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -220,7 +221,7 @@ test('calculated native Mann-Whitney starts on both graphs during batch import',
   const ids = await page.evaluate(() => Main.session.workspaceState.tabs.filter(tab => tab.type === 'box').map(tab => tab.id));
   for(const id of ids){
     await expect.poll(async () => (await ownerSnapshot(page, id)).overallResult?.pValue).toBe(expected.p);
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await expect(page.locator('#boxPage:not([hidden]) #statsResults')).toContainText(/Mann[–-]Whitney/i);
   }
 });
@@ -298,7 +299,7 @@ test('native Mann-Whitney uses visible Box controls, owner data and exclusions t
   const siblingCalculation = await calculate(page, owners[1].id, initial, fixture.sourceLabels);
   const siblingBaseline = siblingCalculation.after;
 
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[0].id}"]`).click();
+  await clickWorkspaceTab(page, owners[0].id);
   await waitForOwnerReady(page, {
     type: 'box', expectedTabId: owners[0].id, requireMountedRoot: true,
     requirePublished: true, requireIdle: true
@@ -362,7 +363,7 @@ test('native Mann-Whitney uses visible Box controls, owner data and exclusions t
 
   const editedOwner = await ownerSnapshot(page, owners[0].id);
   expect(await ownerSnapshot(page, owners[1].id)).toEqual(siblingBaseline);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[1].id}"]`).click();
+  await clickWorkspaceTab(page, owners[1].id);
   await waitForOwnerReady(page, {
     type: 'box', expectedTabId: owners[1].id, requireMountedRoot: true,
     requirePublished: true, requireIdle: true
@@ -372,7 +373,7 @@ test('native Mann-Whitney uses visible Box controls, owner data and exclusions t
   await expect(page.locator('#boxPage:not([hidden]) #statsResults')).toContainText(String(initial.u));
   expect(await page.locator('#boxPage:not([hidden]) #statsResults').innerText())
     .toBe(siblingCalculation.resultsText);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[0].id}"]`).click();
+  await clickWorkspaceTab(page, owners[0].id);
   await waitForOwnerReady(page, {
     type: 'box', expectedTabId: owners[0].id, requireMountedRoot: true,
     requirePublished: true, requireIdle: true
@@ -398,7 +399,7 @@ test('native Mann-Whitney uses visible Box controls, owner data and exclusions t
       const id = await reopened.evaluate(sourceId => Main.session.workspaceState.tabs
         .find(tab => tab.prismBinding?.sourceId === sourceId)?.id, prior.sourceId);
       expect(id).toBeTruthy();
-      await reopened.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+      await clickWorkspaceTab(reopened, id);
       await waitForOwnerReady(reopened, {
         type: 'box', expectedTabId: id, requireMountedRoot: true,
         requirePublished: true, requireIdle: true
@@ -560,6 +561,7 @@ test('native analysis selection admits recipe, Raw source and decision levels at
   await ready();
   const toolbar=page.locator('#boxPage:not([hidden]) .workspace-toolbar');
   await toolbar.getByRole('tab',{name:'Data',exact:true}).click();
+  await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
   await expect(toolbar.getByRole('combobox',{name:'Transformation output'})).toHaveValue('view');
   await toolbar.getByRole('button',{name:'Log10',exact:true}).click();
   await ready();

@@ -404,6 +404,7 @@ test('heavy Heatmap owners retain independent models and frames through edits an
     const appearance = (await owners())[0];
     expect(appearance.payload.data).toEqual(a.payload.data);
     expect(appearance.dataSignature).toBe(a.dataSignature);
+    await root.locator('[data-heatmap-cell-hit-layer="1"]').click();
     await root.locator('#heatmapMatrixExtent').fill('216');
     await root.locator('#heatmapMatrixExtent').press('Tab');
     await ready(a.id);

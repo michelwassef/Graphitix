@@ -2599,6 +2599,11 @@
     label.className = 'stats-table-lead';
     label.textContent = labelText;
     row.appendChild(label);
+    row.appendChild(createReportCopyButton(documentRef, labelText, copyText));
+    return row;
+  }
+
+  function createReportCopyButton(documentRef, labelText, copyText){
     const button = documentRef.createElement('button');
     button.type = 'button';
     button.className = 'stats-report-panel__copy-btn';
@@ -2610,8 +2615,7 @@
       event.stopPropagation();
       copyReportTextToClipboard(button.__statsReportCopyText || '', button);
     });
-    row.appendChild(button);
-    return row;
+    return button;
   }
 
   function buildAnalysisSummaryLines(spec){
@@ -2671,27 +2675,31 @@
       return;
     }
     const summaryText = lines.map(line => `${line.label}: ${line.value}`).join('\n');
-    target.appendChild(createReportBlockHeader(documentRef, 'Configuration summary', summaryText));
-
+    const section = documentRef.createElement('div');
+    section.className = 'stats-report-panel__settings';
     const details = documentRef.createElement('details');
     details.className = 'stats-report-panel__configuration';
     details.open = reportModel?.configurationOpen === true;
     const summary = documentRef.createElement('summary');
-    summary.textContent = `Configuration details (${lines.length} settings)`;
+    summary.textContent = 'Configuration ';
+    const count = documentRef.createElement('span');
+    count.textContent = `(${lines.length} ${lines.length === 1 ? 'setting' : 'settings'})`;
+    summary.appendChild(count);
     details.appendChild(summary);
-    const list = documentRef.createElement('ul');
-    list.className = 'stats-report-panel__summary-list';
+    const list = documentRef.createElement('dl');
     lines.forEach(line => {
-      const item = documentRef.createElement('li');
+      const item = documentRef.createElement('div');
       item.className = 'stats-report-panel__summary-item';
-      const strong = documentRef.createElement('strong');
-      strong.textContent = `${line.label}: `;
-      item.appendChild(strong);
-      item.appendChild(documentRef.createTextNode(line.value));
+      const label = documentRef.createElement('dt');
+      label.textContent = line.label;
+      const value = documentRef.createElement('dd');
+      value.textContent = line.value;
+      item.append(label, value);
       list.appendChild(item);
     });
     details.appendChild(list);
-    target.appendChild(details);
+    section.append(details, createReportCopyButton(documentRef, 'Configuration', summaryText));
+    target.appendChild(section);
     details.addEventListener?.('toggle', () => {
       if(!reportModel || typeof reportModel !== 'object'){
         return;
@@ -2925,6 +2933,12 @@
     return typeof value === 'string' ? migrateLegacyStatsReportText(value, source, baseName) : value;
   }
 
+  function reportBlockLabel(label, defaultLabel){
+    const text = typeof label === 'string' ? label.trim() : '';
+    // Older reports stored the default headings with a trailing "text".
+    return !text || text === defaultLabel + ' text' ? defaultLabel : text;
+  }
+
   function normalizeReportModel(report, options = {}){
     const source = report && typeof report === 'object' ? report : {};
     const title = typeof options?.title === 'string' && options.title.trim()
@@ -2936,12 +2950,8 @@
       schemaVersion: 4,
       kind: 'stats-report',
       title,
-      methodsLabel: typeof options?.methodsLabel === 'string' && options.methodsLabel.trim()
-        ? options.methodsLabel.trim()
-        : (typeof source.methodsLabel === 'string' && source.methodsLabel.trim() ? source.methodsLabel.trim() : 'Methods text'),
-      resultsLabel: typeof options?.resultsLabel === 'string' && options.resultsLabel.trim()
-        ? options.resultsLabel.trim()
-        : (typeof source.resultsLabel === 'string' && source.resultsLabel.trim() ? source.resultsLabel.trim() : 'Results text'),
+      methodsLabel: reportBlockLabel(options?.methodsLabel || source.methodsLabel, 'Methods'),
+      resultsLabel: reportBlockLabel(options?.resultsLabel || source.resultsLabel, 'Results'),
       methodsText: renderStatsReportTextParts(methodsParts, { scientific: DEFAULT_PVALUE_FORMAT_SCIENTIFIC }),
       resultsText: renderStatsReportTextParts(resultsParts, { scientific: DEFAULT_PVALUE_FORMAT_SCIENTIFIC }),
       methodsParts,
@@ -3649,7 +3659,7 @@
     const scientific = getPanelPValueScientific(target);
     rerenderStructuredReportPanels(target);
     const elements = target.querySelectorAll(
-      '.stats-report-panel pre, .stats-report-panel__summary-item, .stats-table-footnote, .stats-table-lead, .stats-assumption-section .assumption-detail'
+      '.stats-report-panel pre, .stats-report-panel__summary-item dd, .stats-table-footnote, .stats-table-lead, .stats-assumption-section .assumption-detail'
     );
     elements.forEach(element => {
       if(!element || element.closest('.stats-reporting-controls')){

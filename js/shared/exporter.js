@@ -3368,6 +3368,11 @@
     return `${fontStyle} ${weight} ${fontSize}px ${family}`;
   }
 
+  function isFirefoxBrowser() {
+    const ua = String(global.navigator?.userAgent || '');
+    return /\bFirefox\//i.test(ua);
+  }
+
   const clipboardTypeSupports = type => {
     if (!type || typeof type !== 'string') return false;
     if (typeof global.ClipboardItem?.supports === 'function') {
@@ -4633,6 +4638,15 @@
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${widthText}" height="${heightText}" viewBox="0 0 ${widthText} ${heightText}" preserveAspectRatio="none" data-export-physical-width-px="${widthText}" data-export-physical-height-px="${heightText}" data-export-css-dpi="${CSS_EXPORT_DPI}" data-clipboard-raster-wrapper="1"><g id="export-group"><image x="0" y="0" width="${widthText}" height="${heightText}" preserveAspectRatio="none" href="${escapeHtmlAttr(dataUrl)}" /></g></svg>`;
   }
 
+  function buildRasterClipboardHtml(dataUrl, width, height) {
+    const physicalWidth = Number(width);
+    const physicalHeight = Number(height);
+    if (!dataUrl || !(physicalWidth > 0) || !(physicalHeight > 0)) return '';
+    const widthText = roundCoord(physicalWidth, 6);
+    const heightText = roundCoord(physicalHeight, 6);
+    return `<img src="${escapeHtmlAttr(dataUrl)}" width="${widthText}" height="${heightText}" style="width:${widthText}px;height:${heightText}px">`;
+  }
+
   async function buildPngClipboardPayloadFromSvgString(xml, options = {}) {
     const projected = normalizeSvgStringProjection(xml, options);
     const projectedXml = projected.xml || xml;
@@ -4650,12 +4664,30 @@
       fallbackWidth: width,
       fallbackHeight: height
     };
+    const highResolutionPngPromise = svgStringToPngBlob(projectedXml, {
+      ...rasterOptions,
+      pngScale: highResolutionScale,
+      contextLabel: `${options.contextLabel || 'png-copy'}-high-resolution`
+    });
+    if (isFirefoxBrowser()) {
+      const highResolutionPng = await highResolutionPngPromise;
+      if (!highResolutionPng) return null;
+      const dataUrl = await blobToDataUrl(highResolutionPng);
+      const clipboardHtml = buildRasterClipboardHtml(dataUrl, width, height);
+      if (!clipboardHtml) return null;
+      return {
+        clipboardMap: {
+          'image/png': highResolutionPng,
+          'text/html': new Blob([clipboardHtml], { type: 'text/html' })
+        },
+        highResolutionPng,
+        width,
+        height
+      };
+    }
+
     const [highResolutionPng, fallbackPng] = await Promise.all([
-      svgStringToPngBlob(projectedXml, {
-        ...rasterOptions,
-        pngScale: highResolutionScale,
-        contextLabel: `${options.contextLabel || 'png-copy'}-high-resolution`
-      }),
+      highResolutionPngPromise,
       svgStringToPngBlob(projectedXml, {
         ...rasterOptions,
         pngScale: CLIPBOARD_PNG_FALLBACK_SCALE,
@@ -6376,17 +6408,19 @@
         }
         return blob;
       });
+    const pngBlob = resolveBlob('image/png');
+    if (isFirefoxBrowser()) {
+      return {
+        'image/png': pngBlob,
+        'text/html': resolveBlob('text/html')
+      };
+    }
     return {
       [SVG_MIME_TYPE]: resolveBlob(SVG_MIME_TYPE),
-      'image/png': resolveBlob('image/png'),
+      'image/png': pngBlob,
       'text/plain': resolveBlob('text/plain'),
       'text/html': resolveBlob('text/html')
     };
-  }
-
-  function isFirefoxBrowser() {
-    const ua = String(global.navigator?.userAgent || '');
-    return /\bFirefox\//i.test(ua);
   }
 
   function getSvgCopyDisabledReason(action, format) {

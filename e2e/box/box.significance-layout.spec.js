@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { activateToolbarSection, clickExampleButton } = require('../helpers/uiDriver');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
@@ -92,6 +94,14 @@ function readVerticalBoxLayoutMetrics() {
   const graphTitle = svg.querySelector('text[data-font-role="graphTitle"]');
   const significanceNodes = Array.from(svg.querySelectorAll('.box-significance-annotation:not([data-significance-hit-overlay="1"])'));
   const boxState = window.Components?.box?.__getState?.() || null;
+  const cartesianPlan = svgBox?.__cartesianLayoutPlan || null;
+  const minimumPlot = cartesianPlan?.minimumPlot || null;
+  const baselineMargins = cartesianPlan?.baselineMargins || null;
+  const targetPlotRatio = Number(cartesianPlan?.lock?.targetRatio);
+  const minimumFramePlotWidth = Math.max(
+    Number(minimumPlot?.width) || 0,
+    (Number(minimumPlot?.height) || 0) * (Number.isFinite(targetPlotRatio) ? targetPlotRatio : 0)
+  );
   const svgBoxRect = svgBox ? svgBox.getBoundingClientRect() : null;
   const cartesianTopExtensionPx = Number(svgBox?.__cartesianLayoutPlan?.contentEnvelope?.extensionTop) || 0;
   const zoomScale = Math.max(0.01, Number(svgBox?.dataset?.resizerZoomLevel || svgBox?.dataset?.resizerZoom) || 1);
@@ -159,6 +169,8 @@ function readVerticalBoxLayoutMetrics() {
     svgBoxHeightPx: Number.isFinite(Number(svgBoxRect?.height)) ? Number(svgBoxRect.height) : null,
     aspectRatioMeta: Number.isFinite(aspectRatioMeta) ? aspectRatioMeta : null,
     aspectLockMeta,
+    cartesianUserFrameWidthPx: Number(cartesianPlan?.userFrame?.width) || null,
+    minimumFrameWidthPx: minimumFramePlotWidth + (Number(baselineMargins?.left) || 0) + (Number(baselineMargins?.right) || 0),
     showSignificanceBars: !!boxState?.showSignificanceBars,
     significanceViewportExtensionPx: Number.isFinite(Number(boxState?.graphGeometry?.reserves?.significancePx))
       ? Number(boxState.graphGeometry?.reserves?.significancePx)
@@ -461,6 +473,10 @@ test('an unavailable raw Box inference is not published as a successful calculat
   await expect(page.locator('#boxShowSignificance')).toBeDisabled();
   await expect(page.locator('#boxShowSignificance')).not.toBeChecked();
   await expect(page.locator('#boxPlot path.box-significance-annotation')).toHaveCount(0);
+  const toolbar = page.locator('#boxPage:not([hidden]) .workspace-toolbar');
+  await toolbar.getByRole('tab', { name: 'Format', exact: true }).click();
+  await expect(toolbar.locator('.workspace-toolbar__section--active [data-ribbon-disclosure="1"][aria-label="Label format"]'))
+    .toHaveCount(0);
   const stats = await page.evaluate(() => window.Components.box.getPayload().config.stats);
   expect(stats.lastRunVersion).toBe(0);
   expect(stats.annotationModel).toBeNull();
@@ -471,8 +487,8 @@ test('an unavailable raw Box inference is not published as a successful calculat
   expect(issues.critical).toEqual([]);
 });
 
-test('significance toolbar places the label selector before scientific formatting', async ({ page }) => {
-  test.setTimeout(120_000);
+test('significance toolbar places the label selector before scientific formatting', async ({ page }, testInfo) => {
+  test.setTimeout(240_000);
   const issues = registerIssueCollectors(page);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -518,6 +534,64 @@ test('significance toolbar places the label selector before scientific formattin
     // a figure-local override. The compatibility field must stay hidden.
     { label: 'Decimals', hidden: true, inlineDisplay: '' }
   ]);
+  await page.setViewportSize({ width: 320, height: 560 });
+  await page.evaluate(() => window.Shared?.toolbarOverflow?.refresh?.(document.querySelector('#boxPage:not([hidden]) .workspace-toolbar')));
+  const host = page.locator('.font-toolbar-host--visible').last();
+  const triggerNames = await host.locator('[data-ribbon-disclosure="1"]').evaluateAll(nodes => nodes
+    .filter(node => node.getClientRects().length).map(node => node.getAttribute('aria-label')));
+  const evidenceDir = path.resolve(process.cwd(), 'artifacts/toolbar-body-grouping-2026-12-28/review/dropdown-composition/conditional-final-2026-12-30/box');
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const captures = [];
+  for (const label of ['Label format', 'Significance', 'Text style', 'Text']) {
+    const trigger = host.locator(`[data-ribbon-disclosure="1"][aria-label="${label}"]`);
+    if (!await trigger.isVisible()) continue;
+    await trigger.click();
+    const tray = host.locator('.ribbon-tray:not([hidden])');
+    await expect(tray).toBeVisible();
+    const fields = await tray.locator('.ribbon-form-row').evaluateAll(rows => rows.filter(row => row.getClientRects().length).map(row =>
+      row.querySelector('.significance-controls-panel__field-label')?.textContent.trim()
+        || row.querySelector('span')?.textContent.trim() || row.textContent.trim().replace(/\s+/g, ' ')));
+    if (label === 'Label format') expect(fields).toEqual(['Label', 'Scientific']);
+    if (label === 'Significance') expect(fields).toEqual(['Style', 'Whiskers', 'Whisker style', 'Label', 'Scientific']);
+    expect(await tray.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const file = `significance-${label.toLowerCase().replace(/\s+/g, '-')}-320x560.png`;
+    await page.screenshot({ path: path.join(evidenceDir, file) });
+    captures.push({ label, fields, file });
+    await page.keyboard.press('Escape');
+    await expect(tray).toBeHidden();
+  }
+  const labelTrigger = page.locator('#boxPage:not([hidden]) .workspace-toolbar .workspace-toolbar__section--active [data-ribbon-disclosure="1"][aria-label="Significance"]');
+  const captureLabelMode = async (mode, file) => {
+    await labelTrigger.click();
+    const tray = page.locator('#boxPage:not([hidden]) .workspace-toolbar .ribbon-tray:not([hidden])');
+    await expect(tray).toBeVisible();
+    await tray.locator('[data-significance-label-mode]').selectOption(mode === 'p-exact' || mode === 'p-scientific' ? 'p' : mode);
+    const scientific = tray.getByLabel('Toggle scientific notation for significance p-values', { exact: true });
+    if (mode === 'p-scientific') await scientific.check();
+    if (mode === 'p-exact') await scientific.uncheck();
+    const fields = await tray.locator('.ribbon-form-row').evaluateAll(rows => rows.filter(row => row.getClientRects().length).map(row =>
+      row.querySelector('.significance-controls-panel__field-label')?.textContent.trim()
+        || row.querySelector('span')?.textContent.trim() || row.textContent.trim().replace(/\s+/g, ' ')));
+    expect(fields).toEqual(mode.startsWith('p-')
+      ? ['Style', 'Whiskers', 'Whisker style', 'Label', 'Scientific']
+      : ['Style', 'Whiskers', 'Whisker style', 'Label']);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.screenshot({ path: path.join(evidenceDir, file) });
+    captures.push({ label: 'Label format', mode, fields, file });
+    await page.keyboard.press('Escape');
+    await expect(tray).toBeHidden();
+  };
+  await captureLabelMode('stars', 'significance-label-stars-320x560.png');
+  await captureLabelMode('decision', 'significance-label-decision-320x560.png');
+  await captureLabelMode('p-exact', 'significance-label-p-exact-320x560.png');
+  await captureLabelMode('p-scientific', 'significance-label-p-scientific-320x560.png');
+  testInfo.attach('significance-dropdown-conditional-ledger.json', {
+    body: Buffer.from(JSON.stringify({ viewport: { width: 320, height: 560 }, triggerNames, captures }, null, 2)),
+    contentType: 'application/json'
+  });
+  fs.writeFileSync(path.join(evidenceDir, 'conditional-ledger.json'), JSON.stringify({
+    viewport: { width: 320, height: 560 }, triggerNames, captures
+  }, null, 2) + '\n');
   expect(issues.critical).toEqual([]);
 });
 
@@ -812,6 +886,8 @@ test('box pairwise significance stays stable without manual resize and after tab
   ).toBeGreaterThan(0);
   const readFrameContainment = () => page.evaluate(() => {
     const svg = document.querySelector('#boxPlot svg');
+    const svgBox = document.querySelector('#boxGraphPanel .svgbox');
+    const plan = svgBox?.__cartesianLayoutPlan || null;
     const significanceLayer = svg.querySelector('[data-box-significance-layer="1"]');
     const frame = svg.querySelector('g[data-box-frame="1"]');
     const top = frame?.querySelector('[data-presentation-part="frame"][data-frame-edge="top"]');
@@ -822,13 +898,23 @@ test('box pairwise significance stays stable without manual resize and after tab
       .matrixTransform(node.getScreenCTM()).matrixTransform(inverse).y;
     const lineY = node => node ? toSvgY(node, Number(node.getAttribute('x1')), Number(node.getAttribute('y1'))) : null;
     const bounds = significanceLayer?.querySelector('.box-significance-annotation') ? significanceLayer.getBBox() : null;
+    const annotationPaths = Array.from(significanceLayer?.querySelectorAll('path.box-significance-annotation') || [])
+      .map(node => node.getAttribute('d'));
+    const annotationLabels = Array.from(significanceLayer?.querySelectorAll('text.box-significance-annotation') || [])
+      .map(node => ({ text: node.textContent, x: node.getAttribute('x'), y: node.getAttribute('y'), fontSize: node.getAttribute('font-size') }));
     return {
       annotationTop: bounds ? toSvgY(significanceLayer, bounds.x, bounds.y) : null,
       frameTop: lineY(top),
       plotTop: Number(svg.dataset.cartesianPlotY),
       rightTop: lineY(right),
       hasLeftExtension: !!leftExtension,
-      visible: !!top && !!right && getComputedStyle(frame).display !== 'none'
+      visible: !!top && !!right && getComputedStyle(frame).display !== 'none',
+      viewBox: svg.getAttribute('viewBox'),
+      userFrame: plan?.userFrame || null,
+      plotRect: plan?.plotRect || null,
+      contentEnvelope: plan?.contentEnvelope || null,
+      annotationPaths,
+      annotationLabels
     };
   });
   const frameContainment = await readFrameContainment();
@@ -856,9 +942,17 @@ test('box pairwise significance stays stable without manual resize and after tab
   const restored = await readFrameContainment();
   expect(restored.visible).toBe(true);
   expect(restored.hasLeftExtension).toBe(true);
-  for (const key of ['frameTop', 'rightTop', 'annotationTop', 'plotTop']) {
+  expect(restored.viewBox).toBe(frameContainment.viewBox);
+  expect(restored.userFrame).toEqual(frameContainment.userFrame);
+  expect(restored.plotRect).toEqual(frameContainment.plotRect);
+  expect(restored.contentEnvelope).toEqual(frameContainment.contentEnvelope);
+  expect(restored.annotationPaths).toEqual(frameContainment.annotationPaths);
+  expect(restored.annotationLabels).toEqual(frameContainment.annotationLabels);
+  for (const key of ['frameTop', 'rightTop', 'plotTop']) {
     expect(restored[key]).toBeCloseTo(frameContainment[key], 2);
   }
+  expect(restored.frameTop).toBeLessThan(restored.plotTop);
+  expect(restored.frameTop).toBeLessThanOrEqual(restored.annotationTop - 3);
   await setBoxSignificanceToggle(page, false);
   await waitForBoxOwnerIdle(page);
   await expect(page.locator('#boxPlot .box-significance-annotation')).toHaveCount(0);
@@ -1129,7 +1223,10 @@ test('box width resize keeps the graph clear of the bottom tray', async ({ page 
   expect(after).not.toBeNull();
   expect(after.controlsOverlapPx).not.toBeNull();
   expect(after.svgBoxWidthPx).not.toBeNull();
-  expect(after.svgBoxWidthPx).toBeLessThan(before.svgBoxWidthPx - 80);
+  expect(after.cartesianUserFrameWidthPx).toBeLessThan(before.cartesianUserFrameWidthPx);
+  // The pointer delta is clamped by the minimum plot dimensions while the
+  // aspect ratio is locked; the canonical frame should settle at that floor.
+  expect(after.cartesianUserFrameWidthPx).toBeCloseTo(after.minimumFrameWidthPx, 2);
   expect(after.aspectLockMeta).toBe(true);
   expect(after.controlsOverlapPx).toBeLessThanOrEqual(2.5);
   expect(after.aspectRatioMeta).not.toBeNull();
@@ -1205,6 +1302,55 @@ test('manual Y bounds preserve comparison levels and label clearance', async ({ 
       })).toBe(true);
     }
   }
+  expect(issues.critical).toEqual([]);
+});
+
+test('Box log scale keeps significance annotations inside the planned top reserve', async ({ page }) => {
+  test.setTimeout(120_000);
+  const issues = registerIssueCollectors(page);
+  await installLocalCdnOverrides(page);
+  await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+  await openComponentFromWelcome(page, { type: 'box', pageId: 'boxPage' }, { first: true });
+  await loadBoxExampleData(page);
+  await waitForBoxOwnerIdle(page);
+  await ensureBoxStatsAndSignificanceReady(page);
+  await setBoxSignificanceToggle(page, true);
+  await page.waitForFunction(
+    () => document.querySelectorAll('#boxPlot path.box-significance-annotation[data-sig-orientation="vertical"]').length > 0,
+    null,
+    { timeout: 45_000 }
+  );
+  await waitForBoxOwnerIdle(page);
+
+  const before = await page.evaluate(readVerticalBoxLayoutMetrics);
+  await page.locator('#boxLogScale').check();
+  await waitForBoxOwnerIdle(page);
+  const after = await page.evaluate(readVerticalBoxLayoutMetrics);
+
+  expect(before).not.toBeNull();
+  expect(after).not.toBeNull();
+  expect(after.significancePathCount).toBeGreaterThan(0);
+  expect(after.significanceViewportExtensionPx).toBeGreaterThan(0);
+  expect(after.cartesianTopExtensionPx).toBeCloseTo(after.significanceViewportExtensionPx, 2);
+  expect(Math.abs(after.svgBoxHeightPx - before.svgBoxHeightPx)).toBeLessThanOrEqual(2);
+
+  await page.locator('#boxFlipAxes').click();
+  await waitForBoxOwnerIdle(page);
+  const flipped = await page.evaluate(() => {
+    const state = window.Components?.box?.__getState?.() || null;
+    const svg = document.querySelector('#boxPlot svg');
+    const svgBox = document.querySelector('#boxGraphPanel .svgbox');
+    return {
+      flipAxes: !!state?.flipAxes,
+      significancePathCount: svg?.querySelectorAll('path.box-significance-annotation[data-sig-orientation="horizontal"]').length || 0,
+      rightExtensionPx: Number(svgBox?.__cartesianLayoutPlan?.contentEnvelope?.extensionRight) || 0,
+      rightReservePx: Number(state?.graphGeometry?.reserves?.rightPx) || 0
+    };
+  });
+  expect(flipped.flipAxes).toBe(true);
+  expect(flipped.significancePathCount).toBeGreaterThan(0);
+  expect(flipped.rightReservePx).toBeGreaterThan(0);
+  expect(flipped.rightExtensionPx).toBeLessThan(flipped.rightReservePx * 2);
   expect(issues.critical).toEqual([]);
 });
 

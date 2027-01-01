@@ -25,7 +25,7 @@ async function launchChromiumAtBrowserZoom(options = {}) {
   try {
     context = await chromium.launchPersistentContext('', {
       channel: 'chromium',
-      headless: true,
+      headless: options.headless !== false,
       viewport,
       args: [
         `--disable-extensions-except=${extensionDir}`,

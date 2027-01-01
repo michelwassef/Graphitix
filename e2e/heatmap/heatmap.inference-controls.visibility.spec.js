@@ -11,7 +11,9 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
 
   const panel = page.locator('#heatmapPage:not([hidden]) #heatmapGraphPanel');
   const showInference = panel.locator('#heatmapShowSignificance');
-  const confidence = panel.locator('#heatmapCorrelationConfidenceLevel');
+  const statistics = page.locator('#heatmapPage:not([hidden]) #heatmapStats');
+  const report = statistics.locator('#heatmapStatsContent');
+  const confidence = statistics.locator('#heatmapCorrelationConfidenceLevel');
   const decisionMarker = panel.locator('#heatmapSignificanceDisplay').locator('xpath=..');
   const multipleTesting = panel.locator('#heatmapSignificanceCorrection').locator('xpath=..');
   const targetFdr = panel.locator('#heatmapStatsInferenceControls [data-stats-inference-key="targetFdr"]');
@@ -31,7 +33,7 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
       ['g5', 5, 4, 4],
       ['g6', 6, 3, 8],
       ['g7', 7, 2, 5],
-      ['g8', 8, 1, 7]
+      ['g8', 8, 2, 7]
     ]);
     await component.draw({ tabId, reason: 'heatmap-inference-off-default', force: true });
   });
@@ -41,7 +43,7 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
   await expect(decisionMarker).toBeHidden();
   await expect(multipleTesting).toBeHidden();
   await expect(targetFdr).toBeHidden();
-  await expect(panel.locator('#heatmapStatsContent')).not.toContainText(/raw p\s*=|adjusted p\s*=|p\s*=/i);
+  await expect(report).not.toContainText(/raw p\s*=|adjusted p\s*=|p\s*=/i);
   const readInferenceState = () => page.evaluate(() => {
     const tabId = window.Main?.session?.workspaceState?.activeTabId || null;
     const session = window.Components?.heatmap?.__testHooks?.getSession?.(tabId) || null;
@@ -108,7 +110,11 @@ test('Heatmap inference controls stay hidden until Show inference is checked', a
   expect((await labels.allTextContents()).some(label => label.includes('*'))).toBe(false);
 
   const inferenceBeforeConfidence = await readInferenceState();
+  await expect(report).toContainText('95% CI [-0.999, -0.954]');
+  const markers = await labels.allTextContents();
   await confidence.selectOption('99');
+  await expect(report).toContainText('99% CI [-0.999, -0.921]');
+  expect(await labels.allTextContents()).toEqual(markers);
   await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true });
   await expect.poll(() => page.evaluate(() => {
     const tabId=window.Main.session.workspaceState.activeTabId;

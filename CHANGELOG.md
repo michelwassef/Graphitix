@@ -1,3 +1,12 @@
+## 2026-12-31 - Linked Heatmap publication and 3D Grid interaction
+
+- Linked Log10 Heatmaps now publish the actual correlation matrix, statistics and report together. The source is compared across compact and hydrated representations without admitting unrelated data or metadata changes. Existing correlation semantics are unchanged.
+- Scatter, PCA, Line and Surface distinguish a click from a rotation drag. A grid click opens Format/Grid; a completed drag records one owner-scoped undo entry. Capture loss, cancellation and tab exit roll back unfinished moves.
+- Added real-pointer grid and rotation coverage and extended the linked Heatmap regression to source edits and cold reopen. The toolbar roadmap remains open for residual conditional visual qualification and project gates.
+- Follow-up: restore owner-bound Grid clicks on cached PCA and Scatter SVGs, and commit Scatter grid paint before redraw so the saved color survives repaint and history. Repair scenario ownership metadata and regenerate the test inventory.
+- Heatmap color-bar tick counts now render for legacy correlation palettes by carrying the fixed signed or absolute correlation domain into the shared tick builder (GTX-072).
+- Move Heatmap inference guidance into an accessible tooltip and remove the extra spacing above Statistical results.
+
 ## 2026-12-27 - Format-toolbar title and legend options across 3D views and graph subtypes
 
 - Show the contextual Title panel for 3D Line, 3D Scatter and 3D PCA. Their adapters expose the graph-title role only; 2D views keep title, x-title and y-title roles. 3D titles now apply the shared physical distance placement and keep their saved `mode`/`reference`/`distancePx` value through history and archive reopen.
@@ -6038,3 +6047,11 @@ The format is based on Keep a Changelog and this project follows Semantic Versio
 - Preserve active inline title editor suppression during shared font style application and clearing; test save capture, wrong-owner isolation and finalization.
 - Validate linked-data recovery at the actual journal reader boundary, distinguish serialized object values from key ordering, and exercise canonical Scatter grouped presentation and settled Line regression computation. Correct Box test-frame measurements to distinguish screen zoom from graph dimensions without weakening geometry assertions.
 - Run all seven native summary save-back scenarios against the existing local-only fixture convention rather than conditionally skipping. Inventory and targeted regressions pass; full release certification remains outstanding.
+
+## Unreleased release hardening
+
+- Keep valid source tables inspectable when a corrupt Prism graph has no decoded metadata (GTX-001); ordinary import still rejects the damaged graph.
+- Preserve distinct high-offset scientific tick values in the shared axis formatter without changing the tick lattice (GTX-099).
+- Keep focusable grid scroll regions in the AG Grid row hierarchy by using the existing rowgroup semantics (GTX-038).
+
+- GTX-100: Histogram Lock ratio archive regression now uses the visible checkbox and commits a width edit through the shared owner transaction. The old synthetic change and programmatic size setup only changed projection state; the committed path preserved the lock, dimensions and panel layout in Chromium.

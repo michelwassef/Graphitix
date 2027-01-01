@@ -4067,6 +4067,110 @@
     return result;
   }
 
+  // Raw-value Heatmaps use Prism's Column storage, but their plot records are
+  // only source bindings for the matrix. Admit this distinct profile from its
+  // graph-local owner, selector, axes and plot shape; dataset contents and
+  // titles are deliberately not classifier evidence.
+  function extractRawValueHeatmapEvidence(outer, header){
+    if(header?.presentationCode !== 40 || header.flags !== 16
+      || header.familyCodes?.length !== 2 || !header.familyCodes.every(code => code === 1)) return null;
+    const owners = graphChildren(outer).filter(record => record.type === 0x80f4);
+    if(owners.length !== 1 || owners[0].size !== 200) return null;
+    const owner = owners[0];
+    const children = childrenOf(outer, owner);
+    const descriptors = children.filter(record => record.type === 0x00f5);
+    const selectors = children.filter(record => record.type === 0x00fe);
+    if(descriptors.length !== 1 || descriptors[0].size !== 44
+      || selectors.length !== 1 || selectors[0].size !== 12) return null;
+    const descriptor = descriptors[0], selector = selectors[0], data = view(outer.bytes);
+    const graph = outer.nodes.get(owner.offset)?.parent;
+    const containers = graphChildren(outer).filter(record => record.type === 0x8018);
+    if(graph?.size !== 2 || containers.length !== 1 || containers[0].size !== 12) return null;
+    const graphId = data.getUint16(graph.start, true);
+    const ownerId = data.getUint32(owner.start + 4, true);
+    const objects = childrenOf(outer, containers[0]).filter(record => record.type === 0x80fa && record.size === 30);
+    const fields = objects.flatMap(record => childrenOf(outer, record).filter(child => child.type === 0x00f8));
+    const legends = objects.flatMap(record => childrenOf(outer, record).filter(child => child.type === 0x00f9));
+    if(data.getUint32(owner.start + 8, true) !== graphId
+      || data.getUint32(containers[0].start, true) !== graphId
+      || fields.length !== 1 || fields[0].size !== 116
+      || legends.length !== 1 || legends[0].size < 60
+      || data.getUint32(legends[0].start + 4, true) !== 60
+      || legends[0].size !== 60 + 12 * data.getUint32(legends[0].start + 56, true)
+      || data.getUint32(fields[0].start + 4, true) !== graphId
+      || data.getUint32(fields[0].start + 8, true) !== graphId
+      || data.getUint32(legends[0].start + 8, true) !== graphId
+      || data.getUint32(legends[0].start + 16, true) !== graphId) return null;
+    if(data.getUint32(owner.start, true) !== 4
+      || data.getUint32(descriptor.start, true) !== 2
+      || data.getUint32(descriptor.start + 4, true) !== descriptor.size
+      || data.getUint32(descriptor.start + 8, true) !== ownerId
+      || data.getUint32(descriptor.start + 12, true) !== 1
+      || data.getUint32(descriptor.start + 16, true) !== 0
+      || data.getUint32(selector.start, true) !== 2
+      || data.getUint32(selector.start + 4, true) !== 1) return null;
+    const paletteField = nativeScalarField(selector, 8, 'uint32');
+    const paletteCode = readNativeScalar(outer.bytes, paletteField);
+    const methodField = nativeScalarField(owner, 76, 'uint32');
+    const methodCode = readNativeScalar(outer.bytes, methodField);
+    const rows = data.getUint32(owner.start + 68, true);
+    const columns = data.getUint32(owner.start + 72, true);
+    const rangeFlags = data.getUint32(owner.start + 12, true);
+    const min = data.getFloat64(owner.start + 28, true);
+    const max = data.getFloat64(owner.start + 36, true);
+    if(paletteCode !== 1 || methodCode !== 0 || rangeFlags !== 0x8060d
+      || rows < 1 || columns < 1 || !Number.isFinite(min) || !Number.isFinite(max) || min >= max) return null;
+    const axes = axisSegmentsByRole(outer);
+    const x = axes?.get(0), y = axes?.get(3);
+    const xLabels = x ? childrenOf(outer, x).filter(record => record.type === 0x88 && record.size === 2) : [];
+    const yLabels = y ? childrenOf(outer, y).filter(record => record.type === 0x88 && record.size === 2) : [];
+    if(x?.size !== 134 || y?.size !== 134
+      || data.getUint16(x.start + 26, true) !== 0x100
+      || data.getUint16(y.start + 26, true) !== 0x100
+      || xLabels.length !== 1 || data.getUint16(xLabels[0].start, true) !== 10
+      || yLabels.length !== 1 || data.getUint16(yLabels[0].start, true) !== 2) return null;
+    const ranges = extractAxisRanges(outer);
+    if(ranges?.x?.min !== 1 || ranges.x.max !== columns
+      || ranges.primaryY?.min !== 1 || ranges.primaryY.max !== rows) return null;
+    const plots = extractGraphPlotOccurrences(outer, tableDirectory(outer));
+    if(!Array.isArray(plots) || plots.length !== columns
+      || plots.some((plot, index) => plot.role !== 'dataset' || plot.dataSetIndex !== index
+        || plot.recordSize !== 144 || plot.mode !== 0 || plot.presentationCode !== 2
+        || plot.presentationFlags !== 64 || plot.errorCode !== 0 || plot.drawFlags !== 0
+        || plot.connectLines !== false || plot.symbolVisible !== true)
+      || new Set(plots.map(plot => plot.nativeDataSetId)).size !== columns) return null;
+    const frame = locateCartesianFrameResize(outer);
+    const bar = outer.nodes.get(fields[0].offset)?.parent;
+    if(!frame || !bar || data.getUint16(bar.start, true) !== 16) return null;
+    const [frameWidth, frameHeight] = frame.units;
+    const [left, top] = frame.rectTuple[2];
+    const barLeft = data.getInt16(bar.start + 10, true);
+    const barTop = data.getInt16(bar.start + 12, true);
+    const barWidth = data.getInt16(bar.start + 14, true) - barLeft;
+    const barHeight = data.getInt16(bar.start + 16, true) - barTop;
+    const barGap = barLeft - left - frameWidth;
+    if(frameWidth !== frameHeight || frameWidth <= 0 || barTop !== top || barGap < 0
+      || barHeight !== frameHeight || barWidth <= 0
+      || barWidth !== data.getUint32(fields[0].start + 92, true)
+      || barHeight !== data.getUint32(fields[0].start + 96, true)) return null;
+    const tickCount = data.getUint32(legends[0].start + 56, true);
+    if(tickCount !== 3) return null;
+    return {
+      matrixExtentPt: frameWidth * 72 / GRAPHICS_UNITS_PER_INCH,
+      colorBarWidthPx: barWidth * CSS_PIXELS_PER_INCH / GRAPHICS_UNITS_PER_INCH,
+      colorBarGapPx: barGap * CSS_PIXELS_PER_INCH / GRAPHICS_UNITS_PER_INCH,
+      rows, columns, min, max, rangeFlags, rangeFields: {
+        flags: nativeScalarField(owner, 12, 'uint32'),
+        min: nativeScalarField(owner, 28, 'float64'),
+        max: nativeScalarField(owner, 36, 'float64')
+      },
+      paletteCode, paletteField, methodCode, methodField, legendTickCount: tickCount,
+      rowLabelsVisible: false, columnLabelsVisible: true,
+      plotObjectIds: plots.map(plot => plot.plotObjectId),
+      sourceDataSetIds: plots.map(plot => plot.nativeDataSetId)
+    };
+  }
+
   function extractGraphFamilyEvidence(outer){
     const data = view(outer.bytes);
     const headers = outer.records.filter(record => record.type === 0x0013 && record.size === 48);
@@ -4082,17 +4186,20 @@
     const partsOfWhole = extractPartsOfWholeGraphType(outer);
     const columnPresentation = extractColumnGraphPresentation(outer);
     const heatmap = extractGroupedHeatmapEvidence(outer,header);
+    const rawValueHeatmap = extractRawValueHeatmapEvidence(outer,header);
     const evidence = {
       header, objectKinds, plotCount,
       pieObject: outer.records.some(record => record.type === 0x80D6 && record.size >= 44),
       partsOfWhole: partsOfWhole || null,
       columnPresentation: columnPresentation || null,
       heatmapPreset: heatmap?.preset || null,
-      heatmapReduction: heatmap?.reduction || null
+      heatmapReduction: heatmap?.reduction || null,
+      rawValueHeatmap: rawValueHeatmap || null
     };
     const candidates = [];
     if(evidence.pieObject && partsOfWhole) candidates.push(partsOfWhole);
     if(columnPresentation?.graphType) candidates.push(columnPresentation.graphType);
+    if(rawValueHeatmap) candidates.push('heatmap');
     if(plotCount > 0 && !candidates.length) candidates.push('series');
     const distinct = Array.from(new Set(candidates));
     return {

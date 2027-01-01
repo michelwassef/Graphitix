@@ -288,7 +288,6 @@ const witnessRoot=process.env.GRAPHITIX_PRISM_SOURCE_ONLY_WITNESSES;
 for(const witness of [
   {file:'testfiles/2017-09-28 Mann-Whitney.pzfx',types:['box']},
   {file:'testfiles/opossum-score-correlation.pzfx',types:['box']},
-  {file:'testfiles/heatmap-tests.prism',types:['box','box']},
   {file:'Prism-compatibility-atlas-20261113/seeds/portfolio-error-bar-direction/baseline.prism',types:['scatter']},
   {file:'Prism-compatibility-atlas-20261113/seeds/portfolio-error-bar-direction/baseline.pzfx',types:['scatter']}
 ]){

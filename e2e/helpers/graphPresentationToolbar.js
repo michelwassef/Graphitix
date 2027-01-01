@@ -6,6 +6,10 @@ function componentRoot(page, type) {
   return page.locator(`#${type}Page:not([hidden])`);
 }
 
+function graphTargetRoot(type) {
+  return type === 'venn' ? '#stage' : `#${type}Svg`;
+}
+
 function fontPanel(page) {
   return page.locator('.font-controls-panel');
 }
@@ -16,7 +20,7 @@ function presentationPanel(page, type, name) {
 }
 
 async function clickGraphTarget(page, type, selector, group) {
-  const target = componentRoot(page, type).locator(`#${type}Svg ${selector}`).first();
+  const target = componentRoot(page, type).locator(`${graphTargetRoot(type)} ${selector}`).first();
   await target.waitFor({ state: 'visible', timeout: 15000 });
   await target.click();
   const panel = presentationPanel(page, type, group);
@@ -29,7 +33,7 @@ async function selectLegend(page, type) {
   const panel = presentationPanel(page, type, 'legend');
   if (!await panel.isVisible().catch(() => false)) {
     const target = componentRoot(page, type)
-      .locator(`#${type}Svg text[data-font-role="legend"], #${type}Svg [data-legend-viewport-content="true"] text`)
+      .locator(`${graphTargetRoot(type)} text[data-font-role="legend"], ${graphTargetRoot(type)} [data-legend-viewport-content="true"] text`)
       .first();
     await target.waitFor({ state: 'visible', timeout: 15000 });
     // Wrapped legend labels are <text> with line <tspan>s. The center of the
@@ -53,9 +57,18 @@ async function selectTitle(page, type, role = 'graphTitle') {
 
 async function legendLayoutControls(page, type) {
   const panel = await selectLegend(page, type);
+  const openGroup = async name => {
+    const trigger = panel.locator(`[data-ribbon-disclosure="1"][aria-label="${name}"]`);
+    if (!await trigger.count()) return null;
+    if (await trigger.getAttribute('aria-expanded') !== 'true') await trigger.click();
+    const tray = panel.locator(`.ribbon-tray[aria-label="${name}"]:not([hidden])`);
+    await expect(tray).toBeVisible({ timeout: 10000 });
+    return tray;
+  };
   const field = key => panel.locator(`[data-legend-layout-field="${key}"]`);
+  await openGroup('Samples');
   await expect(field('sampleWidthPx')).toBeVisible({ timeout: 10000 });
-  return { panel, field };
+  return { panel, field, openGroup };
 }
 
 async function legendEntriesControls(page, type) {
@@ -102,15 +115,27 @@ async function clickVisiblePoint(page, type) {
   return true;
 }
 
+async function openSeriesLayers(page) {
+  const panel = page.locator('[data-series-layering-panel]:visible');
+  await expect(panel).toBeVisible();
+  const trigger = panel.getByRole('button', { name: 'Layers', exact: true });
+  if (await trigger.isVisible() && await trigger.getAttribute('aria-expanded') === 'false') await trigger.click();
+  return panel;
+}
+
 async function markerPolicyControl(page, type) {
-  // Fixed marker dimensions are a marker property in the Symbol panel, which
-  // opens from a plotted point like any other marker style edit.
-  const input = page.locator('.font-toolbar-host--visible [data-marker-size-policy-field="fixed"]');
-  if (!await input.isVisible().catch(() => false)) {
-    const clicked = await clickVisiblePoint(page, type);
-    expect(clicked, 'A visible plotted point must open the Symbol panel').toBe(true);
+  const picker = page.getByRole('dialog', { name: 'Color picker' });
+  const input = picker.locator('[data-marker-size-policy-field="fixed"]');
+  if (await input.isVisible()) return input;
+  const host = page.locator('.font-toolbar-host--visible[data-font-toolbar-scope="' + type + '"]');
+  const chip = host.locator('.additional-line-controls-panel__field--symbol-fill .shared-fill-style-chip').first();
+  const symbol = host.getByRole('button', { name: 'Symbol', exact: true });
+  if (!await chip.isVisible() && !await symbol.isVisible()) {
+    expect(await clickVisiblePoint(page, type)).toBe(true);
   }
-  await expect(input).toBeVisible({ timeout: 10000 });
+  if (!await chip.isVisible()) await symbol.click();
+  await chip.click();
+  await expect(input).toBeVisible();
   return input;
 }
 
@@ -122,5 +147,6 @@ module.exports = {
   selectTitle,
   legendLayoutControls,
   legendEntriesControls,
+  openSeriesLayers,
   markerPolicyControl
 };

@@ -249,7 +249,12 @@
       const clientX = typeof event?.clientX === 'number' ? event.clientX : midpoint;
       insertBefore = clientX <= midpoint;
     }
-    const targetIndex = workspaceState.tabs.findIndex(item => item.id === tab.id);
+    // A collapsed group has only two drop edges, regardless of its selected member.
+    const tabs = workspaceState.tabs;
+    const targetIndex = tab.linkGroupId
+      ? (insertBefore ? tabs.findIndex(item => item.linkGroupId === tab.linkGroupId)
+        : tabs.findLastIndex(item => item.linkGroupId === tab.linkGroupId))
+      : tabs.indexOf(tab);
     const desiredIndex = insertBefore ? targetIndex : targetIndex + 1;
     const moveResult = namespace.moveWorkspaceTab(context, workspaceState.draggingTabId, desiredIndex);
     const dropReason = insertBefore ? 'drop-before' : 'drop-after';

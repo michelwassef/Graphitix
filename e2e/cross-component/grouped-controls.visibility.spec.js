@@ -76,7 +76,7 @@ test('grouped table control panels use one hidden state across graph workspaces'
     const expectAligned = async () => {
       const offset = await replicates.evaluate(panel => {
         const button = panel.querySelector('[data-replicate-value]');
-        const transform = panel.parentElement.querySelector('[data-transform-option]');
+        const transform = panel.parentElement.querySelector('.workspace-toolbar__panel--transform > .ribbon-disclosure');
         return Math.abs(button.getBoundingClientRect().top - transform.getBoundingClientRect().top);
       });
       expect(offset).toBeLessThanOrEqual(1);

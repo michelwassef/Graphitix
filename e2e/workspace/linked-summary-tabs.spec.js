@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
@@ -42,7 +43,7 @@ for (const type of ['line', 'scatter']) {
     expect(sourceAdmission).toMatchObject({ prism: false, admitted: true, schema: 'xy' });
     expect(sourceAdmission.rows).toBeGreaterThan(1);
 
-    await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click({ button: 'right' });
+    await clickWorkspaceTab(page, sourceId, { button: 'right' });
     await page.locator('#tabContextCreateLinked').click();
     await page.locator(`#tabContextLinkedTypes [data-linked-type="${type}"]:enabled`).click();
     await expect.poll(() => page.evaluate(() => Main.session.getActiveTab().id)).not.toBe(sourceId);
@@ -85,7 +86,7 @@ for (const type of ['line', 'scatter']) {
       }, { id: tabId, type });
     const capture = async (targetPage, tabId) => {
       if (await targetPage.evaluate(() => Main.session.workspaceState.activeTabId) !== tabId) {
-        await targetPage.locator(`.workspace-tab[data-tab-id="${tabId}"]`).click();
+        await clickWorkspaceTab(targetPage, tabId);
         await waitForComponentOwnerReady(targetPage, type, { expectedTabId: tabId, requireIdle: true,
           requireMountedRoot: true, requirePublished: true });
       }
@@ -684,7 +685,7 @@ test('native typed summary owners share data but not settings across mounted his
     const grid = Shared.hot.__tabTablePools.line.byTab[tab.id].instance;
     return grid.undo() && grid.getSummarySourcePayload().schema.datasets === 1;
   })).toBe(true);
-  await page.locator(`.workspace-tab[data-tab-id="${result.lineId}"]`).click({ button: 'right' });
+  await clickWorkspaceTab(page, result.lineId, { button: 'right' });
   await page.locator('#tabContextUnlink').click();
   const detached = await page.evaluate(({lineId,scatterId}) => {
     const session = Main.session;
@@ -797,7 +798,7 @@ for (const extension of ['prism', 'pzfx']) {
     const restoredPreflight = await preflight();
     expect(restoredPreflight.status, JSON.stringify(restoredPreflight.result)).toBe('ready');
     // Even a sole fixed summary owner must be able to detach for unsupported schema changes.
-    await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click({ button: 'right' });
+    await clickWorkspaceTab(page, owner.id, { button: 'right' });
     await expect(page.locator('#tabContextUnlink')).toBeVisible();
     await page.locator('#tabContextUnlink').click();
     expect(await page.evaluate(id => {

@@ -32,18 +32,17 @@ describe('linked workspace tab presentation', () => {
       tab('a1', 'a'), tab('a2', 'a'), tab('b1', 'b'), tab('b2', 'b'),
       tab('single', 'c'), tab('independent'), tab('d1', 'd'), tab('d2', 'd')
     ]);
-    const expected = [null, 'sage', 'sage', 'blue', 'blue', null, null, 'sand', 'sand'];
+    const expected = [null, 'sage', 'blue', null, null, 'sand'];
     expect(colors()).toEqual(expected);
-    expect(button('a2').classList.contains('is-linked-group-end')).toBe(true);
-    expect(button('b2').classList.contains('is-linked-group-end')).toBe(false);
+    expect(button('a1').classList.contains('is-linked-group-end')).toBe(true);
+    expect(button('b1').classList.contains('is-linked-group-end')).toBe(false);
     expect(button('single').classList.contains('is-data-linked')).toBe(false);
     expect(button('single').hasAttribute('title')).toBe(false);
     expect(button('single').querySelector('.workspace-tab__label').title).toBe('Double-click or press F2 to rename this tab');
-    expect(button('a1').title).toBe('Linked data, group 1. Graph settings are independent.');
-    expect(button('a1').querySelector('.workspace-tab__label').title)
-      .toBe('Linked data, group 1. Graph settings are independent. Double-click or press F2 to rename this tab');
-    expect(button('a1').getAttribute('aria-label')).toBe('a1, linked data, group 1');
-    expect(button('b1').getAttribute('aria-label')).toBe('b1, linked data, group 2');
+    expect(button('a1').querySelector('.workspace-tab__count').textContent).toBe('2');
+    expect(button('a2')).toBeNull();
+    expect(button('a1').getAttribute('aria-label')).toBe('a1, linked data, group 1, 2 tabs');
+    expect(button('b1').getAttribute('aria-label')).toBe('b1, linked data, group 2, 2 tabs');
     workspaceState.activeTabId = 'b2';
     renderTabs();
     expect(colors()).toEqual(expected);
@@ -55,33 +54,33 @@ describe('linked workspace tab presentation', () => {
     const a1 = tab('a1', 'a'), a2 = tab('a2', 'a');
     const b1 = tab('b1', 'b'), b2 = tab('b2', 'b');
     const { workspaceState, renderTabs, colors, button } = setup([a1, b1, b2]);
-    expect(colors()).toEqual([null, 'sage', 'sage']);
+    expect(colors()).toEqual([null, 'sage']);
     workspaceState.tabs = Object.freeze([a1, a2, b1, b2]);
     renderTabs();
-    expect(colors()).toEqual(['sage', 'sage', 'blue', 'blue']);
+    expect(colors()).toEqual(['sage', 'blue']);
     const duplicate = tab('a3', 'a');
     const renamed = Object.freeze({ ...a1, title: 'Renamed' });
     workspaceState.tabs = Object.freeze([renamed, a2, duplicate, b1, b2]);
     renderTabs();
-    expect(colors()).toEqual(['sage', 'sage', 'sage', 'blue', 'blue']);
+    expect(colors()).toEqual(['sage', 'blue']);
     workspaceState.tabs = Object.freeze([b1, b2, a1, a2]);
     renderTabs();
-    expect(colors()).toEqual(['sage', 'sage', 'blue', 'blue']);
+    expect(colors()).toEqual(['sage', 'blue']);
     expect(button('a1').dataset.linkGroupColor).toBe('blue');
     workspaceState.tabs = Object.freeze([b1, b2, a1, tab('a2')]);
     renderTabs();
-    expect(colors()).toEqual(['sage', 'sage', null, null]);
+    expect(colors()).toEqual(['sage', null, null]);
     expect(button('a1').classList.contains('is-data-linked')).toBe(false);
     workspaceState.tabs = Object.freeze(workspaceState.tabs.map(owner => Object.freeze({ ...owner })));
     renderTabs();
-    expect(colors()).toEqual(['sage', 'sage', null, null]);
+    expect(colors()).toEqual(['sage', null, null]);
   });
 
   test('wraps the palette without assigning adjacent groups the same color', () => {
     const { colors } = setup(Array.from({ length: 10 }, (_, index) => [
       tab(index + '-1', 'group-' + index), tab(index + '-2', 'group-' + index)
     ]).flat());
-    const palette = colors().filter((_, index) => index % 2 === 0);
+    const palette = colors();
     expect(new Set(palette.slice(0, 8)).size).toBe(8);
     expect(palette.slice(8)).toEqual(palette.slice(0, 2));
     expect(palette.every((color, index) => index === 0 || color !== palette[index - 1])).toBe(true);

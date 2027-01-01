@@ -1,3 +1,4 @@
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const { test, expect } = require('@playwright/test');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
 const { selectReplicateMode, clickExampleButton } = require('../helpers/uiDriver');
@@ -391,7 +392,7 @@ test('native Box patterns retain independent ink and same-type owners through ed
       bodyFill:ownerAudit.render.bodyFill,bodyFillComputed:ownerAudit.render.bodyFillComputed});
   }
   expect(new Set(owners.map(owner=>owner.sourceId)).size).toBe(owners.length);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[0].id}"]`).click();
+  await clickWorkspaceTab(page, owners[0].id);
   await waitForOwnerReady(page,{type:'box',expectedTabId:owners[0].id,requireMountedRoot:true,requirePublished:true,requireIdle:true});
   await page.locator(body).first().dispatchEvent('click');
   await selectPattern(page,'prism-06');
@@ -413,7 +414,7 @@ test('native Box patterns retain independent ink and same-type owners through ed
   expect(editedBackground.opacity).toBe('1');
   owners[0].pattern='prism-06';
   await expectPatternOnShape(page,body,owners[0].pattern);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[1].id}"]`).click();
+  await clickWorkspaceTab(page, owners[1].id);
   await waitForOwnerReady(page,{type:'box',expectedTabId:owners[1].id,requireMountedRoot:true,requirePublished:true,requireIdle:true});
   await expectPatternOnShape(page,body,owners[1].pattern);
   await expectPatternInkOnShape(page,body,'#000000');
@@ -437,7 +438,7 @@ test('native Box patterns retain independent ink and same-type owners through ed
     for(const expected of owners){
       const id=await reopened.evaluate(sourceId=>Main.session.workspaceState.tabs.find(tab=>tab.prismBinding?.sourceId===sourceId)?.id,expected.sourceId);
       expect(id).toBeTruthy();
-      await reopened.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+      await clickWorkspaceTab(reopened, id);
       await waitForOwnerReady(reopened,{type:'box',expectedTabId:id,requireMountedRoot:true,requirePublished:true,requireIdle:true});
       await expectPatternOnShape(reopened,body,expected.pattern);
       await expectPatternInkOnShape(reopened,body,expected.sourceId===owners[0].sourceId?'#123456':'#000000');

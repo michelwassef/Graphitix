@@ -98,3 +98,40 @@ for(const type of ['box', 'scatter', 'line']) {
     }
   });
 }
+
+for (const type of ['line', 'scatter']) {
+  test(`${type} preserves distinct high-offset scientific ticks in the graph and SVG export`, async ({ page }, testInfo) => {
+    await installLocalCdnOverrides(page);
+    await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
+    await openComponentFromWelcome(page, { type, pageId: `${type}Page` }, { first: true, loadExample: true });
+    const ready = () => waitForComponentOwnerReady(page, type, { requireMountedRoot: true, requireIdle: true });
+    await ready();
+    await page.evaluate(type => {
+      const values = [1000000, 1000000.25, 1000000.5, 1000000.75, 1000001];
+      const matrix = type === 'line' ? [['X', 'Y'], ...values.map((v, i) => [i + 1, v])]
+        : [['Labels', 'X', 'Y'], ...values.map((v, i) => [`p${i}`, i + 1, v])];
+      const owner = window.Components[type].__testHooks.getSession(window.Main.session.getActiveTab().id);
+      owner.managers.hot.loadData(matrix, { source: 'e2e-axis-notation', recordUndo: false });
+    }, type);
+    await ready();
+    await page.evaluate(type => {
+      for (const [suffix, value] of [['YMin', '1000000'], ['YMax', '1000001']]) {
+        const control = document.getElementById(type + suffix);
+        control.value = value;
+        control.dispatchEvent(new Event('input', { bubbles: true }));
+        control.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }, type);
+    await ready();
+    const svg = page.locator(`#${type}Svg`);
+    const ticks = ['106', '1.00000025\u00d7106', '1.0000005\u00d7106', '1.00000075\u00d7106', '1.000001\u00d7106'];
+    await expect(svg.locator('[data-font-role="yTick"]')).toHaveText(ticks);
+    const exportLabels = await svg.evaluate(node => {
+      const xml = window.Shared.exporter.svgElementToXml(node, 'high-offset-axis-regression');
+      const parsed = new DOMParser().parseFromString(xml, 'image/svg+xml');
+      return Array.from(parsed.querySelectorAll('text'), element => element.textContent);
+    });
+    expect(exportLabels).toEqual(expect.arrayContaining(ticks));
+    await svg.screenshot({ path: testInfo.outputPath(`${type}-high-offset-axis.png`) });
+  });
+}

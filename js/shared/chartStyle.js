@@ -1862,17 +1862,24 @@
     const needsScientific = forceScientific || absValue >= thresholdHigh || (absValue > 0 && absValue <= thresholdLow);
 
     if(needsScientific){
-      // Calculate exponent
+      // An axis may need more precision to distinguish nearby ticks. Round the
+      // original value directly: normalizing by division can lose the last digit.
+      const axisParts = Number.isInteger(opts.axisMantissaDigits)
+        ? value.toExponential(Math.max(0, Math.min(16, opts.axisMantissaDigits))).split('e')
+        : null;
       // For subnormal decimal powers, the divisor is rounded (or zero).
       // Obtain the normalized decimal significand directly instead.
-      const subnormal = absValue < 2 ** -1022 ? value.toExponential(16).split('e') : null;
-      let exponent = subnormal ? Number(subnormal[1]) : Math.floor(Math.log10(absValue));
-      const mantissa = subnormal ? Number(subnormal[0]) : value / Math.pow(10, exponent);
+      const subnormal = !axisParts && absValue < 2 ** -1022 ? value.toExponential(16).split('e') : null;
+      const parts = axisParts || subnormal;
+      let exponent = parts ? Number(parts[1]) : Math.floor(Math.log10(absValue));
+      const mantissa = parts ? Number(parts[0]) : value / Math.pow(10, exponent);
 
       // Format mantissa with appropriate precision
       // Mantissa decimals capped at MANTISSA_MAX_DECIMALS for axis readability
       let mantissaStr;
-      if(Math.abs(mantissa - Math.round(mantissa)) < MANTISSA_INTEGER_TOLERANCE){
+      if(axisParts){
+        mantissaStr = axisParts[0].includes('.') ? axisParts[0].replace(/\.?0+$/, '') : axisParts[0];
+      }else if(Math.abs(mantissa - Math.round(mantissa)) < MANTISSA_INTEGER_TOLERANCE){
         // Integer mantissa
         mantissaStr = String(Math.round(mantissa));
       }else{
@@ -2744,6 +2751,24 @@
     const format = value => compactLogPowers && Number.isFinite(value) && value > 0
       ? formatPower10AxisValue(Math.log10(value), formatOptions)
       : chartStyle.formatAxisValue(value, formatOptions);
+    if(notation === 'scientific' && Array.isArray(values)){
+      const ticks = Array.from(new Set(values.filter(Number.isFinite)));
+      const distinguish = formatter => new Set(ticks.map(formatter)).size === ticks.length;
+      if(!distinguish(format)){
+        const baseDigits = Math.min(
+          Number.isFinite(opts.maxDecimals) ? Math.max(0, opts.maxDecimals) : 2,
+          Number.isFinite(opts.mantissaMaxDecimals) ? Math.max(0, opts.mantissaMaxDecimals) : MANTISSA_MAX_DECIMALS,
+          15
+        );
+        for(let digits = Math.floor(baseDigits); digits <= 16; digits += 1){
+          const preciseOptions = { ...formatOptions, axisMantissaDigits: digits };
+          const precise = value => chartStyle.formatAxisValue(value, preciseOptions);
+          if(digits === 16 || (distinguish(precise) && ticks.every(value =>
+            Math.abs(Number(value.toExponential(digits)) - value) <= Math.abs(value) * Number.EPSILON
+          ))) return precise;
+        }
+      }
+    }
     if(notation !== 'decimal' || opts.logScale === true || opts.trimTrailingZeros != null){
       return format;
     }

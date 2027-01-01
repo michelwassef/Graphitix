@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceTabTarget } = require('../helpers/uiDriver');
 
 // SG04: real native files -> Line/Scatter owner controls and visualized SVG,
 // same-component tab isolation and .graph recovery. No native writeback.
@@ -30,7 +31,7 @@ async function importGraph(page, file, component){
 
 async function activate(page, id, component){
   if(await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== id){
-    const tab = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"] .workspace-tab__label`);
+    const tab = await workspaceTabTarget(page, id);
     await tab.hover();
     await tab.click();
   }

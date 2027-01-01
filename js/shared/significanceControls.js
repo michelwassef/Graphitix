@@ -608,6 +608,7 @@
       new Option('Stars (ns to ****)', 'stars'), new Option('P-value', 'p'));
     labelModeSelect.options[1].title = 'Conventional thresholds: 0.05, 0.01, 0.001, 0.0001. Other alpha levels and FDR use decision labels.';
     labelModeField.append(labelModeCaption, labelModeSelect);
+    labelModeField.dataset.ribbonLabel = '1';
     row.appendChild(labelModeField);
     labelModeSelect.addEventListener('change', () => {
       const config = activeConfig;
@@ -638,6 +639,7 @@
     pScientificSwitch.appendChild(pScientificToggleInput);
     pScientificRow.appendChild(pScientificSwitch);
     pScientificField.appendChild(pScientificRow);
+    pScientificField.dataset.ribbonLabel = '1';
     row.appendChild(pScientificField);
 
     pDecimalsField = doc.createElement('label');
@@ -657,6 +659,7 @@
     pDecimalsField.appendChild(pDecimalsLabel);
     pDecimalsField.appendChild(pDecimalsInput);
     pDecimalsField.hidden = true;
+    pDecimalsField.dataset.ribbonLabel = '1';
     row.appendChild(pDecimalsField);
 
     textStyleButton = null;

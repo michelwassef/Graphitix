@@ -2890,7 +2890,7 @@
     const manager = table && Shared.hot.getAttachedDataViewsManager(table);
     if(!manager || manager !== source.manager) return null;
     const stats = fields.stats;
-    const view = tab.payload.config?.view;
+    const { view, method, useAbsolute } = Shared.heatmapScaleModel.normalizeCorrelationSettings(tab.payload.config);
     if(stats && stats.type !== 'empty' && stats.type !== (view === 'values' ? 'values' : 'correlation')) return null;
     const graph = manager.serialize({includeData:true});
     const result = Shared.dataViewPersistence.reconcileComputedOutputGraph(tab.payload,graph,{
@@ -2903,7 +2903,7 @@
       const output = graph.views.find(entry => entry.computationKey === 'heatmap:correlation-matrix');
       const spec = output?.transformSpec;
       if(spec?.axis !== (view === 'corr-rows' ? 'rows' : 'columns')
-        || spec.method !== tab.payload.config.method || spec.useAbsolute !== !!tab.payload.config.useAbsolute
+        || spec.method !== method || spec.useAbsolute !== useAbsolute
         || spec.numericalVersion !== Shared.dataViewPersistence.HEATMAP_NUMERICAL_VERSION) return null;
     }
     return result;

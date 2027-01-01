@@ -8480,6 +8480,19 @@
         : rows;
     };
 
+    const exposeGridScrollRowgroup = (viewport, containerClass, label)=>{
+      const rows = Array.from(viewport.children).find(node => node.classList.contains(containerClass));
+      if(rows?.getAttribute('role') !== 'rowgroup'){
+        return viewport.getAttribute('role') === 'rowgroup' && rows?.getAttribute('role') === 'presentation';
+      }
+      // Move the existing rowgroup role to its focusable scroll viewport.
+      // A named group surrounding a rowgroup interrupts the grid's row hierarchy.
+      rows.setAttribute('role', 'presentation');
+      viewport.setAttribute('role', 'rowgroup');
+      viewport.setAttribute('aria-label', label);
+      return true;
+    };
+
     const ensurePinnedTopScrollAccessibility = ()=>{
       const viewport = container.querySelector(
         '.ag-floating-top .ag-center-cols-viewport, .ag-floating-top-viewport, .ag-pinned-top .ag-center-cols-viewport, .ag-pinned-top-viewport'
@@ -8487,9 +8500,9 @@
       if(!viewport){
         return;
       }
+      if(!exposeGridScrollRowgroup(viewport, 'ag-floating-top-container',
+        `${String(overrides?.ariaLabel || 'Data table').trim() || 'Data table'} pinned rows horizontal scroll area`)) return;
       viewport.tabIndex = 0;
-      viewport.setAttribute('role', 'group');
-      viewport.setAttribute('aria-label', `${String(overrides?.ariaLabel || 'Data table').trim() || 'Data table'} pinned rows horizontal scroll area`);
       viewport.classList.add('hot-pinned-row-scroll-region');
     };
 
@@ -16155,6 +16168,49 @@
       return !token.gridGeneration || token.gridGeneration === current.gridGeneration;
     };
 
+    // Keep row numbers pinned; AG Grid's default overflow order removes the
+    // leftmost pinned column first when preserving its 50px center viewport.
+    const MIN_CENTER_VIEWPORT_WIDTH_PX = 50;
+    const processUnpinnedColumns = params => {
+      const candidates = Array.isArray(params?.columns) ? params.columns : [];
+      if(!pinFirstDataColumn || !candidates.some(column => column?.getColId?.() === '__rowHeader')){
+        return candidates;
+      }
+      const firstPinnedDataColumn = params?.api?.getDisplayedLeftColumns?.()
+        ?.find(column => column?.getColId?.() === 'c0') || null;
+      if(!firstPinnedDataColumn){
+        return candidates;
+      }
+      const toUnpin = new Set(candidates.filter(column => column?.getColId?.() !== '__rowHeader'));
+      toUnpin.add(firstPinnedDataColumn);
+      return Array.from(toUnpin);
+    };
+
+    const restorePinnedColumns = api => {
+      if(!api || typeof api.getColumn !== 'function' || typeof api.setColumnsPinned !== 'function'){
+        return;
+      }
+      const viewportWidth = container.querySelector('.ag-body-viewport')?.clientWidth || 0;
+      if(viewportWidth <= MIN_CENTER_VIEWPORT_WIDTH_PX){
+        return;
+      }
+      const getPinnedWidth = () => [
+        ...(api.getDisplayedLeftColumns?.() || []),
+        ...(api.getDisplayedRightColumns?.() || [])
+      ]
+        .reduce((width, column) => width + (Number(column.getActualWidth?.()) || 0), 0);
+      const rowHeader = api.getColumn('__rowHeader');
+      if(rowHeader && rowHeader.getPinned?.() !== 'left'
+        && getPinnedWidth() + (Number(rowHeader.getActualWidth?.()) || 0) <= viewportWidth - MIN_CENTER_VIEWPORT_WIDTH_PX){
+        api.setColumnsPinned(['__rowHeader'], 'left');
+      }
+      const firstDataColumn = pinFirstDataColumn ? api.getColumn('c0') : null;
+      if(firstDataColumn && firstDataColumn.getPinned?.() !== 'left'
+        && getPinnedWidth() + (Number(firstDataColumn.getActualWidth?.()) || 0) <= viewportWidth - MIN_CENTER_VIEWPORT_WIDTH_PX){
+        api.setColumnsPinned(['c0'], 'left');
+      }
+    };
+
     const gridOptions = {
       readOnlyEdit: true,
       rowData: getBodyRowData(),
@@ -16162,6 +16218,7 @@
       rowHeight: DEFAULT_GRID_ROW_HEIGHT,
 
       columnDefs,
+      processUnpinnedColumns,
       rowBuffer: initialRowBuffer,
       suppressColumnVirtualisation: initialSuppressColumnVirtualisation,
       defaultColDef: {
@@ -16331,10 +16388,9 @@
           gridRoot.setAttribute('aria-label', accessibleName);
         }
         const bodyCenterViewport = container.querySelector('.ag-body-viewport .ag-center-cols-viewport');
-        if(bodyCenterViewport){
+        if(bodyCenterViewport && exposeGridScrollRowgroup(bodyCenterViewport, 'ag-center-cols-container',
+          `${accessibleName} horizontal scroll area`)){
           bodyCenterViewport.tabIndex = 0;
-          bodyCenterViewport.setAttribute('role', 'group');
-          bodyCenterViewport.setAttribute('aria-label', `${accessibleName} horizontal scroll area`);
           bodyCenterViewport.classList.add('hot-grid-scroll-region');
           const focusFirstGridCell = () => {
             if(typeof params.api.getFocusedCell === 'function' && params.api.getFocusedCell()){
@@ -16378,6 +16434,7 @@
       },
       onGridSizeChanged(){
         scheduleColumnGrowthCheck('gridSizeChanged');
+        restorePinnedColumns(instance.gridApi);
       },
       onBodyScroll(event){
         // Refill horizontal capacity during scrolling, after AG Grid has

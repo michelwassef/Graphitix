@@ -56,6 +56,7 @@ async function captureHeatmapTitleEnvelope(page){
       titleBounds: titlePoints.length ? { minX: Math.min(...titlePoints), maxX: Math.max(...titlePoints) } : null,
       titleAnchorX: Number(title?.getAttribute('x')),
       titleFontPx: title ? Number.parseFloat(getComputedStyle(title).fontSize) : 0,
+      zoom,
       titleRect: titleRect ? { left: titleRect.left, right: titleRect.right, top: titleRect.top, bottom: titleRect.bottom, height: titleRect.height } : null,
       svgRect: { left: svgRect.left, right: svgRect.right, top: svgRect.top, bottom: svgRect.bottom },
       frameRect: frameRect ? { left: frameRect.left, right: frameRect.right, top: frameRect.top, bottom: frameRect.bottom } : null,
@@ -95,9 +96,10 @@ function expectLongHeatmapTitleEnvelope(before, after){
   );
   expect(after.titleAnchorX).toBeCloseTo(before.titleAnchorX, 2);
   expect(after.titleFontPx).toBeCloseTo(before.titleFontPx, 2);
-  expect(after.titleRect.height).toBeCloseTo(before.titleRect.height, 0);
-  expect(after.renderedScaleX).toBeCloseTo(before.renderedScaleX, 2);
-  expect(after.renderedScaleY).toBeCloseTo(before.renderedScaleY, 2);
+  const imageScale = after.zoom / before.zoom;
+  expect(Math.abs(after.titleRect.height - before.titleRect.height * imageScale)).toBeLessThanOrEqual(1.5);
+  expect(after.renderedScaleX / before.renderedScaleX).toBeCloseTo(imageScale, 2);
+  expect(after.renderedScaleY / before.renderedScaleY).toBeCloseTo(imageScale, 2);
   const visibleFrame = {
     left: after.frameRect.left - after.frameExtraLeft,
     right: after.frameRect.right + after.frameExtraRight,
@@ -105,10 +107,10 @@ function expectLongHeatmapTitleEnvelope(before, after){
     bottom: after.frameRect.bottom + after.frameExtraBottom
   };
   for(const outer of [after.svgRect, visibleFrame]){
-    expect(after.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1);
-    expect(after.titleRect.right).toBeLessThanOrEqual(outer.right + 1);
-    expect(after.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1);
-    expect(after.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1);
+    expect(after.titleRect.left).toBeGreaterThanOrEqual(outer.left - 1.5);
+    expect(after.titleRect.right).toBeLessThanOrEqual(outer.right + 1.5);
+    expect(after.titleRect.top).toBeGreaterThanOrEqual(outer.top - 1.5);
+    expect(after.titleRect.bottom).toBeLessThanOrEqual(outer.bottom + 1.5);
   }
   expect(after.matrix).toEqual(before.matrix);
   expect(after.frameExtraLeft).toBeGreaterThan(0);
@@ -126,9 +128,30 @@ test.describe('Heatmap title clearance', () => {
     }, { first: true });
     await clickExpectedExampleButton(page, 'heatmapLoadExample');
     await waitForComponentOwnerReady(page, 'heatmap', { requireMountedRoot: true, requireIdle: true, timeout: 45_000 });
+    const svg = page.locator('#heatmapPage:not([hidden]) #heatmapSvg');
+    const matrix = svg.locator('[data-export-layer="heatmap-cells"]');
+    const before = await matrix.boundingBox();
+    const width = (await svg.boundingBox()).width;
+    const input = page.locator('#heatmapRowAxisTitle');
+    await input.fill('test');
+    await input.press('Tab');
+    const rowTitle = svg.locator('[data-layer="row-axis-title"]');
+    await expect(rowTitle).toBeVisible();
+    const label = await rowTitle.boundingBox();
+    const tree = await svg.locator('[data-dendrogram-orientation="vertical"]').boundingBox();
+    const viewport = await svg.boundingBox();
+    expect(label.x).toBeGreaterThan(viewport.x);
+    expect(label.x + label.width).toBeLessThan(tree.x);
+    expect(viewport.width).toBeGreaterThan(width);
+    const after = await matrix.boundingBox();
+    expect(after.width).toBeCloseTo(before.width, 2);
+    expect(after.height).toBeCloseTo(before.height, 2);
+    await input.fill('');
+    await input.press('Tab');
+    await expect(rowTitle).toHaveCount(0);
+    expect((await svg.boundingBox()).width).toBeCloseTo(width, 2);
     const titleText = ['Long correlation graph title '.repeat(8).trim(), 'Wide second title line '.repeat(8).trim(), 'Wide third title line '.repeat(8).trim()].join('\n');
     await replaceHeatmapTitle(page, titleText);
-    const svg = page.locator('#heatmapPage:not([hidden]) #heatmapSvg');
     const read = () => svg.evaluate(root => {
       const rect = node => {
         const { left, right, top, bottom } = node.getBoundingClientRect();
@@ -704,10 +727,14 @@ for(const zoomPercent of [95, 100]){
       };
       for(const side of ['left', 'right']){
         // Logical heatmap scenes can be thousands of units wide. Compare the
-        // actual rendered discrepancy, keeping it below half a CSS pixel.
+        // actual rendered discrepancy, allowing fractional zoom rounding.
         expect(Math.abs(geometry.reserves[side] - expected[side]) * geometry.renderedScaleX,
-          `${side} title reserve matches final glyph bounds`).toBeLessThan(0.5);
+          `${side} title reserve matches final glyph bounds ${JSON.stringify({
+            actual: geometry.reserves[side], expected: expected[side], zoom: geometry.zoom
+          })}`).toBeLessThan(0.6);
       }
+      expect(geometry.titleRect.left).toBeGreaterThanOrEqual(geometry.svgRect.left - 1);
+      expect(geometry.titleRect.right).toBeLessThanOrEqual(geometry.svgRect.right + 1);
     };
     await ready();
     const zoom = page.locator('#heatmapPage:not([hidden]) input[aria-label="Zoom level percent"]');

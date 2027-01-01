@@ -201,6 +201,7 @@
   <script defer src="js/main/graphVariants.js"></script>
   <script defer src="js/main/tabDrag.js"></script>
   <script defer src="js/main/previews.js"></script>
+  <script defer src="js/main/tabs/linkedMenu.js"></script>
   <script defer src="js/main/tabs/render.js"></script>
   <script defer src="js/main/tabs/gallery.js"></script>
   <script defer src="js/main/tabs/unsavedPrompt.js"></script>
@@ -1333,7 +1334,7 @@
         <div id="scatterGroupedControlsExtra" class="grouped-controls" hidden aria-hidden="true">
           <label class="grouped-config-inline" title="Replicate X values (enable horizontal error bars)">
             <input type="checkbox" id="scatterGroupedXReplicates" />
-            <span>X values</span>
+            <span>Replicate X</span>
           </label>
         </div>
       </div>
@@ -2293,6 +2294,26 @@
 
   <!-- Correlation Heatmap Section -->
   <div id="heatmapPage" class="workspace-page" role="tabpanel" aria-label="Heatmap workspace" tabindex="0" hidden>
+    <div hidden data-heatmap-format-fields="matrix">
+      <label class="additional-line-controls-panel__field" title="Set the longest side of the matrix in points, excluding labels, dendrograms and legend. Clear to restore automatic sizing."><span class="additional-line-controls-panel__field-label">Longest side (pt)</span><input type="number" id="heatmapMatrixExtent" min="1" step="any" placeholder="Auto" class="additional-line-controls-panel__input heatmap-toolbar-extent" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label class="additional-line-controls-panel__field" title="Preserve the current matrix shape when setting a size, make each cell square, or make the whole matrix square.">
+        <span class="additional-line-controls-panel__field-label">Proportions</span>
+        <select id="heatmapProportions" class="additional-line-controls-panel__input additional-line-controls-panel__input--select" data-undo-ignore="1" data-session-ignore-dirty="1">
+          <option value="preserve">Preserve proportions</option>
+          <option value="cells">Square cells</option>
+          <option value="matrix">Square matrix</option>
+        </select>
+      </label>
+      <label title="Show lines between cells." class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Cell gridlines</span><input type="checkbox" id="heatmapCellGrid" checked data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label title="Draw a border around the entire matrix." class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Outer border</span><input type="checkbox" id="heatmapMatrixBorder" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label title="Show missing values using color alone or add a cross." class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Missing cells</span><select class="additional-line-controls-panel__input additional-line-controls-panel__input--select" id="heatmapMissingMarker" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="none">Color only</option><option value="cross">Cross</option></select></label>
+    </div>
+    <div hidden data-heatmap-format-fields="color-bar">
+      <label class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Width (px)</span><input id="heatmapColorBarWidth" type="number" min="1" step="any" placeholder="Auto" class="additional-line-controls-panel__input heatmap-toolbar-number" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Gap (px)</span><input id="heatmapColorBarGap" type="number" min="0" step="any" placeholder="Auto" class="additional-line-controls-panel__input heatmap-toolbar-number" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Tick length (px)</span><input id="heatmapColorBarTickLength" type="number" min="0" step="any" placeholder="Auto" class="additional-line-controls-panel__input heatmap-toolbar-number" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
+      <label class="additional-line-controls-panel__field"><span class="additional-line-controls-panel__field-label">Tick count</span><select class="additional-line-controls-panel__input additional-line-controls-panel__input--select" id="heatmapColorBarTickCount" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="">Auto</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
+    </div>
     <div class="workspace-page__topbar" data-toolbar="heatmap">
       <div data-toolbar-root></div>
       <input type="file" id="heatmapFile" data-file-formats="table" class="u-hidden" />
@@ -2338,15 +2359,13 @@
                       </label>
                     </div>
                     <div class="heatmap-control-row">
-                      <label class="heatmap-inline-group">
-                        <span>Matrix long side (pt)</span>
-                        <input type="number" id="heatmapMatrixExtent" min="1" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" />
-                      </label>
-                    </div>
-                    <div class="heatmap-control-row">
                       <label class="heatmap-control-block heatmap-control-grow">
                         <span>Row labels</span>
-                        <select id="heatmapRowLabelSide" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="right">Right</option><option value="left">Left</option></select>
+                        <select id="heatmapRowLabelSide" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="right">Right</option><option value="left">Left</option><option value="hidden">Hidden</option></select>
+                      </label>
+                      <label class="heatmap-control-block heatmap-control-grow">
+                        <span>Row axis title</span>
+                        <input type="text" id="heatmapRowAxisTitle" data-undo-ignore="1" data-session-ignore-dirty="1" />
                       </label>
                       <label class="heatmap-control-block heatmap-control-grow">
                         <span>Column labels</span>
@@ -2358,17 +2377,6 @@
                       </label>
                     </div>
                     <p class="presentation-field-help" data-heatmap-label-readability role="status" hidden></p>
-                    <div class="heatmap-control-row">
-                      <label class="heatmap-inline-group"><input type="checkbox" id="heatmapCellGrid" checked data-undo-ignore="1" data-session-ignore-dirty="1" />Cell grid</label>
-                      <label class="heatmap-inline-group"><input type="checkbox" id="heatmapMatrixBorder" data-undo-ignore="1" data-session-ignore-dirty="1" />Matrix border</label>
-                      <label class="heatmap-control-block heatmap-control-grow"><span>Missing values</span><select id="heatmapMissingMarker" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="none">Color only</option><option value="cross">Cross</option></select></label>
-                    </div>
-                    <div class="heatmap-control-row">
-                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar width (px)</span><input id="heatmapColorBarWidth" type="number" min="1" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
-                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar gap (px)</span><input id="heatmapColorBarGap" type="number" min="0" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
-                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar tick length (px)</span><input id="heatmapColorBarTickLength" type="number" min="0" step="any" placeholder="Auto" class="heatmap-size-input" data-undo-ignore="1" data-session-ignore-dirty="1" /></label>
-                      <label class="heatmap-control-block heatmap-control-grow"><span>Color bar tick count</span><select id="heatmapColorBarTickCount" data-undo-ignore="1" data-session-ignore-dirty="1"><option value="">Auto</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></label>
-                    </div>
                     <div class="heatmap-control-row heatmap-correlation-only">
                       <label class="heatmap-control-block heatmap-control-grow">
                         <span class="heatmap-nowrap">Correlation method</span>
@@ -2393,8 +2401,8 @@
                       </div>
                     </div>
                     <div class="heatmap-control-row heatmap-correlation-only">
-                      <label class="heatmap-inline-group heatmap-control-inline">
-                        <input type="checkbox" id="heatmapShowSignificance" />
+                      <label class="heatmap-inline-group heatmap-control-inline" title="See Methods in Reporting and reproducibility for correlation test details.">
+                        <input type="checkbox" id="heatmapShowSignificance" aria-describedby="heatmapInferenceHelp" />
                         <span class="heatmap-nowrap">Show inference</span>
                       </label>
                       <label class="heatmap-control-block heatmap-control-grow">
@@ -2415,18 +2423,8 @@
                         </select>
                       </label>
                     </div>
-                    <div class="heatmap-control-row heatmap-correlation-only">
-                      <label class="heatmap-control-block heatmap-control-grow" hidden>
-                        <span class="heatmap-nowrap">Confidence level</span>
-                        <select id="heatmapCorrelationConfidenceLevel" title="Nominal correlation confidence interval">
-                          <option value="90">90%</option>
-                          <option value="95" selected>95%</option>
-                          <option value="99">99%</option>
-                        </select>
-                      </label>
-                    </div>
                     <div id="heatmapStatsInferenceControls" class="stats-inference-controls stats-inference-controls--compact" role="group" aria-label="Correlation inference settings"></div>
-                    <p id="heatmapInferenceHelp" class="stats-help-text">See Methods in Reporting and reproducibility for correlation test details.</p>
+                    <span id="heatmapInferenceHelp" class="visually-hidden">See Methods in Reporting and reproducibility for correlation test details.</span>
                     <div class="heatmap-control-row stats-figure-controls stats-figure-controls--grouped" id="heatmapStatsFigureControls">
                       <div class="stats-figure-controls__result-row">
                         <div class="stats-figure-controls__heading">Statistical results:</div>
@@ -2579,6 +2577,14 @@
               <fieldset>
                 <legend>Statistics</legend>
                 <div id="heatmapStatsClusteringHost" class="stats-region-control-host" hidden></div>
+                <label class="stats-reporting-controls" hidden>
+                  <span class="heatmap-nowrap">Confidence interval (%)</span>
+                  <select id="heatmapCorrelationConfidenceLevel" class="stats-inference-controls__input" title="Nominal correlation confidence interval">
+                    <option value="90">90%</option>
+                    <option value="95" selected>95%</option>
+                    <option value="99">99%</option>
+                  </select>
+                </label>
                 <div id="heatmapStatsContent" class="heatmap-stats-content" data-stats-pvalue-format-label="Cell p-value format"></div>
               </fieldset>
             </div>
@@ -2869,15 +2875,6 @@
                     </label>
                     <label class="graph-control-label"><input type="checkbox" id="histShowLegend" checked /> Show legend</label>
                   </div>
-                  <div class="stats-figure-controls stats-figure-controls--grouped" id="histGraphStatsRow">
-                    <div class="stats-figure-controls__result-row">
-                      <div class="stats-figure-controls__heading">Statistical results:</div>
-                      <div class="stats-figure-controls__options">
-                        <label class="graph-control-label"><input type="checkbox" id="histShowStatsSummary" disabled data-stats-report-control="shared" /> Stats on plot</label>
-                        <label class="graph-control-label"><input type="checkbox" id="histShowFigureSummary" class="stats-figure-summary-checkbox" data-parameter-stats-figure-summary="1" data-undo-ignore="1" disabled /> Summary table</label>
-                      </div>
-                    </div>
-                  </div>
                   <div class="control graph-control-row--wrap" id="histBarLayoutRow">
                     <label class="graph-control-label">Bars
                       <select id="histBarBasis">
@@ -2911,6 +2908,15 @@
                       </select>
                     </label>
                     <label class="graph-control-label" id="histSharedYScaleCtl"><input type="checkbox" id="histSharedYScale" checked /> Shared Y scale</label>
+                  </div>
+                  <div class="stats-figure-controls stats-figure-controls--grouped" id="histGraphStatsRow">
+                    <div class="stats-figure-controls__result-row">
+                      <div class="stats-figure-controls__heading">Statistical results:</div>
+                      <div class="stats-figure-controls__options">
+                        <label class="graph-control-label"><input type="checkbox" id="histShowStatsSummary" disabled data-stats-report-control="shared" /> Stats on plot</label>
+                        <label class="graph-control-label"><input type="checkbox" id="histShowFigureSummary" class="stats-figure-summary-checkbox" data-parameter-stats-figure-summary="1" data-undo-ignore="1" disabled /> Summary table</label>
+                      </div>
+                    </div>
                   </div>
                 </fieldset>
                 <fieldset id="histBinsFieldset">
@@ -2997,12 +3003,12 @@
                 <fieldset>
                   <legend>Distribution fits</legend>
                   <div class="control hist-dist-controls">
+                    <div class="hist-dist-control-col hist-dist-control-col--toggles">
+                      <label class="graph-control-label"><input type="checkbox" id="histShowPdf" checked /> Show probability density function</label>
+                      <label class="graph-control-label"><input type="checkbox" id="histShowCdf" /> Show cumulative distribution function</label>
+                    </div>
                     <div class="hist-dist-control-col">
                       <div id="histDistributionList" class="hist-dist-list"></div>
-                    </div>
-                    <div class="hist-dist-control-col hist-dist-control-col--toggles">
-                      <label class="graph-control-label"><input type="checkbox" id="histShowPdf" checked /> Show Probability Density Function</label>
-                      <label class="graph-control-label"><input type="checkbox" id="histShowCdf" /> Show Cumulative Distribution Function</label>
                     </div>
                   </div>
                 </fieldset>
@@ -3200,7 +3206,7 @@
       </button>
       <button id="workspaceTabsScrollLeft" type="button" class="workspace-tabs-scroll-button workspace-tabs-scroll-button--left" aria-label="Scroll workspace tabs left" aria-controls="workspaceTabsList" hidden>‹</button>
       <div id="workspaceTabsList" class="workspace-tabs-list" role="tablist" aria-label="Workspace tabs"></div>
-      <span id="workspaceTabsKeyboardHint" class="visually-hidden">Use the arrow keys to move between tabs, then Enter or Space to activate one. To reorder the focused tab, press Control+Shift+Left or Right Arrow; on Mac, use Command+Shift+Left or Right Arrow. Press F2 on a graph tab to rename it.</span>
+      <span id="workspaceTabsKeyboardHint" class="visually-hidden">Use the arrow keys to move between tabs, then Enter or Space to activate one or open its linked tabs. Use Up and Down to choose a member, Enter to select, and Escape to dismiss. To reorder the focused tab, press Control+Shift+Left or Right Arrow; on Mac, use Command+Shift+Left or Right Arrow. Press F2 on a graph tab to rename it.</span>
       <button id="workspaceTabsScrollRight" type="button" class="workspace-tabs-scroll-button workspace-tabs-scroll-button--right" aria-label="Scroll workspace tabs right" aria-controls="workspaceTabsList" hidden>›</button>
       <button id="addWorkspaceTab" type="button" class="workspace-tab workspace-add-tab" aria-label="Add workspace tab">+</button>
       <button id="prismFidelityDetailsButton" type="button" class="workspace-tab prism-fidelity-details-button" aria-label="View Prism fidelity details" hidden disabled>Prism details</button>
@@ -3213,6 +3219,7 @@
       <button id="tabContextDuplicateReuse" type="button" role="menuitem" class="tab-context-menu__item">Duplicate (Reuse data)</button>
       <button id="tabContextDuplicateEmpty" type="button" role="menuitem" class="tab-context-menu__item">Duplicate (Start empty)</button>
       <button id="tabContextSaveCurrent" type="button" role="menuitem" class="tab-context-menu__item">Save this tab as .graph...</button>
+      <button id="tabContextRename" type="button" role="menuitem" class="tab-context-menu__item">Rename tab</button>
       <button id="tabContextDelete" type="button" role="menuitem" class="tab-context-menu__item">Delete tab</button>
     </div>
     <div id="duplicatePrompt" class="workspace-modal" hidden role="dialog" aria-modal="true" aria-labelledby="duplicatePromptTitle" aria-describedby="duplicatePromptMessage">

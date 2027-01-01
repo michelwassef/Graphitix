@@ -368,7 +368,7 @@ for (const {type,profile} of [
   });
 }
 
-for (const type of ['line', 'scatter', 'box']) {
+for (const type of ['line', 'scatter', 'box', 'pca', 'hist', 'roc', 'survival', 'pie']) {
   test(`${type}: ordinary legend layout owns physical sample geometry and exact history`, async ({ page }, testInfo) => {
     test.setTimeout(180000);
     const component = { type, pageId: `${type}Page`, plotId: `${type}Plot` };
@@ -402,9 +402,9 @@ for (const type of ['line', 'scatter', 'box']) {
         live: Components[type].getPayload({ tabId: tab.id }).config.legendLayout ?? null,
         data: tab.payload.data,
         legend: legend ? [...legend.querySelectorAll(':scope > text')].map(node => [node.textContent, ...local(node)]) : [],
-        markers: legend ? [...legend.querySelectorAll(type === 'scatter' ? '[data-legend-swatch]' : '[data-legend-marker]')].map(local) : [],
+        markers: legend ? [...legend.querySelectorAll(type === 'line' || type === 'box' ? '[data-legend-marker="1"]' : '[data-legend-swatch="1"]')].map(local) : [],
         observationWidths: type === 'box' ? [...svg.querySelectorAll('[data-export-layer="box-points"] circle')].map(node => node.getBBox().width) : [],
-        axes: [...svg.querySelectorAll('[data-axis-presentation-role]')].map(node => [node.dataset.axisPresentationRole, ...local(node)]) };
+        plotRect: (() => { const data=svg.closest('.svgbox')?.dataset || {}; return [data.cartesianPlotX,data.cartesianPlotY,data.cartesianPlotWidth,data.cartesianPlotHeight]; })() };
     }, type);
     // Text getBBox can vary by ~0.01 px after a fresh browser layout. Keep
     // canonical data/settings exact and compare every measured dimension.
@@ -421,7 +421,8 @@ for (const type of ['line', 'scatter', 'box']) {
     const expectCapture = async expected => {
       const actual = await capture();
       for(const key of ['accepted', 'live', 'data']) expect(actual[key]).toEqual(expected[key]);
-      for(const key of ['legend', 'markers', 'axes']) expectGeometry(actual[key], expected[key]);
+      for(const key of ['legend', 'markers']) expectGeometry(actual[key], expected[key]);
+      expect(actual.plotRect).toEqual(expected.plotRect);
     };
     const before = await capture();
     expect(before.accepted).toBeNull();
@@ -430,8 +431,9 @@ for (const type of ['line', 'scatter', 'box']) {
     await field('sampleWidthPx').press('Tab');
     await ready();
     await field('sampleGapPx').fill('16');
-    await field('sampleGapPx').press('Tab');
+    await field('sampleGapPx').press('Shift+Tab');
     await ready();
+    await legendLayout.openGroup('Spacing');
     await field('rowSpacingMode').selectOption('rowGapPx');await ready();
     await field('rowGapPx').fill('10');
     await field('rowGapPx').press('Tab');
@@ -440,14 +442,15 @@ for (const type of ['line', 'scatter', 'box']) {
     expect(spaced.accepted).toEqual({ sampleWidthPx: 32, sampleGapPx: 16, rowGapPx: 10 });
     expect(spaced.live).toEqual(spaced.accepted);
     expect(spaced.legend).not.toEqual(before.legend);
-    expectGeometry(spaced.axes, before.axes);
+    expect(spaced.plotRect).toEqual(before.plotRect);
     expect(spaced.data).toEqual(before.data);
+    await legendLayout.openGroup('Samples');
     await field('matchMarkers').check();
     await ready();
     const matched = await capture();
     expect(matched.accepted).toEqual({ ...spaced.accepted, matchMarkers: true });
     expect(matched.live).toEqual(matched.accepted);
-    expectGeometry(matched.axes, before.axes);
+    expect(matched.plotRect).toEqual(before.plotRect);
     expect(matched.markers.length).toBeGreaterThan(0);
     if(type === 'box'){
       expect(matched.observationWidths.length).toBeGreaterThan(0);
@@ -487,35 +490,43 @@ for (const type of ['line', 'scatter', 'box']) {
     await ready();
     await expectCapture(matched);
     await page.setViewportSize({ width: 900, height: 850 });
-    await selectLegend(page,type);
-    await field('rowGapPx').scrollIntoViewIfNeeded();
-    await expect(field('rowGapPx')).toBeVisible();
-    await expect(field('sampleWidthPx')).toHaveValue('32');
-    await expect(field('sampleGapPx')).toHaveValue('16');
-    await expect(field('rowGapPx')).toHaveValue('10');
-    await expect(field('matchMarkers')).toBeChecked();
-    const previewAndEditorVisible = () => field('rowGapPx').evaluate((input, type) => {
+    const restoredLayout = await legendLayoutControls(page, type);
+    const restoredField = restoredLayout.field;
+    await expect(restoredField('sampleWidthPx')).toHaveValue('32');
+    await expect(restoredField('sampleGapPx')).toHaveValue('16');
+    await expect(restoredField('matchMarkers')).toBeChecked();
+    await restoredLayout.openGroup('Spacing');
+    await restoredField('rowGapPx').scrollIntoViewIfNeeded();
+    await expect(restoredField('rowGapPx')).toBeVisible();
+    await expect(restoredField('rowGapPx')).toHaveValue('10');
+    const previewAndEditorVisible = () => restoredField('rowGapPx').evaluate((input, type) => {
       const svg = document.querySelector(`#${type}Page:not([hidden]) #${type}Svg`);
       const preview = svg?.closest('.workspace-plot-region') || svg?.closest('.diagram-area');
-      const panel = input.closest('.graph-presentation-panel');
+      const tray = input.closest('.ribbon-tray');
       const bounds = node => node.getBoundingClientRect();
       const visibleArea = (node, region) => {
         const a = bounds(node), b = bounds(region);
         return Math.max(0, Math.min(a.right, b.right, innerWidth) - Math.max(a.left, b.left, 0))
           * Math.max(0, Math.min(a.bottom, b.bottom, innerHeight) - Math.max(a.top, b.top, 0));
       };
-      return !!svg && !!preview && !!panel && visibleArea(svg, preview) > 10000
-        && visibleArea(input, panel) > 0 && bounds(input).top >= 0 && bounds(input).bottom <= innerHeight;
+      return !!svg && !!preview && !!tray && visibleArea(svg, preview) > 10000
+        && visibleArea(input, tray) > 0 && bounds(input).top >= 0 && bounds(input).bottom <= innerHeight;
     }, type);
     await expect.poll(previewAndEditorVisible).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('legend-layout-narrow.png') });
-    await field('matchMarkers').uncheck();
+    await restoredLayout.openGroup('Samples');
+    await restoredField('matchMarkers').uncheck();
     await ready();
-    for(const key of ['sampleWidthPx', 'sampleGapPx', 'rowGapPx']){
-      await field(key).fill('');
-      await field(key).press('Tab');
-      await ready();
-    }
+    await restoredField('sampleWidthPx').fill('');
+    await restoredField('sampleWidthPx').press('Tab');
+    await ready();
+    await restoredField('sampleGapPx').fill('');
+    await restoredField('sampleGapPx').press('Shift+Tab');
+    await ready();
+    await restoredLayout.openGroup('Spacing');
+    await restoredField('rowGapPx').fill('');
+    await restoredField('rowGapPx').press('Tab');
+    await ready();
     const reset = await capture();
     expect(reset.accepted).toBeNull();
     expect(reset.live).toBeNull();

@@ -153,7 +153,10 @@
       dimensions.configure(distance, {unit: 'px', min: 0, blank: 'Previous or default distance'});
       mode.addEventListener('change', () => handleTitleModeChange(role));
       distance.addEventListener('change', () => handleTitleDistanceChange(role));
-      pair.append(mode, distance);
+      const distanceLabel = doc.createElement('span');
+      distanceLabel.className = 'graph-presentation-toolbar__distance-label';
+      distanceLabel.textContent = 'Distance (px)';
+      pair.append(mode, distanceLabel, distance);
       field.append(createFieldLabel(doc, title), pair);
       parts.row.appendChild(field);
       map[role] = {field, mode, distance};
@@ -201,6 +204,7 @@
 
     const matchField = doc.createElement('div');
     matchField.className = 'additional-line-controls-panel__field graph-presentation-toolbar__field workspace-toolbar__check-field';
+    matchField.dataset.ribbonRowRole = 'dependent';
     const matchControl = doc.createElement('label');
     matchControl.className = 'workspace-toolbar__check';
     matchControl.title = 'Use the actual plotted marker size for each legend sample.';
@@ -353,6 +357,7 @@
     const mounted = (Array.isArray(fields) ? fields : [fields])
       .filter(field => field && field.nodeType === 1);
     if(!mounted.length) return false;
+    if(mounted.every(field => row.contains(field) && field.closest('.ribbon-tray'))) return true;
     const owned = new Set(mounted);
     let anchor = row.firstChild;
     while(anchor && owned.has(anchor)) anchor = anchor.nextSibling;

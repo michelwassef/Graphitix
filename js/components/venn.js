@@ -5527,6 +5527,7 @@
       anchor,
       scopeId: 'venn',
       panelTitle: 'Trace',
+      ribbonProvider: 'trace',
       formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls venn-upset-trace-controls',
       scope: {
         label: 'Scope',
@@ -5655,6 +5656,7 @@
       anchor,
       scopeId: 'venn',
       panelTitle: 'Trace',
+      ribbonProvider: 'trace',
       formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls venn-upset-trace-controls',
       scope: {
         label: 'Scope',
@@ -8657,6 +8659,18 @@
     state.ui.tooltip.style.top = top + 'px';
   }
 
+  function moveVennTooltipToBody(tooltip) {
+    const host = tooltip?.ownerDocument?.body;
+    if (host && tooltip.parentNode !== host) host.appendChild(tooltip);
+  }
+
+  function restoreVennTooltip(tooltip, host, { clear = false } = {}) {
+    if (!tooltip) return;
+    tooltip.style.display = 'none';
+    if (clear) tooltip.textContent = '';
+    if (host && tooltip.parentNode !== host) host.appendChild(tooltip);
+  }
+
   async function fetchUniProtAnnotation(gene) {
     const service = Shared.uniprot;
     if (!service || typeof service.fetchFunctionAnnotation !== 'function') {
@@ -10082,6 +10096,7 @@
       defaultText: DEFAULT_VENN_TITLE
     });
     const tooltip = state.ui.tooltip;
+    const tooltipHost = tooltip?.parentNode || null;
     const W = stageWidth;
     const H = stageHeight;
     const rawCircles = [
@@ -10162,6 +10177,7 @@
       if (regionCode && tooltip) {
         t.addEventListener('mouseenter', e => {
           const genes = getRegionText(regionCode).split(/\n/).filter(g => g);
+          moveVennTooltipToBody(tooltip);
           tooltip.innerHTML = genes.map(g => '<div>' + g + '</div>').join('');
           tooltip.style.fontSize = '12px';
           tooltip.style.maxHeight = 'none';
@@ -10169,7 +10185,12 @@
           tooltip.style.overflow = 'visible';
           tooltip.style.width = 'auto';
           tooltip.style.height = 'auto';
-          const lineHeight = parseFloat(getComputedStyle(tooltip).lineHeight);
+          const tooltipStyle = getComputedStyle(tooltip);
+          const lineHeightValue = parseFloat(tooltipStyle.lineHeight);
+          const fontSize = parseFloat(tooltipStyle.fontSize) || 12;
+          const lineHeight = Number.isFinite(lineHeightValue)
+            ? (tooltipStyle.lineHeight.endsWith('px') ? lineHeightValue : lineHeightValue * fontSize)
+            : fontSize * 1.2;
           const tempSpan = document.createElement('span');
           tempSpan.style.visibility = 'hidden';
           tempSpan.style.position = 'absolute';
@@ -10180,17 +10201,26 @@
           genes.forEach(g => { tempSpan.textContent = g; const w = tempSpan.getBoundingClientRect().width; if (w > longestWidth) longestWidth = w; });
           document.body.removeChild(tempSpan);
           const columnGap = 12;
-          const columnWidth = Math.ceil(longestWidth) + 16;
-          const maxWidth = window.innerWidth - 16, maxHeight = window.innerHeight - 16;
+          const pixelValue = property => parseFloat(tooltipStyle[property]) || 0;
+          const horizontalInsets = pixelValue('paddingLeft') + pixelValue('paddingRight')
+            + pixelValue('borderLeftWidth') + pixelValue('borderRightWidth');
+          const verticalInsets = pixelValue('paddingTop') + pixelValue('paddingBottom')
+            + pixelValue('borderTopWidth') + pixelValue('borderBottomWidth');
+          const maxWidth = Math.max(1, window.innerWidth - 32 - horizontalInsets);
+          const maxHeight = Math.max(1, window.innerHeight - 32 - verticalInsets);
+          const columnWidth = Math.min(Math.ceil(longestWidth) + 16, maxWidth);
           const maxCols = Math.max(1, Math.floor((maxWidth + columnGap) / (columnWidth + columnGap)));
           const maxRows = Math.max(1, Math.floor(maxHeight / lineHeight));
-          let columns = Math.min(maxCols, Math.ceil(genes.length / maxRows));
-          let rowsPerCol = Math.ceil(genes.length / columns);
+          const columns = Math.min(maxCols, Math.ceil(genes.length / maxRows));
+          const rowsPerCol = Math.ceil(genes.length / columns);
           const width = columns * columnWidth + (columns - 1) * columnGap;
-          const height = rowsPerCol * lineHeight;
+          const height = Math.min(rowsPerCol * lineHeight, maxHeight);
           tooltip.style.columnCount = columns;
           tooltip.style.columnWidth = columnWidth + 'px';
           tooltip.style.columnGap = columnGap + 'px';
+          tooltip.style.maxWidth = maxWidth + 'px';
+          tooltip.style.maxHeight = maxHeight + 'px';
+          tooltip.style.overflow = rowsPerCol > maxRows ? 'auto' : 'visible';
           tooltip.style.width = width + 'px';
           tooltip.style.height = height + 'px';
           const box = e.target.getBoundingClientRect();
@@ -10202,7 +10232,7 @@
           positionTooltip(left, top);
         });
         t.addEventListener('mouseleave', () => {
-          tooltip.style.display = 'none';
+          restoreVennTooltip(tooltip, tooltipHost);
         });
       }
       const fallbackPosition = { x, y };
@@ -14124,6 +14154,7 @@
     component: venn,
     componentKey: 'venn',
     cancel: (_tab, meta = {}) => {
+      restoreVennTooltip(state.ui.tooltip, state.ui.root, { clear: true });
       closeVennAnalysisOptionPanels(_tab, meta);
       const owner = captureVennSessionForDeactivation(_tab, meta);
       bumpVennDrawGeneration(owner);
@@ -14136,6 +14167,7 @@
       });
     }
   }) || function deactivateTab(_tab, meta = {}){
+    restoreVennTooltip(state.ui.tooltip, state.ui.root, { clear: true });
     const owner = captureVennSessionForDeactivation(_tab, meta);
     bumpVennDrawGeneration(owner);
     cancelVennAnalysisAutoRefresh(owner, meta.reason || 'deactivate-tab');

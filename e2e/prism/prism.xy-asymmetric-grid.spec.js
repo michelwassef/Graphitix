@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -46,7 +47,7 @@ async function importFromWelcome(page, fixture, type) {
 
 async function activate(page, id, type) {
   if (await activeTabId(page) !== id) {
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"] .workspace-tab__label`).click();
+    await clickWorkspaceTab(page, id);
   }
   await expect.poll(() => activeTabId(page)).toBe(id);
   await waitForComponentOwnerReady(page, type, { tabId: id, requireIdle: true, requireMountedRoot: true });

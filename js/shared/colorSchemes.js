@@ -506,7 +506,7 @@
         component.changeQuantitativeStyle(tabId, { scale: { outOfRange: outOfRange.value } });
         namespace.syncQuantitativeFields(type, form.parentElement);
       });
-      const missing = field('missingColor', 'Missing values', 'color');
+      const missing = field('missingColor', 'Missing color', 'color');
       const commit = color => {
         if(!current() || missing.disabled) return;
         component.changeQuantitativeStyle(tabId, { missingColor: color });

@@ -672,7 +672,22 @@
       if(!a || !b) return false;
       const {data:ad,...am} = a;
       const {data:bd,...bm} = b;
-      return sameRawMatrix(ad,bd) && JSON.stringify(am) === JSON.stringify(bm);
+      // Compact Raw records (including newly linked owners) omit these
+      // defaults. Hydration expands them and assigns a runtime creation time.
+      // Only accept that expansion, not a different source, filter or revision.
+      if(a.kind === 'raw' && b.kind === 'raw'){
+        const defaults = {sourceViewId:null, transformSpec:null, transformOptions:null,
+          replayable:false, replayProof:null, sourceDataStale:false, computationKey:'',
+          sourceDatasetRevision:null, summary:null, filters:{version:1,columns:{}}};
+        for(const [key,value] of Object.entries(defaults)){
+          if(!Object.hasOwn(am,key) && JSON.stringify(bm[key]) === JSON.stringify(value)) delete bm[key];
+        }
+        if(!Object.hasOwn(am,'createdAt')) delete bm.createdAt;
+      }
+      const keys = Object.keys(am);
+      return keys.length === Object.keys(bm).length
+        && keys.every(key => Object.hasOwn(bm,key) && JSON.stringify(am[key]) === JSON.stringify(bm[key]))
+        && sameRawMatrix(ad,bd);
     };
     const emptyExclusions = { rows: [], cols: [], cells: [] };
     const emptyFilters = { version: 1, columns: {} };

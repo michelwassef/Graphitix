@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const JSZip = require('jszip');
@@ -11,7 +12,7 @@ const { privateWitnessUnavailable } = require('../helpers/privateWitness');
 
 async function activate(page, owner) {
   if (await page.evaluate(() => Main.session.getActiveTab().id) !== owner.id) {
-    await page.locator('.workspace-tab[data-tab-id="' + owner.id + '"]').click();
+    await clickWorkspaceTab(page, owner.id);
   }
   await waitForOwnerReady(page, {type:owner.type,expectedTabId:owner.id,requireIdle:true,requirePublished:true});
 }

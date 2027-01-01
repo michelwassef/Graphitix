@@ -14,11 +14,18 @@ async function waitForHeatmap(page) {
   }, null, { timeout: 60_000 });
 }
 
+async function waitForNextHeatmapDraw(page, previous) {
+  await page.waitForFunction(previousTimestamp => {
+    const draw = window.Components?.heatmap?.__testHooks?.getPerformance?.()?.performance?.draw;
+    return Number(draw?.timestamp || 0) > Number(previousTimestamp || 0) && draw?.status === 'complete';
+  }, previous, { timeout: 60_000 });
+}
+
 async function setLegendMode(page, mode) {
   const before = await page.evaluate(() => (
     window.Components?.heatmap?.__testHooks?.getPerformance?.()?.performance?.draw?.timestamp || 0
   ));
-  const select = page.locator('.heatmap-palette-controls-panel [data-heatmap-legend-height-mode]').first();
+  const select = page.locator('[data-heatmap-format-panel="color-bar"] select[data-heatmap-legend-height-mode]').first();
   if (!(await select.isVisible().catch(() => false))) {
     await page.locator('#heatmapPage:not([hidden]) #heatmapSvg [data-heatmap-color-scale-bar="1"]').click({ force: true });
   }
@@ -119,7 +126,7 @@ function expectGraphGeometryUnchanged(before, after) {
   expect(after.titleCenterDelta).toBeLessThanOrEqual(1);
 }
 
-test('Fixed height legend preserves Heatmap geometry and typography for large and small data', async ({ page }) => {
+test('Fixed height legend preserves Heatmap geometry and typography for large and small data', async ({ page }, testInfo) => {
   test.setTimeout(120_000);
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
@@ -134,6 +141,27 @@ test('Fixed height legend preserves Heatmap geometry and typography for large an
   await setLegendMode(page, 'match-heatmap');
   const largeMatch = await captureGeometry(page);
   expect(largeMatch).toBeTruthy();
+  const tickCount = page.locator('#heatmapPage:not([hidden]) #heatmapColorBarTickCount');
+  await expect(tickCount).toBeVisible();
+  const beforeExplicitCount = await page.evaluate(() => (
+    window.Components?.heatmap?.__testHooks?.getPerformance?.()?.performance?.draw?.timestamp || 0
+  ));
+  await tickCount.selectOption('5');
+  await waitForNextHeatmapDraw(page, beforeExplicitCount);
+  const explicitCount = await page.evaluate(() => {
+    const svg = document.querySelector('#heatmapPage:not([hidden]) #heatmapSvg');
+    return {
+      lines: svg?.querySelectorAll('[data-heatmap-color-scale-tick="1"]').length || 0,
+      labels: svg?.querySelectorAll('.heatmap-color-scale text[data-font-role="scaleTick"]').length || 0
+    };
+  });
+  expect(explicitCount).toEqual({ lines: 5, labels: 5 });
+  await page.screenshot({ path: testInfo.outputPath('explicit-correlation-tick-count.png') });
+  const beforeAutoCount = await page.evaluate(() => (
+    window.Components?.heatmap?.__testHooks?.getPerformance?.()?.performance?.draw?.timestamp || 0
+  ));
+  await tickCount.selectOption('');
+  await waitForNextHeatmapDraw(page, beforeAutoCount);
   expect(largeMatch.barTargetWidth).toBe(15);
   expect(Math.abs(largeMatch.bar.width - largeMatch.barTargetWidth)).toBeLessThanOrEqual(1);
   expect(largeMatch.tickTargetLength).toBe(4.2);

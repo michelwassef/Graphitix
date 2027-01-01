@@ -5,9 +5,11 @@
 
   let panelEl = null;
   let dendrogramLabelEl = null;
+  let scopeSelect = null;
   let modeSelect = null;
   let thicknessInput = null;
   let colorInput = null;
+  let colorLabel = null;
   let activeConfig = null;
   let activeHost = null;
   let hasDocListener = false;
@@ -174,6 +176,27 @@
     if(dendrogramLabelEl){
       dendrogramLabelEl.textContent = orientationLabel;
     }
+    const scoped = typeof config.readScope === 'function';
+    scopeSelect.hidden = !scoped;
+    dendrogramLabelEl.hidden = scoped;
+    if(scoped){
+      const style = config.readScope(scopeSelect.value);
+      if(!style) return;
+      modeSelect.querySelector('option[value=""]').hidden = style.mode !== null;
+      modeSelect.value = style.mode ?? '';
+      modeSelect.disabled = false;
+      thicknessInput.value = style.thicknessPt ?? '';
+      thicknessInput.placeholder = style.thicknessPt === null ? 'Mixed' : '';
+      thicknessInput.disabled = false;
+      colorInput.value = toColorInputValue(style.color);
+      colorInput.title = style.color === null ? 'Mixed colors' : '';
+      if(colorLabel) colorLabel.textContent = style.color === null ? 'Color (mixed)' : 'Color';
+      return;
+    }
+    modeSelect.querySelector('option[value=""]').hidden = true;
+    thicknessInput.placeholder = '';
+    colorInput.title = '';
+    if(colorLabel) colorLabel.textContent = 'Color';
     const mode = sanitizeModeValue(config.getMode ? config.getMode() : 'fixed');
     modeSelect.value = mode;
     modeSelect.disabled = typeof config.onModeChange !== 'function';
@@ -270,11 +293,31 @@
     dendrogramLabelEl.className = 'dendrogram-controls-panel__summary-value';
     dendrogramGroup.appendChild(dendrogramLabelTitle);
     dendrogramGroup.appendChild(dendrogramLabelEl);
+    scopeSelect = doc.createElement('select');
+    scopeSelect.className = 'dendrogram-controls-panel__input dendrogram-controls-panel__input--select';
+    scopeSelect.setAttribute('aria-label', 'Scope');
+    scopeSelect.setAttribute('data-undo-ignore', '1');
+    for(const [value, label] of [['row', 'Row'], ['column', 'Column'], ['both', 'Row + column']]){
+      const option = doc.createElement('option');
+      option.value = value;
+      option.textContent = label;
+      scopeSelect.appendChild(option);
+    }
+    scopeSelect.addEventListener('change', () => {
+      if(activeConfig && isOwnerActive(activeConfig)) updatePanelInputs(activeConfig);
+    });
+    dendrogramGroup.appendChild(scopeSelect);
     row.appendChild(dendrogramGroup);
 
     modeSelect = doc.createElement('select');
     modeSelect.className = 'dendrogram-controls-panel__input dendrogram-controls-panel__input--select';
     modeSelect.setAttribute('data-undo-ignore','1');
+    const mixedMode = doc.createElement('option');
+    mixedMode.value = '';
+    mixedMode.textContent = 'Mixed';
+    mixedMode.disabled = true;
+    mixedMode.hidden = true;
+    modeSelect.appendChild(mixedMode);
     [
       { value: 'auto', label: 'Auto' },
       { value: 'fixed', label: 'Fixed' }
@@ -319,6 +362,7 @@
       labelClass: 'dendrogram-controls-panel__field-label',
       control: colorInput
     });
+    colorLabel = colorFieldParts.field.querySelector('.dendrogram-controls-panel__field-label');
     row.appendChild(colorFieldParts.field);
 
     if(typeof Shared.attachColorPickerNear === 'function'){
@@ -328,6 +372,11 @@
     modeSelect.addEventListener('change', () => {
       if(applyingFromUndo || !activeConfig){ return; }
       const config = activeConfig;
+      if(config.commitScope){
+        if(modeSelect.value) config.commitScope(scopeSelect.value, {mode: sanitizeModeValue(modeSelect.value)});
+        updatePanelInputs(config);
+        return;
+      }
       const previousMode = sanitizeModeValue(config.getMode ? config.getMode() : 'fixed');
       const requestedMode = sanitizeModeValue(modeSelect.value);
       if(config.onModeChange){
@@ -352,6 +401,14 @@
     const applyThicknessFromInput = commit => {
       if(applyingFromUndo || !activeConfig){ return; }
       const config = activeConfig;
+      if(config.commitScope){
+        if(commit){
+          const thicknessPt = sanitizeThicknessValue(thicknessInput.value);
+          if(thicknessPt !== null) config.commitScope(scopeSelect.value, {mode: 'fixed', thicknessPt});
+          updatePanelInputs(config);
+        }
+        return;
+      }
       if(!thicknessInteraction || thicknessInteraction.config !== config){
         thicknessInteraction = {
           config,
@@ -411,9 +468,14 @@
       }
     });
 
+    colorInput.addEventListener('change', () => {
+      const config = activeConfig;
+      if(!config?.commitScope || !isOwnerActive(config)) return;
+      config.commitScope(scopeSelect.value, {color: sanitizeColorState(colorInput.value)});
+      updatePanelInputs(config);
+    });
     colorInput.addEventListener('input', () => {
-      if(applyingFromUndo){ return; }
-      if(!activeConfig){ return; }
+      if(applyingFromUndo || !activeConfig || activeConfig.commitScope){ return; }
       const config = activeConfig;
       const previousValue = sanitizeColorState(config.getColor ? config.getColor() : null);
       const raw = colorInput.value || null;
@@ -602,6 +664,7 @@
       activeHost = null;
       logDebug('host unavailable for open',{ scopeId: config.scopeId });
     }
+    scopeSelect.value = config.orientation === 'vertical' ? 'row' : 'column';
     updatePanelInputs(config);
     panelEl.hidden = false;
     panelEl.dataset.open = '1';
@@ -638,6 +701,8 @@
         orientation: liveConfig.orientation,
         scopeId: liveConfig.scopeId,
         ownerTabId: liveConfig.ownerTabId,
+        readScope: liveConfig.readScope,
+        commitScope: liveConfig.commitScope,
         getMode: liveConfig.getMode,
         getThickness: liveConfig.getThickness,
         getColor: liveConfig.getColor,
@@ -653,6 +718,10 @@
     }
     logDebug('dendrogram element registered',{ orientation: config.orientation, scopeId: config.scopeId, overlay: overlayInfo ? overlayInfo.meta : null });
   }
+
+  dendrogramControls.refresh = tabId => {
+    if(activeConfig?.ownerTabId === tabId && isOwnerActive(activeConfig)) syncPanelInputsFromConfig(activeConfig);
+  };
 
   dendrogramControls.deactivateTab = function deactivateTab(tabLike, meta = {}){
     const tabId = normalizeTabId(tabLike && typeof tabLike === 'object' ? tabLike.id : tabLike);

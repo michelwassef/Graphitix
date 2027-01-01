@@ -123,6 +123,26 @@ describe('chartStyle.formatAxisValue', () => {
     expect(ticks.map(formatter)).toEqual(['0', '10⁻²', '10⁻³', '10⁻⁴']);
   });
 
+  test('uses enough scientific mantissa digits to preserve narrow high-offset ticks', () => {
+    const { chartStyle } = window.Shared;
+    const ticks = [1000000, 1000000.25, 1000000.5, 1000000.75, 1000001];
+    expect(ticks.map(chartStyle.createAxisTickFormatter(ticks))).toEqual([
+      '10\u2076', '1.00000025\u00d710\u2076', '1.0000005\u00d710\u2076', '1.00000075\u00d710\u2076', '1.000001\u00d710\u2076'
+    ]);
+    const signed = [-1000000.25, -1000000, 0, 1000000, 1000000.25];
+    const format = chartStyle.createAxisTickFormatter(signed, { notation: 'scientific' });
+    expect(new Set(signed.map(format)).size).toBe(signed.length);
+    expect(format(signed[0])).toBe('\u22121.00000025\u00d710\u2076');
+    const adjacent = [1e100, 1.0000000000000002e100, 1.0000000000000004e100];
+    expect(new Set(adjacent.map(chartStyle.createAxisTickFormatter(adjacent))).size).toBe(adjacent.length);
+  });
+
+  test('preserves compact labels when scientific ticks already differ', () => {
+    const { chartStyle } = window.Shared;
+    const ticks = [1e6, 1.23456e6, 2e6];
+    expect(ticks.map(chartStyle.createAxisTickFormatter(ticks))).toEqual(ticks.map(value => chartStyle.formatAxisValue(value)));
+  });
+
   test('uses the same decimal precision throughout a linear axis', () => {
     const { chartStyle } = window.Shared;
     const ticks = [0, 0.05, 0.1, 0.15000000000000002, 0.2];

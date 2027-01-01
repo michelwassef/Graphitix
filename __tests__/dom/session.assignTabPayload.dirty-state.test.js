@@ -311,6 +311,7 @@ describe('session.assignTabPayload: dirty state', () => {
   });
 
   test('Heatmap publishes its report and computed output only through the current owner and source', () => {
+    require('../../js/shared/heatmapScaleModel.js');
     require('../../js/shared/dataViewPersistence.js');
     require('../../js/shared/dataViews.js');
     const { dataViews, dataViewPersistence } = window.Shared;
@@ -319,7 +320,7 @@ describe('session.assignTabPayload: dirty state', () => {
       const manager = dataViews.createManager({componentKey:'heatmap',initialData:data});
       const table = {manager};
       const tab = session.createTab({type:'heatmap',title:'Heatmap',payload:{
-        type:'heatmap',data,config:{view:'corr-columns',method:'pearson',useAbsolute:false},
+        type:'heatmap',data,config:{},
         exclusions:{rows:[],cols:[],cells:[]},filters:{version:1,columns:{}}
       }});
       session.workspaceState.tabs.push(tab);

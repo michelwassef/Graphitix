@@ -253,6 +253,7 @@
         scopeId: 'survival',
         target,
         panelTitle: 'Curve',
+        ribbonProvider: 'survival-curve',
         controls: {
           showSummary: false,
           showScope: true,

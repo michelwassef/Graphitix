@@ -176,6 +176,8 @@ test('AG Grid pinned-row wheel scrolling uses the single shared horizontal scrol
       entryStops,
       pinnedViewportTabIndex: pinnedViewport?.tabIndex ?? null,
       pinnedViewportName: pinnedViewport?.getAttribute('aria-label') || '',
+      rowgroups: Array.from(root?.querySelectorAll('.hot-grid-scroll-region, .hot-pinned-row-scroll-region') || [])
+        .map(node => [node.getAttribute('role'), node.firstElementChild?.getAttribute('role')]),
       scrollRegionTitles: Array.from(root?.querySelectorAll('.hot-grid-scroll-region, .hot-pinned-row-scroll-region') || [])
         .map(node => node.getAttribute('title') || ''),
       wheelPrevented: event.defaultPrevented
@@ -184,6 +186,7 @@ test('AG Grid pinned-row wheel scrolling uses the single shared horizontal scrol
 
   expect(before.maxScroll).toBeGreaterThan(100);
   expect(before.entryStops).toBe(2);
+  expect(before.rowgroups).toEqual([['rowgroup', 'presentation'], ['rowgroup', 'presentation']]);
   expect(before.pinnedViewportTabIndex).toBe(0);
   expect(before.pinnedViewportName).toMatch(/Scatter data table pinned rows horizontal scroll area/);
   expect(before.scrollRegionTitles.every(title => !title)).toBe(true);

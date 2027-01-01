@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const path=require('node:path');
 const fs = require('node:fs');
 const JSZip = require('jszip');
@@ -84,7 +85,7 @@ async function activateNativeMinorOwner(page, { type, graphId }) {
   const id = await page.evaluate(uid => Main.session.workspaceState.tabs.find(tab => tab.prismBinding?.graphId === uid)?.id, graphId);
   expect(id).toBeTruthy();
   await waitForDocumentOpenComplete(page);
-  await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+  await clickWorkspaceTab(page, id);
   await waitForOwnerReady(page, { type, expectedTabId: id, requireIdle: true, requirePublished: true });
   return id;
 }
@@ -990,7 +991,7 @@ async function editVisibleXYSourceCell(page,root,type,id){
   expect(target.tableId).toBeTruthy();
   const component=type==='line'?'Line':'Scatter';
   const dataGroup=root.getByRole('grid',{name:`${component} data table`})
-    .getByRole('group',{name:`${component} data table horizontal scroll area`});
+    .getByRole('rowgroup',{name:`${component} data table horizontal scroll area`});
   const cell=dataGroup.getByRole('gridcell',{name:String(target.beforeValue),exact:true});
   await expect(cell).toHaveCount(1);
   const delta=Math.max(0.01,Math.abs(target.beforeValue)*0.001);
@@ -1074,9 +1075,9 @@ for(const item of [
     expect(hit).not.toBeNull();await page.mouse.click(hit.x,hit.y);
     const toolbar=page.locator('.font-toolbar-host[data-font-toolbar-scope="'+type+'"]').last();
     await expect(toolbar).toBeVisible();
-    await expect(toolbar.locator('[data-marker-size-policy-field="fixed"]')).toBeChecked();
     await toolbar.locator('.additional-line-controls-panel__field--scope select').first().selectOption('global');
     await toolbar.locator('.shared-shape-color-swatch').first().click();
+    await expect(page.getByRole('dialog',{name:'Color picker'}).locator('[data-marker-size-policy-field="fixed"]')).toBeChecked();
     const size=page.getByRole('dialog',{name:'Color picker'}).getByRole('spinbutton',{name:'Half-size (px)',exact:true});
     await size.fill('9.6');await size.press('Tab');await expect(size).toHaveValue('9.6');
     await page.keyboard.press('Escape');await ready();

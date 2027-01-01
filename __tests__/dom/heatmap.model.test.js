@@ -87,6 +87,18 @@ describe('Heatmap model and layout helpers', () => {
     expect(constant.colorForValue(7)).toBe('rgb(128,128,128)');
   });
 
+  test('legacy correlation scales retain their domain for explicit color-bar ticks', () => {
+    const model = window.Shared.heatmapScaleModel;
+    const palette = model.DEFAULT_HEATMAP_PALETTE;
+    const signed = model.createHeatmapCorrelationRamp(palette, false, 5);
+    const absolute = model.createHeatmapCorrelationRamp(palette, true, 5);
+
+    expect(signed.domain).toMatchObject({ domainMin: -1, domainMax: 1 });
+    expect(signed.legendTicks().map(tick => tick.value)).toEqual([-1, -0.5, 0, 0.5, 1]);
+    expect(absolute.domain).toMatchObject({ domainMin: 0, domainMax: 1 });
+    expect(absolute.legendTicks().map(tick => tick.value)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
+
   test('Data-values colors and legend share one canonical numeric domain', () => {
     const palette = { negative: '#0000ff', zero: '#ffffff', positive: '#ff0000' };
     const resolved = hooks.resolveValueScaleStats({ min: -2.62, max: 4.95 }, {});
@@ -400,6 +412,38 @@ describe('Heatmap model and layout helpers', () => {
     for(const invalid of ['',null,1,11,2.5,'many']){
       expect(hooks.normalizeControls({matrixAppearance:{colorBarTickCount:invalid}}).matrixAppearance.colorBarTickCount).toBeNull();
     }
+  });
+
+  test('hidden row labels remove only their rail and preserve automatic or explicit scale spacing', () => {
+    const options = {
+      rowCount: 218, columnCount: 3, cellSize: 60, scaledFontSize: 12,
+      titleFontSize: 14, maxRowLabelWidth: 42, maxColumnLabelWidth: 36,
+      drawableFrame: {width: 420, height: 320}
+    };
+    const visible = hooks.resolveHeavySceneLayout(options);
+    const hidden = hooks.resolveHeavySceneLayout({
+      ...options,
+      matrixAppearance: {rowLabels: 'hidden'}
+    });
+    expect(hooks.normalizeControls({matrixAppearance: {rowLabels: 'hidden'}}).matrixAppearance.rowLabels)
+      .toBe('hidden');
+    expect(hidden.labelColumnWidth).toBe(0);
+    expect(hidden.rightMatrixBand).toBe(0);
+    expect(hidden.scaleGapDisplayPx).toBeGreaterThanOrEqual(20);
+    expect(hooks.resolveHeavySceneLayout({
+      ...options, matrixAppearance: {rowLabels: 'hidden', colorBarGapPx: 0}
+    }).scaleGapDisplayPx).toBe(0);
+    expect(hidden.rowLabelDisplayScale).toBe(1);
+    expect(hidden.dataStartX).toBe(hidden.matrixLeft);
+    expect(hidden.heatmapWidth).toBeGreaterThan(visible.heatmapWidth);
+
+    const fixedMatrix = {...options, matrixExtentPt: 216, matrixAppearance: {rowLabels: 'hidden'}};
+    const noTitle = hooks.resolveLogicalSceneLayout(fixedMatrix);
+    const square = hooks.resolveLogicalSceneLayout({...fixedMatrix, matrixExtentPt:144,
+      matrixAppearance:{squareFrame:true,rowLabels:'hidden'}});
+    expect([square.heatmapWidth,square.heatmapHeight,square.cellWidth,square.cellHeight])
+      .toEqual([192,192,64,192/218]);
+    expect(noTitle.cellWidth).toBe(noTitle.cellHeight);
   });
 
   test('locked correlation reserves the displayed label extent without a width-boundary collapse', () => {

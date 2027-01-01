@@ -246,6 +246,7 @@ for(const {mode,publication,excludeColumn} of [
     expect(raw.traces).toEqual(raw.replayed);
     const toolbar = page.locator('#boxPage:not([hidden]) .workspace-toolbar');
     await toolbar.getByRole('tab',{name:'Data',exact:true}).click();
+    await toolbar.getByRole('button', { name: 'Transform', exact: true }).click();
     await toolbar.getByRole('button',{name:'Log10',exact:true}).click();
     await expect.poll(async()=> (await read(id)).selected).not.toBe('raw');
     await ready(id);

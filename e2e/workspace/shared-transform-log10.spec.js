@@ -39,6 +39,7 @@ for (const type of types) {
     await toolbar.getByRole('tab', { name: 'Data', exact: true }).click();
     const before = await readViews(page, type);
     expect(before.active).toBe('raw');
+    await toolbar.getByRole('button', { name: 'Transform', exact: true }).click();
     const button = toolbar.getByRole('button', { name: 'Log10', exact: true });
     await expect(button).toBeVisible();
     await button.click();

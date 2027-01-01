@@ -598,36 +598,18 @@ test('Histogram separate panels preserve Lock ratio through resize and archive r
   await loadPanelHistogram(page, layout, 'histogram');
   await waitForPanelGrid(page, 2, 2, 'histogram');
 
-  const lockToggle = page.locator('#histPage:not([hidden]) #histGraphPanel .resizer-aspect-checkbox').first();
+  const graphPanel = page.locator('#histPage:not([hidden]) #histGraphPanel');
+  await graphPanel.locator('.resizer-options-summary').click();
+  const lockToggle = graphPanel.locator('.resizer-aspect-checkbox');
   await expect(lockToggle).toHaveCount(1, { timeout: 20_000 });
-  await page.evaluate(() => {
-    const input = document.querySelector('#histPage:not([hidden]) #histGraphPanel .resizer-aspect-checkbox');
-    if (!input) {
-      throw new Error('Histogram Lock ratio control is unavailable');
-    }
-    input.checked = true;
-    input.dispatchEvent(new Event('change', { bubbles: true }));
-  });
+  await lockToggle.check();
   await expect(lockToggle).toBeChecked();
 
   const initial = await snapshotPanelLayout(page);
-  await page.evaluate(() => {
-    const svgBox = document.querySelector('#histPage:not([hidden]) #histGraphPanel .svgbox');
-    const api = svgBox?.__sharedResizableBoxApi;
-    const rect = svgBox?.getBoundingClientRect?.();
-    if (!api || typeof api.applySize !== 'function' || !rect) {
-      throw new Error('Histogram resizer API is unavailable');
-    }
-    api.applySize({
-      width: Math.round(rect.width / api.getZoomLevel() + 141),
-      height: Math.round(rect.height / api.getZoomLevel() + 83),
-      axis: 'both',
-      authorityMode: 'authoritative',
-      forceExact: true,
-      preserveAspectLock: true,
-      reason: 'e2e-hist-panel-lock-resize'
-    });
-  });
+  const width = graphPanel.getByRole('spinbutton', { name: 'Graph width in pixels' });
+  await width.fill(String(Math.round(initial.frameWidth + 141)));
+  await width.press('Enter');
+  await page.keyboard.press('Escape');
   await page.waitForFunction(({width,height}) => {
     const box = document.querySelector('#histPage:not([hidden]) #histGraphPanel .svgbox');
     const zoom = box?.__sharedResizableBoxApi?.getZoomLevel();

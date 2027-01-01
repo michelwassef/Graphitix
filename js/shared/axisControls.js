@@ -33,10 +33,14 @@
   let minorTicksSubdivInput = null;
   let minorTicksSubdivWrapper = null;
   let minorTickSpacingContainer = null;
+  let minorTickSpacingFieldEl = null;
   let minorTickExtentContainer = null;
+  let minorTickExtentFieldEl = null;
   let minorTickAppearanceField = null;
+  let minorTickLengthFieldEl = null;
   let minorTickLengthPercentInput = null;
   let minorTickStrokeContainer = null;
+  let minorTickStrokeFieldEl = null;
   const axisPreferenceConfigs = new WeakMap();
   let styleChipEl = null;
   let styleChipPreviewEl = null;
@@ -382,6 +386,10 @@
     });
     input.addEventListener('keydown', event => {
       if(event.key === 'Escape' && activeConfig && isPrepared(activeConfig)){
+        if(interaction){
+          event.preventDefault();
+          event.stopPropagation();
+        }
         interaction = null;
         syncPanelInputsFromConfig(activeConfig);
       }
@@ -1953,12 +1961,14 @@
       title:'Automatic follows axis scale and notation. Logarithmic on a linear axis assumes log10-transformed values. Original preserves the previous graph behavior.',
       options:value=>[...(value===null?[['','Original']]:[]),['auto','Automatic'],['equal','Equal'],['logarithmic','Logarithmic']]
     });
+    if(minorTickSpacingFieldEl) minorTickSpacingFieldEl.hidden=minorTickSpacingContainer.hidden;
     renderAxisPreference(config,minorTickExtentContainer,{
       normalize:Shared.chartStyle?.normalizeMinorTickExtent,
       read:'getMinorTickExtent',change:'onMinorTickExtentChange',label:'Minor tick extent',
       title:'Include partial intervals at the edges of a regular major-tick lattice, or restrict minor ticks to intervals between visible major ticks.',
       options:()=>[['','Between ticks'],['full','Include edges']]
     });
+    if(minorTickExtentFieldEl) minorTickExtentFieldEl.hidden=minorTickExtentContainer.hidden;
     const appearanceSupported = isMinorTicksSupported(config)
       && typeof config.getMinorTickLengthPercent === 'function'
       && typeof config.onMinorTickLengthPercentChange === 'function'
@@ -1966,6 +1976,7 @@
       && typeof config.onMinorTickStrokeChange === 'function';
     if(minorTickAppearanceField && minorTickLengthPercentInput){
       minorTickAppearanceField.hidden = !appearanceSupported;
+      if(minorTickLengthFieldEl) minorTickLengthFieldEl.hidden=!appearanceSupported;
       const value = appearanceSupported ? config.getMinorTickLengthPercent(config.axis) : null;
       minorTickLengthPercentInput.value = value === null ? '' : String(value);
       minorTickLengthPercentInput.disabled = !appearanceSupported || !config.getMinorTicksEnabled(config.axis);
@@ -1977,6 +1988,7 @@
       isSupported:()=>appearanceSupported,
       options:()=>[['','Light'],['axis','Match axis']]
     });
+    if(minorTickStrokeFieldEl) minorTickStrokeFieldEl.hidden=minorTickStrokeContainer.hidden;
   }
 
   function renderCategoricalSeparatorRows(doc, container, config){
@@ -2702,6 +2714,7 @@
     if(minorTicksFieldEl){
       if(minorTickSupported){
         minorTicksFieldEl.hidden = false;
+        if(minorTicksSubdivWrapper) minorTicksSubdivWrapper.hidden = false;
         minorTicksFieldEl.dataset.disabled = '0';
         if(minorTicksSwitch){ minorTicksSwitch.dataset.disabled = '0'; }
         if(minorTicksSubdivWrapper){ minorTicksSubdivWrapper.dataset.disabled = '0'; }
@@ -2725,6 +2738,7 @@
         }
       }else{
         minorTicksFieldEl.hidden = true;
+        if(minorTicksSubdivWrapper) minorTicksSubdivWrapper.hidden = true;
         minorTicksFieldEl.dataset.disabled = '1';
         if(minorTicksSwitch){
           minorTicksSwitch.dataset.checked = '0';
@@ -3028,6 +3042,7 @@
 
     tickOriginPolicyFieldEl=doc.createElement('label');
     tickOriginPolicyFieldEl.className='axis-controls-panel__field additional-line-controls-panel__field';
+    tickOriginPolicyFieldEl.classList.add('axis-controls-panel__field--tick-origin-policy');
     tickOriginPolicyFieldEl.hidden=true;
     const alignmentLabel=doc.createElement('span');
     alignmentLabel.className='axis-controls-panel__field-label additional-line-controls-panel__field-label';
@@ -3075,6 +3090,7 @@
     majorTickLengthFieldEl = majorTickLengthField;
     tickLengthReferenceFieldEl = doc.createElement('label');
     tickLengthReferenceFieldEl.className = 'axis-controls-panel__field additional-line-controls-panel__field';
+    tickLengthReferenceFieldEl.classList.add('axis-controls-panel__field--tick-length-reference');
     tickLengthReferenceFieldEl.hidden = true;
     const referenceLabel = doc.createElement('span');
     referenceLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
@@ -3132,7 +3148,7 @@
 
     const datasetSpacingField = doc.createElement('label');
     datasetSpacingField.className = 'axis-controls-panel__field additional-line-controls-panel__field';
-    datasetSpacingField.classList.add('axis-controls-panel__field--numeric');
+    datasetSpacingField.classList.add('axis-controls-panel__field--numeric', 'axis-controls-panel__field--spacing');
     datasetSpacingField.hidden = true;
     const datasetSpacingLabel = doc.createElement('span');
     datasetSpacingLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
@@ -3151,15 +3167,16 @@
     datasetSpacingFieldEl = datasetSpacingField;
     datasetSpacingLabelEl = datasetSpacingLabel;
 
+    const minorTicksGroup = doc.createElement('div');
+    minorTicksGroup.className = 'axis-controls-panel__minor-ticks-group';
+    fieldsRowEl.appendChild(minorTicksGroup);
+
     const minorTicksField = doc.createElement('div');
-    minorTicksField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--toggle';
+    minorTicksField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--toggle axis-controls-panel__field--minor-ticks';
     const minorTicksLabel = doc.createElement('span');
     minorTicksLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
     minorTicksLabel.textContent = 'Minor ticks';
     minorTicksField.appendChild(minorTicksLabel);
-
-    const minorToggleRow = doc.createElement('div');
-    minorToggleRow.className = 'axis-controls-panel__minor-row';
 
     minorTicksSwitch = doc.createElement('label');
     minorTicksSwitch.className = 'axis-controls-panel__checkbox-chip';
@@ -3173,13 +3190,14 @@
     minorTicksToggleInput.setAttribute('data-undo-ignore','1');
     minorTicksToggleInput.dataset.sessionIgnoreDirty = '1';
     minorTicksSwitch.appendChild(minorTicksToggleInput);
-    minorToggleRow.appendChild(minorTicksSwitch);
+    minorTicksField.appendChild(minorTicksSwitch);
+    minorTicksGroup.appendChild(minorTicksField);
 
     minorTicksSubdivWrapper = doc.createElement('label');
-    minorTicksSubdivWrapper.className = 'axis-controls-panel__mini-field';
+    minorTicksSubdivWrapper.className = 'axis-controls-panel__mini-field axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--minor-count';
     minorTicksSubdivWrapper.dataset.disabled = '1';
     const minorSubdivLabel = doc.createElement('span');
-    minorSubdivLabel.className = 'axis-controls-panel__mini-field-label';
+    minorSubdivLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
     minorSubdivLabel.textContent = 'Count';
     minorTicksSubdivInput = doc.createElement('input');
     minorTicksSubdivInput.type = 'number';
@@ -3198,28 +3216,34 @@
     minorTicksSubdivInput.setAttribute('aria-disabled','true');
     minorTicksSubdivWrapper.appendChild(minorSubdivLabel);
     minorTicksSubdivWrapper.appendChild(minorTicksSubdivInput);
-    minorToggleRow.appendChild(minorTicksSubdivWrapper);
+    minorTicksGroup.appendChild(minorTicksSubdivWrapper);
+
     minorTickSpacingContainer=doc.createElement('span');
     minorTickSpacingContainer.hidden=true;
-    minorToggleRow.appendChild(minorTickSpacingContainer);
+    minorTickSpacingFieldEl=doc.createElement('label');
+    minorTickSpacingFieldEl.className='axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--minor-spacing';
+    const minorSpacingLabel=doc.createElement('span');
+    minorSpacingLabel.className='axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    minorSpacingLabel.textContent='Spacing';
+    minorTickSpacingFieldEl.append(minorSpacingLabel,minorTickSpacingContainer);
+    minorTicksGroup.appendChild(minorTickSpacingFieldEl);
+
     minorTickExtentContainer=doc.createElement('span');
     minorTickExtentContainer.hidden=true;
-    minorToggleRow.appendChild(minorTickExtentContainer);
-
-    minorTicksField.appendChild(minorToggleRow);
-    fieldsRowEl.appendChild(minorTicksField);
+    minorTickExtentFieldEl=doc.createElement('label');
+    minorTickExtentFieldEl.className='axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--minor-extent';
+    const minorExtentLabel=doc.createElement('span');
+    minorExtentLabel.className='axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    minorExtentLabel.textContent='Extent';
+    minorTickExtentFieldEl.append(minorExtentLabel,minorTickExtentContainer);
+    minorTicksGroup.appendChild(minorTickExtentFieldEl);
     minorTicksFieldEl = minorTicksField;
 
     minorTickAppearanceField = doc.createElement('div');
-    minorTickAppearanceField.className = 'axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--toggle';
+    minorTickAppearanceField.className = 'axis-controls-panel__minor-appearance-group';
     minorTickAppearanceField.hidden = true;
-    const minorAppearanceLabel = doc.createElement('span');
-    minorAppearanceLabel.className = 'axis-controls-panel__field-label additional-line-controls-panel__field-label';
-    minorAppearanceLabel.textContent = 'Minor appearance';
-    const minorAppearanceRow = doc.createElement('div');
-    minorAppearanceRow.className = 'axis-controls-panel__minor-row';
     const minorLengthField = doc.createElement('label');
-    minorLengthField.className = 'axis-controls-panel__mini-field';
+    minorLengthField.className = 'axis-controls-panel__mini-field axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--minor-appearance';
     const minorLengthLabel = doc.createElement('span');
     minorLengthLabel.className = 'axis-controls-panel__field-label';
     minorLengthLabel.textContent = 'Length (%)';
@@ -3237,10 +3261,17 @@
     minorTickLengthPercentInput.dataset.preparedNumericDraft = '1';
     minorTickLengthPercentInput.dataset.sessionIgnoreDirty = '1';
     minorLengthField.append(minorLengthLabel, minorTickLengthPercentInput);
+    minorTickLengthFieldEl = minorLengthField;
+
     minorTickStrokeContainer = doc.createElement('span');
     minorTickStrokeContainer.hidden = true;
-    minorAppearanceRow.append(minorLengthField, minorTickStrokeContainer);
-    minorTickAppearanceField.append(minorAppearanceLabel, minorAppearanceRow);
+    minorTickStrokeFieldEl=doc.createElement('label');
+    minorTickStrokeFieldEl.className='axis-controls-panel__field additional-line-controls-panel__field axis-controls-panel__field--minor-appearance';
+    const minorStrokeLabel=doc.createElement('span');
+    minorStrokeLabel.className='axis-controls-panel__field-label additional-line-controls-panel__field-label';
+    minorStrokeLabel.textContent='Stroke';
+    minorTickStrokeFieldEl.append(minorStrokeLabel,minorTickStrokeContainer);
+    minorTickAppearanceField.append(minorLengthField,minorTickStrokeFieldEl);
     fieldsRowEl.appendChild(minorTickAppearanceField);
 
     const styleField = doc.createElement('label');

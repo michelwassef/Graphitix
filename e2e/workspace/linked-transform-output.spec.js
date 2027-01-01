@@ -1,3 +1,4 @@
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {openComponentFromWelcome,waitForDocumentOpenComplete}=require('../helpers/workspaceDriver');
@@ -5,7 +6,7 @@ const {buildWorkspaceArchive,openWorkspaceArchiveBuffer}=require('../helpers/arc
 const {waitForOwnerReady}=require('../../test-support/readiness');
 const {getComponentByType}=require('../../test-support/componentCatalog');
 for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
- test(type+' linked transformation output and lifecycle',async({page},testInfo)=>{
+ test(type+' linked transformation output and lifecycle',async({page,browser,baseURL},testInfo)=>{
   test.setTimeout(120000);
   const errors=[];
   page.on('dialog',async d=>{errors.push(d.message());await d.dismiss();});
@@ -18,7 +19,10 @@ for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
   const ready=id=>waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
   const source=await owner();await ready(source);
   const toolbar=()=>page.locator('#'+component.pageId+':not([hidden]) .workspace-toolbar');
-  const showData=()=>toolbar().getByRole('tab',{name:'Data',exact:true}).click();
+  const showData=async()=>{
+      await toolbar().getByRole('tab',{name:'Data',exact:true}).click();
+      await toolbar().getByRole('button', { name: 'Transform', exact: true }).click();
+    };
   const snap=()=>page.evaluate(type=>{
     const tab=Main.session.getActiveTab(),table=Shared.hot.getOwnedTable(tab),manager=table['__'+type+'DataViewsManager'];
     return {id:tab.id,dataset:tab.datasetId,binding:tab.dataBindings?.[0]||null,readOnly:table.__dataViewsReadOnly,
@@ -54,19 +58,27 @@ for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
     : type==='hist' && derived.views.length===2
       ? [derived.binding.computed.title, 'Frequency table']
       : [derived.binding.computed.title]);
-  if(type==='heatmap'){
-    const publication=await page.evaluate(()=>{
-      const tab=Main.session.getActiveTab(),table=Shared.hot.getOwnedTable(tab);
-      const manager=Shared.hot.getAttachedDataViewsManager(table);
-      const owner=Components.heatmap.__testHooks.getSession(tab.id);
-      const graph=manager.serialize({includeData:true});
-      const result=graph.views.find(v=>v.transformSpec?.type==='heatmapCorrelationMatrix');
-      const saved=tab.payload.dataViews?.views.find(v=>v.transformSpec?.type==='heatmapCorrelationMatrix');
-      return {type:tab.payload.stats?.type,reportMatches:JSON.stringify(tab.payload.config.statsPanelModel)===JSON.stringify(owner.results.statsPanelModel),
-        resultMatches:JSON.stringify(result)===JSON.stringify(saved)};
-    });
-    expect(publication).toEqual({type:'correlation',reportMatches:true,resultMatches:true});
-  }
+  const heatmapResults = p => p.evaluate(() => {
+    const tab=Main.session.getActiveTab(), table=Shared.hot.getOwnedTable(tab);
+    const manager=Shared.hot.getAttachedDataViewsManager(table);
+    const owner=Components.heatmap.__testHooks.getSession(tab.id);
+    const isCorrelation=view => view.transformSpec?.type==='heatmapCorrelationMatrix';
+    const result=manager.serialize({includeData:true}).views.find(isCorrelation);
+    const published=tab.payload.dataViews?.views.find(isCorrelation);
+    return {result,published,stats:tab.payload.stats,report:tab.payload.config.statsPanelModel,
+      ownerReport:owner.results.statsPanelModel};
+  });
+  const checkedHeatmap = async p => {
+    const {result,published,stats,report,ownerReport}=await heatmapResults(p);
+    expect(stats?.type).toBe('correlation');
+    expect(result?.title).toBe('Correlation matrix (columns)');
+    expect(published).toEqual(result);
+    expect(report).toBeTruthy();
+    expect(report).toEqual(ownerReport);
+    expect(stats.statsPanelModel).toEqual(report);
+    return {matrix:result.data,stats,report};
+  };
+  const originalHeatmap=type==='heatmap' ? await checkedHeatmap(page) : null;
   const raw=before.views.find(view=>view.id==='raw').data;
   const out=derived.views.find(view=>view.id==='raw').data;
   const opts=derived.binding.computed.stages[0].transformOptions;
@@ -84,6 +96,45 @@ for(const type of ['box','scatter','line','pca','heatmap','hist','surface']){
   expect(await page.evaluate(()=>Shared.undoManager.redo())).not.toBe(false);
   await expect.poll(owner).toBe(target);await ready(target);
   expect((await snap()).views).toEqual(derived.views);
+  if(type==='heatmap'){
+    await openComponentFromWelcome(page,component,{loadExample:true});
+    const peer=await owner();
+    await ready(peer);
+    const peerBefore=await checkedHeatmap(page);
+    await clickWorkspaceTab(page,source,{noWaitAfter:true});
+    await ready(source);
+    await page.evaluate(() => Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,1,100,'edit'));
+    await expect.poll(async () => (await snap()).views.find(v=>v.id==='raw').data[1][1]).toBe(100);
+    await clickWorkspaceTab(page,target,{noWaitAfter:true});
+    await ready(target);
+    expect((await snap()).views.find(v=>v.id==='raw').data[1][1]).toBe(2);
+    const updated=await checkedHeatmap(page);
+    expect(updated.matrix).not.toEqual(originalHeatmap.matrix);
+    expect(updated.matrix[0]).toEqual(originalHeatmap.matrix[0]);
+    await clickWorkspaceTab(page,peer,{noWaitAfter:true});
+    await ready(peer);
+    expect(await checkedHeatmap(page)).toEqual(peerBefore);
+    await clickWorkspaceTab(page,target,{noWaitAfter:true});
+    await ready(target);
+    expect(await checkedHeatmap(page)).toEqual(updated);
+    const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
+    const context=await browser.newContext({baseURL});
+    try{
+      const reopened=await context.newPage();
+      await installLocalCdnOverrides(reopened);
+      await reopened.goto('/index.html');
+      await openWorkspaceArchiveBuffer(reopened,Buffer.from(archive.base64,'base64'),{reload:false,componentType:type});
+      await waitForDocumentOpenComplete(reopened);
+      const restored=await reopened.evaluate(() => Main.session.workspaceState.tabs.find(tab=>tab.dataBindings?.[0]?.computed)?.id);
+      expect(restored).toBeTruthy();
+      if(await reopened.evaluate(() => Main.session.getActiveTab().id)!==restored){
+        await clickWorkspaceTab(reopened,restored,{noWaitAfter:true});
+      }
+      await waitForOwnerReady(reopened,{type,expectedTabId:restored,requireIdle:true,requirePublished:true});
+      expect(await checkedHeatmap(reopened)).toEqual(updated);
+      await reopened.screenshot({path:testInfo.outputPath('heatmap-linked-reopened.png')});
+    }finally{await context.close();}
+  }
  });
 }
 
@@ -130,7 +181,7 @@ test('Surface axis titles are presentation state, not source headers', async ({p
   await ready(b);
   expect(b).not.toBe(a);
   expect((await snapshot(page)).labels.axisOverrides.y).toBeUndefined();
-  await page.locator('.workspace-tab[data-tab-id="'+a+'"]').click();
+  await clickWorkspaceTab(page, a);
   await ready(a);
   expect(await snapshot(page)).toEqual(after);
   const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
@@ -143,7 +194,7 @@ test('Surface axis titles are presentation state, not source headers', async ({p
     await waitForDocumentOpenComplete(reopened);
     const restored=await reopened.evaluate(()=>Main.session.workspaceState.tabs.find(tab=>tab.payload?.config?.labels?.axisOverrides?.y==='Independent response title')?.id);
     expect(restored).toBeTruthy();
-    await reopened.locator('.workspace-tab[data-tab-id="'+restored+'"]').click();
+    await clickWorkspaceTab(reopened, restored);
     await waitForOwnerReady(reopened,{type:'surface',expectedTabId:restored,requireIdle:true});
     await expect(title(reopened)).toHaveText(custom);
     expect(await snapshot(reopened)).toEqual(after);
@@ -173,7 +224,7 @@ for(const type of ['hist','surface']){
         readOnly:table.__dataViewsReadOnly===true,config:type==='surface'?{axisMap:payload.config.axisMap,labels:payload.config.labels}:{frequency:payload.config.frequency},
         views:manager.getViews().map(view=>({id:view.id,title:view.title,data:view.data}))};
     },type);
-    const switchTo=async id=>{await page.locator('.workspace-tab[data-tab-id="'+id+'"]').click();await ready(id);};
+    const switchTo=async id=>{await clickWorkspaceTab(page, id);await ready(id);};
     if(type==='surface'){
       // Reassign existing physical columns without moving source cells.
       await root.locator('#surfaceXAxis').selectOption('1');
@@ -183,7 +234,7 @@ for(const type of ['hist','surface']){
       expect((await snapshot(page)).config.axisMap).toEqual({x:1,y:0,z:2});
     }
     const before=await snapshot(page);
-    await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click({button:'right'});
+    await clickWorkspaceTab(page, source, {button:'right'});
     await page.locator('#tabContextCreateLinked').click();
     await page.locator('[data-linked-type="'+type+'"]').click();
     await expect.poll(owner,{timeout:30000}).not.toBe(source);
@@ -213,6 +264,7 @@ for(const type of ['hist','surface']){
     expect((await snapshot(page)).config).toEqual(before.config);
     const toolbar=root.locator('.workspace-toolbar');
     await toolbar.getByRole('tab',{name:'Data',exact:true}).click();
+    await toolbar.getByRole('button', { name: 'Transform', exact: true }).click();
     await toolbar.getByRole('combobox',{name:'Transformation output'}).selectOption('linked');
     await toolbar.getByRole('button',{name:'Log10',exact:true}).click();
     await expect.poll(owner,{timeout:30000}).not.toBe(source);
@@ -280,7 +332,7 @@ for(const type of ['hist','surface']){
       });
       for(let i=0;i<restored.length;i++){
         const tab=restored[i];
-        await reopened.locator('.workspace-tab[data-tab-id="'+tab.id+'"]').click();
+        await clickWorkspaceTab(reopened, tab.id);
         await waitForOwnerReady(reopened,{type,expectedTabId:tab.id,requireIdle:true,requirePublished:true});
         const current=await snapshot(reopened);
         expect(current.config).toEqual(snapshots[i].config);
@@ -291,7 +343,7 @@ for(const type of ['hist','surface']){
         expect(viewsForComparison(current)).toEqual(viewsForComparison(snapshots[i]));
       }
     }finally{await fresh.close();}
-    await page.locator('.workspace-tab[data-tab-id="'+derived+'"]').click({button:'right'});
+    await clickWorkspaceTab(page, derived, {button:'right'});
     await page.locator('#tabContextUnlink').click();
     await ready(derived);
     const detached=await snapshot(page);

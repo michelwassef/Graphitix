@@ -7,7 +7,7 @@ const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../he
 const { buildWorkspaceArchive, openWorkspaceArchive, parseWorkspaceArchive } = require('../helpers/archiveDriver');
 const { getComponentByType } = require('../../test-support/componentCatalog');
 const { waitForOwnerReady } = require('../../test-support/readiness');
-const { selectReplicateMode, clickExampleButton, activateToolbarSection } = require('../helpers/uiDriver');
+const { clickWorkspaceTab, workspaceTabTarget, selectReplicateMode, clickExampleButton, activateToolbarSection } = require('../helpers/uiDriver');
 const { legendEntriesControls } = require('../helpers/graphPresentationToolbar');
 const { clearRecoverySnapshot, reloadAndAcceptRecovery } = require('../helpers/recoveryDriver');
 const pageErrors = new WeakMap();
@@ -41,7 +41,7 @@ test('Prism linked observation rows support typing, paste, insertion, deletion, 
     .filter(tab => !tab.isWelcome && tab.datasetId && tab.prismBinding).length), { timeout: 60_000 }).toBe(2);
   const ids = await page.evaluate(() => Object.fromEntries(window.Main.session.workspaceState.tabs
     .filter(tab => !tab.isWelcome).map(tab => [tab.type, tab.id])));
-  await page.locator(`.workspace-tab[data-tab-id="${ids.line}"]`).click();
+  await clickWorkspaceTab(page, ids.line);
   await waitForOwnerReady(page, { type: 'line', expectedTabId: ids.line, requireIdle: true });
   const readYTitlePosition = () => page.evaluate(id => window.Main.session.workspaceState.tabs
     .find(tab => tab.id === id).payload.config.labelPositions?.yLabel ?? null, ids.line);
@@ -89,7 +89,7 @@ test('Prism linked observation rows support typing, paste, insertion, deletion, 
     Math.max(...nodes.map(node => JSON.parse(node.getAttribute('data-line-point-interaction')).point.x))))
     .toBe(7);
   await page.screenshot({ path: testInfo.outputPath('line-added-observations.png'), fullPage: true });
-  await page.locator(`.workspace-tab[data-tab-id="${ids.box}"]`).click();
+  await clickWorkspaceTab(page, ids.box);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: ids.box, requireIdle: true });
   expect(await page.evaluate(id => Shared.hot.__tabTablePools.box.byTab[id].instance.getSourceData()
     .slice(6, 8).map(row => row.slice(0, 3).map(Number)), ids.box)).toEqual([[6.2, 3.2, 8.1], [4.4, 4.8, 9]]);
@@ -134,16 +134,16 @@ test('Prism graphs from one native table share edits without sharing graph setti
   const strip = initial.find(tab => tab.graphId === '137B3B1E-0F05-42B0-B05D-117143ACBD7A');
   expect(box?.graphType).toBe('box');
   expect(strip?.graphType).toBe('strip');
-  await page.locator('.workspace-tab[data-tab-id="'+box.id+'"]').click();
+  await clickWorkspaceTab(page, box.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: box.id, requireIdle: true });
   await page.selectOption('#boxGraphType', 'bar');
   await expect(page.locator('#boxGraphType')).toHaveValue('bar');
   await page.evaluate(id => Shared.hot.__tabTablePools.box.byTab[id].instance.setDataAtCell(1, 0, 12, 'edit'), box.id);
-  await page.locator('.workspace-tab[data-tab-id="'+strip.id+'"]').click();
+  await clickWorkspaceTab(page, strip.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: strip.id, requireIdle: true });
   await expect(page.locator('#boxGraphType')).toHaveValue('strip');
   expect(await page.evaluate(id => Shared.hot.__tabTablePools.box.byTab[id].instance.getSourceData()[1][0], strip.id)).toBe(12);
-  await page.locator('.workspace-tab[data-tab-id="'+box.id+'"]').click();
+  await clickWorkspaceTab(page, box.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: box.id, requireIdle: true });
   await expect(page.locator('#boxGraphType')).toHaveValue('bar');
 });
@@ -160,7 +160,7 @@ test('Prism Column source links Box and implicit-X Line through edits and reopen
   const ids = await page.evaluate(() => Object.fromEntries(window.Main.session.workspaceState.tabs
     .filter(tab => !tab.isWelcome).map(tab => [tab.type, tab.id])));
   for (const type of ['line', 'box']) {
-    await page.locator(`.workspace-tab[data-tab-id="${ids[type]}"]`).click();
+    await clickWorkspaceTab(page, ids[type]);
     await waitForOwnerReady(page, { type, expectedTabId: ids[type], requireIdle: true });
     await expect(page.locator(type === 'line' ? '#linePlot svg' : '#boxPlot svg')).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`prism-${type}.png`), fullPage: true });
@@ -172,7 +172,7 @@ test('Prism Column source links Box and implicit-X Line through edits and reopen
   await page.evaluate(id => {
     Shared.hot.__tabTablePools.box.byTab[id].instance.setDataAtCell(1, 0, 9, 'edit');
   }, ids.box);
-  await page.locator(`.workspace-tab[data-tab-id="${ids.line}"]`).click();
+  await clickWorkspaceTab(page, ids.line);
   await waitForOwnerReady(page, { type: 'line', expectedTabId: ids.line, requireIdle: true });
   expect(await page.evaluate(id => Shared.hot.__tabTablePools.line.byTab[id].instance.getSourceData()[1].slice(0, 4), ids.line))
     .toEqual(['', 9, '2.3', '4.2']);
@@ -199,10 +199,10 @@ test('PZFX linked Box and Line preserve source edits in both views and archive',
     .filter(tab => !tab.isWelcome && tab.datasetId && tab.prismBinding).length), { timeout: 60_000 }).toBe(2);
   const ids = await page.evaluate(() => Object.fromEntries(window.Main.session.workspaceState.tabs
     .filter(tab => !tab.isWelcome).map(tab => [tab.type, tab.id])));
-  await page.locator(`.workspace-tab[data-tab-id="${ids.box}"]`).click();
+  await clickWorkspaceTab(page, ids.box);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: ids.box, requireIdle: true });
   await page.evaluate(id => Shared.hot.__tabTablePools.box.byTab[id].instance.setDataAtCell(1, 0, 9, 'edit'), ids.box);
-  await page.locator(`.workspace-tab[data-tab-id="${ids.line}"]`).click();
+  await clickWorkspaceTab(page, ids.line);
   await waitForOwnerReady(page, { type: 'line', expectedTabId: ids.line, requireIdle: true });
   expect(await page.evaluate(id => Shared.hot.__tabTablePools.line.byTab[id].instance.getSourceData()[1][1], ids.line)).toBe(9);
   const candidate = await page.evaluate(async encoded => {
@@ -338,7 +338,7 @@ async function active(page) {
 }
 
 async function link(page, sourceId, type) {
-  await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click({ button: 'right' });
+  await clickWorkspaceTab(page, sourceId, { button: 'right' });
   await page.locator('#tabContextCreateLinked').click();
   const {type:sourceType,format} = await page.evaluate(id => {
     const tab = window.Main.session.workspaceState.tabs.find(tab => tab.id === id);
@@ -403,7 +403,7 @@ for (const type of ['box', 'line', 'scatter']) {
       return {source:record.cells[1][1],payload:owner.payload.data[1][1],editor:grid.getSourceData()[1][1],
         raw:Shared.hot.getAttachedDataViewsManager(grid).getView('raw').data[1][1]};
     })).toEqual({source:123.5,payload:123.5,editor:123.5,raw:123.5});
-    await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+    await clickWorkspaceTab(page, source.id);
     await waitForOwnerReady(page,{type,expectedTabId:source.id,requireIdle:true});
     expect(await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSourceData()[1][1])).toBe(123.5);
     expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
@@ -485,7 +485,7 @@ for (const type of ['box', 'line', 'scatter']) {
       if(action==='replace') expect(accepted.value).toBe(123.5);
       await ready();
     }
-    await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+    await clickWorkspaceTab(page, source.id);
     await waitForOwnerReady(page,{type,expectedTabId:source.id,requireIdle:true});
     expect(await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSourceData()[1][1])).toBe(123.5);
   });
@@ -560,7 +560,7 @@ for (const {type,grouped=false,automatic=false,densityPeer=false} of [{type:'box
     }
     expect(receipt.calls).not.toContain(source.id);
     await ready(target);
-    await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+    await clickWorkspaceTab(page, source.id);
     await ready(source);
     expect(await page.evaluate(({row,col,value})=>{
       const tab=Main.session.getActiveTab(),grid=Shared.hot.getOwnedTable(tab);
@@ -616,7 +616,7 @@ for (const {type,grouped=false,automatic=false,densityPeer=false} of [{type:'box
       expect(expected).toMatchObject({data:receipt.value+1,grid:receipt.value+1});
       if(grouped) expect(expected.grouped.groups).toEqual(['Renamed A','B']);
       else expect(expected).toMatchObject({palette:'grayscale',legend:false});
-      await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+      await clickWorkspaceTab(page, target.id);
       await ready(target);
       const peerExpected={...transition.peer,data:receipt.value+1,grid:receipt.value+1};
       expect(await readEndpoint()).toEqual(peerExpected);
@@ -655,14 +655,11 @@ test('linked group colors are distinct, preserve selection and restore from arch
       selected: tab.getAttribute('aria-selected')
     })));
 
-  for (const owner of [a, a2]) {
-    await expect(tabButton(owner.id)).toHaveAttribute('data-link-group-color', 'sage');
-    await expect(tabButton(owner.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
-  }
-  for (const owner of [b, b2]) {
-    await expect(tabButton(owner.id)).toHaveAttribute('data-link-group-color', 'blue');
-  }
-  await expect(tabButton(b.id)).toHaveCSS('background-color', 'rgb(224, 234, 247)');
+  const groups = page.locator('#workspaceTabsList .is-data-linked');
+  await expect(groups).toHaveCount(2);
+  await expect(tabButton(a2.id)).toHaveAttribute('data-link-group-color', 'sage');
+  await expect(tabButton(a2.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
+  await expect(tabButton(b2.id)).toHaveAttribute('data-link-group-color', 'blue');
   await expect(tabButton(b2.id)).toHaveAttribute('aria-selected', 'true');
   await expect(tabButton(a2.id)).toHaveCSS('border-right-color', 'rgb(81, 153, 125)');
   await expect(tabButton(a2.id)).toHaveCSS('border-right-width', '2px');
@@ -676,22 +673,64 @@ test('linked group colors are distinct, preserve selection and restore from arch
   expect(activeColors.group).toBe('#658dbe');
   expect(activeColors.selection).toBe('rgb(11, 110, 105)');
 
-  await tabButton(a.id).hover();
-  await expect.poll(() => tabButton(a.id).evaluate(button => getComputedStyle(button).backgroundColor))
+  await tabButton(a2.id).hover();
+  await expect.poll(() => tabButton(a2.id).evaluate(button => getComputedStyle(button).backgroundColor))
     .not.toBe('rgb(222, 238, 230)');
-  await expect(tabButton(a.id)).toHaveCSS('background-image', 'linear-gradient(to top, rgb(81, 153, 125) 3px, rgba(0, 0, 0, 0) 3px)');
+  await expect(tabButton(a2.id)).toHaveCSS('background-image', 'linear-gradient(to top, rgb(81, 153, 125) 3px, rgba(0, 0, 0, 0) 3px)');
   await page.mouse.move(10, 10);
-  await expect(tabButton(a.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
+  await expect(tabButton(a2.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
+  const menu = page.locator('#workspaceLinkedMenu');
+  const members = menu.getByRole('menuitemradio');
+  await tabButton(b2.id).click();
+  await expect(members).toHaveCount(2);
+  await expect(members.first()).toContainText(b2.title);
+  await expect(members.last()).toContainText(b.title);
+  await members.last().hover();
+  await expect(page.locator('.linked-menu__side img')).toBeVisible();
+  await page.screenshot({path: testInfo.outputPath('linked-list.png')});
+  await members.last().click();
+  await waitForOwnerReady(page, { type: 'line', expectedTabId: b.id });
+  await expect(menu).toBeHidden();
+  await tabButton(a2.id).hover();
+  await expect(menu.locator('img')).toHaveCount(2);
+  await page.screenshot({path: testInfo.outputPath('linked-cards.png')});
+  const desktop = page.viewportSize();
+  await page.setViewportSize({width: 480, height: 320});
+  await expect(menu).toBeHidden();
+  await tabButton(a2.id).hover();
+  await expect(menu).toBeVisible();
+  expect(await menu.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await members.last().scrollIntoViewIfNeeded();
+  await page.screenshot({path: testInfo.outputPath('linked-scroll.png')});
+  await members.first().locator('img').click();
+  await waitForOwnerReady(page, { type: 'box', expectedTabId: a2.id });
+  await tabButton(b.id).click();
+  await members.last().hover();
+  const side = page.locator('.linked-menu__side');
+  await expect(side).toBeVisible();
+  const bounds = await side.boundingBox();
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual((await menu.boundingBox()).x);
+  await page.screenshot({path: testInfo.outputPath('linked-narrow.png')});
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(tabButton(a2.id)).toHaveAttribute('aria-selected', 'true');
+  await page.setViewportSize(desktop);
+  await tabButton(b.id).press('Enter');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  await waitForOwnerReady(page, { type: 'line', expectedTabId: b2.id });
+  await page.mouse.move(10, 10);
   // A real keyboard reorder moves the whole linked block, not its active owner.
   await tabButton(b2.id).press('Control+Shift+ArrowLeft');
-  await expect(tabButton(b.id)).toHaveAttribute('data-link-group-color', 'sage');
-  await expect(tabButton(a.id)).toHaveAttribute('data-link-group-color', 'blue');
+  await expect(tabButton(b2.id)).toHaveAttribute('data-link-group-color', 'sage');
+  await expect(tabButton(a2.id)).toHaveAttribute('data-link-group-color', 'blue');
   await expect(tabButton(b2.id)).toHaveAttribute('aria-selected', 'true');
   await tabButton(b2.id).press('Control+Shift+ArrowRight');
-  await expect(tabButton(a.id)).toHaveAttribute('data-link-group-color', 'sage');
-  await expect(tabButton(b.id)).toHaveAttribute('data-link-group-color', 'blue');
+  await expect(tabButton(a2.id)).toHaveAttribute('data-link-group-color', 'sage');
+  await expect(tabButton(b2.id)).toHaveAttribute('data-link-group-color', 'blue');
   await expect(tabButton(b2.id)).toHaveAttribute('aria-selected', 'true');
-  await expect(tabButton(a.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
+  await expect(tabButton(a2.id)).toHaveCSS('background-color', 'rgb(222, 238, 230)');
   const before = await groupColors();
   const appearance = page.locator('#linePage:not([hidden]) [data-color-appearance-select="1"]');
   await appearance.selectOption('dark');
@@ -705,17 +744,26 @@ test('linked group colors are distinct, preserve selection and restore from arch
   // Runtime tab IDs are allocated afresh on archive load. The visible order,
   // membership and selection must be identical, not the ephemeral IDs.
   const [restoredA, restoredA2, restoredB, restoredB2] =
-    await page.locator('#workspaceTabsList .workspace-tab.is-data-linked')
-      .evaluateAll(tabs => tabs.map(tab => tab.dataset.tabId));
+    await page.evaluate(() => Main.session.workspaceState.tabs.filter(tab => tab.linkGroupId).map(tab => tab.id));
   await waitForOwnerReady(page, { type: 'line', expectedTabId: restoredB2, requireIdle: true });
   await expect.poll(groupColors).toEqual(before);
   await expect(tabButton(restoredB2)).toHaveAttribute('aria-selected', 'true');
 
+  await clickWorkspaceTab(page, restoredA, { button: 'right' });
+  await page.locator('#tabContextRename').click();
+  const rename = page.getByRole('textbox', { name: 'Rename workspace tab' });
+  await expect(rename).toHaveValue(a.title);
+  await rename.fill('Renamed original');
+  await rename.press('Enter');
+  await expect(tabButton(restoredB2)).toHaveAttribute('aria-selected', 'true');
+  await tabButton(restoredA2).click();
+  await expect(members.last()).toContainText('Renamed original');
+  await page.keyboard.press('Escape');
   await tabButton(restoredA2).click({ button: 'right' });
   await page.locator('#tabContextUnlink').click();
   await expect(tabButton(restoredA)).not.toHaveAttribute('data-link-group-color', /.+/);
   await expect(tabButton(restoredA2)).not.toHaveAttribute('data-link-group-color', /.+/);
-  await expect(tabButton(restoredB)).toHaveAttribute('data-link-group-color', 'sage');
+  await expect(tabButton(restoredB)).toHaveCount(0);
   await expect(tabButton(restoredB2)).toHaveAttribute('data-link-group-color', 'sage');
 });
 
@@ -748,7 +796,7 @@ for (const type of ['box', 'heatmap', 'pca', 'scatter', 'line']) {
     });
     expect(edit.undone, JSON.stringify(edit.history)).toBe(edit.previous);
     expect(edit.history.labels.filter(label => /heatmapCluster/.test(label))).toEqual([]);
-    await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+    await clickWorkspaceTab(page, source.id);
     await waitForOwnerReady(page, { type, expectedTabId: source.id });
     expect(await page.evaluate(({ row, col }) => {
       const tab = window.Main.session.getActiveTab();
@@ -763,13 +811,13 @@ test('Box to Heatmap links propagate raw edits and retain destination names', as
   const source = await active(page);
   const target = await link(page, source.id, 'heatmap');
   expect(target.title).toBe('Heatmap & Clustering');
-  await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+  await clickWorkspaceTab(page, source.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: source.id });
   await page.evaluate(() => {
     const tab = window.Main.session.getActiveTab();
     Shared.hot.__tabTablePools.box.byTab[tab.id].instance.setDataAtCell(1, 1, 77, 'edit');
   });
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page, { type: 'heatmap', expectedTabId: target.id });
   expect(await page.evaluate(() => window.Main.session.getActiveTab().payload.data[1][1])).toBe(77);
 });
@@ -780,7 +828,7 @@ test('ordinary grouped dimension growth preserves independent peer masks and res
   const source=await active(page);
   const ready=tab=>waitForOwnerReady(page,{type:tab.type,expectedTabId:tab.id,requireIdle:true,requirePublished:true});
   const activate=async tab=>{
-    await page.locator(`.workspace-tab[data-tab-id="${tab.id}"]`).click();
+    await clickWorkspaceTab(page, tab.id);
     await ready(tab);
   };
   await selectReplicateMode(page,'box','grouped');
@@ -919,7 +967,7 @@ test('ordinary grouped median Heatmap preserves source-owner exclusions, result 
   await page.evaluate(mask=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).applyExclusions(mask,{silent:false}),resultMask);
   expect((await snapshot()).targetMask).toEqual(resultMask);
   expect((await snapshot()).sourceMask).toEqual(mask);
-  await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+  await clickWorkspaceTab(page, source.id);
   await waitForOwnerReady(page,{type:'box',expectedTabId:source.id,requireIdle:true});
   await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(2,0,9,'edit'));
   expect((await snapshot()).result).toEqual([['','A','B'],['Early',7,5],['Late',null,200]]);
@@ -975,7 +1023,7 @@ test('ordinary grouped median Heatmap preserves source-owner exclusions, result 
   expect(inserted.result).toEqual([['','Group 1','A','B'],['Early',null,7,6],['Late',null,20,300]]);
   expect(inserted.targetMask).toEqual({rows:[],cols:[],cells:[[1,3]]});
   expect(inserted.proof.resultAxes.columns.slice(1)).toEqual(updated.proof.resultAxes.columns);
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:target.id,requireIdle:true});
   const readGrid=()=>page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSourceData()
     .slice(0,3).map(row=>row.slice(0,Main.session.getActiveTab().payload.data[0].length)));
@@ -994,7 +1042,7 @@ test('ordinary grouped median Heatmap preserves source-owner exclusions, result 
   expect(final.targetMask).toEqual(updated.targetMask);
   // Changing role dimensions is a source transaction, even if the physical
   // column axis is unchanged. Ambiguous split/merged result roles retire.
-  await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+  await clickWorkspaceTab(page, source.id);
   await waitForOwnerReady(page,{type:'box',expectedTabId:source.id,requireIdle:true});
   await activateToolbarSection(page,'box','Data');
   const dimension=page.locator('#boxGroupedReplicates');
@@ -1022,7 +1070,7 @@ test('ordinary grouped median Heatmap preserves source-owner exclusions, result 
   expect(repartitioned.result).toEqual([['','Group 1','Group 2','Group 3','Group 4'],['Week 1',7,20,6,300]]);
   expect(repartitioned.targetMask).toEqual({rows:[],cols:[],cells:[]});
   await expect(dimension).toHaveValue('1');
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:target.id,requireIdle:true});
   expect(await page.evaluate(()=>Main.session.getActiveTab().payload.data)).toEqual(repartitioned.result);
   expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
@@ -1062,7 +1110,7 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
       cellWidth:cell.width.baseVal.value,cellHeight:cell.height.baseVal.value};
   });
   const activate=async id=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await waitForOwnerReady(page,{type:'heatmap',expectedTabId:id,requireIdle:true,requirePublished:true});
   };
   const create=async(first,rows,cols)=>{
@@ -1079,16 +1127,19 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
     await waitForOwnerReady(page,{type:'heatmap',expectedTabId:id,requireIdle:true,requirePublished:true});
     return id;
   };
-  const check=async(extent,rows,cols)=>{
-    const size=extent===null?60:extent*4/3/Math.max(rows,cols);
-    await expect.poll(geometry).toEqual({extent,width:cols*size,height:rows*size,cellWidth:size,cellHeight:size});
+  const check=async(extent,rows,cols,ratio=cols/rows)=>{
+    const side=extent===null?60*Math.max(rows,cols):extent*4/3;
+    const width=side*Math.min(1,ratio),height=side/Math.max(1,ratio);
+    // SVGAnimatedLength exposes single-precision coordinates.
+    await expect.poll(geometry).toEqual({extent,width:Math.fround(width),height:Math.fround(height),
+      cellWidth:Math.fround(width/cols),cellHeight:Math.fround(height/rows)});
     await expect(activeExtent()).toHaveValue(extent===null?'':String(extent));
     if(extent!==null){
-      await expect.poll(()=>page.locator('#heatmapPage:not([hidden]) #heatmapSvg').evaluate(svg=>{
+      await expect.poll(()=>page.locator('#heatmapPage:not([hidden]) #heatmapSvg').evaluate((svg,expected)=>{
         const cell=svg.querySelector('[data-heatmap-value-cell="1"]');
         const {width,height}=cell.getBoundingClientRect();
-        return width>0&&height>0?Math.abs(width/height-1):Infinity;
-      })).toBeLessThan(0.001);
+        return width>0&&height>0?Math.abs(width/height-expected):Infinity;
+      },ratio*rows/cols)).toBeLessThan(0.001);
       const exported=await page.evaluate(()=>{
         const svg=Components.heatmap.getExportSvg();
         const projection=Shared.exportProjection.resolve(svg,{componentName:'heatmap'});
@@ -1109,25 +1160,30 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
         sx:Math.hypot(m.a,m.b),sy:Math.hypot(m.c,m.d)};
     });
   });
-  const setExtent=async value=>{
+  const setExtent=async(value,mode)=>{
+    await page.locator('#heatmapPage:not([hidden]) [data-heatmap-value-cell="1"]').first().click({position:{x:2,y:2}});
+    if(mode) await page.locator('#heatmapPage:not([hidden]) #heatmapProportions').selectOption(mode);
     await activeExtent().fill(value);
     await activeExtent().press('Tab');
     await waitForOwnerReady(page,{type:'heatmap',expectedTabId:(await active(page)).id,requireIdle:true,requirePublished:true});
   };
   const a=await create(true,3,4);
   await check(null,3,4);
+  const matrix=page.locator('#heatmapPage:not([hidden]) [data-heatmap-cell-hit-layer]');
+  const initial=await matrix.boundingBox();
+  const originalRatio=initial.width/initial.height;
   await setExtent('216');
-  await check(216,3,4);
+  await check(216,3,4,originalRatio);
   expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
   await check(null,3,4);
   expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
-  await check(216,3,4);
+  await check(216,3,4,originalRatio);
   const b=await create(false,5,4);
   await check(null,5,4);
-  await setExtent('225');
+  await setExtent('225','cells');
   await check(225,5,4);
   await activate(a);
-  await check(216,3,4);
+  await check(216,3,4,originalRatio);
   const beforeResize=await physicalText();
   expect(beforeResize).toHaveLength(7);
   for(const label of beforeResize){
@@ -1135,7 +1191,7 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
     expect(label.sy).toBeCloseTo(1,6);
   }
   await page.setViewportSize({width:1100,height:850});
-  await check(216,3,4);
+  await check(216,3,4,originalRatio);
   const afterResize=await physicalText();
   expect(afterResize.map(({text,size})=>({text,size}))).toEqual(beforeResize.map(({text,size})=>({text,size})));
   for(const label of afterResize){
@@ -1146,7 +1202,8 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
   await activate(b);
   await check(225,5,4);
   await setExtent('');
-  await check(null,5,4);
+  await expect(activeExtent()).toHaveValue('');
+  await expect.poll(async()=>{const box=await matrix.boundingBox();return box.width/box.height;}).toBeCloseTo(4/5,3);
   expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
   await check(225,5,4);
   const archive=await buildWorkspaceArchive(page);
@@ -1155,7 +1212,7 @@ test('ordinary Heatmap matrix extent survives independent owners, history and ar
   const ids=await page.evaluate(()=>Main.session.workspaceState.tabs.filter(t=>t.type==='heatmap').map(t=>({id:t.id,extent:t.payload.config.matrixExtentPt})));
   expect(ids.map(t=>t.extent)).toEqual([216,225]);
   await activate(ids[0].id);
-  await check(216,3,4);
+  await check(216,3,4,originalRatio);
   expect((await physicalText()).map(({text,size})=>({text,size}))).toEqual(beforeResize.map(({text,size})=>({text,size})));
   await activate(ids[1].id);
   await check(225,5,4);
@@ -1166,7 +1223,7 @@ test('ordinary Heatmap appearance owns label bands, matrix decorations and color
   await page.setViewportSize({width:1600,height:1000});
   const control=id=>page.locator(`#heatmapPage:not([hidden]) #${id}`);
   const ready=async()=>waitForOwnerReady(page,{type:'heatmap',expectedTabId:(await active(page)).id,requireIdle:true,requirePublished:true});
-  const activate=async id=>{await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();await ready();};
+  const activate=async id=>{await clickWorkspaceTab(page, id);await ready();};
   const create=async(first,offset)=>{
     await openComponentFromWelcome(page,getComponentByType('heatmap'),{first});
     await control('heatmapView').selectOption('values');
@@ -1179,6 +1236,8 @@ test('ordinary Heatmap appearance owns label bands, matrix decorations and color
     await ready();
     return (await active(page)).id;
   };
+  const toolbar=page.locator('#heatmapPage:not([hidden]) .workspace-toolbar');
+  const matrix=page.locator('#heatmapPage:not([hidden]) [data-heatmap-value-cell="1"]').first();
   const number=async(id,value)=>{await control(id).fill(value);await control(id).press('Tab');await ready();};
   const scene=()=>page.evaluate(()=>{
     const tab=Main.session.getActiveTab(),svg=Components.heatmap.getExportSvg();
@@ -1194,15 +1253,46 @@ test('ordinary Heatmap appearance owns label bands, matrix decorations and color
       border:svg.querySelector('[data-heatmap-matrix-border="1"]')?rect(svg.querySelector('[data-heatmap-matrix-border="1"]')):null};
   });
   const a=await create(true,0);
+  await matrix.click({position:{x:2,y:2}});
+  const proportions=control('heatmapProportions');
+  const ratio=async()=>{
+    const bounds=await control('heatmapSvg').locator('[data-heatmap-cell-hit-layer]').boundingBox();
+    return bounds.width/bounds.height;
+  };
+  const shape=async mode=>{await proportions.selectOption(mode);await ready();};
+  await expect(proportions).toHaveValue('preserve');
+  const initialRatio=await ratio();
+  await number('heatmapMatrixExtent','216');
+  expect(await ratio()).toBeCloseTo(initialRatio,3);
+  await shape('matrix');
+  expect(await ratio()).toBeCloseTo(1,3);
+  await shape('cells');
+  expect(await ratio()).toBeCloseTo(1.5,3);
+  await shape('preserve');
+  expect(await ratio()).toBeCloseTo(initialRatio,3);
+  await number('heatmapMatrixExtent','');
+  await shape('matrix');
+  expect(await ratio()).toBeCloseTo(1,3);
+  await shape('cells');
+  expect(await ratio()).toBeCloseTo(1.5,3);
   await number('heatmapMatrixExtent','216');
   const original=await scene();
   expect(original.appearance).toBeNull();
   await control('heatmapRowLabelSide').selectOption('left');await ready();
   await control('heatmapColumnLabelSide').selectOption('bottom');await ready();
   await control('heatmapColumnLabelRotation').selectOption('horizontal');await ready();
+  await matrix.click({position:{x:8,y:8}});
+  await expect(toolbar.locator('[data-heatmap-format-panel] .workspace-toolbar__panel-title'))
+    .toHaveText(['Heatmap colors','Matrix']);
+  await expect(toolbar.locator('#heatmapCellGrid')).toBeVisible();
+  await expect(toolbar.locator('#heatmapColorBarWidth')).toHaveCount(0);
   await control('heatmapCellGrid').uncheck();await ready();
   await control('heatmapMatrixBorder').check();await ready();
   await control('heatmapMissingMarker').selectOption('cross');await ready();
+  const colorBar=page.locator('#heatmapPage:not([hidden]) #heatmapSvg [data-heatmap-color-scale-bar="1"]');
+  await colorBar.click();
+  await expect(toolbar.locator('[data-heatmap-format-panel] .workspace-toolbar__panel-title'))
+    .toHaveText(['Heatmap colors','Color bar']);
   await control('heatmapColorBarTickCount').selectOption('3');await ready();
   await number('heatmapColorBarWidth','24');
   await number('heatmapColorBarGap','16');
@@ -1222,6 +1312,10 @@ test('ordinary Heatmap appearance owns label bands, matrix decorations and color
   expect(edited.ticks.every(length=>length===6)).toBe(true);
   expect(edited.tickLabels).toHaveLength(3);
   await expect(control('heatmapColorBarTickCount')).toHaveValue('3');
+  const heightMode=toolbar.getByLabel('Legend height', {exact:true});
+  await heightMode.selectOption('fixed');await ready();
+  expect(await page.evaluate(()=>Main.session.getActiveTab().payload.config.legendHeightMode)).toBe('fixed');
+  await heightMode.selectOption('match-heatmap');await ready();
   await page.screenshot({path:testInfo.outputPath('appearance-desktop.png')});
   const b=await create(false,10);
   expect((await scene()).appearance).toBeNull();
@@ -1232,9 +1326,24 @@ test('ordinary Heatmap appearance owns label bands, matrix decorations and color
   await activate(a);
   await expect(control('heatmapColorBarTickCount')).toHaveValue('3');
   expect(await scene()).toEqual(edited);
-  await page.setViewportSize({width:1100,height:850});await ready();
+  for(const [label, fieldId] of [['Matrix','heatmapMissingMarker'],['Color bar','heatmapColorBarWidth']]){
+    await page.setViewportSize({width:1600,height:1000});
+    if(label==='Matrix') await matrix.click({position:{x:8,y:8}});
+    else await colorBar.click();
+    await page.setViewportSize({width:320,height:630});
+    const trigger=toolbar.getByRole('button',{name:label,exact:true});
+    await trigger.focus();await trigger.press('Enter');
+    const tray=toolbar.locator(`.ribbon-tray[aria-label="${label}"]:visible`);
+    await expect(tray.locator(`#${fieldId}`)).toBeVisible();
+    expect(await tray.evaluate(node=>{
+      const box=node.getBoundingClientRect();
+      return box.left>=0 && box.right<=innerWidth && node.scrollWidth<=node.clientWidth;
+    })).toBe(true);
+    await page.screenshot({path:testInfo.outputPath(`appearance-${label.toLowerCase().replace(' ','-')}-320.png`)});
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+  }
   expect(await scene()).toEqual(edited);
-  await page.screenshot({path:testInfo.outputPath('appearance-narrow.png')});
   await page.setViewportSize({width:1600,height:1000});await ready();
   await activateToolbarSection(page,'heatmap','General');
   await page.getByRole('button',{name:'Match styles across open graphs'}).click();
@@ -1262,7 +1371,7 @@ test('grouped Heatmap occurrence typography survives physical insertion, retirem
   await openComponentFromWelcome(page,getComponentByType('box'),{first:true});
   const source=await active(page);
   const ready=tab=>waitForOwnerReady(page,{type:tab.type,expectedTabId:tab.id,requireIdle:true,requirePublished:true});
-  const activate=async tab=>{await page.locator(`.workspace-tab[data-tab-id="${tab.id}"]`).click();await ready(tab);};
+  const activate=async tab=>{await clickWorkspaceTab(page, tab.id);await ready(tab);};
   await selectReplicateMode(page,'box','grouped');
   await activateToolbarSection(page,'box','Data');
   await page.locator('#boxGroupedReplicates').fill('2');
@@ -1394,7 +1503,7 @@ test('detached grouped Heatmap keeps physical typography through independent str
   await openComponentFromWelcome(page,getComponentByType('box'),{first:true});
   const source=await active(page);
   const ready=tab=>waitForOwnerReady(page,{type:tab.type,expectedTabId:tab.id,requireIdle:true,requirePublished:true});
-  const activate=async tab=>{await page.locator(`.workspace-tab[data-tab-id="${tab.id}"]`).click();await ready(tab);};
+  const activate=async tab=>{await clickWorkspaceTab(page, tab.id);await ready(tab);};
   await selectReplicateMode(page,'box','grouped');
   await activateToolbarSection(page,'box','Data');
   await page.locator('#boxGroupedReplicates').fill('2');
@@ -1429,7 +1538,7 @@ test('detached grouped Heatmap keeps physical typography through independent str
   const font=panel.locator('input[aria-label="Font size"]');
   await font.fill('22');await font.press('Tab');await ready(a);
   await page.keyboard.press('Escape');
-  await page.locator(`.workspace-tab[data-tab-id="${a.id}"]`).click({button:'right'});
+  await clickWorkspaceTab(page, a.id, {button:'right'});
   await page.locator('#tabContextUnlink').click();await ready(a);
   const independent=await snapshot(),copy=owner(independent),key=copy.roles.columns[1];
   expect(copy.datasetId).toBeNull();
@@ -1494,7 +1603,7 @@ test('ordinary grouped Heatmap recipes retain distinct methods, labels and share
     await Components.box.draw({force:true,reason:'grouped-recipe-fixture'});
   },matrix);
   const activateSource=async()=>{
-    await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click();
+    await clickWorkspaceTab(page, source);
     await waitForOwnerReady(page,{type:'box',expectedTabId:source,requireIdle:true,requirePublished:true});
     await activateToolbarSection(page,'box','Data');
   };
@@ -1569,7 +1678,7 @@ test('ordinary grouped computation edits publish owner-local scientific history 
     await Components.box.draw({force:true,reason:'grouped-recipe-fixture'});
   },matrix);
   const activate=async(type,id)=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
     await activateToolbarSection(page,type,'Data');
   };
@@ -1648,12 +1757,14 @@ test('grouped reduction title provenance and narrow keyboard creation survive du
   await openComponentFromWelcome(page,getComponentByType('box'),{first:true});
   const source=(await active(page)).id;
   await activateToolbarSection(page,'box','Data');
-  const create=page.locator('[data-grouped-reduction]:visible');
-  const panel=page.locator('[data-grouped-reduction-panel]:visible');
+  const panel=page.locator('#boxPage:not([hidden]) [data-grouped-reduction-panel]');
+  const create=panel.locator('[data-grouped-reduction]');
+  await expect(panel).toBeHidden();
   await expect(create).toBeDisabled();
   await expect(panel).toHaveAttribute('title','Select a grouped Raw data table to create a linked Heatmap.');
   await selectReplicateMode(page,'box','grouped');
   await activateToolbarSection(page,'box','Data');
+  await expect(panel).toBeVisible();
   await page.locator('#boxGroupedReplicates').fill('2');
   await page.locator('#boxGroupedReplicates').press('Enter');
   await page.evaluate(async()=>{
@@ -1661,9 +1772,9 @@ test('grouped reduction title provenance and narrow keyboard creation survive du
     await Components.box.draw({force:true,reason:'grouped-title-fixture'});
   });
   const ready=(type,id)=>waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
-  const activate=async(type,id)=>{await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();await ready(type,id);await activateToolbarSection(page,type,'Data');};
+  const activate=async(type,id)=>{await clickWorkspaceTab(page, id);await ready(type,id);await activateToolbarSection(page,type,'Data');};
   const rename=async(id,title)=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).press('F2');
+    await (await workspaceTabTarget(page, id)).press('F2');
     const input=page.locator(`.workspace-tab__rename[data-rename-tab-id="${id}"]`);
     await expect(input).toBeFocused();await input.fill(title);await input.press('Enter');
     await expect.poll(()=>page.evaluate(id=>Main.session.workspaceState.tabs.find(t=>t.id===id).title,id)).toBe(title);
@@ -1690,7 +1801,7 @@ test('grouped reduction title provenance and narrow keyboard creation survive du
   await rename(a,'Authored reduction');
   await method.selectOption('sd');await ready('heatmap',a);
   const authored=await read(a);expect(authored.title).toBe('Authored reduction');expect(authored.mode).toBe('authored');
-  await page.locator(`.workspace-tab[data-tab-id="${a}"]`).click({button:'right'});
+  await clickWorkspaceTab(page, a, {button:'right'});
   await page.locator('#tabContextDuplicateReuse').click();
   await expect.poll(async()=>(await active(page)).id).not.toBe(a);
   const fork=(await active(page)).id;await ready('heatmap',fork);
@@ -1721,7 +1832,7 @@ test('legacy grouped reduction archive preserves its numerical contract alongsid
   });
   const activateSource=async()=>{
     const id=await page.evaluate(()=>Main.session.workspaceState.tabs.find(tab=>tab.type==='box').id);
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await waitForOwnerReady(page,{type:'box',expectedTabId:id,requireIdle:true,requirePublished:true});
     await activateToolbarSection(page,'box','Data');
   };
@@ -1809,7 +1920,7 @@ test(`native grouped Heatmap reconstructs sparse ${profile.toUpperCase()} throug
   expect(state.colors).toMatchObject({palette:'magma-256',missingColor:'#ffffff',scale:{
     min:expected.autoMin===false?expected.range[0]:null,max:expected.autoMax===false?expected.range[1]:null,
     interpolation:'toward-next',outOfRange:'missing'}});
-  await page.locator(`.workspace-tab[data-tab-id="${state.targetId}"]`).click();
+  await clickWorkspaceTab(page, state.targetId);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:state.targetId,requireIdle:true,requirePublished:true});
   await page.screenshot({path:testInfo.outputPath(`native-grouped-${method}.png`),fullPage:true});
   const readScene=()=>page.evaluate(()=>{
@@ -1910,7 +2021,7 @@ test(`native grouped Heatmap reconstructs sparse ${profile.toUpperCase()} throug
     expect(await readScene()).toEqual(scene);
     await expect(policy).toHaveValue('missing');
   }
-  await page.locator(`.workspace-tab[data-tab-id="${state.sourceId}"]`).click();
+  await clickWorkspaceTab(page, state.sourceId);
   await waitForOwnerReady(page,{type:'box',expectedTabId:state.sourceId,requireIdle:true,requirePublished:true});
   await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(2,0,5,'edit'));
   const edited=await read();
@@ -1923,7 +2034,7 @@ test(`native grouped Heatmap reconstructs sparse ${profile.toUpperCase()} throug
   expect((await read()).data).toEqual(state.data);
   expect(await page.evaluate(()=>Shared.undoManager.redo())).toBe(true);
   expect((await read()).data).toEqual(edited.data);
-  await page.locator(`.workspace-tab[data-tab-id="${state.targetId}"]`).click();
+  await clickWorkspaceTab(page, state.targetId);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:state.targetId,requireIdle:true,requirePublished:true});
   const committed=await read();
   const editedScene=await readScene();
@@ -1934,7 +2045,7 @@ test(`native grouped Heatmap reconstructs sparse ${profile.toUpperCase()} throug
   expect(reopened.data).toEqual(committed.data);
   expect(reopened.proof).toEqual(committed.proof);
   expect(reopened.colors).toEqual(committed.colors);
-  await page.locator(`.workspace-tab[data-tab-id="${reopened.targetId}"]`).click();
+  await clickWorkspaceTab(page, reopened.targetId);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:reopened.targetId,requireIdle:true,requirePublished:true});
   expect(await readScene()).toEqual(editedScene);
 });
@@ -2051,7 +2162,7 @@ test('native grouped Heatmap perceptual palette edits export only the owned grap
   },graphId);
   await expect.poll(async()=>!!await read(),{timeout:60000}).toBe(true);
   const before=await read();
-  await page.locator(`.workspace-tab[data-tab-id="${before.id}"]`).click();
+  await clickWorkspaceTab(page, before.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:before.id,requireIdle:true,requirePublished:true});
   const originalScene=await readNativeGroupedHeatmapScene(page);
   await captureGroupedHeatmapScene(page,testInfo,graphId,'read');
@@ -2132,7 +2243,7 @@ test(`native grouped Heatmap ${palette} desktop copy reimport and reciprocal pal
     if(value===null) expect(before.data[r+1][c+1]).toBeNull();
     else expect(before.data[r+1][c+1]).toBeCloseTo(value,10);
   }));
-  await page.locator(`.workspace-tab[data-tab-id="${before.id}"]`).click();
+  await clickWorkspaceTab(page, before.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:before.id,requireIdle:true,requirePublished:true});
   const originalScene=await readNativeGroupedHeatmapScene(page);
   expect(originalScene.colors).toEqual(oracle.profiles[palette].colors);
@@ -2165,7 +2276,7 @@ test(`native grouped Heatmap ${palette} desktop copy reimport and reciprocal pal
   await waitForDocumentOpenComplete(page);
   const reopened=await read();
   expect(reopened).toEqual({...expected,id:reopened.id});
-  await page.locator(`.workspace-tab[data-tab-id="${reopened.id}"]`).click();
+  await clickWorkspaceTab(page, reopened.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:reopened.id,requireIdle:true,requirePublished:true});
   expect(await readNativeGroupedHeatmapScene(page)).toEqual(changedScene);
   const JSZip=require('jszip'),oldZip=await JSZip.loadAsync(original),newZip=await JSZip.loadAsync(bytes);
@@ -2207,7 +2318,7 @@ test(`native grouped Heatmap reciprocal ${palette} desktop resave reimports exac
     if(value===null) expect(state.data[r+1][c+1]).toBeNull();
     else expect(state.data[r+1][c+1]).toBeCloseTo(value,10);
   }));
-  await page.locator(`.workspace-tab[data-tab-id="${state.id}"]`).click();
+  await clickWorkspaceTab(page, state.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:state.id,requireIdle:true,requirePublished:true});
   const scene=await readNativeGroupedHeatmapScene(page);
   expect(scene.colors).toEqual(expected.colors);
@@ -2234,7 +2345,7 @@ test(`native grouped Heatmap range ${from} to ${to} exports owned endpoints`,asy
   },graphId);
   await expect.poll(async()=>!!await read(),{timeout:60000}).toBe(true);
   const before=await read();
-  await page.locator(`.workspace-tab[data-tab-id="${before.id}"]`).click();
+  await clickWorkspaceTab(page, before.id);
   const ready=id=>waitForOwnerReady(page,{type:'heatmap',expectedTabId:id,requireIdle:true,requirePublished:true});
   await ready(before.id);
   const originalScene=await readNativeGroupedHeatmapScene(page);
@@ -2284,7 +2395,7 @@ test(`native grouped Heatmap range ${from} to ${to} exports owned endpoints`,asy
   await waitForDocumentOpenComplete(page);
   const reopened=await read();
   expect(reopened).toEqual({...changed,id:reopened.id});
-  await page.locator(`.workspace-tab[data-tab-id="${reopened.id}"]`).click();
+  await clickWorkspaceTab(page, reopened.id);
   await ready(reopened.id);
   expect(await readNativeGroupedHeatmapScene(page)).toEqual(scene);
 });
@@ -2324,7 +2435,7 @@ test(`native grouped Heatmap range ${from} to ${to} desktop resave reimports exa
     if(value===null) expect(state.data[r+1][c+1]).toBeNull();
     else expect(state.data[r+1][c+1]).toBeCloseTo(value,10);
   }));
-  await page.locator(`.workspace-tab[data-tab-id="${state.id}"]`).click();
+  await clickWorkspaceTab(page, state.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:state.id,requireIdle:true,requirePublished:true});
   expect(await readNativeGroupedHeatmapScene(page)).toEqual({colors:receipt.colors,rows:['1','2','3','4','5'],columns:['A','B','C','D'],range:expected.range});
 });
@@ -2370,7 +2481,7 @@ test(`native grouped Heatmap recipe ${from} to ${to} desktop resave reimports ex
     if(value===null) expect(state.data[r+1][c+1]).toBeNull();
     else expect(state.data[r+1][c+1]).toBeCloseTo(value,10);
   }));
-  await page.locator(`.workspace-tab[data-tab-id="${state.id}"]`).click();
+  await clickWorkspaceTab(page, state.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:state.id,requireIdle:true,requirePublished:true});
   const scene=await readNativeGroupedHeatmapScene(page);
   expect(scene.colors).toEqual(receipt.colors);
@@ -2400,7 +2511,7 @@ test(`native grouped Heatmap recipe ${from} to ${to} retains owned settings and 
   await expect.poll(async()=>!!await read(),{timeout:60000}).toBe(true);
   const before=await read();
   const ready=id=>waitForOwnerReady(page,{type:'heatmap',expectedTabId:id,requireIdle:true,requirePublished:true});
-  await page.locator(`.workspace-tab[data-tab-id="${before.id}"]`).click();
+  await clickWorkspaceTab(page, before.id);
   await ready(before.id);
   const originalScene=await readNativeGroupedHeatmapScene(page);
   await captureGroupedHeatmapScene(page,testInfo,graphId,'read');
@@ -2449,8 +2560,10 @@ test(`native grouped Heatmap recipe ${from} to ${to} retains owned settings and 
       await input.fill(value);await input.press('Tab');await ready(before.id);
     }
     await page.keyboard.press('Escape');
+    await root.locator('[data-heatmap-value-cell="1"]').first().click({position:{x:2,y:2}});
     const extent=root.locator('#heatmapMatrixExtent');
     await extent.fill('216');await extent.press('Tab');await ready(before.id);
+    await root.locator('#heatmapSvg [data-heatmap-color-scale-bar="1"]').click();
     await root.locator('#heatmapColorBarTickCount').selectOption('4');await ready(before.id);
     const unsupportedCount=await preflightNativeGroupedHeatmapCopy(page,original);
     expect(unsupportedCount.available).toBe(false);
@@ -2495,7 +2608,7 @@ test(`native grouped Heatmap recipe ${from} to ${to} retains owned settings and 
   await waitForDocumentOpenComplete(page);
   const reopened=await read();
   expect(reopened).toEqual({...changed,id:reopened.id});
-  await page.locator(`.workspace-tab[data-tab-id="${reopened.id}"]`).click();
+  await clickWorkspaceTab(page, reopened.id);
   await ready(reopened.id);
   expect(await readNativeGroupedHeatmapScene(page,{includeLegendTicks:composed})).toEqual(scene);
 });
@@ -2527,8 +2640,9 @@ test(`native grouped source ${effect}${extent?' and matrix extent':''} edit publ
   const before=await capture();
   const extentOwner=before.results.find(t=>t.graphId==='14AAB5A3-47B4-4AF9-AE05-C5544A2A176A');
   if(extent){
-    await page.locator(`.workspace-tab[data-tab-id="${extentOwner.id}"]`).click();
+    await clickWorkspaceTab(page, extentOwner.id);
     await waitForOwnerReady(page,{type:'heatmap',expectedTabId:extentOwner.id,requireIdle:true,requirePublished:true});
+    await page.locator('#heatmapPage:not([hidden]) [data-heatmap-value-cell="1"]').first().click({position:{x:2,y:2}});
     const control=page.locator('#heatmapPage:not([hidden]) #heatmapMatrixExtent');
     await expect(control).toHaveValue(String(extentOwner.matrixExtentPt));
     await control.fill(String(extent));
@@ -2538,7 +2652,7 @@ test(`native grouped source ${effect}${extent?' and matrix extent':''} edit publ
   }
   fs.writeFileSync(testInfo.outputPath('baseline.json'),JSON.stringify(before,null,2));
   const sourceId=before.source.id;
-  await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click();
+  await clickWorkspaceTab(page, sourceId);
   await waitForOwnerReady(page,{type:'box',expectedTabId:sourceId,requireIdle:true,requirePublished:true});
   if(['insert','delete'].includes(effect)){
     const header=page.locator('#boxPage:not([hidden]) .ag-floating-top .ag-cell[col-id="c1"]:visible').last();
@@ -2613,11 +2727,11 @@ test(`native grouped source ${effect}${extent?' and matrix extent':''} edit publ
   }
   if(['insert','delete'].includes(effect)){
     for(const result of edited.results){
-      await page.locator(`.workspace-tab[data-tab-id="${result.id}"]`).click();
+      await clickWorkspaceTab(page, result.id);
       await waitForOwnerReady(page,{type:'heatmap',expectedTabId:result.id,requireIdle:true,requirePublished:true});
       await captureGroupedHeatmapScene(page,testInfo,result.graphId,'write');
     }
-    await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click();
+    await clickWorkspaceTab(page, sourceId);
     await waitForOwnerReady(page,{type:'box',expectedTabId:sourceId,requireIdle:true,requirePublished:true});
   }
   expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
@@ -2659,7 +2773,7 @@ test('transposed grouped source condition splice publishes physical roles and bo
         raw:t.payload.dataViews.views.find(v=>v.id==='raw').readOnly}))};
   });
   const activate=async(type,id)=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
   };
   let initial=await read();
@@ -2794,7 +2908,7 @@ for (const [variant, label] of [['blank',''],['labelled','Condition 2']]) {
         [12.125,12.975,16.375,21.495],[null,null,null,null],[12.175,13.825,17.225,23.175],
         [12.375,14.675,18.075,24.825],[12.65,15.5375,19.775,24.875]]);
       expect(result.data[2][0]).toBe(result.proof.rowLabelMode==='ordinal'?'2':label);
-      await page.locator(`.workspace-tab[data-tab-id="${result.id}"]`).click();
+      await clickWorkspaceTab(page, result.id);
       await waitForOwnerReady(page,{type:'heatmap',expectedTabId:result.id,requireIdle:true,requirePublished:true});
       await captureGroupedHeatmapScene(page,testInfo,result.graphId,'read');
     }
@@ -2821,7 +2935,7 @@ test('native grouped deletion retains spare physical capacity through subsequent
       readOnly:t.payload.dataViews.views.find(v=>v.id==='raw').readOnly}))};
   });
   const activate=async(type,id)=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await waitForOwnerReady(page,{type,expectedTabId:id,requireIdle:true,requirePublished:true});
   };
   await expect.poll(async()=>(await read()).results.length,{timeout:60000}).toBe(2);
@@ -2900,7 +3014,7 @@ test('native grouped numeric source transaction desktop resave reimports both ex
     expect(owner).toMatchObject({linked:true,proof:{method:'median'},raw:{readOnly:true,data:owner.data},scale:{min:null,max:null}});
     expect(owner.native).toEqual(owner.proof);
     expect(owner.data.slice(1).map(row=>row.slice(1))).toEqual(expected);
-    await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click();
+    await clickWorkspaceTab(page, owner.id);
     await waitForOwnerReady(page,{type:'heatmap',expectedTabId:owner.id,requireIdle:true,requirePublished:true});
     expect(await readNativeGroupedHeatmapScene(page)).toEqual({colors:receipt.graphs[owner.graphId].colors,
       rows:owner.data.slice(1).map(row=>row[0]),columns:owner.data[0].slice(1),range:[12.175,24.875]});
@@ -2943,7 +3057,7 @@ for(const effect of ['row-label','column-label','exclusion']){
       expect(owner.data.slice(1).map(row=>row.slice(1))).toEqual(values);
       expect(owner.data[1][0]).toBe(owner.proof.rowLabelMode==='ordinal'?'1':effect==='row-label'?'early':'Baseline');
       expect(owner.data[0][1]).toBe(owner.proof.columnLabelMode==='ordinal'?'A':effect==='column-label'?'control':'Control - Low');
-      await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click();
+      await clickWorkspaceTab(page, owner.id);
       await waitForOwnerReady(page,{type:'heatmap',expectedTabId:owner.id,requireIdle:true,requirePublished:true});
       expect(await readNativeGroupedHeatmapScene(page)).toEqual({colors:receipt.graphs[owner.graphId].colors,
         rows:owner.data.slice(1).map(row=>row[0]),columns:owner.data[0].slice(1),range:[12.125,24.875]});
@@ -2986,7 +3100,7 @@ for(const effect of ['insert','delete']){
       expect(owner.data.slice(1).map(row=>row[0])).toEqual(owner.proof.rowLabelMode==='ordinal'?labels.map((_,i)=>String(i+1)):labels);
       const cells=receipt.graphs[owner.graphId];
       expect(cells.colors).toHaveLength(values.length*4);
-      await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click();
+      await clickWorkspaceTab(page, owner.id);
       await waitForOwnerReady(page,{type:'heatmap',expectedTabId:owner.id,requireIdle:true,requirePublished:true});
       expect(await readNativeGroupedHeatmapScene(page)).toEqual({colors:cells.colors,
         rows:owner.data.slice(1).map(row=>row[0]),columns:owner.data[0].slice(1),range:[12.125,24.875]});
@@ -3004,7 +3118,7 @@ test('native grouped Box source feeds ordinary linked median Heatmap through phy
   await expect.poll(()=>page.evaluate(()=>Main.session.workspaceState.tabs.filter(tab=>
     tab.type==='box' && tab.prismBinding && tab.dataBindings?.[0]?.projection).length),{timeout:60000}).toBe(1);
   let source=await page.evaluate(()=>Main.session.workspaceState.tabs.find(tab=>tab.type==='box' && tab.prismBinding).id);
-  await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click();
+  await clickWorkspaceTab(page, source);
   await waitForOwnerReady(page,{type:'box',expectedTabId:source,requireIdle:true,requirePublished:true});
   await activateToolbarSection(page,'box','Data');
   const create=page.locator('[data-grouped-reduction]:visible');
@@ -3027,7 +3141,7 @@ test('native grouped Box source feeds ordinary linked median Heatmap through phy
   ]);
   expect(before.proof.resultAxes.rows.map(row=>row.length)).toEqual([32,32,32,32]);
   expect(before.proof.resultAxes.columns.map(col=>col.length)).toEqual([32,32,32,32]);
-  await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click();
+  await clickWorkspaceTab(page, source);
   await waitForOwnerReady(page,{type:'box',expectedTabId:source,requireIdle:true,requirePublished:true});
   const bodyRow=await page.evaluate(()=>2-Number(Shared.hot.getOwnedTable(Main.session.getActiveTab()).getSettings().fixedRowsTop||0));
   const cell=row=>page.locator(`#boxPage:not([hidden]) .ag-center-cols-container .ag-row[row-index="${row}"] .ag-cell[col-id="c0"]`);
@@ -3052,7 +3166,7 @@ test('native grouped Box source feeds ordinary linked median Heatmap through phy
   expect(edited.revision).toBe(before.revision+1);
   expect(edited.proof.resultAxes).toEqual(before.proof.resultAxes);
   expect(edited.result[1][1]).toBe(12.275);
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:target.id,requireIdle:true,requirePublished:true});
   const archive=await buildWorkspaceArchive(page);
   await openWorkspaceArchive(page,archive,{filePath:testInfo.outputPath('projected-grouped-median.graph'),componentType:'heatmap'});
@@ -3060,10 +3174,10 @@ test('native grouped Box source feeds ordinary linked median Heatmap through phy
   target=await active(page);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:target.id,requireIdle:true,requirePublished:true});
   source=await page.evaluate(key=>Main.session.workspaceState.tabs.find(tab=>tab.dataBindings?.[0]?.groupedReductionOwnerKey===key).id,edited.proof.sourceOwnerKey);
-  await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click();
+  await clickWorkspaceTab(page, source);
   await waitForOwnerReady(page,{type:'box',expectedTabId:source,requireIdle:true,requirePublished:true});
   expect(await read()).toEqual(edited);
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page,{type:'heatmap',expectedTabId:target.id,requireIdle:true,requirePublished:true});
   expect(await read()).toEqual(edited);
 });
@@ -3115,10 +3229,10 @@ for (const storage of ['local', 'indexeddb']) {
       .filter(tab => !tab.isWelcome && tab.datasetId && tab.prismBinding).length), { timeout: 60_000 }).toBe(2);
     const ids = await page.evaluate(() => Object.fromEntries(window.Main.session.workspaceState.tabs
       .filter(tab => !tab.isWelcome).map(tab => [tab.type, tab.id])));
-    await page.locator(`.workspace-tab[data-tab-id="${ids.line}"]`).click();
+    await clickWorkspaceTab(page, ids.line);
     await waitForOwnerReady(page, { type: 'line', expectedTabId: ids.line, requireIdle: true });
     await page.evaluate(id => Shared.hot.__tabTablePools.line.byTab[id].instance.setDataAtCell(2, 0, 22, 'edit'), ids.line);
-    await page.locator(`.workspace-tab[data-tab-id="${ids.box}"]`).click();
+    await clickWorkspaceTab(page, ids.box);
     await waitForOwnerReady(page, { type: 'box', expectedTabId: ids.box, requireIdle: true });
     await page.evaluate(id => {
       const grid = Shared.hot.__tabTablePools.box.byTab[id].instance;
@@ -3151,7 +3265,7 @@ for (const storage of ['local', 'indexeddb']) {
     const variant = await page.locator('#boxGraphType option').evaluateAll(options =>
       options.find(option => /violin/i.test(option.textContent)).value);
     await page.locator('#boxGraphType').selectOption(variant);
-    await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+    await clickWorkspaceTab(page, source.id);
     await waitForOwnerReady(page, { type: 'box', expectedTabId: source.id });
     await page.evaluate(() => {
       const tab = window.Main.session.getActiveTab();
@@ -3178,7 +3292,7 @@ for (const storage of ['local', 'indexeddb']) {
       .filter(tab => tab.datasetId).map(tab => ({ id: tab.id, graphType: tab.payload.config.graphType })));
     expect(restored.map(tab => tab.graphType)).toEqual([originalType, variant]);
     for (const tab of restored) {
-      await page.locator(`.workspace-tab[data-tab-id="${tab.id}"]`).click();
+      await clickWorkspaceTab(page, tab.id);
       await waitForOwnerReady(page, { type: 'box', expectedTabId: tab.id });
       await expect(page.locator('#boxGraphType')).toHaveValue(tab.graphType);
       expect(await page.evaluate(() => {
@@ -3231,7 +3345,7 @@ test('linked row history crosses components and unsupported column changes remai
   await openComponentFromWelcome(page, getComponentByType('box'), { first: true, loadExample: true });
   const source = await active(page);
   const target = await link(page, source.id, 'heatmap');
-  await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+  await clickWorkspaceTab(page, source.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: source.id });
   const before = await page.evaluate(() => {
     const tab = window.Main.session.getActiveTab();
@@ -3243,7 +3357,7 @@ test('linked row history crosses components and unsupported column changes remai
     const afterColumns = window.Main.session.linkedDatasetStore.get(tab.datasetId);
     return { data, rows, blockedColumn: afterRows === afterColumns };
   });
-  await page.locator(`.workspace-tab[data-tab-id="${target.id}"]`).click();
+  await clickWorkspaceTab(page, target.id);
   await waitForOwnerReady(page, { type: 'heatmap', expectedTabId: target.id });
   const history = await page.evaluate(() => {
     const session = window.Main.session, owner = session.getActiveTab();
@@ -3269,17 +3383,17 @@ test('unlinking a middle member preserves group order, data and archive reopen',
   const source = await active(page);
   const middle = await link(page, source.id, 'box');
   const last = await link(page, middle.id, 'box');
-  await page.locator(`.workspace-tab[data-tab-id="${middle.id}"]`).click({ button: 'right' });
+  await clickWorkspaceTab(page, middle.id, { button: 'right' });
   await page.locator('#tabContextUnlink').click();
   expect(await page.evaluate(() => window.Main.session.linkedDatasetStore.validateTabs(window.Main.session.workspaceState.tabs))).toBe(true);
   const before = await page.evaluate(id => window.Main.session.workspaceState.tabs.find(t => t.id === id).payload.data[1][0], middle.id);
-  await page.locator(`.workspace-tab[data-tab-id="${source.id}"]`).click();
+  await clickWorkspaceTab(page, source.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: source.id });
   await page.evaluate(() => {
     const tab = window.Main.session.getActiveTab();
     Shared.hot.__tabTablePools.box.byTab[tab.id].instance.setDataAtCell(1, 0, 123, 'edit');
   });
-  await page.locator(`.workspace-tab[data-tab-id="${last.id}"]`).click();
+  await clickWorkspaceTab(page, last.id);
   await waitForOwnerReady(page, { type: 'box', expectedTabId: last.id });
   expect(await page.evaluate(() => {
     const tab = window.Main.session.getActiveTab();
@@ -3310,7 +3424,7 @@ test('palette undo does not resurrect shared source observations', async ({page}
   await openComponentFromWelcome(page,getComponentByType('box'),{first:true,loadExample:true});
   const a=await active(page), b=await link(page,a.id,'box');
   const activate=async owner=>{
-    await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+    await clickWorkspaceTab(page, owner.id);
     await waitForOwnerReady(page,{type:'box',expectedTabId:owner.id,requireIdle:true});
   };
   await activate(b);
@@ -3371,7 +3485,7 @@ test('mapped Raw clipboard move composes shared and local cells across linked ow
   await expect.poll(()=>page.evaluate(()=>Main.session.workspaceState.tabs.filter(tab=>tab.datasetId&&tab.prismBinding).length),{timeout:60_000}).toBe(2);
   const ids=await page.evaluate(()=>Object.fromEntries(Main.session.workspaceState.tabs.filter(tab=>tab.datasetId).map(tab=>[tab.type,tab.id])));
   const activate=async type=>{
-    await page.locator(`.workspace-tab[data-tab-id="${ids[type]}"]`).click();
+    await clickWorkspaceTab(page, ids[type]);
     await waitForOwnerReady(page,{type,expectedTabId:ids[type],requireIdle:true,requirePublished:true});
   };
   await activate('line');
@@ -3464,7 +3578,7 @@ test('raw grouped Scatter linked column history preserves occurrence typography 
   const root=page.locator('#scatterPage:not([hidden])');
   const labels=root.locator('[data-legend-viewport-content="true"] > text');
   const activate=async id=>{
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await ready(id);
   };
   const author=async (id,size)=>{
@@ -3654,7 +3768,7 @@ test('linked duplicate Line identities persist in the incremental durable journa
   await waitForOwnerReady(page, { type: 'line', expectedTabId: a.id, requireIdle: true });
   const b = await link(page, a.id, 'line');
   const activate = async owner => {
-    await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+    await clickWorkspaceTab(page, owner.id);
     await waitForOwnerReady(page, { type:'line', expectedTabId:owner.id, requireIdle:true });
   };
   const picker = page.locator('#linePage:not([hidden]) .color-scheme-picker');
@@ -3766,10 +3880,11 @@ for (const storage of ['local', 'indexeddb']) {
     const a = await active(page);
     const b = await link(page, a.id, 'heatmap');
     const activate = async owner => {
-      await page.locator(`.workspace-tab[data-tab-id="${owner.id}"]`).click();
+      await clickWorkspaceTab(page, owner.id);
       await waitForOwnerReady(page, {type:owner.type || 'heatmap',expectedTabId:owner.id,requireIdle:true});
     };
     await page.evaluate(() => Shared.workspaceToolbar.activateSection('heatmap','Data'));
+    await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
     await page.locator('#heatmapTransformCenterRowsMean').click();
     await waitForOwnerReady(page, {type:'heatmap',expectedTabId:b.id,requireIdle:true});
     const derived = await page.evaluate(() => {
@@ -3833,7 +3948,7 @@ for (const operation of ['match','publication','panel']) {
     await openComponentFromWelcome(page,getComponentByType('scatter'),{first:true,loadExample:true});
     const a=await active(page),b=await link(page,a.id,'scatter');
     const activate=async owner=>{
-      await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+      await clickWorkspaceTab(page, owner.id);
       await waitForOwnerReady(page,{type:'scatter',expectedTabId:owner.id,requireIdle:true,requirePublished:true});
     };
     await activate(b);

@@ -3,6 +3,40 @@
   const Main = window.Main = window.Main || {};
   const namespace = Main.tabs = Main.tabs || {};
 
+  namespace.paintTabPreview = function paintTabPreview(previews, preview, presentation) {
+    preview.replaceChildren();
+    if (presentation.status === 'hidden') return;
+    if (presentation.markup) {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      const source = previews.galleryImageSource(presentation.markup);
+      if (source) {
+        image.src = source;
+        image.addEventListener('error', () => {
+          if (image.parentElement === preview) preview.replaceChildren('Preview unavailable');
+        }, { once: true });
+        preview.append(image);
+        if (presentation.status === 'saved') {
+          const status = document.createElement('span');
+          status.className = 'workspace-gallery__saved-preview';
+          status.textContent = 'Saved preview';
+          status.title = 'The saved image has not been verified against the current graph.';
+          preview.append(status);
+        }
+        return;
+      }
+      preview.append('Preview unavailable');
+    } else {
+      const message = document.createElement('span');
+      message.className = 'workspace-gallery__placeholder';
+      message.textContent = presentation.status === 'pending' ? 'Preparing preview…'
+        : presentation.status === 'stale' ? 'Preview needs refresh' : 'Preview unavailable';
+      preview.append(message);
+    }
+  };
+
   // A gallery is a document presentation, never a workspace owner.
   namespace.createGallery = function createGallery({ workspaceState, previews, getActiveTab, activateTab, isInteractionLocked }) {
     const trigger = document.getElementById('workspaceGalleryButton');
@@ -101,43 +135,9 @@
       if (card.presentation?.markup === presentation.markup
         && card.presentation?.status === presentation.status) return;
       card.presentation = presentation;
-      preview.replaceChildren();
-      if (presentation.status === 'hidden') {
-        // A hidden Graph keeps its tab and name, but shows no thumbnail,
-        // status badge or placeholder message.
-        button.dataset.previewState = 'hidden';
-        return;
-      }
-      delete button.dataset.previewState;
-      if (presentation.markup) {
-        const image = document.createElement('img');
-        image.alt = '';
-        image.loading = 'lazy';
-        image.decoding = 'async';
-        const source = previews.galleryImageSource(presentation.markup);
-        if (source) {
-          image.src = source;
-          image.addEventListener('error', () => {
-            if (image.parentElement === preview) preview.replaceChildren('Preview unavailable');
-          }, { once: true });
-          preview.append(image);
-          if (presentation.status === 'saved') {
-            const status = document.createElement('span');
-            status.className = 'workspace-gallery__saved-preview';
-            status.textContent = 'Saved preview';
-            status.title = 'The saved image has not been verified against the current graph.';
-            preview.append(status);
-          }
-          return;
-        }
-        preview.append('Preview unavailable');
-      } else {
-        const message = document.createElement('span');
-        message.className = 'workspace-gallery__placeholder';
-        message.textContent = presentation.status === 'pending' ? 'Preparing preview…'
-          : presentation.status === 'stale' ? 'Preview needs refresh' : 'Preview unavailable';
-        preview.append(message);
-      }
+      namespace.paintTabPreview(previews, preview, presentation);
+      if (presentation.status === 'hidden') button.dataset.previewState = 'hidden';
+      else delete button.dataset.previewState;
     }
 
     function render() {

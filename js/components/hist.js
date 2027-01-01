@@ -2856,6 +2856,14 @@
     return state.distributionOptions;
   }
 
+  function syncHistDistributionModelVisibility(){
+    const list = getHistNodeById('histDistributionList');
+    const column = list?.closest?.('.hist-dist-control-col');
+    if(!column){ return; }
+    column.hidden = !(state.distributionSettings.showPdf || state.distributionSettings.showCdf);
+    column.setAttribute('aria-hidden', String(column.hidden));
+  }
+
   function projectHistDistributionControlsFromState(options = {}){
     if(typeof document === 'undefined'){
       return;
@@ -2915,12 +2923,7 @@
             scheduleHistOwnerDraw(owner, { reason: 'distribution-selection-change', tabId: owner.tabId || undefined, renderImpact: 'analysis' });
           });
         });
-        const swatch = document.createElement('span');
-        swatch.className = 'hist-dist-swatch';
-        swatch.dataset.distKey = opt.key;
-        swatch.style.backgroundColor = opt.color;
         wrapper.appendChild(input);
-        wrapper.appendChild(swatch);
         const text = document.createElement('span');
         text.textContent = opt.label || opt.key;
         wrapper.appendChild(text);
@@ -2938,18 +2941,6 @@
     Object.entries(inputs).forEach(([key, input]) => {
       input.checked = !!state.distributionSettings.selections[key];
     });
-    const colorByKey = {};
-    distributionOptions.forEach(option => {
-      if(option?.key){
-        colorByKey[option.key] = option.color;
-      }
-    });
-    distListEl?.querySelectorAll?.('.hist-dist-swatch[data-dist-key]')?.forEach(node => {
-      const key = node.dataset ? node.dataset.distKey : '';
-      if(key && colorByKey[key]){
-        node.style.backgroundColor = colorByKey[key];
-      }
-    });
     const pdfInput = getHistNodeById('histShowPdf');
     const cdfInput = getHistNodeById('histShowCdf');
     if(pdfInput){
@@ -2958,6 +2949,7 @@
     if(cdfInput){
       cdfInput.checked = !!state.distributionSettings.showCdf;
     }
+    syncHistDistributionModelVisibility();
   }
 
   function normalizeHistDistributionSettingsForActiveMode(settings = state.distributionSettings, mode = state.plotMode, frequencySettings = state.frequencySettings){
@@ -3191,6 +3183,7 @@
         label.title = title;
       }
     }
+    syncHistDistributionModelVisibility();
     syncHistSeriesLayoutControls();
   }
 
@@ -4725,6 +4718,7 @@
         anchorId: 'histFontHost',
         scopeId: 'hist',
         panelTitle: 'Trace',
+        ribbonProvider: 'trace',
         formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls hist-bar-controls',
         scope: {
           label: 'Scope',
@@ -5042,6 +5036,7 @@
         scopeId: 'hist',
         target,
         panelTitle: 'Distribution fit',
+        ribbonProvider: 'hist-distribution-fit',
         controls: {
           showSummary: false,
           showScope: true,
@@ -5782,6 +5777,7 @@
             showPdf: !!histShowPdfInput.checked
           }, state.plotMode, state.frequencySettings);
           histShowPdfInput.checked = !!state.distributionSettings.showPdf;
+          syncHistDistributionModelVisibility();
           if(debugEnabled){
             histDebug('Debug: hist showPdf toggle',{ checked: state.distributionSettings.showPdf });
           }
@@ -5799,6 +5795,7 @@
             showCdf: !!histShowCdfInput.checked
           }, state.plotMode, state.frequencySettings);
           histShowCdfInput.checked = !!state.distributionSettings.showCdf;
+          syncHistDistributionModelVisibility();
           if(debugEnabled){
             histDebug('Debug: hist showCdf toggle',{ checked: state.distributionSettings.showCdf });
           }
@@ -9328,14 +9325,6 @@
     const includePdf = !bars && !!state.distributionSettings.showPdf
       && (densityMode || frequencySettings.createMode !== HIST_FREQUENCY_CREATE_MODE.cumulative);
     const includeCdf = !bars && !densityMode && !!state.distributionSettings.showCdf;
-    if(includePdf && !fitSets.some(entry => Array.isArray(entry.fits) && entry.fits.length)){
-      fitSets.forEach(entry => {
-        const fallbackFit = createNormalFallbackFit(entry.values);
-        if(fallbackFit){
-          entry.fits = [fallbackFit];
-        }
-      });
-    }
     const alpha = Number(state.distributionSettings.alpha) > 0 ? Number(state.distributionSettings.alpha) : 0.05;
     const {min:rawXMin,max:rawXMax} = observationExtent;
     const drawDebugEnabled = typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled();

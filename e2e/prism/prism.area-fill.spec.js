@@ -1,4 +1,5 @@
 'use strict';
+const { openSeriesLayers } = require('../helpers/graphPresentationToolbar');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const JSZip = require('jszip');
@@ -112,7 +113,7 @@ for(const spec of cases){
     const saveDialog=page.getByRole('dialog',{name:'Save changes',exact:true});
     if(await saveDialog.isVisible()) await page.keyboard.press('Escape');
     await showArea();
-    const layering=page.locator('[data-series-layering-panel]:visible');
+    const layering=await openSeriesLayers(page);
     await expect(layering.getByRole('combobox',{name:'Series composition'})).toHaveValue('series');
     await layering.getByRole('combobox',{name:'Layering dataset'}).selectOption({value:before.composition[0].key});
     await layering.getByRole('combobox',{name:'Dataset layer position'}).selectOption({value:'1'});

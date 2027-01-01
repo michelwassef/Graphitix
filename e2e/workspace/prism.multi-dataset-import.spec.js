@@ -1,3 +1,4 @@
+const { clickWorkspaceTab, workspaceTabTarget } = require('../helpers/uiDriver');
 const path = require('path');
 const fs = require('fs');
 const zlib = require('node:zlib');
@@ -158,7 +159,7 @@ test('imports Prism marker styles for the matching condition and axis thickness'
   const tabId = await page.evaluate(() => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome)?.id || null
   ));
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+  await clickWorkspaceTab(page, tabId);
   await page.waitForFunction(() => {
     const state = window.Components?.box?.__getState?.();
     const svg = document.querySelector('#boxPlot svg');
@@ -590,7 +591,7 @@ async function importControlledFixture(page, fixtureName, expectedType = 'box', 
   const tabId = await page.evaluate(() => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome)?.id || null
   ));
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+  await clickWorkspaceTab(page, tabId);
   return tabId;
 }
 
@@ -636,8 +637,8 @@ for (const extension of ['prism', 'pzfx']) {
         .filter(tab => !tab.isWelcome).map(tab => ({ id: tab.id, title: tab.title })));
       expect(tabs).toHaveLength(2);
       for (const [index, tab] of tabs.entries()) {
-        const tabLabel = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"] .workspace-tab__label`);
         if (await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== tab.id) {
+          const tabLabel = await workspaceTabTarget(page, tab.id);
           await tabLabel.hover();
           await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
           await tabLabel.click();
@@ -669,7 +670,7 @@ for (const extension of ['prism', 'pzfx']) {
     await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
     await check();
     const firstTab = await page.evaluate(() => window.Main.session.workspaceState.tabs.filter(tab => !tab.isWelcome)[0].id);
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTab}"]`).click();
+    await clickWorkspaceTab(page, firstTab);
     await waitForComponentOwnerReady(page, 'box', { tabId: firstTab, requireMountedRoot: true, requireIdle: true });
     await page.locator('#boxPage .resizer-options-summary').first().click();
     await page.getByRole('checkbox', { name: 'Show X axis title' }).check();
@@ -749,14 +750,14 @@ for (const extension of ['prism', 'pzfx']) {
         expect(await page.evaluate(() => Object.keys(window.Components.box.getPayload().config.pointStyles || {}))).toEqual([]);
         const inactiveStyles = await page.evaluate(id => window.Components.box.__testHooks.getSession(id).state.styles.pointStyles, tabId);
         expect(inactiveStyles).toEqual(initial.config.pointStyles);
-        await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+        await clickWorkspaceTab(page, tabId);
         await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
         expect((await read()).marks).toEqual(initial.marks);
       }
       const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
       await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
       const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.prismBinding)?.id);
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+      await clickWorkspaceTab(page, restoredId);
       await waitForComponentOwnerReady(page, 'box', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
       const restored = await read();
       expect(restored.config.styleIndexing).toBe('column-v1');
@@ -806,7 +807,7 @@ test('imports Prism outlined markers and median styling through archive reopen',
   expect(savedTab?.payload?.config?.pointStyles?.[1]).toEqual(initial.point);
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
   const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.prismBinding)?.id);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+  await clickWorkspaceTab(page, restoredId);
   await waitForComponentOwnerReady(page, 'box', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
   expect(await read()).toEqual(initial);
 });
@@ -872,25 +873,25 @@ for (const graphType of ['strip', 'box']) {
     await page.locator('#boxPage:not([hidden]) #boxWhiskerRule').selectOption('custom');
     await page.locator('#boxPage:not([hidden]) #boxWhiskerCustomMultiplier').fill('2.75');
     await waitForComponentOwnerReady(page, 'box', { tabId: ordinaryId, requireMountedRoot: true, requireIdle: true });
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+    await clickWorkspaceTab(page, tabId);
     await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
     expect(await read()).toEqual(edited);
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${ordinaryId}"]`).click();
+    await clickWorkspaceTab(page, ordinaryId);
     await waitForComponentOwnerReady(page, 'box', { tabId: ordinaryId, requireMountedRoot: true, requireIdle: true });
     expect(await page.evaluate(() => window.Components.box.getPayload().config.whisker))
       .toMatchObject({ rule: 'custom', customMultiplier: 2.75 });
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+    await clickWorkspaceTab(page, tabId);
     await waitForComponentOwnerReady(page, 'box', { tabId, requireMountedRoot: true, requireIdle: true });
     const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
     await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
     const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.payload?.config?.prismGraphPresentation)?.id);
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+    await clickWorkspaceTab(page, restoredId);
     await waitForComponentOwnerReady(page, 'box', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
     expect(await read()).toEqual(edited);
     const restoredOrdinaryId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab =>
       tab.type === 'box' && !tab.payload?.config?.prismGraphPresentation && tab.payload?.config?.whisker?.rule === 'custom')?.id);
     expect(restoredOrdinaryId).toBeTruthy();
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredOrdinaryId}"]`).click();
+    await clickWorkspaceTab(page, restoredOrdinaryId);
     await waitForComponentOwnerReady(page, 'box', { tabId: restoredOrdinaryId, requireMountedRoot: true, requireIdle: true });
     expect(await page.evaluate(() => window.Components.box.getPayload().config.whisker))
       .toMatchObject({ rule: 'custom', customMultiplier: 2.75 });
@@ -999,13 +1000,13 @@ for (const [fixture, expected, count] of [
       await page.locator('#graphSelectionGrid .graph-card[data-graph-type="scatter"] [data-welcome-action="new"]').click();
       await waitForComponentOwnerReady(page, 'scatter', { requireMountedRoot: true, requireIdle: true });
       expect(await page.evaluate(() => window.Components.scatter.getPayload().config.prismXYPresentation)).toBeUndefined();
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+      await clickWorkspaceTab(page, tabId);
       await waitForComponentOwnerReady(page, 'scatter', { tabId, requireMountedRoot: true, requireIdle: true });
       expect(await page.evaluate(() => window.Components.scatter.getPayload().config.prismXYPresentation)).toEqual(expected);
       const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
       await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'scatter' });
       const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.payload?.config?.prismXYPresentation)?.id);
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+      await clickWorkspaceTab(page, restoredId);
       await waitForComponentOwnerReady(page, 'scatter', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
       expect(await page.evaluate(() => window.Components.scatter.getPayload().config.prismXYPresentation)).toEqual(expected);
       await expect(page.locator('#scatterPage:not([hidden]) [data-scatter-error-bar][data-series="Test"]')).toHaveCount(6);
@@ -1122,7 +1123,7 @@ async function startDelayedPrismStyleImport(page, component, fixtureName, fixtur
   const secondTabId = await page.evaluate(id => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome && tab.id !== id)?.id || null
   ), firstTabId);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.evaluate(() => {
     const tableImport = window.Shared?.tableImport;
     const originalOpenFile = tableImport?.openFile;
@@ -1143,7 +1144,7 @@ async function startDelayedPrismStyleImport(page, component, fixtureName, fixtur
     ? { name: fixtureName, mimeType: 'application/octet-stream', buffer: fixtureBuffer }
     : fixturePath);
   await page.waitForFunction(() => window.__prismDelayedImportGate?.started === true);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${secondTabId}"]`).click();
+  await clickWorkspaceTab(page, secondTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id, secondTabId);
   await waitForComponentOwnerReady(page, component, {
     tabId: secondTabId, requireMountedRoot: true, requireIdle: true, timeout: 30_000
@@ -1237,7 +1238,7 @@ for(const component of ['line', 'scatter']){
     expect(sibling.logY).toBe(false);
     expect(sibling.yMin).toBe('');
     expect(sibling.yMax).toBe('');
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+    await clickWorkspaceTab(page, firstTabId);
     await waitForComponentOwnerReady(page, component, { tabId: firstTabId, requireMountedRoot: true, requireIdle: true });
     const read = () => page.evaluate(type => {
       const tab = window.Main.session.getActiveTab();
@@ -1329,7 +1330,7 @@ test('Box keeps imported Prism axes narrower than its normal readability minimum
   expect(savedTab?.payload?.config?.axis?.importedMinimumPlotPx).toEqual({ x: 59.04, y: 192 });
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
   const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.prismBinding)?.id);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+  await clickWorkspaceTab(page, restoredId);
   await waitForComponentOwnerReady(page, 'box', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
   expect(await readAxisLengths(restoredId)).toEqual(geometry);
 
@@ -1360,7 +1361,7 @@ test('Box keeps imported Prism axes narrower than its normal readability minimum
   expect(resizedTab?.payload?.config?.axis?.importedMinimumPlotPx).toEqual({ x: 59.04, y: 192 });
   await openWorkspaceArchiveBuffer(page, Buffer.from(resizedArchive.base64, 'base64'), { componentType: 'box' });
   const resizedRestoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.prismBinding)?.id);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${resizedRestoredId}"]`).click();
+  await clickWorkspaceTab(page, resizedRestoredId);
   await waitForComponentOwnerReady(page, 'box', { tabId: resizedRestoredId, requireMountedRoot: true, requireIdle: true });
   expect(await readAxisLengths(resizedRestoredId)).toEqual(userResizedGeometry);
 });
@@ -1386,7 +1387,7 @@ async function importPrismV1Fixture(page, fixtureName, expectedType){
   const tabId = await page.evaluate(() => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome)?.id || null
   ));
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+  await clickWorkspaceTab(page, tabId);
   return tabId;
 }
 
@@ -1529,7 +1530,7 @@ test('Column Box retains independent Prism point visibility through render and a
   const archive = await buildWorkspaceArchive(page, { scope: 'workspace', snapshotKind: 'document-snapshot' });
   await openWorkspaceArchiveBuffer(page, Buffer.from(archive.base64, 'base64'), { componentType: 'box' });
   const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.prismBinding)?.id);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+  await clickWorkspaceTab(page, restoredId);
   await waitForComponentOwnerReady(page, 'box', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
   expect(await read(restoredId)).toEqual(initial);
 });
@@ -1819,7 +1820,7 @@ for(const scenario of [
       const restoredId = await page.evaluate(() => window.Main.session.workspaceState.tabs
         .find(tab => tab.type === 'scatter' && tab.payload?.config?.preservePrismColors === true)?.id);
       expect(restoredId).toBeTruthy();
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${restoredId}"]`).click();
+      await clickWorkspaceTab(page, restoredId);
       await waitForComponentOwnerReady(page, 'scatter', { tabId: restoredId, requireMountedRoot: true, requireIdle: true });
       const restored = await page.evaluate(id => {
         const session = window.Components.scatter.__testHooks.getSession(id);
@@ -1997,7 +1998,7 @@ test('imports XY replicates as two grouped Line conditions', async ({ page }) =>
   const tabId = await page.evaluate(() => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome)?.id || null
   ));
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"]`).click();
+  await clickWorkspaceTab(page, tabId);
   await page.waitForFunction(id => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'line') || null;
     return window.Main?.session?.workspaceState?.activeTabId === id
@@ -2037,7 +2038,7 @@ test('routes both XY and column tables in the mixed Prism archive', async ({ pag
 
   for(const tab of tabs){
     if(activeTabId !== tab.id){
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"]`).click();
+      await clickWorkspaceTab(page, tab.id);
       activeTabId = tab.id;
     }
     await waitForComponentOwnerReady(page, tab.type, {
@@ -2174,7 +2175,7 @@ test(`imports and renders every mixed-type demo .${extension} table`, async ({ p
       .map(tab => ({ id: tab.id, title: tab.title, type: tab.type }))
   ));
   for (const tab of importedTabs) {
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"]`).click();
+    await clickWorkspaceTab(page, tab.id);
     const root = page.locator(`[data-workspace-tab-id="${tab.id}"]`);
     await expect(root.locator(`#${tab.type}Svg`)).toHaveCount(1);
     await expect(root.locator('.svgbox')).not.toContainText('Add data to the input table');
@@ -2316,7 +2317,7 @@ test(`preserves automatic Prism labels, fonts, axis geometry and bar colors in l
     (window.Main?.session?.workspaceState?.tabs || []).filter(tab => !tab.isWelcome).map(tab => ({ id: tab.id, title: tab.title }))
   ));
   for(const tab of tabs){
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"]`).click();
+    await clickWorkspaceTab(page, tab.id);
     await page.waitForFunction(({ id, title }) => {
       if(window.Main?.session?.workspaceState?.activeTabId !== id){
         return false;
@@ -2393,7 +2394,7 @@ test('applies verified graph metadata and recomputes Survival curves in testnew.
       .map(({ id, title, type }) => ({ id, title, type }))
   ));
   for(const tab of tabs){
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"]`).click();
+    await clickWorkspaceTab(page, tab.id);
     await page.waitForFunction(({ id, type }) => window.Main?.session?.workspaceState?.activeTabId === id
       && window.Components?.[type]?.isIdleForSnapshot?.() === true, tab, { timeout: 30_000 });
   }
@@ -2496,7 +2497,7 @@ test('renders six-byte Prism plot labels through the ordinary Box legend', async
   const nativeTableViewer = page.locator('.prism-native-table-viewer');
   await expect(nativeTableViewer).toBeVisible({ timeout: 30_000 });
   await nativeTableViewer.getByRole('button', { name: 'Close' }).click();
-  const importedTab = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"]`);
+  const importedTab = await workspaceTabTarget(page, tab.id);
   await expect(importedTab).toBeEnabled({ timeout: 30_000 });
   await importedTab.click();
   await waitForComponentOwnerReady(page, 'box', { tabId: tab.id, requireMountedRoot: true, requireIdle: true });
@@ -2535,7 +2536,7 @@ test('preserves Prism Box styles when the import owner becomes inactive', async 
   const secondTabId = await page.evaluate(ids => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome && tab.id !== ids.first)?.id || null
   ), { first: firstTabId });
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
 
   await page.evaluate(() => {
     const tableImport = window.Shared?.tableImport;
@@ -2557,7 +2558,7 @@ test('preserves Prism Box styles when the import owner becomes inactive', async 
   const fixturePath = path.join(__dirname, '..', '..', '__tests__', 'fixtures', 'prism-binary', 'v10', 'controlled', 'individual-red-square.prism');
   await page.locator(`[data-workspace-tab-id="${firstTabId}"] #boxFile`).setInputFiles(fixturePath);
   await page.waitForFunction(() => window.__prismImportGate?.started === true);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${secondTabId}"]`).click();
+  await clickWorkspaceTab(page, secondTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id, secondTabId);
   await page.evaluate(() => window.__prismImportGate?.release?.());
   await page.waitForFunction(() => window.__prismImportGate?.completed === true, null, { timeout: 30_000 });
@@ -2575,7 +2576,7 @@ test('preserves Prism Box styles when the import owner becomes inactive', async 
   expect(imported.pointStyle).toMatchObject({ shape: 'square', fill: '#ff0000', size: 3 });
   expect(imported.axisWidth).toBeCloseTo(prismThicknessToCssPixels(1), 3);
 
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id,
   firstTabId, { timeout: 30_000 });
   const reactivated = await page.evaluate(id => {
@@ -2607,7 +2608,7 @@ test('preserves Prism Box graph subtype when its import owner becomes inactive',
   const secondTabId = await page.evaluate(id => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome && tab.id !== id)?.id || null
   ), firstTabId);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.evaluate(() => {
     const tableImport = window.Shared?.tableImport;
     const originalOpenFile = tableImport?.openFile;
@@ -2622,7 +2623,7 @@ test('preserves Prism Box graph subtype when its import owner becomes inactive',
   const fixturePath = path.join(__dirname, '..', '..', '__tests__', 'fixtures', 'prism-binary', 'v10', 'controlled', 'individual-baseline-bar.prism');
   await page.locator(`[data-workspace-tab-id="${firstTabId}"] #boxFile`).setInputFiles(fixturePath);
   await page.waitForFunction(() => window.__prismSubtypeImportGate?.started === true);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${secondTabId}"]`).click();
+  await clickWorkspaceTab(page, secondTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id, secondTabId);
   await page.evaluate(() => window.__prismSubtypeImportGate?.release?.());
   await page.waitForFunction(id => {
@@ -2642,7 +2643,7 @@ test('preserves Prism Box graph subtype when its import owner becomes inactive',
   expect(imported.graphType).toBe('bar');
   expect(imported.payloadGraphType).toBe('bar');
 
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id
     && document.querySelector('#boxGraphType')?.value === 'bar', firstTabId, { timeout: 30_000 });
 });
@@ -2660,7 +2661,7 @@ test('persists delayed Prism Scatter styles through owner-tab activation and pay
   const secondTabId = await page.evaluate(id => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome && tab.id !== id)?.id || null
   ), firstTabId);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.evaluate(() => {
     const tableImport = window.Shared?.tableImport;
     const originalOpenFile = tableImport?.openFile;
@@ -2675,14 +2676,14 @@ test('persists delayed Prism Scatter styles through owner-tab activation and pay
   const fixturePath = path.join(__dirname, '..', '..', '__tests__', 'fixtures', 'prism-binary', 'v10', 'saveback', 'scatter-exchange-native.prism');
   await page.locator(`[data-workspace-tab-id="${firstTabId}"] #scatterFile`).setInputFiles(fixturePath);
   await page.waitForFunction(() => window.__prismScatterImportGate?.started === true);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${secondTabId}"]`).click();
+  await clickWorkspaceTab(page, secondTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id, secondTabId);
   await page.evaluate(() => window.__prismScatterImportGate?.release?.());
   await page.waitForFunction(id => {
     const session = window.Components?.scatter?.__testHooks?.getSession?.(id) || null;
     return session?.state?.styles?.labelStyles?.['Median reaction time']?.fill === '#0000ff';
   }, firstTabId, { timeout: 30_000 });
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'scatter') || null;
     return window.Main?.session?.workspaceState?.activeTabId === id
@@ -2720,7 +2721,7 @@ test('persists delayed Prism Line color through owner-tab activation and payload
   const secondTabId = await page.evaluate(id => (
     (window.Main?.session?.workspaceState?.tabs || []).find(tab => !tab.isWelcome && tab.id !== id)?.id || null
   ), firstTabId);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.evaluate(() => {
     const tableImport = window.Shared?.tableImport;
     const originalOpenFile = tableImport?.openFile;
@@ -2735,14 +2736,14 @@ test('persists delayed Prism Line color through owner-tab activation and payload
   const fixturePath = path.join(__dirname, '..', '..', '__tests__', 'fixtures', 'prism-binary', 'v10', 'controlled', 'line-graph-mean-reaction-time-line-red.prism');
   await page.locator(`[data-workspace-tab-id="${firstTabId}"] #lineFile`).setInputFiles(fixturePath);
   await page.waitForFunction(() => window.__prismLineImportGate?.started === true);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${secondTabId}"]`).click();
+  await clickWorkspaceTab(page, secondTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id, secondTabId);
   await page.evaluate(() => window.__prismLineImportGate?.release?.());
   await page.waitForFunction(id => {
     const session = window.Components?.line?.__testHooks?.getSession?.(id) || null;
     return session?.state?.styles?.series?.['Median reaction time']?.lineStroke === '#ff0000';
   }, firstTabId, { timeout: 30_000 });
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'line') || null;
     return window.Main?.session?.workspaceState?.activeTabId === id
@@ -2777,7 +2778,7 @@ test('persists delayed Prism Pie slice color through owner-tab activation and pa
     return tab?.payload?.config?.colors?.B === '#ff0000'
       && tab?.payload?.config?.title === 'Number of Students';
   }, firstTabId, { timeout: 30_000 });
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'pie') || null;
     return window.Main?.session?.workspaceState?.activeTabId === id
@@ -2828,7 +2829,7 @@ test('persists delayed Prism Survival series color through owner-tab activation 
       && tab?.payload?.config?.xLabel === 'Days'
       && tab?.payload?.config?.yLabel === 'Probability of Survival';
   }, firstTabId, { timeout: 30_000 });
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${firstTabId}"]`).click();
+  await clickWorkspaceTab(page, firstTabId);
   await page.waitForFunction(id => {
     const root = window.Shared?.workspaceTabs?.getMountedRoot?.(id, 'survival') || null;
     return window.Main?.session?.workspaceState?.activeTabId === id
@@ -3297,7 +3298,7 @@ test('keeps Prism Survival series colors isolated across same-type tabs', async 
     return { colors: session?.state?.labelColors || {}, curves };
   }, tabId);
 
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${redTabId}"]`).click();
+  await clickWorkspaceTab(page, redTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id
     && window.Components?.survival?.isIdleForSnapshot?.() === true, redTabId, { timeout: 30_000 });
   const redColors = await readTabColors(redTabId);
@@ -3306,7 +3307,7 @@ test('keeps Prism Survival series colors isolated across same-type tabs', async 
     ['Control', '#000000'], ['Treatment A', '#ff0000'], ['Treatment B', '#000000']
   ]);
 
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${blackTabId}"]`).click();
+  await clickWorkspaceTab(page, blackTabId);
   await page.waitForFunction(id => window.Main?.session?.workspaceState?.activeTabId === id
     && window.Components?.survival?.isIdleForSnapshot?.() === true, blackTabId, { timeout: 30_000 });
   const blackColors = await readTabColors(blackTabId);
@@ -3408,7 +3409,7 @@ for(const extension of ['prism', 'pzfx']){
     const bulk = tabs.find(tab => tab.title === bulkTitle);
     expect(target).toBeTruthy();
     const capture = async id => {
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+      await clickWorkspaceTab(page, id);
       await waitForComponentOwnerReady(page, 'scatter', { tabId: id, requireMountedRoot: true, requireIdle: true });
       await page.waitForFunction(tabId => {
         const root = window.Shared.workspaceTabs.getMountedRoot(tabId, 'scatter');
@@ -3529,7 +3530,7 @@ test('persists delayed single-series Prism color and italic titles in the inacti
     await page.locator('#graphSelectionGrid .graph-card[data-graph-type="scatter"] [data-welcome-action="new"]').click();
   }
   const ids = await page.evaluate(() => window.Main.session.workspaceState.tabs.filter(tab => !tab.isWelcome).map(tab => tab.id));
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${ids[0]}"]`).click();
+  await clickWorkspaceTab(page, ids[0]);
   await waitForComponentOwnerReady(page, 'scatter', { tabId: ids[0], requireMountedRoot: true, requireIdle: true });
   await page.evaluate(() => {
     const importer = window.Shared.tableImport, original = importer.openFile;
@@ -3539,13 +3540,13 @@ test('persists delayed single-series Prism color and italic titles in the inacti
   });
   await page.locator(`[data-workspace-tab-id="${ids[0]}"] #scatterFile`).setInputFiles({ name: 'bulk-only.prism', mimeType: 'application/octet-stream', buffer });
   await page.waitForFunction(() => window.__singleSeriesImport.started);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${ids[1]}"]`).click();
+  await clickWorkspaceTab(page, ids[1]);
   await waitForComponentOwnerReady(page, 'scatter', { tabId: ids[1], requireMountedRoot: true, requireIdle: true });
   const before = await page.evaluate(() => window.Components.scatter.getPayload().config.fill);
   await page.evaluate(() => window.__singleSeriesImport.release());
   await expect.poll(() => page.evaluate(id => window.Components.scatter.__testHooks.getSession(id).state.styles.fill, ids[0])).toBe('#ff00ff');
   expect(await page.evaluate(() => window.Components.scatter.getPayload().config.fill)).toBe(before);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${ids[0]}"]`).click();
+  await clickWorkspaceTab(page, ids[0]);
   await waitForComponentOwnerReady(page, 'scatter', { tabId: ids[0], requireMountedRoot: true, requireIdle: true });
   const restored = await page.evaluate(id => {
     const root = window.Shared.workspaceTabs.getMountedRoot(id, 'scatter');

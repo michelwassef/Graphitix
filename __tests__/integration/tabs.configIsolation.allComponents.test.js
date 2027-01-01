@@ -667,7 +667,7 @@ describe('Cross-tab graph config isolation (all components)', () => {
     expect(failures).toEqual([]);
   });
 
-  test('new empty histogram tab is not seeded from a previous density-fit histogram tab', async () => {
+  test('Histogram only draws selected fits and does not seed a new empty tab', async () => {
     const Main = window.Main;
     const session = Main.session;
     const registry = Main.components.registry;
@@ -700,7 +700,7 @@ describe('Cross-tab graph config isolation (all components)', () => {
       yLabel: 'Density',
       distributions: {
         ...(densityPayload.config?.distributions || {}),
-        selected: ['normal'],
+        selected: [],
         showPdf: true,
         showCdf: false
       }
@@ -713,6 +713,18 @@ describe('Cross-tab graph config isolation (all components)', () => {
       tabId: tabA.id,
       force: true,
       reason: 'test-hist-density-fit-draw'
+    });
+
+    expect(document.querySelector('#histSvg .hist-overlay--pdf')).toBeNull();
+
+    densityPayload.config.distributions.selected = ['normal'];
+    applyPayloadToOwner(workspace, session, tabA, densityPayload, 'test-hist-selected-density-fit');
+    await flush();
+    await window.Components?.hist?.draw?.({
+      tab: tabA,
+      tabId: tabA.id,
+      force: true,
+      reason: 'test-hist-selected-density-fit-draw'
     });
 
     expect(document.querySelector('#histSvg .hist-overlay--pdf')).toBeTruthy();

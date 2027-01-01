@@ -2603,6 +2603,7 @@ let state = {
       anchorId: 'pieFontHost',
       scopeId: 'pie',
       panelTitle: 'Trace',
+      ribbonProvider: 'trace',
       formClass: 'workspace-toolbar__form workspace-toolbar__form--single scatter-format-controls pie-trace-controls',
       scope: {
         label: 'Scope',

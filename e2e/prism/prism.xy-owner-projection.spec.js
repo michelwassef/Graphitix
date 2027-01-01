@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceTabTarget } = require('../helpers/uiDriver');
 const { privateWitnessUnavailable } = require('../helpers/privateWitness');
 
 const path = require('path');
@@ -389,7 +390,7 @@ async function importFromWelcome(page, fileName, type){
 
 async function activate(page, id, type){
   if(await activeTabId(page) !== id){
-    const label = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"] .workspace-tab__label`);
+    const label = await workspaceTabTarget(page, id);
     await label.hover();
     await label.click();
   }

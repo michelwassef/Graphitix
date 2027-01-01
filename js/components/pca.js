@@ -9082,6 +9082,7 @@
     const fallbackThickness = Number.isFinite(Number(opts.fallbackThickness)) ? Number(opts.fallbackThickness) : getAxisStrokeWidthBase();
     gridControls.registerGraphElement(target, {
       scopeId: 'pca',
+      ownerTabId: opts.ownerTabId,
       getVisible: () => !!pcaShowGrid?.checked,
       onVisibleChange: value => {
         if (pcaShowGrid) {
@@ -19356,6 +19357,10 @@
     configurePcaChartPointKeyboard(plot, session?.tabId || meta.tabId || getPcaProjectionTabId());
     const svg = plot?.querySelector?.('#pcaSvg') || meta.svgs?.find?.(node => node?.id === 'pcaSvg') || null;
     if (!session || !svg) { return false; }
+    registerPcaGridControlTarget(svg, {
+      ownerTabId: session.tabId,
+      fallbackThickness: session.state?.axisSettings?.strokeWidth
+    });
     const axesReady = axisControls?.rehydrateAxisElements?.(svg, (axis, element, metadata) =>
       buildPcaAxisControlConfig(axis, session, {
         ...(metadata || {}),

@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const { installPrismCopyProbe, exportPrismCopy } = require('../helpers/prismCopyDriver');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -141,7 +142,7 @@ for (const extension of ['prism', 'pzfx']) {
     const activate = async type => {
       const owner = (await owners()).find(tab => tab.type === type);
       if (await page.evaluate(() => Main.session.workspaceState.activeTabId) !== owner.id) {
-        await page.locator('#workspaceTabsList .workspace-tab[data-tab-id="' + owner.id + '"] .workspace-tab__label').click();
+        await clickWorkspaceTab(page, owner.id);
       }
       await expect.poll(() => page.evaluate(() => Main.session.workspaceState.activeTabId)).toBe(owner.id);
       await waitForComponentOwnerReady(page, type, { tabId: owner.id, requireMountedRoot: true, requireIdle: true });
@@ -243,7 +244,7 @@ for(const [nativeFormat,metric,hasN] of [['SEN','sem',true],['SD','sd',false],['
       const activate=async type=>{
         const target=initial.find(t=>t.type===type);
         if(await page.evaluate(()=>Main.session.getActiveTab().id)!==target.id)
-          await page.locator('.workspace-tab[data-tab-id="'+target.id+'"] .workspace-tab__label').click();
+          await clickWorkspaceTab(page, target.id);
         await waitForComponentOwnerReady(page,type,{requireMountedRoot:true,requireIdle:true});
       };
       await activate('scatter');
@@ -313,7 +314,7 @@ for(const extension of ['prism','pzfx']){
     expect(owner.graphId).toBe('');expect(owner.graphHash).toBeUndefined();expect(owner.proofCount).toBe(1);
     expect(owner.sourceProof?.version).toBe(1);expect(owner.available.available,JSON.stringify(owner.available)).toBe(true);
     if(await page.evaluate(()=>Main.session.getActiveTab().id)!==owner.id)
-      await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+      await clickWorkspaceTab(page, owner.id);
     await waitForComponentOwnerReady(page,owner.type,{requireMountedRoot:true,requireIdle:true});
     await page.evaluate(({type})=>{
       const t=Main.session.getActiveTab();
@@ -396,7 +397,7 @@ for(const name of ['individual-baseline-boxplot','line-graph','grouped-individua
       expect(owner.proof?.version).toBe(1);expect(owner.graphHash).toBeUndefined();
       expect(owner.available.available,JSON.stringify(owner.available)).toBe(true);
       if(await page.evaluate(()=>Main.session.getActiveTab().id)!==owner.id)
-        await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+        await clickWorkspaceTab(page, owner.id);
       await waitForComponentOwnerReady(page,owner.type,{requireMountedRoot:true,requireIdle:true});
       const cell=await page.evaluate(()=>{
         const t=Main.session.getActiveTab(),p=t.dataBindings[0].projection,source=Main.session.linkedDatasetStore.get(t.datasetId);

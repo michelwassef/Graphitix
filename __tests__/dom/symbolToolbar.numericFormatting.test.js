@@ -50,7 +50,7 @@ describe('Shared symbol toolbar numeric formatting', () => {
     expect(document.querySelector('.shared-color-picker__scatter-style-input[aria-label="Border thickness"]')?.value).toBe('1.236789');
   });
 
-  test('marker size policy sits inside the Symbol row and reprojects the size UI in place', () => {
+  test('marker size policy sits inside the size picker and reprojects the size UI in place', () => {
     let fixed = false;
     const commits = [];
     const toolbar = window.Shared.symbolToolbar.show({
@@ -91,18 +91,13 @@ describe('Shared symbol toolbar numeric formatting', () => {
       }
     });
 
-    const children = Array.from(toolbar.wrap.children);
-    const policyInput = toolbar.wrap.querySelector('[data-marker-size-policy-field="fixed"]');
+    const swatch = toolbar.host.querySelector('.shared-fill-style-chip');
+    swatch.click();
+    const policyInput = document.querySelector('.shared-color-picker__section--symbol-size [data-marker-size-policy-field="fixed"]');
     expect(policyInput).not.toBeNull();
-    const policyField = policyInput.closest('.workspace-toolbar__check-field');
-    const index = children.indexOf(policyField);
-    expect(index).toBeGreaterThan(0);
-    expect(children[index - 1].classList.contains('additional-line-controls-panel__field--symbol-fill')).toBe(true);
-    expect(children[index + 1].classList.contains('additional-line-controls-panel__field--symbol-border')).toBe(true);
     expect(policyInput.dataset.undoIgnore).toBe('1');
     expect(policyInput.dataset.sessionIgnoreDirty).toBe('1');
 
-    const swatch = toolbar.host.querySelector('.shared-fill-style-chip');
     expect(swatch.dataset.sizeText).toBe('2');
     policyInput.checked = true;
     policyInput.dispatchEvent(new Event('change', { bubbles: true }));
@@ -112,7 +107,6 @@ describe('Shared symbol toolbar numeric formatting', () => {
     expect(swatch.dataset.sizeText).toBe('4px');
     expect(swatch.title).toContain('physical marker half-size (px)');
 
-    swatch.click();
     const pickerSize = document.querySelector('.shared-color-picker__scatter-style-input[aria-label="Half-size (px)"]');
     expect(pickerSize?.value).toBe('4');
     expect(pickerSize?.step).toBe('any');

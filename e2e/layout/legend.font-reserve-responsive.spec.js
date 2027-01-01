@@ -98,10 +98,11 @@ for(const type of ['line','scatter']){
     });
     await page.keyboard.press('Escape');
     const layout=await legendLayoutControls(page,type);
+    await layout.openGroup('Spacing');
     const wrap=layout.field('labelWidthPx');
     const spacing=layout.field('lineSpacingPx');
     await wrap.fill(String(width));await wrap.press('Tab');await ready();
-    await spacing.fill('32');await spacing.press('Tab');await ready();
+    await spacing.fill('32');await spacing.press('Shift+Tab');await ready();
     const wrapped=labels.filter({has:page.locator('tspan', {hasText:'Mean'})});
     await expect(wrapped).toHaveAttribute('aria-label','Mean reaction time');
     const geometry=await wrapped.evaluate(node=>({font:getComputedStyle(node).fontSize,
@@ -113,6 +114,7 @@ for(const type of ['line','scatter']){
     expect(await page.evaluate(type=>Components[type].getPayload().data[0].includes('Mean reaction time'),type)).toBe(true);
     await testInfo.attach('geometry',{body:JSON.stringify({width,...geometry},null,2),contentType:'application/json'});
     await root.locator('#'+type+'Plot').screenshot({path:testInfo.outputPath('wrapped-legend.png')});
+    await layout.openGroup('Spacing');
     await wrap.fill('');await wrap.press('Tab');await ready();
     await expect(first.locator('tspan')).toHaveCount(0);
     expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);await ready();
@@ -121,7 +123,7 @@ for(const type of ['line','scatter']){
     // A selected legend entry has its own typography, independent of the
     // collection font. Wrapping must use that exact visible font.
     await wrap.fill('');await wrap.press('Tab');await ready();
-    await spacing.fill('');await spacing.press('Tab');await ready();
+    await spacing.fill('');await spacing.press('Shift+Tab');await ready();
     await first.click();
     const fontPanel=page.locator('.font-controls-panel[data-open="1"]');
     await fontPanel.locator('.font-controls-panel__field--scope select').selectOption('selection');
@@ -134,6 +136,7 @@ for(const type of ['line','scatter']){
     });
     await page.keyboard.press('Escape');
     await selectLegend(page,type);
+    await layout.openGroup('Spacing');
     await wrap.fill(String(entryWidth));await wrap.press('Tab');await ready();
     await expect(wrapped).toHaveAttribute('aria-label','Mean reaction time');
     const mixed=await labels.evaluateAll(nodes=>nodes.map(node=>({

@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const path = require('node:path');
 const JSZip = require('jszip');
@@ -56,7 +57,7 @@ async function owners(page) {
 async function activate(page, owner) {
   expect(owner).toBeTruthy();
   if (await page.evaluate(()=>Main.session.getActiveTab()?.id)!==owner.id)
-    await page.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+    await clickWorkspaceTab(page, owner.id);
   await waitForOwnerReady(page,{type:owner.type,expectedTabId:owner.id,
     requireMountedRoot:true,requireIdle:true,requirePublished:true});
 }

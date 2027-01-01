@@ -18,6 +18,7 @@
   const floatingRecords = new Map();
   let floatingViewportHandler = null;
   let floatingViewportFrame = null;
+  let floatingResizeObserver = null;
 
   function logDebug(message, payload){
     if(typeof Shared.isDebugEnabled === 'function' && Shared.isDebugEnabled()){
@@ -224,6 +225,8 @@
     if(!state || state.disposed){ return; }
     state.refreshFrame = null;
     adoptDirectSectionChildren(state);
+    Shared.workspaceToolbar?.fitRibbon?.(state.section, state.track, state.shell.clientWidth,
+      () => measureNaturalOverflow(state));
     updateDirectionalState(state);
   }
 
@@ -372,6 +375,7 @@
 
     if(typeof global.ResizeObserver === 'function'){
       state.resizeObserver = new global.ResizeObserver(() => scheduleSectionRefresh(state));
+      state.resizeObserver.observe(shell);
       state.resizeObserver.observe(viewport);
       state.resizeObserver.observe(track);
     }
@@ -383,6 +387,7 @@
 
   function detachSection(state){
     if(!state || state.disposed){ return; }
+    Shared.workspaceToolbar?.clearRibbonLayout?.(state.section);
     state.disposed = true;
     cancelFrame(state.refreshFrame);
     state.refreshFrame = null;
@@ -528,20 +533,53 @@
     return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
   }
 
+  function scheduleFloatingPlacementRefresh(){
+    if(floatingViewportFrame != null){ return; }
+    floatingViewportFrame = scheduleFrame(() => {
+      floatingViewportFrame = null;
+      Array.from(floatingRecords.entries()).forEach(([popup, record]) => {
+        if(!popup?.isConnected || !record.anchor?.isConnected || popup.hidden){
+          clearPopup(popup);
+          return;
+        }
+        if(record.needsPlacement) positionPopup(popup, record.anchor, record.options);
+      });
+    });
+  }
+
+  function ensureFloatingResizeObserver(){
+    if(floatingResizeObserver || typeof global.ResizeObserver !== 'function'){ return; }
+    floatingResizeObserver = new global.ResizeObserver(entries => {
+      let needsRefresh = false;
+      for(const entry of entries){
+        const popup = entry?.target;
+        const record = floatingRecords.get(popup);
+        if(!record || !popup?.isConnected || popup.hidden){ continue; }
+        const rect = popup.getBoundingClientRect();
+        const placed = record.placedDimensions;
+        if(placed && Math.abs(rect.width - placed.width) <= 0.5
+          && Math.abs(rect.height - placed.height) <= 0.5){
+          continue;
+        }
+        record.needsPlacement = true;
+        needsRefresh = true;
+      }
+      if(needsRefresh) scheduleFloatingPlacementRefresh();
+    });
+  }
+
   function ensureFloatingViewportWatcher(){
     if(floatingViewportHandler || !global.addEventListener){ return; }
-    floatingViewportHandler = () => {
-      if(floatingViewportFrame != null){ return; }
-      floatingViewportFrame = scheduleFrame(() => {
-        floatingViewportFrame = null;
-        Array.from(floatingRecords.entries()).forEach(([popup, record]) => {
-          if(!popup?.isConnected || !record.anchor?.isConnected || popup.hidden){
-            clearPopup(popup);
-            return;
-          }
-          positionPopup(popup, record.anchor, record.options);
-        });
-      });
+    floatingViewportHandler = event => {
+      // Measuring a popup removes its height limit. Only remeasure when its
+      // anchor can move, never for scrolling the popup's own contents.
+      for(const record of floatingRecords.values()){
+        if(event.type === 'resize' || event.target === global || event.target === doc
+          || event.target.contains?.(record.anchor)){
+          record.needsPlacement = true;
+        }
+      }
+      scheduleFloatingPlacementRefresh();
     };
     global.addEventListener('resize', floatingViewportHandler, true);
     global.addEventListener('scroll', floatingViewportHandler, true);
@@ -554,6 +592,8 @@
     floatingViewportHandler = null;
     cancelFrame(floatingViewportFrame);
     floatingViewportFrame = null;
+    floatingResizeObserver?.disconnect();
+    floatingResizeObserver = null;
   }
 
   function positionPopup(popup, anchor, options = {}){
@@ -576,6 +616,7 @@
       };
       floatingRecords.set(popup, record);
     }
+    record.needsPlacement = false;
     record.anchor = anchor;
     record.options = Object.assign({}, options);
     restoreInlineStyle(popup, record.inlineStyle);
@@ -663,7 +704,11 @@
     }
     popup.style.left = `${Math.round(left)}px`;
     popup.style.top = `${Math.round(top)}px`;
+    const placedRect = popup.getBoundingClientRect();
+    record.placedDimensions = { width: placedRect.width, height: placedRect.height };
     ensureFloatingViewportWatcher();
+    ensureFloatingResizeObserver();
+    floatingResizeObserver?.observe(popup);
     return true;
   }
 
@@ -675,6 +720,7 @@
         && popup.matches(':popover-open')){
         popup.hidePopover();
       }
+      floatingResizeObserver?.unobserve(popup);
       restoreInlineStyle(popup, record.inlineStyle);
       floatingRecords.delete(popup);
     }

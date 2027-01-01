@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome } = require('../helpers/workspaceDriver');
@@ -39,9 +41,11 @@ test('Heatmap dendrogram settings stay with their tab across same-type switches'
   await page.locator(dendrogramSelector).click({ force: true });
   const panel = page.locator('.dendrogram-controls-panel');
   await expect(panel).toBeVisible();
-  const mode = panel.locator('select.dendrogram-controls-panel__input--select');
+  const mode = panel.getByRole('combobox', {name: 'Thickness mode', exact: true});
   const thickness = panel.locator('input.dendrogram-controls-panel__input--small');
   const color = panel.locator('input.dendrogram-controls-panel__color-input');
+  const scope = panel.getByRole('combobox', {name: 'Scope', exact: true});
+  await expect(scope).toHaveValue('row');
   await mode.selectOption('fixed');
   await thickness.fill('3.5');
   await thickness.dispatchEvent('change');
@@ -57,6 +61,60 @@ test('Heatmap dendrogram settings stay with their tab across same-type switches'
       && String(source.color || '').toLowerCase() === value.color;
     return matches(session?.state?.dendrogramSettings) && matches(tab?.payload?.config?.dendrogram);
   }, { tabId: tabA, value: expected });
+
+  const columnTree = page.locator('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="horizontal"]');
+  const rowTree = page.locator(dendrogramSelector);
+  const initialColumnColor = await columnTree.getAttribute('stroke');
+  expect(initialColumnColor).not.toBe(expected.color);
+  await columnTree.click({force: true});
+  await expect(scope).toHaveValue('column');
+  await expect(scope.locator('option')).toHaveText(['Row', 'Column', 'Row + column']);
+  await scope.selectOption('both');
+  await color.fill('#8326ac');
+  await expect(rowTree).toHaveAttribute('stroke', '#8326ac');
+  await expect(columnTree).toHaveAttribute('stroke', '#8326ac');
+  expect(await page.evaluate(() => Shared.undoManager.undo())).toBe(true);
+  await expect(rowTree).toHaveAttribute('stroke', expected.color);
+  await expect(columnTree).toHaveAttribute('stroke', initialColumnColor);
+  await rowTree.click({force: true});
+  await expect(scope).toHaveValue('row');
+
+  const expectedScoped = (await readDendrogramOwner(page, tabA)).payload;
+  expect(expectedScoped.column.color).toBe(initialColumnColor);
+  const evidenceDir = path.resolve(process.cwd(), 'artifacts/toolbar-body-grouping-2026-12-28/review/dropdown-composition/conditional-final-2026-12-30/heatmap');
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const captureDendrogram = async (label, file) => {
+    await page.setViewportSize({ width: 320, height: 560 });
+    const toolbar = page.locator('#heatmapPage:not([hidden]) .workspace-toolbar');
+    await toolbar.getByRole('tab', { name: 'Format', exact: true }).click();
+    await page.evaluate(() => window.Shared?.toolbarOverflow?.refresh?.(document.querySelector('#heatmapPage:not([hidden]) .workspace-toolbar')));
+    const trigger = toolbar.locator('.workspace-toolbar__section--active [data-ribbon-disclosure="1"][aria-label="Dendrogram"]');
+    await expect(trigger, `Heatmap ${label} dendrogram disclosure`).toBeVisible();
+    await trigger.click();
+    const tray = toolbar.locator('.workspace-toolbar__section--active .ribbon-tray:not([hidden])');
+    await expect(tray).toBeVisible();
+    const rows = await tray.locator('.ribbon-form-row').evaluateAll(nodes => nodes.filter(node => node.getClientRects().length).map(node =>
+      node.querySelector('.dendrogram-controls-panel__field-label')?.textContent.trim()
+        || node.querySelector('.dendrogram-controls-panel__summary-label')?.textContent.trim() || node.textContent.trim().replace(/\s+/g, ' ')));
+    expect(rows).toEqual(['Scope', 'Thickness mode', 'Thickness (pt)', 'Color']);
+    expect(await tray.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: path.join(evidenceDir, file) });
+    await page.keyboard.press('Escape');
+    await expect(tray).toBeHidden();
+    return rows;
+  };
+  const rowFields = await captureDendrogram('rows', 'dendrogram-rows-320x560.png');
+  await page.setViewportSize({ width: 1365, height: 768 });
+  const columnSelector = '#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="horizontal"]';
+  await expect(page.locator(columnSelector).first()).toBeVisible();
+  await page.locator(columnSelector).first().click({ force: true });
+  await expect(panel).toBeVisible();
+  const columnFields = await captureDendrogram('columns', 'dendrogram-columns-320x560.png');
+  fs.writeFileSync(path.join(evidenceDir, 'dendrogram-conditional-ledger.json'), JSON.stringify({
+    viewport: { width: 320, height: 560 }, rowFields, columnFields,
+    rowTrees: await page.locator('#heatmapSvg .heatmap-dendrogram[data-dendrogram-orientation="vertical"]').count(),
+    columnTrees: await page.locator(columnSelector).count()
+  }, null, 2) + '\n');
 
   await openComponentFromWelcome(page, component, { first: false, loadExample: true });
   await waitForCells(page);
@@ -81,7 +139,7 @@ test('Heatmap dendrogram settings stay with their tab across same-type switches'
   await expect(color).toHaveValue(expected.color);
   const restoredA = await readDendrogramOwner(page, tabA);
   expect(restoredA.activeTabId).toBe(tabA);
-  expect(restoredA.session).toEqual(expected);
-  expect(restoredA.payload).toEqual(expected);
+  expect(restoredA.session).toEqual(expectedScoped);
+  expect(restoredA.payload).toEqual(expectedScoped);
   expect(restoredA.renderedColor?.toLowerCase()).toBe(expected.color);
 });

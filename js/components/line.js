@@ -8718,7 +8718,7 @@
         syncConnectionControl = () => {
           const identity = currentScope();
           const globalScope = symbolToolbarState.scopeSelect?.value === 'global';
-          connectionField.hidden = globalScope;
+          connectionField.toggleAttribute('data-ribbon-reserved', globalScope);
           connectionInput.disabled = globalScope;
           connectionInput.setAttribute('aria-label', 'Connect points for '+identity.name);
           connectionInput.checked = readConnection(identity);
@@ -8835,6 +8835,7 @@
             target,
             scopeId: 'line',
             panelTitle: 'Line',
+            ribbonProvider: 'line-series-style',
             skipHideAll: true,
             appendToHost: true,
             clearHost: false,

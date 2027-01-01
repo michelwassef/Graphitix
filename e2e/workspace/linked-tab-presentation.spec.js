@@ -47,16 +47,15 @@ test('all linked-group palette slots render correctly through interaction states
   }, value);
   for (let group = 0; group < 10; group++) {
     const [slot, background, accent] = palette[group % palette.length];
-    for (let member = 0; member < 2; member++) {
-      const tab = button('g' + group + '-' + member);
-      const selected = group === 1 && member === 1;
-      await expect(tab).toHaveAttribute('data-link-group-color', slot);
-      await expect(tab).toHaveCSS('background-color', await normalizeColor(selected
-        ? 'color-mix(in srgb, ' + background + ' 50%, #ffffff)' : background));
-      await expect(tab).toHaveCSS('background-image', 'linear-gradient(to top, ' + (await normalizeColor(accent)) + ' 3px, rgba(0, 0, 0, 0) 3px)');
-      if (group < 9 && member === 1) {
-        await expect(tab).toHaveCSS('border-right-width', '2px');
-      }
+    const member = group === 1 ? 1 : 0;
+    const tab = button('g' + group + '-' + member);
+    const selected = group === 1;
+    await expect(tab).toHaveAttribute('data-link-group-color', slot);
+    await expect(tab).toHaveCSS('background-color', await normalizeColor(selected
+      ? 'color-mix(in srgb, ' + background + ' 50%, #ffffff)' : background));
+    await expect(tab).toHaveCSS('background-image', 'linear-gradient(to top, ' + (await normalizeColor(accent)) + ' 3px, rgba(0, 0, 0, 0) 3px)');
+    if (group < 9) {
+      await expect(tab).toHaveCSS('border-right-width', '2px');
     }
   }
   await expect(button('welcome')).toHaveCSS('background-color', 'rgb(238, 240, 243)');

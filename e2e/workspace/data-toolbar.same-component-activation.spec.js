@@ -52,6 +52,7 @@ async function openComponentTab(page, component, { first = false } = {}) {
 async function configureDataToolbar(page, component, options) {
   const toolbar = await activateToolbarSection(page, component, 'Data');
   const mode = toolbar.locator('[data-transform-multi-toggle="1"]').first();
+  if (await mode.count()) await toolbar.getByRole('button', { name: 'Transform', exact: true }).click();
   if (await mode.count() > 0 && (await mode.isChecked()) !== !!options.multiMode) {
     await mode.click();
   }

@@ -12,6 +12,24 @@
     return Shared.tableImport?.getImportTooltip?.('table') || FALLBACK_TABLE_IMPORT_TOOLTIP;
   }
 
+  function ribbonStrokeIcon(d, fill = 'none'){
+    return {
+      viewBox: '0 0 24 24',
+      elements: [{
+        tag: 'path',
+        attrs: {
+          d,
+          fill,
+          'fill-opacity': '0.2',
+          stroke: 'currentColor',
+          'stroke-width': '1.8',
+          'stroke-linecap': 'round',
+          'stroke-linejoin': 'round'
+        }
+      }]
+    };
+  }
+
   const ICON_PATHS = Object.freeze({
     help: {
       viewBox: '0 0 24 24',
@@ -187,6 +205,30 @@
         }
       ]
     },
+    ribbonSymbol: ribbonStrokeIcon('M10 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM14 4h6v6h-6zM7 14l3.5 6h-7zM17 13.5l3.5 3.5-3.5 3.5-3.5-3.5z'),
+    ribbonAxisMajor: ribbonStrokeIcon('M3 16h18M4 16V7m8 9V7m8 9V7'),
+    ribbonAxisMinor: ribbonStrokeIcon('M3 16h18M4 16V7m4 9v-4m4 4v-4m4 4v-4m4 4V7'),
+    ribbonSize: ribbonStrokeIcon('M4 13v7h7M13 4h7v7M4 20 20 4'),
+    ribbonData: ribbonStrokeIcon('M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 9h18M3 14.5h18M10 9v11'),
+    ribbonReplicates: ribbonStrokeIcon('M10 9h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM4 15V5a2 2 0 0 1 2-2h10'),
+    ribbonReduce: ribbonStrokeIcon('M4 3v3l8 6 8-6V3M12 3v18m-4-4 4 4 4-4'),
+    ribbonText: ribbonStrokeIcon('M4 8V5h16v3M12 5v14M8 19h8'),
+    ribbonTitle: ribbonStrokeIcon('M4 4h16v5H4zM4 14h16M4 19h10'),
+    ribbonSpacing: ribbonStrokeIcon('M3 5v14M21 5v14M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3'),
+    ribbonSamples: ribbonStrokeIcon('M3 7h3m5 0h10M3 17h3m5 0h10M11 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM6 14.5h5v5H6z'),
+    ribbonFrame: ribbonStrokeIcon('M3 5h18v14H3zM7 9h10M7 13h6'),
+    ribbonScale: ribbonStrokeIcon('M3 12h18M4 6v12M20 6v12M8 12V9m4 3V7m4 5V9'),
+    ribbonPalette: ribbonStrokeIcon('M12 3a9 9 0 1 0 0 18c2 0 2.6-1.6 1.6-3.1S13.4 15 15 15h2a4 4 0 0 0 4-4c0-4.4-4-8-9-8ZM7 12h.3M9 8h.3M13 7h.3M17 10h.3'),
+    ribbonLayers: ribbonStrokeIcon('M12 3 21 8l-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5'),
+    ribbonLine: ribbonStrokeIcon('M3 18 9 10l5 4 7-9'),
+    ribbonOutline: ribbonStrokeIcon('M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM12 3v18M15 7v10M18 10v4'),
+    ribbonCurve: ribbonStrokeIcon('M3 4v16h18M6 16C16 16 8 6 20 6'),
+    ribbonOverlay: ribbonStrokeIcon('M7 15H4V4h11v3M9 9h11v11H9z'),
+    ribbonLabel: ribbonStrokeIcon('M3 5a2 2 0 0 1 2-2h7l9 9-9 9-9-9zM8 8h.3'),
+    ribbonControls: ribbonStrokeIcon('M3 7h4m5 0h9M3 17h9m5 0h4M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM17 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z'),
+    ribbonUncertainty: ribbonStrokeIcon('M8 3h8M8 21h8M12 3v6m0 6v6M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z'),
+    ribbonArea: ribbonStrokeIcon('M3 19 9 8l5 5 7-9v15z', 'currentColor'),
+    ribbonSignificance: ribbonStrokeIcon('M3 18v-5h18v5M12 3v6M9 4.5l6 3m-6 0 6-3'),
     matchStyles: {
       viewBox: '0 0 32 32',
       elements: [
@@ -199,18 +241,7 @@
         }
       ]
     },
-    transform: {
-      viewBox: '0 0 24 24',
-      elements: [
-        {
-          tag: 'path',
-          attrs: {
-            fill: 'currentColor',
-            d: 'M3 5h12v2H3V5zm14 0h4v6h-4V5zM3 11h8v2H3v-2zm10 0h4v8h-4v-8zM3 17h14v2H3v-2zm16 0h2v4h-2v-4z'
-          }
-        }
-      ]
-    }
+    transform: ribbonStrokeIcon('M3 20c3 1 4-.8 4.5-4l1.8-9C10 3.7 11.5 3 14 4M5 9h7m1 2 7 8m0-8-7 8')
   });
 
   const DEFAULT_HINT = 'Select any element of the graph to configure.';
@@ -984,6 +1015,537 @@
     return Shared.toolbarOverflow || null;
   }
 
+  // A tray stays under its panel so delegated edits still resolve the live owner.
+  // Only presentation is transient. Providers retain their own hidden/disabled flags.
+  const ribbonLayouts = new WeakMap();
+  const pendingRibbonBlur = new WeakSet();
+  const trayIds = new WeakMap();
+  let nextTrayId = 0;
+  let openTray = null;
+
+  const RIBBON_ICON_BY_LABEL = Object.freeze({
+    'minor ticks': 'ribbonAxisMinor',
+    'major ticks': 'ribbonAxisMajor',
+    'size & style': 'ribbonSize',
+    transform: 'transform',
+    input: 'ribbonData',
+    replicates: 'ribbonReplicates',
+    'x values': 'ribbonScale',
+    line: 'ribbonLine',
+    curve: 'ribbonCurve',
+    'distribution fit': 'ribbonCurve',
+    'grouped reduction': 'ribbonReduce',
+    'linked reduction recipe': 'ribbonReduce',
+    'title position': 'ribbonTitle',
+    'text style': 'ribbonText',
+    text: 'ribbonText',
+    spacing: 'ribbonSpacing',
+    samples: 'ribbonSamples',
+    frame: 'ribbonFrame',
+    'scale & range': 'ribbonScale',
+    palette: 'ribbonPalette',
+    'uncertainty style': 'ribbonUncertainty',
+    'area fill': 'ribbonArea',
+    'outline & opacity': 'ribbonOutline',
+    'curve range': 'ribbonCurve',
+    overlay: 'ribbonOverlay',
+    'label format': 'ribbonLabel',
+    layers: 'ribbonLayers'
+  });
+
+  function getRibbonIconKey(label, panel){
+    const mapped = RIBBON_ICON_BY_LABEL[String(label).trim().toLowerCase()];
+    if(mapped) return mapped;
+    if(panel.matches('.workspace-toolbar__panel--symbol')) return 'ribbonSymbol';
+    if(panel.matches('.workspace-toolbar__panel--additional-line')) return 'ribbonSamples';
+    if(panel.matches('.significance-controls-panel')) return 'ribbonSignificance';
+    return 'ribbonControls';
+  }
+
+  function closeRibbonTray(returnFocus = false){
+    if(!openTray) return;
+    const { button, tray, events } = openTray;
+    openTray = null;
+    events.abort();
+    if(tray.querySelector('[data-transform-custom-dropdown][data-open="1"]')){
+      setTransformCustomDropdownOpen(getTransformSection(tray), false);
+    }
+    getOverflowApi().clearPopup(tray);
+    tray.hidden = true;
+    button.setAttribute('aria-expanded', 'false');
+    if(returnFocus && button.isConnected) button.focus();
+    refreshToolbarOverflow(button);
+  }
+
+  function showRibbonTray(button, tray, focus = true){
+    const same = openTray?.button === button;
+    closeRibbonTray();
+    if(same || !button.isConnected) return;
+    const section = button.closest('.workspace-toolbar__section');
+    getOverflowApi().revealElement(button);
+    const events = new AbortController();
+    const { signal } = events;
+    openTray = { button, tray, section, events, owner: resolveToolbarTabIdFromNode(section) };
+    button.setAttribute('aria-expanded', 'true');
+    tray.hidden = false;
+    const position = () => {
+      const rect = section.getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      const viewport = section.querySelector('[data-toolbar-overflow-viewport]').getBoundingClientRect();
+      if(!bounds.width || bounds.right <= viewport.left || bounds.left >= viewport.right){
+        closeRibbonTray();
+        return;
+      }
+      const tabs = doc.getElementById('workspaceTabsDock')?.getBoundingClientRect();
+      const bottom = tabs?.height && tabs.top > rect.bottom ? tabs.top : global.innerHeight;
+      getOverflowApi().positionPopup(tray, button, {
+        placement: 'bottom', offset: 1, margin: 8,
+        viewportBottom: Math.min(bottom, global.visualViewport?.height || global.innerHeight)
+      });
+    };
+    position();
+    if(signal.aborted) return;
+    const outside = event => {
+      if(button.contains(event.target) || tray.contains(event.target)) return;
+      if(event.target.closest?.('[data-toolbar-floating-overlay], dialog[open], [role="dialog"], [popover]:popover-open')) return;
+      closeRibbonTray();
+    };
+    doc.addEventListener('pointerdown', outside, { capture: true, signal });
+    doc.addEventListener('focusin', outside, { signal });
+    section.addEventListener('keydown', event => {
+      if(event.key === 'Escape' && !event.defaultPrevented && !event.isComposing){
+        if(tray.querySelector('[aria-expanded="true"], [data-open="1"]')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeRibbonTray(true);
+      }
+    }, { signal });
+    global.addEventListener('resize', position, { signal });
+    global.visualViewport?.addEventListener('resize', position, { signal });
+    // The document status can wrap or disappear without a viewport resize.
+    // Its height moves the trigger even when the popup's own size is unchanged.
+    const toolbar = section.closest('.workspace-toolbar');
+    if(toolbar && global.ResizeObserver){
+      const observer = new global.ResizeObserver(position);
+      observer.observe(toolbar, { box: 'border-box' });
+      signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+    }
+    section.querySelector('[data-toolbar-overflow-viewport]').addEventListener('scroll', position, { signal });
+    if(focus){
+      const first = Array.from(tray.querySelectorAll('input, select, button, [tabindex]'))
+        .find(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length);
+      first?.focus({ preventScroll: true });
+    }
+  }
+
+  function foldRibbonFields(panel, label, fields, options = {}){
+    const nodes = fields.filter(Boolean);
+    if(!nodes.some(node => !node.hidden)) return null;
+    const layout = options.layout || 'form';
+    const rowGroups = layout === 'form'
+      ? (options.rowGroups || [nodes]).filter(group => group.length)
+      : [];
+    if(layout === 'form'){
+      const groupedNodes = rowGroups.flat();
+      if(groupedNodes.length !== nodes.length || groupedNodes.some((node, index) => node !== nodes[index])){
+        throw new Error(`Ribbon field groups do not match the ${label} provider order.`);
+      }
+    }
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'ribbon-disclosure';
+    button.dataset.ribbonDisclosure = '1';
+    button.setAttribute('aria-label', label);
+    const caption = doc.createElement('span');
+    caption.className = 'ribbon-disclosure__label';
+    caption.textContent = label;
+    button.appendChild(caption);
+    const icon = createSvgIcon(getRibbonIconKey(label, panel));
+    if(icon){
+      icon.classList.add('ribbon-disclosure__icon');
+      icon.setAttribute('aria-hidden', 'true');
+      button.appendChild(icon);
+    }
+    const chevron = doc.createElement('span');
+    chevron.className = 'ribbon-disclosure__chevron';
+    chevron.setAttribute('aria-hidden', 'true');
+    button.appendChild(chevron);
+    const single = layout === 'choices' || panel.matches('[data-series-layering-panel]') ||
+      label === panel.querySelector('.workspace-toolbar__panel-title')?.textContent;
+    if(single) panel.classList.add('ribbon-single');
+    button.dataset.sessionIgnoreDirty = '1';
+    button.dataset.undoIgnore = '1';
+    const tray = doc.createElement('div');
+    tray.className = `ribbon-tray ribbon-tray--${options.size || 'm'}`;
+    if(layout !== 'form') tray.classList.add(`ribbon-tray--${layout}`);
+    tray.hidden = true;
+    let ids = trayIds.get(panel);
+    if(!ids) trayIds.set(panel, ids = new Map());
+    if(!ids.has(label)) ids.set(label, 'ribbon-tray-' + (++nextTrayId));
+    tray.id = ids.get(label);
+    tray.setAttribute('role', 'group');
+    tray.setAttribute('aria-label', label);
+    button.setAttribute('aria-controls', tray.id);
+    button.setAttribute('aria-expanded', 'false');
+    button.addEventListener('click', () => showRibbonTray(button, tray));
+    nodes[0].before(button, tray);
+    const slots = nodes.map(node => {
+      const slot = doc.createComment('ribbon');
+      node.replaceWith(slot);
+      return slot;
+    });
+    const temporaryRows = layout === 'form' ? nodes.map(node => ({
+      node,
+      row: !node.classList.contains('ribbon-form-row'),
+      action: node.dataset.ribbonRowRole === 'action' && !node.classList.contains('ribbon-form-row--action'),
+      dependent: node.dataset.ribbonRowRole === 'dependent' && !node.classList.contains('ribbon-form-row--dependent')
+    })) : [];
+    if(layout === 'form'){
+      temporaryRows.forEach(({ node, row, action, dependent }) => {
+        if(row) node.classList.add('ribbon-form-row');
+        if(action) node.classList.add('ribbon-form-row--action');
+        if(dependent) node.classList.add('ribbon-form-row--dependent');
+      });
+      rowGroups.forEach(group => {
+        const wrapper = doc.createElement('div');
+        wrapper.className = 'ribbon-form-group';
+        group.forEach(node => wrapper.appendChild(node));
+        tray.appendChild(wrapper);
+      });
+    }else{
+      nodes.forEach(node => tray.appendChild(node));
+    }
+    return () => {
+      slots.forEach((slot, i) => {
+        if(tray.contains(nodes[i])) slot.replaceWith(nodes[i]);
+        else slot.remove();
+      });
+      temporaryRows.forEach(({ node, row, action, dependent }) => {
+        if(row) node.classList.remove('ribbon-form-row');
+        if(action) node.classList.remove('ribbon-form-row--action');
+        if(dependent) node.classList.remove('ribbon-form-row--dependent');
+      });
+      button.remove();
+      tray.remove();
+      if(single) panel.classList.remove('ribbon-single');
+    };
+  }
+
+  function prepareTransformTray(panel){
+    const actions = panel.querySelector('.workspace-toolbar__transform-row--options');
+    const selection = panel.querySelector('.workspace-toolbar__transform-row--selection');
+    const custom = panel.querySelector('[data-transform-custom-dropdown]');
+    // Keep the two selection commands on the same line when the strip wraps.
+    const commands = doc.createElement('div');
+    commands.className = 'ribbon-selection-actions';
+    commands.append(selection.querySelector(TRANSFORM_APPLY_SELECTOR), selection.querySelector(TRANSFORM_CLEAR_SELECTOR));
+    selection.appendChild(commands);
+    const families = [
+      ['Normalize', ['cpm', 'normalizeRows', 'normalizeCols']],
+      ['Log', ['log2p1', 'log10']],
+      ['Center', ['centerRowsMean', 'centerRowsMedian', 'centerColsMean', 'centerColsMedian']],
+      ['Formula', ['custom']]
+    ];
+    for(const [name, keys] of families){
+      const family = doc.createElement('div');
+      family.className = 'ribbon-family';
+      const title = doc.createElement('span');
+      title.textContent = name;
+      family.appendChild(title);
+      for(const key of keys){
+        const action = actions.querySelector('[data-transform-option="' + key + '"]');
+        if(action) family.appendChild(action);
+      }
+      if(family.childElementCount > 1) actions.appendChild(family);
+    }
+    foldRibbonFields(panel, 'Transform', [selection, actions], { size: 'w', layout: 'transform' });
+    if(custom) panel.querySelector('.ribbon-tray').appendChild(custom);
+    panel.classList.add('ribbon-transform');
+    summarizeTransform(panel);
+  }
+
+  function summarizeTransform(root){
+    const panel = root.matches('.ribbon-transform') ? root : root.querySelector('.ribbon-transform');
+    if(!panel) return;
+    const scope = panel.querySelector('[data-xy-transform-scope]');
+    const output = panel.querySelector('[data-transform-output]');
+    const parts = [];
+    if(scope && !scope.parentElement.hidden) parts.push(scope.selectedOptions[0]?.textContent);
+    if(output) parts.push(output.selectedOptions[0]?.textContent);
+    if(panel.querySelector('[data-transform-multi-toggle]:checked')){
+      parts.push(panel.querySelectorAll('[data-transform-selected="1"]').length + ' selected');
+    }
+    const disclosure = panel.querySelector(':scope > .ribbon-disclosure');
+    disclosure.setAttribute('aria-description', parts.filter(Boolean).join(' · '));
+  }
+
+  function ribbonReductions(panel){
+    const row = panel.querySelector(':scope > .workspace-toolbar__panel-title + *');
+    if(!row || panel.matches('.grid-controls-panel, .ribbon-transform, [data-pie-stack-width-panel]')) return [];
+    const caption = panel.querySelector('.workspace-toolbar__panel-title').textContent;
+    const fields = Array.from(row.children);
+    const groupRows = (name, rowGroups, size = 'm') => {
+      const groups = rowGroups.map(items => items.filter(Boolean)).filter(items => items.length);
+      const nodes = groups.flat();
+      if(new Set(nodes).size !== nodes.length){
+        throw new Error(`Ribbon field groups repeat a live field in ${panel.getAttribute('aria-label') || 'toolbar provider'}.`);
+      }
+      return { panel, name, nodes, size, rowGroups: groups };
+    };
+    const group = (name, nodes, size = 'm') => groupRows(name, [nodes], size);
+    const whole = (name = caption, size = 'm', rowGroups = [fields]) => groupRows(name, rowGroups, size);
+    const matching = selector => fields.filter(field => field.matches(selector));
+    if(panel.matches('.axis-controls-panel')){
+      const minorTicksGroup = panel.querySelector('.axis-controls-panel__minor-ticks-group');
+      const minorAppearanceGroup = panel.querySelector('.axis-controls-panel__minor-appearance-group');
+      const minorTicks = Array.from(minorTicksGroup?.children || []);
+      const minorAppearance = Array.from(minorAppearanceGroup?.children || []);
+      const minorGroups = new Set([minorTicksGroup, minorAppearanceGroup].filter(Boolean));
+      const length = matching('.axis-controls-panel__field--length');
+      const spacing = matching('.axis-controls-panel__field--spacing');
+      const axisStyle = matching('.axis-controls-panel__field--style');
+      const size = [...length, ...spacing, ...axisStyle];
+      const major = fields.filter(node => !minorGroups.has(node) && !size.includes(node)
+        && !node.matches('.axis-controls-panel__field--additional-ticks, .axis-controls-panel__field--broken-axis'));
+      const interval = major.filter(node => node.matches('.axis-controls-panel__field--tick-interval, .axis-controls-panel__field--tick-origin, .axis-controls-panel__field--tick-origin-policy'));
+      const labels = major.filter(node => node.matches('.axis-controls-panel__field--tick-label-angle, .axis-controls-panel__field--notation'));
+      const lengths = major.filter(node => node.matches('.axis-controls-panel__field--major-tick-length, .axis-controls-panel__field--tick-length-reference'));
+      const knownMajor = new Set([...interval, ...labels, ...lengths]);
+      lengths.push(...major.filter(node => !knownMajor.has(node)));
+      return [
+        groupRows('Minor ticks', [minorTicks, minorAppearance], 'm'),
+        groupRows('Size & style', [[...length, ...spacing], axisStyle], 'm'),
+        groupRows('Major ticks', [interval, labels, lengths], 'm')
+      ];
+    }
+    if(panel.matches('.graph-presentation-panel--legend')){
+      const layout = field => field.querySelector('[data-legend-layout-field]')?.dataset.legendLayoutField;
+      const sample = field => ['sampleWidthPx', 'matchMarkers', 'sampleGapPx'].includes(layout(field));
+      const spacing = fields.filter(field => layout(field) && !sample(field));
+      const minimumPitch = spacing.find(field => layout(field) === 'rowPitchPx');
+      const afterPitch = minimumPitch ? spacing.slice(spacing.indexOf(minimumPitch) + 1) : [];
+      return [groupRows('Spacing', [spacing.filter(field => !afterPitch.includes(field)), afterPitch], 'm'),
+        group('Samples', fields.filter(sample), 'm'), group('Frame', matching('[class*="field--legend-"]'), 'm')];
+    }
+    if(panel.matches('.graph-presentation-panel--title')){
+      return [whole('Title position', 'm', fields.map(field => [field]))];
+    }
+    if(panel.matches('.font-controls-panel')){
+      const format = matching('.font-controls-panel__field--format');
+      const alignment = matching('.font-controls-panel__field--alignment');
+      const text = matching(':not(.font-controls-panel__field--scope)');
+      const color = matching('.font-controls-panel__field--color');
+      const base = text.filter(field => !color.includes(field) && !format.includes(field) && !alignment.includes(field));
+      return [groupRows('Text style', [format, alignment], 's'),
+        groupRows('Text', [[...base, ...color], [...format, ...alignment]], 'm')];
+    }
+    if(panel.matches('[data-heatmap-format-panel="matrix"]')){
+      return [whole('Matrix', 'm', [fields.slice(0, 2), fields.slice(2)])];
+    }
+    if(panel.matches('[data-heatmap-format-panel="color-bar"]')){
+      return [whole('Color bar', 'm', [fields.slice(0, 2), fields.slice(2, 4), fields.slice(4)])];
+    }
+    if(panel.matches('.heatmap-palette-controls-panel')){
+      const key = node => node.querySelector('[data-quantitative-field]')?.dataset.quantitativeField;
+      const hasRange = fields.some(node => key(node) === 'mode' && !node.hidden);
+      const range = fields.filter(node => hasRange && ['mode','min','center','max','interpolation','outOfRange'].includes(key(node)));
+      const missing = fields.filter(node => key(node) === 'missingColor');
+      const palette = fields.filter(node => key(node) && !range.includes(node) && !missing.includes(node));
+      const scaleCore = range.filter(node => ['mode','min','center','max'].includes(key(node)));
+      const scaleRules = range.filter(node => ['interpolation','outOfRange'].includes(key(node)));
+      const scale = groupRows('Scale & range', [scaleCore, scaleRules], 'm');
+      const stopFields = palette.filter(node => ['stopCount','stopIndex','stopColor'].includes(key(node)));
+      const namedColors = palette.filter(node => !stopFields.includes(node));
+      const stops = groupRows('Palette', [stopFields, namedColors], 'm');
+      const target = hasRange ? scale : stops;
+      return [scale, stops, groupRows(target.name, [...target.rowGroups, missing], 'm')];
+    }
+    if(panel.matches('.workspace-toolbar__panel--symbol')){
+      const scope = matching('.additional-line-controls-panel__field--scope');
+      const fill = matching('.additional-line-controls-panel__field--symbol-fill');
+      const pattern = matching('.additional-line-controls-panel__field--fill-pattern');
+      const fillTransparency = fields.filter(field => field.dataset.symbolTransparencyControl === '1');
+      const border = matching('.additional-line-controls-panel__field--symbol-border');
+      const outlineTransparency = fields.filter(field => field.dataset.symbolTransparencyControl === 'outline');
+      const connect = matching('[data-line-series-connection-control="1"]');
+      const interior = [...fill, ...pattern, ...fillTransparency];
+      const outline = [...border, ...outlineTransparency];
+      const appearance = panel.dataset.ribbonProvider === 'trace' ? [interior, outline] : [[...interior, ...outline]];
+      const known = new Set([...scope, ...interior, ...outline, ...connect]);
+      return [
+        groupRows('Outline & opacity', [fillTransparency, outline], 'm'),
+        groupRows(caption, [scope, ...appearance, connect, fields.filter(field => !known.has(field))], 'm')
+      ];
+    }
+    if(panel.matches('.workspace-toolbar__panel--input-mode, .workspace-toolbar__panel--replicates, .workspace-toolbar__panel--x-format')){
+      if(panel.getAttribute('aria-label') === 'Summary X transformation') return [];
+      const name = panel.matches('.workspace-toolbar__panel--input-mode') ? 'Input' : caption;
+      return [{ panel, name, nodes: [row], size: 'm', layout: 'choices' }];
+    }
+    if(panel.matches('.workspace-toolbar__panel--grouped-reduction')){
+      const recipe = matching('label');
+      return panel.querySelector('[data-grouped-reduction]')
+        ? [group('Grouped reduction', recipe, 'm'), whole('Grouped reduction', 'm', [recipe,
+          fields.filter(field => field.matches('[data-grouped-reduction]') || field.querySelector('[data-grouped-reduction]'))])]
+        : [whole('Linked reduction recipe', 'm')];
+    }
+    if(panel.matches('[data-xy-regression-overlay-panel]')){
+      const scope = matching('.additional-line-controls-panel__field--scope');
+      const byRibbonOrder = name => fields.filter(node => node.dataset.ribbonGroup === name)
+        .sort((a,b) => Number(a.dataset.ribbonOrder || 0) - Number(b.dataset.ribbonOrder || 0));
+      const range = byRibbonOrder('range');
+      const fill = byRibbonOrder('fill');
+      const boundary = byRibbonOrder('boundary');
+      const style = byRibbonOrder('style');
+      const extras = fields.filter(node => ![...scope, ...range, ...fill, ...boundary, ...style].includes(node));
+      return [groupRows('Curve range', [range], 'm'),
+        groupRows('Overlay', [scope, range, fill, boundary, style, extras], 'm')];
+    }
+    if(panel.matches('[data-xy-uncertainty-appearance]')){
+      const scope = matching('.additional-line-controls-panel__field--scope');
+      const bars = fields.filter(field => field.dataset.ribbonGroup === 'bars');
+      const band = fields.filter(field => field.dataset.ribbonGroup === 'band');
+      return [groupRows('Uncertainty style', [scope, bars, band], 'm')];
+    }
+    if(panel.matches('.line-area-inline-panel')) return [whole(caption, 'm')];
+    if(panel.matches('.significance-controls-panel')){
+      const labelFields = matching('[data-ribbon-label]');
+      const styleFields = fields.filter(field => !labelFields.includes(field));
+      return [group('Label format', labelFields, 'm'), groupRows(caption, [styleFields, labelFields], 'm')];
+    }
+    if(panel.matches('[data-series-layering-panel]')) return [whole('Layers', 'm')];
+    if(panel.matches('.additional-line-controls-panel')){
+      const summary = matching('.additional-line-controls-panel__summary');
+      const scope = matching('.additional-line-controls-panel__field--scope');
+      const style = matching('.additional-line-controls-panel__field--style');
+      const thickness = matching('.additional-line-controls-panel__field--numeric');
+      const pattern = matching('.additional-line-controls-panel__field--pattern');
+      const transparency = matching('.additional-line-controls-panel__field--transparency');
+      const known = new Set([...summary, ...scope, ...style, ...thickness, ...pattern, ...transparency]);
+      const extras = fields.filter(field => !known.has(field));
+      const boxOverlay = panel.dataset.ribbonProvider === 'box-overlay';
+      return [whole(boxOverlay ? 'Overlay' : caption, boxOverlay ? 'm' : 's',
+        [[...summary, ...scope, ...style, ...thickness, ...pattern, ...transparency, ...extras]])];
+    }
+    return [whole(caption, 'm')];
+  }
+
+  // Size the wide layout for both composition modes, without leaving empty
+  // columns under the Layers caption when only Composition is applicable.
+  function fitsWideRibbon(track, overflows){
+    const dependents = track.querySelectorAll('[data-series-layering-panel] .additional-line-controls-panel__field[hidden]');
+    dependents.forEach(field => { field.hidden = false; });
+    const fits = !overflows();
+    dependents.forEach(field => { field.hidden = true; });
+    return fits;
+  }
+
+  function ribbonStages(panels){
+    const secondary = [];
+    const primary = [];
+    const inputs = [];
+    for(const panel of panels.slice().reverse()){
+      const groups = ribbonReductions(panel);
+      for(const [index, group] of groups.entries()){
+        if(!group.nodes.some(node => !node.hidden)) continue;
+        // Intermediate preserves the primary editing fields in each panel.
+        if(panel.matches('[data-series-layering-panel]')){
+          secondary.unshift(group);
+        }else if(index < groups.length - 1 || panel.matches('[data-xy-uncertainty-appearance], .line-area-inline-panel, .graph-presentation-panel')){
+          secondary.push(group);
+        }else if(panel.matches('.workspace-toolbar__panel--input-mode, .workspace-toolbar__panel--replicates')){
+          inputs.push(group);
+        }else{
+          primary.push(group);
+        }
+      }
+    }
+    // Narrow keeps the active line editor and the input mode available longest.
+    primary.sort((a,b) => Number(b.panel.matches('.workspace-toolbar__panel--symbol')) -
+      Number(a.panel.matches('.workspace-toolbar__panel--symbol')));
+    return [secondary, [...primary, ...inputs]];
+  }
+
+  function clearRibbonLayout(section){
+    if(openTray?.section === section) closeRibbonTray();
+    const layout = ribbonLayouts.get(section);
+    if(!layout) return;
+    layout.track.classList.remove('ribbon-compact');
+    layout.restore.forEach(restore => restore());
+    ribbonLayouts.delete(section);
+  }
+
+  function fitRibbon(section, track, width, overflows){
+    if(!section.classList.contains('workspace-toolbar__section--active') || !width) return;
+    const owner = resolveToolbarTabIdFromNode(section);
+    if(openTray?.section === section){
+      if(openTray.button.offsetWidth && openTray.owner === owner) return;
+      closeRibbonTray();
+    }
+    // Workspace templates are cloned. Bind only the mounted owner's actual controls.
+    const transform = track.querySelector('.workspace-toolbar__panel--transform:not(.ribbon-transform)');
+    if(transform) prepareTransformTray(transform);
+    const panels = Array.from(track.querySelectorAll('.workspace-toolbar__panel')).filter(panel => panel.offsetWidth);
+    const previous = ribbonLayouts.get(section);
+    if(previous && previous.width === width && previous.owner === owner &&
+        previous.panels.length === panels.length &&
+        panels.every((panel, i) => previous.panels[i] === panel && previous.children[i] === panel.childElementCount)){
+      // Keep the chosen layout across focus, selection and dependent field changes.
+      if(track.scrollWidth === previous.fittedWidth || !overflows()) return;
+    }
+    const focused = section.contains(doc.activeElement) ? doc.activeElement : null;
+    const editing = focused?.matches('input, textarea, [contenteditable=true]') ? focused : null;
+    const focusedGroup = focused?.getAttribute('aria-controls');
+    clearRibbonLayout(section);
+    const restore = new Map();
+    if(!fitsWideRibbon(track, overflows)){
+      for(const stage of ribbonStages(panels)){
+        for(const group of stage){
+          const { panel, name, nodes } = group;
+          if(editing && nodes.some(node => node.contains(editing))) continue;
+          // A whole panel replaces its partial disclosure, never nests it.
+          for(const [prior, undo] of restore){
+            if(prior.some(field => nodes.includes(field))){
+              undo();
+              restore.delete(prior);
+            }
+          }
+          const before = track.scrollWidth;
+          const undo = foldRibbonFields(panel, name, nodes, group);
+          if(undo){
+            if(track.scrollWidth >= before) undo();
+            else restore.set(nodes, undo);
+          }
+          if(!overflows()) break;
+        }
+        if(!overflows()) break;
+      }
+    }
+    if(overflows() && restore.size) track.classList.add('ribbon-compact');
+    ribbonLayouts.set(section, { width, owner, panels, restore, track, fittedWidth: track.scrollWidth,
+      children: panels.map(panel => panel.childElementCount) });
+    // Retry only when protecting the active editor left actual overflow.
+    if(editing && overflows() && !pendingRibbonBlur.has(focused)){
+      pendingRibbonBlur.add(focused);
+      focused.addEventListener('blur', () => {
+        pendingRibbonBlur.delete(focused);
+        const layout = ribbonLayouts.get(section);
+        if(!layout || layout.owner !== owner || !overflows()) return;
+        layout.width = null;
+        refreshToolbarOverflow(section);
+      }, { once: true });
+    }
+    const foldedFocus = focused?.closest('.ribbon-tray[hidden]');
+    if(foldedFocus){
+      foldedFocus.previousElementSibling.focus({ preventScroll: true });
+    }else if(focusedGroup && !focused.isConnected){
+      track.querySelector('[aria-controls="' + focusedGroup + '"]')?.focus({ preventScroll: true });
+    }
+  }
+
+  workspaceToolbar.fitRibbon = fitRibbon;
+  workspaceToolbar.clearRibbonLayout = clearRibbonLayout;
+
   function refreshToolbarOverflow(target){
     try{
       getOverflowApi()?.refresh?.(target);
@@ -1101,14 +1663,33 @@
     return host;
   }
 
+  // Return live controls to their component before disposing of their panel.
+  const borrowedPanelFields = new WeakMap();
+
+  function removeToolbarPanels(host, selector){
+    clearRibbonLayout(host.closest('.workspace-toolbar__section'));
+    Array.from(host.children).filter(panel => panel.matches(selector)).forEach(panel => {
+      borrowedPanelFields.get(panel)?.forEach(({ node, source }) => source.appendChild(node));
+      borrowedPanelFields.delete(panel);
+      panel.remove();
+    });
+  }
+
   // Providers declare complete panels, never remove another provider's fields.
   // Replacement is the default; combined toolbars explicitly retain their panels.
   function mountToolbarPanels(host, panels, options = {}){
-    if(options.appendToHost === true && options.clearHost !== true){
-      panels.forEach(panel => host.appendChild(panel));
-    }else{
-      host.replaceChildren(...panels);
+    if(options.appendToHost !== true || options.clearHost === true){
+      removeToolbarPanels(host, '*');
+    } else {
+      clearRibbonLayout(host.closest('.workspace-toolbar__section'));
     }
+    for(const { row, source } of options.borrowedFields || []){
+      if(!source || !row) continue;
+      const fields = Array.from(source.children);
+      borrowedPanelFields.set(row.parentElement, fields.map(node => ({ node, source })));
+      row.prepend(...fields);
+    }
+    host.append(...panels);
     refreshToolbarOverflow(host);
     return host;
   }
@@ -1799,7 +2380,7 @@
         if(!available(model)){panel.remove();return;}
         const {values,plan}=model;
         mode.control.value=plan.mode;
-        scope.wrapper.hidden=position.wrapper.hidden=plan.mode!=='series';
+        scope.wrapper.hidden = position.wrapper.hidden = plan.mode !== 'series';
         const selected=preferredKey||scope.control.value;
         preferredKey=null;
         const key=plan.keys.includes(selected)?selected:plan.keys[0];
@@ -1840,11 +2421,15 @@
       panel.regressionOwner=owner;
       parts.title.classList.add('additional-line-controls-panel__title');
       const ignore=node=>{node.dataset.undoIgnore='1';node.dataset.sessionIgnoreDirty='1';};
-      const field=(label,control,suffix='')=>{
+      const field=(label,control,suffix='',ribbonGroup,ribbonOrder)=>{
         const wrapper=createLabeledField({
           fieldClass:'additional-line-controls-panel__field'+(suffix?' additional-line-controls-panel__field--'+suffix:''),
           label,labelClass:'additional-line-controls-panel__field-label',control
         });
+        if(ribbonGroup){
+          wrapper.field.dataset.ribbonGroup=ribbonGroup;
+          if(Number.isFinite(ribbonOrder)) wrapper.field.dataset.ribbonOrder=String(ribbonOrder);
+        }
         parts.row.appendChild(wrapper.field);
         return wrapper;
       };
@@ -1855,40 +2440,42 @@
       const intervalScope=value=>config.labels(value).interval===true;
       const fillPaint=createBorderStyleControl({chipTitle:'Edit interval fill color',chipAriaLabel:'Interval fill color'});
       fillPaint.value.hidden=true;ignore(fillPaint.colorInput);
-      const fillField=field('Fill color',fillPaint.control);
+      const fillField=field('Fill color',fillPaint.control,'','fill',20);
       const fillVisible=doc.createElement('input');
       fillVisible.type='checkbox';fillVisible.setAttribute('aria-label','Show interval fill');ignore(fillVisible);
-      const fillVisibleField=field('Show fill',fillVisible);
+      const fillVisibleField=field('Show fill',fillVisible,'','fill',10);
       const boundaryMode=doc.createElement('select');
       boundaryMode.className=scope.className;
       boundaryMode.setAttribute('aria-label','Interval boundary geometry');ignore(boundaryMode);
       for(const [value,label] of [['off','None'],['perimeter','Perimeter'],['curves','Curves']]){
         const option=doc.createElement('option');option.value=value;option.textContent=label;boundaryMode.appendChild(option);
       }
-      const boundaryModeField=field('Boundary',boundaryMode);
+      const boundaryModeField=field('Boundary',boundaryMode,'','boundary',10);
       const paint=createBorderStyleControl({chipTitle:'Edit color or thickness; use the mouse wheel to change thickness',
         chipAriaLabel:'Regression overlay style',colorInputClass:'shared-border-style-input additional-line-controls-panel__color-input',
         includeThicknessInput:true,thicknessInputAttrs:{min:'0',step:'0.5'}});
       ignore(paint.colorInput);ignore(paint.thicknessInput);
       paint.thicknessInput.setAttribute('aria-label','Regression overlay thickness');
       paint.control.appendChild(paint.thicknessInput);
-      const styleField=field('Style',paint.control,'style');
+      const styleField=field('Style',paint.control,'style','style',10);
       const pattern=createLinePatternField({fieldClass:'additional-line-controls-panel__field additional-line-controls-panel__field--pattern',
         label:'Pattern',labelClass:'additional-line-controls-panel__field-label',
         selectClass:'additional-line-controls-panel__input additional-line-controls-panel__input--select'});
       pattern.select.setAttribute('aria-label','Regression overlay pattern');ignore(pattern.select);
+      pattern.field.dataset.ribbonGroup='style';
+      pattern.field.dataset.ribbonOrder='20';
       parts.row.appendChild(pattern.field);
       const transparency=createTransparencyControl({wrapClass:'additional-line-controls-panel__range',
         inputClass:'additional-line-controls-panel__transparency-input',
         inputAttrs:{min:'0',max:'100',step:'1'},valueClass:'additional-line-controls-panel__range-value'});
       transparency.input.setAttribute('aria-label','Regression overlay transparency');ignore(transparency.input);
-      const transparencyField=field('Transparency',transparency.wrap,'transparency');
+      const transparencyField=field('Transparency',transparency.wrap,'transparency','style',30);
       const boundaryTransparency=doc.createElement('input');
       Object.assign(boundaryTransparency,{type:'number',min:'0',max:'100',step:'1',placeholder:'Fill',
         className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
       boundaryTransparency.setAttribute('aria-label','Boundary transparency');ignore(boundaryTransparency);
       boundaryTransparency.title='Leave blank to inherit fill transparency';
-      const boundaryTransparencyField=field('Boundary transparency (%)',boundaryTransparency);
+      const boundaryTransparencyField=field('Boundary transparency (%)',boundaryTransparency,'','boundary',40);
       const inheritColor=createButton({label:'Match fill',ariaLabel:'Inherit boundary color from fill'});
       ignore(inheritColor);styleField.field.appendChild(inheritColor);
       const live=()=>panel.isConnected&&isLive();
@@ -1898,7 +2485,7 @@
       for(const [value,label] of [['default','Default'],['fitted','Fitted range'],['axis','Axis range'],['custom','Custom range']]){
         const option=doc.createElement('option');option.value=value;option.textContent=label;range.appendChild(option);
       }
-      const rangeField=field('Curve range',range);
+      const rangeField=field('Curve range',range,'','range',10);
       const numeric=label=>{
         const input=doc.createElement('input');input.type='number';input.step='any';
         input.className='additional-line-controls-panel__input';
@@ -1906,9 +2493,12 @@
         return input;
       };
       const from=numeric('Curve range minimum X'),to=numeric('Curve range maximum X');
-      const fromField=field('From X',from),toField=field('To X',to);
+      const fromField=field('From X',from,'','range',20),toField=field('To X',to,'','range',30);
       const apply=createButton({label:'Apply range',ariaLabel:'Apply regression curve range'});
+      apply.dataset.ribbonRowRole='action';
       ignore(apply);parts.row.appendChild(apply);
+      apply.dataset.ribbonGroup='range';
+      apply.dataset.ribbonOrder='40';
       const syncRangeVisibility=()=>{
         const available=!!config.canEditDisplaySupport?.();
         rangeField.field.hidden=!available;
@@ -1964,6 +2554,12 @@
         const style=config.readStyle(scope.value),labels=config.labels(scope.value);
         if(!style) return false;
         const interval=intervalScope(scope.value);
+        styleField.field.dataset.ribbonGroup=interval?'boundary':'style';
+        styleField.field.dataset.ribbonOrder=interval?'20':'10';
+        pattern.field.dataset.ribbonGroup=interval?'boundary':'style';
+        pattern.field.dataset.ribbonOrder=interval?'30':'20';
+        transparencyField.field.dataset.ribbonGroup=interval?'fill':'style';
+        transparencyField.field.dataset.ribbonOrder='30';
         const hex=value=>/^#[0-9a-f]{3}$/i.test(value||'')?value.replace(/[^#]/g,c=>c+c)
           :/^#[0-9a-f]{6}$/i.test(value||'')?value:'#000000';
         styleField.label.textContent=interval?'Boundary style':labels.colorLabel;
@@ -2072,14 +2668,20 @@
       panel=parts.panel;
       panel.dataset.xyUncertaintyAppearance='1';panel.dataset.ownerTabId=tabId;
       parts.title.classList.add('additional-line-controls-panel__title');
-      const field=(label,control)=>createLabeledField({
-        fieldClass:'additional-line-controls-panel__field',label,
-        labelClass:'additional-line-controls-panel__field-label',control
-      }).field;
+      const field=(label,control,role)=>{
+        const wrapper=createLabeledField({
+          fieldClass:'additional-line-controls-panel__field',label,
+          labelClass:'additional-line-controls-panel__field-label',control
+        }).field;
+        wrapper.dataset.ribbonGroup=role;
+        return wrapper;
+      };
       const ignore=node=>{node.dataset.undoIgnore='1';node.dataset.sessionIgnoreDirty='1';};
       const scope=Shared.formControls.createCustomizableSelect(doc);
       scope.setAttribute('aria-label','Uncertainty style scope');ignore(scope);
-      parts.row.appendChild(field('Scope',scope));
+      const scopeField=field('Scope',scope,'scope');
+      scopeField.classList.add('additional-line-controls-panel__field--scope');
+      parts.row.appendChild(scopeField);
       const fields=[];
       const live=()=>panel.isConnected&&global.Main?.session?.getActiveTab?.()?.id===tabId;
       const commit=(role,name,value,selected=scope.value)=>{
@@ -2089,7 +2691,7 @@
       const addColor=(role,name,label,aria)=>{
         const paint=createBorderStyleControl({chipTitle:aria,chipAriaLabel:aria});
         paint.value.hidden=true;ignore(paint.colorInput);
-        const wrapper=field(label,paint.control);parts.row.appendChild(wrapper);
+        const wrapper=field(label,paint.control,role);parts.row.appendChild(wrapper);
         paint.colorInput.addEventListener('change',()=>commit(role,name,paint.colorInput.value));
         paint.chip.addEventListener('click',event=>{
           event.preventDefault();event.stopPropagation();
@@ -2113,7 +2715,7 @@
         Object.assign(input,{type:'number',min:'0',max:String(max),step:'any',
           className:'additional-line-controls-panel__input additional-line-controls-panel__input--small'});
         input.setAttribute('aria-label',aria);ignore(input);input.placeholder='Mixed';
-        const wrapper=field(label,input);parts.row.appendChild(wrapper);
+        const wrapper=field(label,input,role);parts.row.appendChild(wrapper);
         input.addEventListener('change',()=>{
           const value=Number(input.value);
           if(input.value.trim()&&Number.isFinite(value)) commit(role,name,convert(Math.max(0,Math.min(max,value))));
@@ -3253,6 +3855,7 @@
     let found = false;
     toolbar.querySelectorAll(sectionSelector).forEach(section => {
       const isActive = section.dataset.toolbarSectionId === sectionId;
+      if(!isActive && openTray?.section === section) closeRibbonTray();
       section.classList.toggle('workspace-toolbar__section--active', isActive);
       section.toggleAttribute('hidden', !isActive);
       if(isActive){ found = true; }
@@ -3504,6 +4107,10 @@
     if(!trigger || !dropdown){
       return;
     }
+    if(dropdown.closest('.ribbon-tray')){
+      dropdown.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     positionToolbarFloatingPopup(dropdown, trigger, {
       align: 'start',
       offset: 6,
@@ -3516,6 +4123,8 @@
     const dropdown = getTransformCustomDropdown(section);
     if(!dropdown){ return; }
     const next = !!expanded;
+    const tray = dropdown.closest('.ribbon-tray');
+    if(next && tray?.hidden) showRibbonTray(tray.previousElementSibling, tray, false);
     dropdown.hidden = !next;
     dropdown.dataset.open = next ? '1' : '0';
     const trigger = section.querySelector(TRANSFORM_CUSTOM_TRIGGER_SELECTOR);
@@ -3661,7 +4270,7 @@
       }
     }
     const field=section?.querySelector('[data-xy-transform-scope]');
-    if(!field) return;
+    if(!field) return summarizeTransform(section);
     const roles=owner&&Shared.dataTransforms?.rawXYTransformRoles(owner.type,owner.payload?.config);
     field.parentElement.hidden=!roles;
     if(roles){
@@ -3670,6 +4279,7 @@
       for(const option of field.options) option.disabled=duration&&option.value!=='y';
       if(duration) field.value='y';
     }
+    summarizeTransform(section);
   }
 
   function readGroupedReductionRecipe(owner){
@@ -3711,7 +4321,7 @@
     createGroupedReductionField('columnLabelMode','Column labels',[['source','Source titles'],['ordinal','Letters']]));
     if(!editing) row.append(createButton({label:'Create Heatmap',classes:['workspace-toolbar__button--text-only'],
       title:'Create a linked Heatmap of the selected statistic in each grouped cell.',
-      disabled:true,dataset:{groupedReduction:'1',undoIgnore:'1',sessionIgnoreDirty:'1'}}));
+      disabled:true,dataset:{groupedReduction:'1',ribbonRowRole:'action',undoIgnore:'1',sessionIgnoreDirty:'1'}}));
     return panel;
   }
 
@@ -3798,6 +4408,7 @@
       const state = ensureToolbarState(owner.id, 'transform-output');
       if(state) state.transformOutput = target.value;
       refreshTransformOutput(section, owner);
+      summarizeTransform(section);
       return;
     }
     if(target.matches('[data-xy-transform-scope]')){
@@ -3805,6 +4416,7 @@
       if(!owner||!['x','y','xy'].includes(target.value)) return;
       const state=ensureToolbarState(owner.id,'xy-transform-scope');
       if(state) state.xyTransformScope=target.value;
+      summarizeTransform(getTransformSection(target));
       return;
     }
     const customInput = target.closest(TRANSFORM_CUSTOM_INPUT_SELECTOR);
@@ -4586,6 +5198,7 @@
   workspaceToolbar.resolveHost = resolveToolbarHost;
   workspaceToolbar.showHost = showToolbarHost;
   workspaceToolbar.mountPanels = mountToolbarPanels;
+  workspaceToolbar.removePanels = removeToolbarPanels;
   workspaceToolbar.hideHost = hideToolbarHost;
   workspaceToolbar.setDockActiveState = setDockActiveState;
   workspaceToolbar.clearHostSizing = clearToolbarHostSizing;
@@ -4907,7 +5520,7 @@
           dataset: { transformClear: '1' }
         }),
         ...Object.entries(TRANSFORM_OPTIONS).map(([optionKey, option]) =>
-          button(`${key}Transform${option.suffix}`, option.label, 'transform', {
+          button(`${key}Transform${option.suffix}`, option.label, null, {
             classes: ['workspace-toolbar__button--text-only'],
             title: option.tooltip,
             dataset: { transformOption: optionKey, ...(optionKey === 'custom' ? { transformCustomTrigger: '1' } : {}) }

@@ -18,14 +18,17 @@ async function openBox(page) {
     && window.Components.box.isIdleForSnapshot());
 }
 
-// Find a painted, exposed fill point: the bounding-box centre hits the inset.
+// Pick a painted interior point, away from edge rounding in Firefox.
 async function clickTrace(page) {
   const trace = page.locator('#boxSvg [data-box-violin-density="1"]').first();
   await trace.scrollIntoViewIfNeeded();
   const point = await trace.evaluate(element => {
     const bounds = element.getBoundingClientRect();
-    for(let y = bounds.top + 1; y < bounds.bottom; y += 1) {
-      for(let x = bounds.left + 1; x < bounds.right; x += 1) {
+    const fractions = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8];
+    for(const fy of fractions) {
+      for(const fx of fractions) {
+        const x = bounds.left + bounds.width * fx;
+        const y = bounds.top + bounds.height * fy;
         if(document.elementFromPoint(x, y) === element) return { x, y };
       }
     }
@@ -41,8 +44,6 @@ async function clickReference(page) {
   await page.mouse.click(bounds.x + bounds.width * 0.45, bounds.y + bounds.height / 2);
 }
 
-// Reference lines are painted behind data. Click an exposed registered hit
-// target, rather than forcing a midpoint that may belong to a trace or symbol.
 async function clickExposedReference(page, line) {
   await line.scrollIntoViewIfNeeded();
   const point = await line.evaluate(element => {
@@ -96,11 +97,11 @@ for(const width of [1920, 1024]) {
       await assertPanels(page, ['Line']);
       await clickTrace(page);
       await assertPanels(page, ['Trace']);
-      await page.locator('#boxSvg [data-axis-control="1"]').first().click({ force: true });
+      await clickPaintedSvgTarget(page, page.locator('#boxSvg [data-axis-hit-target="1"]').first());
       await expect(page.locator(`${HOST} .axis-controls-panel`)).toBeVisible();
       await clickReference(page);
       await assertPanels(page, ['Line']);
-      await page.locator('#boxSvg text[data-font-editable="1"]').first().click({ force: true });
+      await page.locator('#boxSvg text[data-font-editable="1"]').first().click();
       await expect(page.locator(`${HOST} .font-controls-panel`)).toBeVisible();
       await clickReference(page);
       await assertPanels(page, ['Line']);
@@ -129,8 +130,9 @@ for(const width of [1920, 1024]) {
     await assertPanels(page, ['Symbol', 'Trace']);
     await clickReference(page);
     await assertPanels(page, ['Line']);
-    // Constrain only the toolbar to exercise the shared overflow rail.
-    await page.addStyleTag({ content: '#boxPage .workspace-toolbar{width:400px;max-width:400px}' });
+    // At 400px, the newly grouped single Line panel now fits. Keep this rail
+    // witness narrower than the 72px disclosure trigger so overflow is real.
+    await page.addStyleTag({ content: '#boxPage .workspace-toolbar{width:80px;max-width:80px}' });
     await clickTrace(page);
     await assertPanels(page, ['Symbol', 'Trace']);
     await clickReference(page);
@@ -218,7 +220,7 @@ for(const type of ['line', 'scatter']) {
     await openComponentFromWelcome(page, component, { first: true, loadExample: true });
     await waitForComponentSnapshotReady(page, type);
     const root = page.locator(`#${component.pageId}:not([hidden])`);
-    await root.locator('svg [data-axis-control="1"][data-axis-key="y"]:visible').first().click({ force: true });
+    await clickPaintedSvgTarget(page, root.locator('svg [data-axis-hit-target="1"][data-axis-key="y"]:visible').first());
     const axisPanel = root.locator('.axis-controls-panel');
     const additionalTicks = axisPanel.getByRole('button', { name: 'Additional ticks/lines' });
     await expect(additionalTicks).toBeVisible();
@@ -272,7 +274,7 @@ for(const type of ['box','line','scatter']) {
       await openComponentFromWelcome(page,component,{first:true,loadExample:true});
       await waitForComponentSnapshotReady(page,type);
       const root=page.locator(`#${component.pageId}:not([hidden])`);
-      await root.locator('svg [data-axis-control="1"][data-axis-key="y"]:visible').first().click({force:true});
+      await clickPaintedSvgTarget(page, root.locator('svg [data-axis-hit-target="1"][data-axis-key="y"]:visible').first());
       const axisPanel=root.locator('.axis-controls-panel');
       await axisPanel.getByRole('button',{name:'Additional ticks/lines'}).click();
       await axisPanel.locator('.axis-controls-panel__button--add-extra').click();
@@ -336,10 +338,10 @@ for(const type of ['venn', 'box', 'scatter', 'pca', 'line', 'heatmap', 'surface'
     const root = page.locator(`#${component.pageId}`);
     const font = root.locator('svg text[data-font-editable="1"]:visible').first();
     await expect(font).toBeVisible();
-    const axis = root.locator('svg [data-axis-control="1"]:visible').first();
+    const axis = root.locator('svg [data-axis-hit-target="1"]:visible').first();
     const hasAxis = await axis.count() > 0;
     for(let repetition = 0; repetition < 2; repetition++) {
-      await font.click({ force: true });
+      await font.click();
       const host = root.locator('.font-toolbar-host--visible');
       await expect(host.locator('.font-controls-panel[data-open="1"]')).toBeVisible();
       await expect(host.locator('.workspace-toolbar__panel--symbol')).toHaveCount(0);
@@ -365,21 +367,21 @@ test('Heatmap palette, font and dendrogram transitions replace complete panels',
   await waitForComponentSnapshotReady(page, 'heatmap');
   const root = page.locator('#heatmapPage');
   const host = root.locator('.font-toolbar-host');
-  const cell = root.locator('svg [data-export-layer="heatmap-cells"] rect, svg [data-layer="cells"] rect').first();
-  const dendrogram = root.locator('svg [data-dendrogram-control="1"]').first();
+  const cell = root.locator('svg rect[data-heatmap-value-cell="1"]').first();
+  const dendrogram = root.locator('svg rect[data-dendrogram-control="1"]').first();
   const font = root.locator('svg text[data-font-editable="1"]').first();
   await expect(cell).toBeVisible();
   await expect(dendrogram).toBeVisible();
   for(let repetition = 0; repetition < 2; repetition++) {
-    await cell.click({ force: true });
+    await cell.click();
     await expect(host.locator('.heatmap-palette-controls-panel')).toBeVisible();
-    await font.click({ force: true });
+    await font.click();
     await expect(host.locator('.font-controls-panel')).toBeVisible();
     await expect(host.locator('.heatmap-palette-controls-panel')).toHaveCount(0);
-    await cell.click({ force: true });
+    await cell.click();
     await expect(host.locator('.heatmap-palette-controls-panel')).toBeVisible();
     await expect(host.locator('.font-controls-panel')).toHaveCount(0);
-    await dendrogram.click({ force: true });
+    await dendrogram.click();
     await expect(host.locator('.dendrogram-controls-panel')).toBeVisible();
     await expect(host.locator('.heatmap-palette-controls-panel')).toHaveCount(0);
     await expect(host.locator('.font-controls-panel')).toHaveCount(0);

@@ -235,6 +235,7 @@ test('Heatmap recomputes selected correlation view after transformation and adju
         type: source?.transformSpec?.type || 'raw' };
     }, { id: initial.id, type }), { timeout: 30_000 }).toEqual({ selected: true, current: true, type });
   };
+  await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
   await page.locator('#heatmapTransformNormalizeCols').click();
   await expectSource('normalizeColumns');
   await page.locator('#heatmapNormalizeGenes').check();
@@ -277,6 +278,7 @@ test('Heatmap DataView controls survive redraw while pressed and shade the whole
   await correlation.click();
   await ready();
   await page.evaluate(() => Shared.workspaceToolbar.activateSection('heatmap', 'Data'));
+  await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
   await page.locator('#heatmapTransformCenterRowsMean').click();
   await expect(centered).toBeEnabled();
   await ready();
@@ -413,6 +415,7 @@ for (const { inputMethod, materialized } of [
       await page.locator('#heatmapCenterGenes').check();
     } else {
       await page.evaluate(() => Shared.workspaceToolbar.activateSection('heatmap', 'Data'));
+      await page.locator('.workspace-toolbar:visible').getByRole('button', { name: 'Transform', exact: true }).click();
       await page.locator('#heatmapTransformCenterRowsMean').click();
     }
     await expect(centerTab).toBeEnabled();

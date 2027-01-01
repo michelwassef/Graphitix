@@ -161,6 +161,7 @@
       tabContextDuplicateReuse: document.getElementById('tabContextDuplicateReuse'),
       tabContextDuplicateEmpty: document.getElementById('tabContextDuplicateEmpty'),
       tabContextSaveCurrent: document.getElementById('tabContextSaveCurrent'),
+      tabContextRename: document.getElementById('tabContextRename'),
       tabContextDelete: document.getElementById('tabContextDelete')
     };
     console.debug('Debug: domControls.createDomHandles generated', { keys: Object.keys(handles) });

@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {openComponentFromWelcome,waitForDocumentOpenComplete}=require('../helpers/workspaceDriver');
@@ -37,7 +38,7 @@ for(const type of ['scatter','line']){
     expect(computed.rows.slice(1).map(row=>row[0])).toEqual([-2,0,1,'','']);
     await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,0,99,'edit'));
     expect((await snapshot()).rows[1][0]).toBe(-2);
-    await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click();
+    await clickWorkspaceTab(page, source);
     await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
     expect((await snapshot()).readOnly).toBe(false);
     expect((await snapshot()).datasetId).toBe(computed.datasetId);
@@ -46,11 +47,11 @@ for(const type of ['scatter','line']){
     expect(await page.evaluate(()=>Main.session.getActiveTab().payload.sourceAxes)).toEqual(independent);
     expect(await page.evaluate(id=>Shared.undoManager.redo({tabId:id}),source)).toBe(true);
     await waitForOwnerReady(page,{type,expectedTabId:target,requireIdle:true});
-    await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click();
+    await clickWorkspaceTab(page, source);
     await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
     await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,0,100,'edit'));
     await expect.poll(async()=>(await snapshot()).rows[1][0]).toBe(100);
-    await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click();
+    await clickWorkspaceTab(page, target);
     await waitForOwnerReady(page,{type,expectedTabId:target,requireIdle:true});
     await expect.poll(async()=>(await snapshot()).rows[1][0]).toBe(2);
     const archive=await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
@@ -72,12 +73,12 @@ for(const type of ['scatter','line']){
     }finally{await fresh.close();}
     // Exercise both mounted active detachment and inactive-owner detachment.
     if(type==='scatter'){
-      await page.locator('.workspace-tab[data-tab-id="'+source+'"]').click();
+      await clickWorkspaceTab(page, source);
       await waitForOwnerReady(page,{type,expectedTabId:source,requireIdle:true});
     }
-    await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click({button:'right'});
+    await clickWorkspaceTab(page, target, {button:'right'});
     await page.locator('#tabContextUnlink').click();
-    if(type==='scatter') await page.locator('.workspace-tab[data-tab-id="'+target+'"]').click();
+    if(type==='scatter') await clickWorkspaceTab(page, target);
     await waitForOwnerReady(page,{type,expectedTabId:target,requireIdle:true});
     const detached=await snapshot();
     expect(detached.datasetId).toBeNull();

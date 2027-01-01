@@ -113,10 +113,12 @@ describe('Shared stats reporting layout', () => {
 
     const details = target.querySelector('.stats-report-panel__configuration');
     const settings = Array.from(details.querySelectorAll('.stats-report-panel__summary-item'));
-    expect(details.querySelector('summary').textContent).toBe('Configuration details (20 settings)');
+    expect(details.open).toBe(false);
+    expect(details.querySelector('summary').textContent).toBe('Configuration (20 settings)');
+    expect(Array.from(target.querySelectorAll('.stats-report-panel__header .stats-table-lead'), node => node.textContent)).toEqual(['Methods', 'Results']);
     expect(settings).toHaveLength(20);
-    expect(settings[19].textContent).toContain('value-20');
-    const copy = target.querySelector('.stats-report-panel__header button[aria-label="Configuration summary: copy to clipboard"]');
+    expect(settings[19].querySelector('dd').textContent).toBe('value-20');
+    const copy = target.querySelector('.stats-report-panel__settings > button[aria-label="Configuration: copy to clipboard"]');
     expect(copy.__statsReportCopyText).toContain('value-20');
   });
 

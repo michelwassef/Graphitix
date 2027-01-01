@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -26,7 +27,7 @@ for (const extension of ['prism','pzfx']) {
       const activate = async (p,type) => {
         const owner=(await owners(p)).find(t=>t.type===type);
         if(await p.evaluate(()=>Main.session.workspaceState.activeTabId)!==owner.id){
-          await p.locator('#workspaceTabsList .workspace-tab[data-tab-id="'+owner.id+'"] .workspace-tab__label').click();
+          await clickWorkspaceTab(p, owner.id);
         }
         await waitForComponentOwnerReady(p,type,{expectedTabId:owner.id,requireMountedRoot:true,requireIdle:true,requirePublished:true});
         return owner.id;
@@ -104,7 +105,7 @@ for(const [type,fixture] of paletteProfiles){
     const findOwner=p=>p.evaluate(type=>Main.session.workspaceState.tabs.find(t=>t.type===type&&t.prismBinding?.graphId)?.id,type);
     const ready=async(p,id)=>{
       if(await p.evaluate(()=>Main.session.workspaceState.activeTabId)!==id){
-        await p.locator('#workspaceTabsList .workspace-tab[data-tab-id="'+id+'"] .workspace-tab__label').click();
+        await clickWorkspaceTab(p, id);
       }
       await waitForComponentOwnerReady(p,type,{expectedTabId:id,requirePublished:true,requireIdle:true,requireMountedRoot:true});
     };

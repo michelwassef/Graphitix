@@ -1,3 +1,4 @@
+const { openSeriesLayers } = require('../helpers/graphPresentationToolbar');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {openComponentFromWelcome,clickExpectedExampleButton,waitForDocumentOpenComplete}=require('../helpers/workspaceDriver');
@@ -104,9 +105,7 @@ test('ordinary raw single and grouped Area fills have independent paint and owne
   const showLayers=async()=>{
     await page.locator('#linePage').getByRole('tab',{name:'General',exact:true}).click();
     await page.locator('#linePage').getByRole('tab',{name:'Format',exact:true}).click();
-    const layers=page.locator('[data-series-layering-panel]:visible');
-    await expect(layers).toBeVisible();
-    return layers;
+    return openSeriesLayers(page);
   };
   let layers=await showLayers();
   await expect(layers.getByRole('combobox',{name:'Series composition'})).toHaveValue('roles');

@@ -1,10 +1,13 @@
 'use strict';
+const fs=require('node:fs');
+const path=require('node:path');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {openComponentFromWelcome,waitForDocumentOpenComplete}=require('../helpers/workspaceDriver');
 const {selectReplicateMode,clickExampleButton,activateToolbarSection}=require('../helpers/uiDriver');
 const {waitForComponentOwnerReady}=require('../helpers/contractWaits');
 const {buildWorkspaceArchive,openWorkspaceArchiveBuffer}=require('../helpers/archiveDriver');
+const {clickPaintedSvgTarget}=require('../helpers/svgGeometry');
 
 test('Point summary connections use physical series and gaps, independent role styles and cold owners',async({page,browser,baseURL})=>{
   test.setTimeout(120000);
@@ -70,13 +73,44 @@ test('Point summary connections use physical series and gaps, independent role s
     return id;
   };
   const setWidth=async(selector,width)=>{
-    await page.locator('#boxPlot '+selector).first().dispatchEvent('click');
+    await clickPaintedSvgTarget(page,page.locator('#boxPlot '+selector).first());
     const panel=page.locator('.additional-line-controls-panel[data-open="1"]:visible');
     await expect(panel).toBeVisible();
     await panel.locator('input[type="number"]').first().evaluate((el,v)=>{
       el.value=String(v);el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));
     },width);
     await page.keyboard.press('Escape');
+  };
+  const evidenceRoot=path.resolve(process.cwd(),'artifacts/toolbar-body-grouping-2026-12-28/review/dropdown-composition/conditional-final-2026-12-30/box');
+  fs.mkdirSync(evidenceRoot,{recursive:true});
+  const menuCaptures=[];
+  const captureConnectionMenu=async(label,file,expectedRows=['Style','Thickness','Pattern','Transparency'])=>{
+    await page.setViewportSize({width:320,height:560});
+    await page.evaluate(()=>Shared.toolbarOverflow.refresh(document.querySelector('#boxPage:not([hidden]) .workspace-toolbar')));
+    const toolbar=page.locator('#boxPage:not([hidden]) .workspace-toolbar');
+    await toolbar.getByRole('tab',{name:'Format',exact:true}).click();
+    const trigger=toolbar.locator(`.workspace-toolbar__section--active [data-ribbon-disclosure="1"][aria-label="${label}"]`);
+    await expect(trigger,`mounted Box ${label} disclosure`).toBeVisible();
+    const provider=await trigger.evaluate(node=>node.closest('.workspace-toolbar__panel')?.dataset.ribbonProvider||node.closest('.workspace-toolbar__panel')?.className||'unknown');
+    await trigger.click();
+    const tray=toolbar.locator('.workspace-toolbar__section--active .ribbon-tray:not([hidden])');
+    await expect(tray).toBeVisible();
+    const geometry=await tray.evaluate(element=>({
+      x:element.getBoundingClientRect().x,y:element.getBoundingClientRect().y,
+      width:element.getBoundingClientRect().width,height:element.getBoundingClientRect().height,
+      scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
+      rowLabels:Array.from(element.querySelectorAll('.ribbon-form-row')).filter(row=>row.getClientRects().length)
+        .map(row=>row.querySelector('span')?.textContent.trim()||row.textContent.trim().replace(/\s+/g,' '))
+    }));
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+    expect(geometry.rowLabels).toEqual(expectedRows);
+    await page.screenshot({path:path.join(evidenceRoot,file)});
+    menuCaptures.push({component:'box',ownerId:await page.evaluate(()=>Main.session.getActiveTab().id),label,provider,
+      viewport:{width:320,height:560},file,geometry});
+    await page.keyboard.press('Escape');
+    await expect(tray).toBeHidden();
+    await page.setViewportSize({width:1920,height:1080});
+    await page.evaluate(()=>Shared.toolbarOverflow.refresh(document.querySelector('#boxPage:not([hidden]) .workspace-toolbar')));
   };
   const groupedSegments=[[[0,1],[3,4]],[[5,6,7,8,9]]],columnSegments=[[[0,1],[3,4]]];
   const a=await load(true,true);
@@ -95,6 +129,9 @@ test('Point summary connections use physical series and gaps, independent role s
   const interval=page.locator('#boxPlot g[data-summary] [data-summary-line="1"]').first();
   const intervalWidth=await interval.getAttribute('stroke-width');
   await setWidth(summarySelector,3.1);
+  await captureConnectionMenu('Summary connections','summary-connections-320x560.png');
+  await clickPaintedSvgTarget(page,interval);
+  await captureConnectionMenu('Overlay','overlay-320x560.png',['Scope','Style','Thickness','Pattern','Transparency']);
   await expect.poll(async()=> (await read(page,a)).pointPlot.connectionStyle?.thickness).toBeCloseTo(3.1,5);
   await expect.poll(async()=> (await geometry(page)).paths.map(p=>p.width)).toEqual([3.1,3.1]);
   expect(await interval.getAttribute('stroke-width')).toBe(intervalWidth);
@@ -108,6 +145,7 @@ test('Point summary connections use physical series and gaps, independent role s
   await expect.poll(async()=> (await geometry(page)).raw).toBeGreaterThan(0);
   const summaryWidth=(await geometry(page)).paths[0].width;
   await setWidth(rawSelector,2.4);
+  await captureConnectionMenu('Observation connections','observation-connections-320x560.png');
   await expect.poll(async()=> (await read(page,b)).rawStyle?.thickness).toBeCloseTo(2.4,5);
   expect((await geometry(page)).paths[0].width).toBe(summaryWidth);
   const second=await read(page,b);expect(second.pointPlot.connectionStyle).toBeUndefined();
@@ -137,4 +175,5 @@ test('Point summary connections use physical series and gaps, independent role s
       await check(fresh,segments);
     }
   }finally{await context.close();}
+  fs.writeFileSync(path.join(evidenceRoot,'connections-conditional-ledger.json'),JSON.stringify(menuCaptures,null,2)+'\n');
 });

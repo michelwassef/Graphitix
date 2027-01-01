@@ -365,6 +365,7 @@
     });
     const panel = sharedPanel.panel;
     const wrap = sharedPanel.row;
+    panel.dataset.ribbonProvider = cfg.ribbonProvider || 'symbol';
     if(cfg.formDataKey){
       wrap.dataset[cfg.formDataKey] = '1';
     }
@@ -934,12 +935,14 @@
       applyValue: (value, context) => applyBorderWidth(value, { record: false, context })
     });
 
+    let policyControl = null;
+    let sizeSection = null;
     const attachSizeSection = overlayEl => {
       if(!sizeEnabled){
         return () => {};
       }
       if(!overlayEl){ return () => {}; }
-      return toolbarApi.attachColorPickerNumericSection(overlayEl, {
+      const cleanup = toolbarApi.attachColorPickerNumericSection(overlayEl, {
         canonicalInput: sizeWheelInput,
         title: resolveSizeOption('label', 'Size'),
         ariaLabel: resolveSizeOption('label', 'Size'),
@@ -951,6 +954,12 @@
         step: sizeWheelInput?.step || '0.5',
         value: currentSize
       });
+      sizeSection = overlayEl.querySelector('.shared-color-picker__section--symbol-size');
+      if(policyControl) sizeSection.appendChild(policyControl);
+      return () => {
+        sizeSection = null;
+        cleanup();
+      };
     };
 
     const attachBorderSection = overlayEl => {
@@ -1243,6 +1252,15 @@
             increment:dimension.increment||sizeCfg.step||0.5,allowBlank:dimension.allowBlank===true,
             blank:dimension.blank||null,placeholder:dimension.mode||'',help:resolveSizeOption('help','')});
           Shared.chartStyle.dimensionField.project(sizeWheelInput,dimension);
+          if(sizeSection && policyControl){
+            const label = resolveSizeOption('label', 'Size');
+            const input = sizeSection.querySelector('.shared-color-picker__scatter-style-input');
+            if(input.getAttribute('aria-label') !== label){
+              sizeSection.querySelector('.shared-color-picker__section-title').textContent = label;
+              input.setAttribute('aria-label', label);
+              Shared.chartStyle.dimensionField.mirror(input, sizeWheelInput);
+            }
+          }
         }
         const text = Number.isFinite(dimension.effective)
           ? formatStyleNumericDisplay(dimension.effective, sizeWheelInput?.step || 0.5)
@@ -1274,16 +1292,10 @@
     const fillLabel = makeInput(fillCfg.label || 'Fill/Shape', fillControlElement, 'additional-line-controls-panel__field--style additional-line-controls-panel__field--symbol-fill');
     wrap.appendChild(fillLabel);
 
-    // Fixed CSS-pixel dimensions are a marker property, so they sit beside the
-    // marker's fill/shape control instead of in a separate toolbar. The owner
-    // component supplies the state and commit transaction. The checkbox
-    // re-reads the accepted value and refreshes the size projection in place,
-    // so keyboard focus stays on the checkbox and no panel is rebuilt.
-    const policyCfg = cfg.markerSizePolicy && typeof cfg.markerSizePolicy === 'object' ? cfg.markerSizePolicy : null;
-    if(policyCfg){
-      const policyField = doc.createElement('div');
-      policyField.className = 'additional-line-controls-panel__field workspace-toolbar__check-field';
-      const policyControl = doc.createElement('label');
+    // The live checkbox belongs to the size picker and follows its owner.
+    const policyCfg = cfg.markerSizePolicy;
+    if(policyCfg && sizeEnabled){
+      policyControl = doc.createElement('label');
       policyControl.className = 'workspace-toolbar__check';
       policyControl.title = 'Use fixed CSS-pixel marker dimensions, independent of plot resize. Automatic point-count sizing remains available.';
       const policyInput = doc.createElement('input');
@@ -1295,7 +1307,6 @@
       const policyText = doc.createElement('span');
       policyText.textContent = 'Fixed marker dimensions (px)';
       policyControl.append(policyInput, policyText);
-      policyField.appendChild(policyControl);
       syncPolicyUi = () => {
         policyInput.checked = policyCfg.get?.() === true;
       };
@@ -1309,7 +1320,6 @@
         syncPolicyUi();
         syncFillChipUi();
       });
-      wrap.appendChild(policyField);
     }
 
     // Optional fill overlay; only enabled by components with fillable trace bodies.

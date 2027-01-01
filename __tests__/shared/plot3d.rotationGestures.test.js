@@ -18,7 +18,7 @@ describe('Shared.plot3d managed rotation gestures', () => {
 
   function pointerEvent(type, props = {}) {
     const event = new window.Event(type, { bubbles: true, cancelable: true });
-    Object.entries(props).forEach(([key, value]) => {
+    Object.entries({ button: 0, ...props }).forEach(([key, value]) => {
       Object.defineProperty(event, key, { configurable: true, value });
     });
     return event;
@@ -77,8 +77,12 @@ describe('Shared.plot3d managed rotation gestures', () => {
     expect(plot3d.consumeManagedRotationClick(point)).toBe(false);
 
     point.dispatchEvent(pointerEvent('pointerdown', { pointerId: 8, clientX: 15, clientY: 15 }));
-    svg.dispatchEvent(pointerEvent('pointerup', { pointerId: 8, clientX: 15, clientY: 15 }));
-    expect(onEnd).toHaveBeenLastCalledWith(expect.anything(), expect.any(Object), expect.objectContaining({ didMove: false }));
+    svg.dispatchEvent(pointerEvent('pointermove', { pointerId: 8, clientX: 17, clientY: 15 }));
+    expect(svg.setPointerCapture).toHaveBeenCalledTimes(1);
+    expect(plot3d.hasActiveRotationGesture()).toBe(false);
+    point.dispatchEvent(pointerEvent('pointerup', { pointerId: 8, clientX: 17, clientY: 15 }));
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(svg.__plot3dRotationControl.pointerState.active).toBe(false);
     expect(plot3d.consumeManagedRotationClick(point)).toBe(false);
 
     point.dispatchEvent(pointerEvent('pointerdown', { pointerId: 9, clientX: 5, clientY: 5 }));
@@ -250,6 +254,7 @@ describe('Shared.plot3d managed rotation gestures', () => {
     staleSvg.releasePointerCapture = jest.fn();
     plot3d.attachRotationControls(staleSvg, { state: plot3d.createRotationState() });
     staleSvg.dispatchEvent(pointerEvent('pointerdown', { pointerId: 23, clientX: 0, clientY: 0 }));
+    staleSvg.dispatchEvent(pointerEvent('pointermove', { pointerId: 23, clientX: 10, clientY: 0 }));
     staleSvg.remove();
 
     const freshSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -262,6 +267,7 @@ describe('Shared.plot3d managed rotation gestures', () => {
     try {
       plot3d.attachRotationControls(freshSvg, { state: plot3d.createRotationState() });
       freshSvg.dispatchEvent(pointerEvent('pointerdown', { pointerId: 24, clientX: 0, clientY: 0 }));
+      freshSvg.dispatchEvent(pointerEvent('pointermove', { pointerId: 24, clientX: 10, clientY: 0 }));
       expect(events.map(event => event.phase)).toEqual(['end', 'start']);
       expect(events[0]).toEqual(expect.objectContaining({ activeCount: 0, reason: 'owner-detached', canceled: true }));
       expect(events[1]).toEqual(expect.objectContaining({ activeCount: 1 }));
@@ -286,9 +292,10 @@ describe('Shared.plot3d managed rotation gestures', () => {
     try {
       plot3d.attachRotationControls(svg, { state });
       svg.dispatchEvent(pointerEvent('pointerdown', { pointerId: 24, clientX: 0, clientY: 0 }));
+      expect(plot3d.hasActiveRotationGesture()).toBe(false);
+      svg.dispatchEvent(pointerEvent('pointermove', { pointerId: 24, clientX: 20, clientY: 0 }));
       expect(plot3d.hasActiveRotationGesture()).toBe(true);
       expect(plot3d.getActiveRotationGestureCount()).toBe(1);
-      svg.dispatchEvent(pointerEvent('pointermove', { pointerId: 24, clientX: 20, clientY: 0 }));
       svg.dispatchEvent(pointerEvent('pointercancel', { pointerId: 24, clientX: 20, clientY: 0 }));
       expect(plot3d.hasActiveRotationGesture()).toBe(false);
       expect(events).toEqual([
@@ -314,6 +321,8 @@ describe('Shared.plot3d managed rotation gestures', () => {
     });
 
     svg.dispatchEvent(pointerEvent('pointerdown', { pointerId: 31, clientX: 0, clientY: 0 }));
+    expect(document.body.style.userSelect).toBe('');
+    svg.dispatchEvent(pointerEvent('pointermove', { pointerId: 31, clientX: 10, clientY: 0 }));
     expect(document.body.style.userSelect).toBe('none');
     svg.dispatchEvent(pointerEvent('lostpointercapture', { pointerId: 31 }));
 

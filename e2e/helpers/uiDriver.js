@@ -39,6 +39,24 @@ async function clickExampleButton(page, componentOrType, options = {}) {
   return evidence;
 }
 
+async function workspaceTabTarget(page, id) {
+  const group = await page.evaluate(tabId =>
+    window.Main.session.workspaceState.tabs.find(tab => tab.id === tabId)?.linkGroupId, id);
+  const selector = '[data-tab-id="' + id + '"]';
+  if (group) {
+    const anchor = page.locator('#workspaceTabsList .is-data-linked[data-link-group-id="' + group + '"]');
+    if (await anchor.count()) {
+      await anchor.click();
+      return page.locator('#workspaceLinkedMenu ' + selector);
+    }
+  }
+  return page.locator('#workspaceTabsList .workspace-tab' + selector);
+}
+
+async function clickWorkspaceTab(page, id, options) {
+  await (await workspaceTabTarget(page, id)).click(options);
+}
+
 async function activateTab(page, tabId, componentOrType, options = {}) {
   const component = resolveComponent(componentOrType);
   const id = String(tabId || '').trim();
@@ -46,9 +64,7 @@ async function activateTab(page, tabId, componentOrType, options = {}) {
     throw new Error(`${component.type}: UI tab activation requires an owner tab ID`);
   }
   const timeout = Number.isFinite(Number(options.timeout)) ? Number(options.timeout) : 20_000;
-  const tab = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).first();
-  await tab.waitFor({ state: 'visible', timeout });
-  await tab.click({ timeout });
+  await clickWorkspaceTab(page, id, { timeout });
   await page.waitForFunction(ownerId => {
     return String(window.Main?.session?.workspaceState?.activeTabId || '') === String(ownerId);
   }, id, { timeout, polling: 'raf' });
@@ -100,6 +116,8 @@ async function selectReplicateMode(page, componentOrType, value) {
 }
 
 module.exports = {
+  workspaceTabTarget,
+  clickWorkspaceTab,
   activateTab,
   activateToolbarSection,
   clickExampleButton,

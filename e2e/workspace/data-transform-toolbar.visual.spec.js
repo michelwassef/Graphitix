@@ -36,6 +36,7 @@ for (const type of transformTypes) {
 
     for (const width of [1920, 1000]) {
       await page.setViewportSize({ width, height: 1080 });
+      await toolbar.getByRole('button', { name: 'Transform', exact: true }).click();
       await checkbox.uncheck();
       await expect(apply).toBeHidden();
       await expect(clear).toBeHidden();
@@ -46,13 +47,13 @@ for (const type of transformTypes) {
       const checked = await measure(panel);
 
       // Reserve the action buttons' row height before they appear. This keeps
-      // Multiple at its lower, centered position without moving other controls.
+      // Multiple centered without moving other controls.
       for (const key of ['checkbox', 'label', 'row', 'options', 'title']) {
         expect(checked[key].top, `${width}: ${key} top`).toBeCloseTo(unchecked[key].top, 1);
         expect(checked[key].height, `${width}: ${key} height`).toBeCloseTo(unchecked[key].height, 1);
       }
       expect(unchecked.row.height).toBeGreaterThanOrEqual(checked.apply.height);
-      expect(unchecked.checkbox.top).toBeGreaterThan(unchecked.options.bottom);
+      expect(unchecked.checkbox.bottom).toBeLessThan(unchecked.options.top);
       const center = box => (box.top + box.bottom) / 2;
       expect(center(checked.checkbox)).toBeCloseTo(center(checked.apply), 1);
       await page.screenshot({ path: testInfo.outputPath(`${type}-${width}-checked.png`) });
@@ -64,6 +65,7 @@ for (const type of transformTypes) {
       expect(restored.checkbox.top).toBeCloseTo(unchecked.checkbox.top, 1);
       expect(restored.label.top).toBeCloseTo(unchecked.label.top, 1);
       await page.screenshot({ path: testInfo.outputPath(`${type}-${width}-unchecked.png`) });
+      await page.keyboard.press('Escape');
     }
   });
 }

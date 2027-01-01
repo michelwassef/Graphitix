@@ -331,7 +331,7 @@ for(const type of ['line','scatter']){
     expect((await snapshot(page,id)).policy).toBe('fixed');
     // Undo and redo while the Symbol panel stays open must refresh the checkbox and size projection in place.
     const openHost=page.locator('.font-toolbar-host[data-font-toolbar-scope="'+type+'"].font-toolbar-host--visible');
-    const openPolicy=openHost.locator('[data-marker-size-policy-field="fixed"]');
+    const openPolicy=await policy(page);
     await expect(openPolicy).toBeChecked();
     expect(await page.evaluate(id=>Shared.undoManager.undo({tabId:id}),id)).toBe(true);
     await ready(page,id);

@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs=require('node:fs');
 const JSZip=require('jszip');
 const {installPrismCopyProbe,exportPrismCopy}=require('../helpers/prismCopyDriver');
@@ -25,7 +26,7 @@ test('native log summary fit is recomputed by the ordinary owner and survives re
   const ninth=tabs.find(t=>t.title==='Fig 9b');
   expect(ninth).toBeTruthy();
   const activate=async(p,t)=>{
-    if(await p.evaluate(()=>Main.session.getActiveTab().id)!==t.id)await p.locator('.workspace-tab[data-tab-id="'+t.id+'"]').click();
+    if(await p.evaluate(()=>Main.session.getActiveTab().id)!==t.id)await clickWorkspaceTab(p, t.id);
     await waitForOwnerReady(p,{type:'scatter',expectedTabId:t.id,requireIdle:true,requirePublished:true});
   };
   const read=p=>p.evaluate(()=>{
@@ -133,7 +134,7 @@ test('partial native summary fitted curves preserve both observed datasets and o
   const select=async(p,id)=>{
     const tab=(await owners(p)).find(t=>t.graphId===id);
     expect(tab).toBeTruthy();
-    if(await p.evaluate(()=>Main.session.getActiveTab().id)!==tab.id)await p.locator('.workspace-tab[data-tab-id="'+tab.id+'"]').click();
+    if(await p.evaluate(()=>Main.session.getActiveTab().id)!==tab.id)await clickWorkspaceTab(p, tab.id);
     await waitForOwnerReady(p,{type:'scatter',expectedTabId:tab.id,requireIdle:true,requirePublished:true});
     return tab;
   };
@@ -209,7 +210,7 @@ test('split-axis tick typography exports without touching unsupported entered-su
   expect(target?.type).toBe('scatter');
   const sibling=(await owners()).find(t=>t.type==='scatter'&&t.id!==target.id);
   const activate=async(t)=>{
-    if(await page.evaluate(()=>Main.session.getActiveTab().id)!==t.id)await page.locator('.workspace-tab[data-tab-id="'+t.id+'"]').click();
+    if(await page.evaluate(()=>Main.session.getActiveTab().id)!==t.id)await clickWorkspaceTab(page, t.id);
     await waitForOwnerReady(page,{type:t.type,expectedTabId:t.id,requireIdle:true,requirePublished:true});
   };
   const read=()=>page.evaluate(()=>{
@@ -292,7 +293,7 @@ test(title + ' summary mean and fitted graph export as one dependency transactio
       datasetId:t.datasetId,sourceDatasetIds:t.prismBinding.datasetIds,viewDatasetIds:t.prismBinding.viewDatasetIds})),tableId);
   const activate=async(p,t)=>{
     if(await p.evaluate(()=>Main.session.getActiveTab().id)!==t.id)
-      await p.locator('.workspace-tab[data-tab-id="'+t.id+'"]').click();
+      await clickWorkspaceTab(p, t.id);
     await waitForOwnerReady(p,{type:t.type,expectedTabId:t.id,requireIdle:true,requirePublished:true});
   };
   const load=async(p,file)=>{

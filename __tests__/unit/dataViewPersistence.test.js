@@ -26,6 +26,17 @@ describe('dataViewPersistence raw-data and lite-archive contract', () => {
       exclusions:{rows:[],cols:[],cells:[]}};
     const removed = reconcileComputedOutputGraph(old,graph([raw]),{...contract,expectOutput:false},source);
     expect(removed).toEqual({dataViews:undefined,activeDataViewId:undefined,exclusions,filters});
+    const {filters: omittedFilters, ...compactRaw} = raw;
+    const linkedRaw = {...compactRaw,title:'log10(x)',readOnly:true};
+    const hydratedRaw = {...linkedRaw,sourceViewId:null,transformSpec:null,transformOptions:null,
+      replayable:false,replayProof:null,sourceDataStale:false,computationKey:'',sourceDatasetRevision:null,
+      summary:null,filters:omittedFilters,createdAt:123};
+    const linked = {...compact,dataViews:graph([linkedRaw]),activeDataViewId:'raw'};
+    expect(reconcileComputedOutputGraph(linked,graph([hydratedRaw,result]),contract,source).dataViews.views)
+      .toEqual([hydratedRaw,result]);
+    expect(reconcileComputedOutputGraph(linked,graph([{...hydratedRaw,filters:{version:1,columns:{0:{}}}},result]),
+      contract,source)).toBeNull();
+    expect(reconcileComputedOutputGraph(linked,graph([{...hydratedRaw,readOnly:false},result]),contract,source)).toBeNull();
     const updated = {...result,data:[['A'],[0.8]]};
     expect(reconcileComputedOutputGraph(old,graph([raw,updated],'corr'),contract,source).dataViews.views[1]).toEqual(updated);
     expect(reconcileComputedOutputGraph(old,graph([raw,{...result,sourceDatasetRevision:3}],'corr'),contract,source)).toBeNull();

@@ -2,6 +2,7 @@ require('../../js/shared/toolbarOverflow.js');
 
 const originalInnerWidth = window.innerWidth;
 const originalInnerHeight = window.innerHeight;
+const originalResizeObserver = window.ResizeObserver;
 const mountedNodes = new Set();
 
 function mountNodes(...nodes) {
@@ -59,6 +60,7 @@ describe('Shared.toolbarOverflow', () => {
     mountedNodes.clear();
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalInnerWidth });
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+    Object.defineProperty(window, 'ResizeObserver', { configurable: true, value: originalResizeObserver });
   });
 
   test('wraps controls once without cloning them and restores the original DOM on detach', async () => {
@@ -255,6 +257,39 @@ describe('Shared.toolbarOverflow', () => {
     expect(popup.style.left).toBe('12px');
     expect(parseFloat(popup.style.maxWidth)).toBe(500);
     expect(popup.style.zIndex).toBe('7');
+  });
+
+  test('repositions floating toolbar popups when their content changes width', async () => {
+    let resizeCallback = null;
+    class ResizeObserverStub {
+      constructor(callback) { resizeCallback = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(window, 'ResizeObserver', { configurable: true, value: ResizeObserverStub });
+
+    const anchor = document.createElement('button');
+    const popup = document.createElement('div');
+    const size = { width: 240 };
+    mountNodes(anchor, popup);
+    anchor.getBoundingClientRect = () => ({ left: 82.6, right: 122.6, top: 20, bottom: 50, width: 40, height: 30 });
+    popup.getBoundingClientRect = () => ({ left: 0, right: size.width, top: 0, bottom: 100, width: size.width, height: 100 });
+    Object.defineProperty(popup, 'offsetWidth', { configurable: true, get: () => size.width });
+    defineMetric(popup, 'offsetHeight', 100);
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 320 });
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 });
+
+    expect(window.Shared.toolbarOverflow.positionPopup(popup, anchor)).toBe(true);
+    expect(parseFloat(popup.style.left) + size.width).toBeLessThanOrEqual(314);
+
+    size.width = 251;
+    resizeCallback([{ target: popup }]);
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+
+    expect(parseFloat(popup.style.left) + size.width).toBeLessThanOrEqual(314);
+    expect(parseFloat(popup.style.left)).toBe(63);
+    expect(window.Shared.toolbarOverflow.clearPopup(popup)).toBe(true);
   });
 
   test('uses the shared floating-overlay layer token when no z-index override is passed', () => {

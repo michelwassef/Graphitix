@@ -1,4 +1,5 @@
 'use strict';
+const { workspaceTabTarget } = require('../helpers/uiDriver');
 const { privateWitnessUnavailable } = require('../helpers/privateWitness');
 
 const { test, expect } = require('@playwright/test');
@@ -57,7 +58,7 @@ test('Column bar overlays preserve direction and orientation through owner switc
 
 async function activate(page, id) {
   if (await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== id) {
-    const label = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"] .workspace-tab__label`);
+    const label = await workspaceTabTarget(page, id);
     await label.hover();
     await label.click();
   }

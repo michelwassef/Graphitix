@@ -65,7 +65,7 @@ async function captureHeatmapVisualSignature(page) {
   });
 }
 
-test('Heatmap puts inference methods in the copyable report, not graph controls', async ({ page }) => {
+test('Heatmap puts inference methods in the copyable report, not graph controls', async ({ page }, testInfo) => {
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   const component = { type: 'heatmap', pageId: 'heatmapPage', exampleButtonId: 'heatmapLoadExample' };
@@ -76,8 +76,35 @@ test('Heatmap puts inference methods in the copyable report, not graph controls'
   const graphControls = page.locator('#heatmapPage:not([hidden]) #heatmapGraphPanel');
   const methods = page.locator('#heatmapStatsContent pre[data-stats-report-block="methods"]');
   const inferenceHelp = page.locator('#heatmapInferenceHelp');
+  const inferenceToggle = graphControls.locator('#heatmapShowSignificance');
+  const inferenceOption = graphControls.locator('label:has(#heatmapShowSignificance)');
+  const helpText = 'See Methods in Reporting and reproducibility for correlation test details.';
+  await expect(inferenceOption).toHaveAttribute('title', helpText);
+  await expect(inferenceToggle).toHaveAttribute('aria-describedby', 'heatmapInferenceHelp');
+  await expect(inferenceHelp).toHaveClass(/visually-hidden/);
   await expect(inferenceHelp).toHaveText('See Methods in Reporting and reproducibility for correlation test details.');
-  expect((await inferenceHelp.innerText()).length).toBeLessThan(100);
+  await expect(graphControls.locator('p#heatmapInferenceHelp')).toHaveCount(0);
+  const spacing = await graphControls.evaluate(() => {
+    const row = document.querySelector('#heatmapStatsFigureControls');
+    const list = row?.parentElement;
+    if(!row || !list) return null;
+    const visible = Array.from(list.children).filter(child => {
+      const style = getComputedStyle(child);
+      const rect = child.getBoundingClientRect();
+      return style.display !== 'none' && style.visibility !== 'hidden'
+        && style.position !== 'absolute' && rect.height > 0;
+    });
+    const previous = visible[visible.indexOf(row) - 1];
+    return previous ? {
+      marginTop: getComputedStyle(row).marginTop,
+      rowGap: Number.parseFloat(getComputedStyle(list).rowGap),
+      actualGap: row.getBoundingClientRect().top - previous.getBoundingClientRect().bottom
+    } : null;
+  });
+  expect(spacing).not.toBeNull();
+  expect(spacing.marginTop).toBe('0px');
+  expect(spacing.actualGap).toBeCloseTo(spacing.rowGap, 1);
+  await page.screenshot({ path: testInfo.outputPath('inference-help-layout.png') });
   await expect(graphControls).not.toContainText('Pearson tests H₀');
   await expect(methods).toContainText('Inference is off; no cell p-values or adjustments are shown.');
 

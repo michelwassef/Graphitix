@@ -242,6 +242,7 @@
       workspaceState, previews, getActiveTab, activateTab,
       isInteractionLocked: isWorkspaceInteractionLocked
     });
+    let openTabContextMenu;
     const renderHelpers = namespace.createRenderHelpers({
       dom,
       previews,
@@ -253,6 +254,7 @@
         if (gallery?.isExpanded() && tabId === workspaceState.activeTabId) return gallery.close();
         return activateTab(tabId, options || {});
       },
+      openMemberMenu: (button, id) => openTabContextMenu(button, id),
       isGalleryExpanded: () => gallery?.isExpanded() === true,
       onTabsRendered: () => gallery?.sync(),
       applyTabDragClasses,
@@ -372,6 +374,7 @@
           menuSaveCurrent.disabled = !canSaveTab;
           menuSaveCurrent.setAttribute('aria-disabled', canSaveTab ? 'false' : 'true');
         }
+        if (dom.tabContextRename) dom.tabContextRename.disabled = !tab || tab.isWelcome;
         if (menuDelete) {
           const canDeleteTab = !!(tab && !tab.isWelcome && tab.allowClose !== false);
           menuDelete.disabled = !canDeleteTab;
@@ -533,6 +536,7 @@
           window.alert?.(session.linkedSourceDetachmentReason(tab)||'The linked source changed before detachment. Try again.');
           return false;
         }
+        clearLinkedSelection(tab);
         const tabIndex = workspaceState.tabs.indexOf(tab);
         const remaining = workspaceState.tabs.filter(item => item.linkGroupId === groupId);
         const lastIndex = workspaceState.tabs.indexOf(remaining[remaining.length - 1]);
@@ -604,6 +608,8 @@
         closeTab(sourceId, { reason: 'tab-context-delete' });
       }
 
+      openTabContextMenu = showTabContextMenuForButton;
+
       // Disable native browser context menu on tabs list to avoid conflicts
       dom.tabsList.addEventListener('contextmenu', event => {
         const targetBtn = event.target && event.target.closest && event.target.closest('[data-tab-id]');
@@ -640,6 +646,11 @@
       if (menuReuse) menuReuse.addEventListener('click', () => { performDuplicateFromSource(currentContextTabId, false); });
       if (menuEmpty) menuEmpty.addEventListener('click', () => { performDuplicateFromSource(currentContextTabId, true); });
       if (menuSaveCurrent) menuSaveCurrent.addEventListener('click', () => { saveCurrentTabOnly(currentContextTabId); });
+      dom.tabContextRename?.addEventListener('click', () => {
+        const id = currentContextTabId;
+        hideTabContextMenu();
+        beginRenameTab(id);
+      });
       if (menuDelete) menuDelete.addEventListener('click', () => { deleteTabFromContext(currentContextTabId); });
 
       // hide on outside click or escape
@@ -781,6 +792,25 @@
       performTabRemoval(tab, { wasActive, reason, skipDirty: options.skipDirty === true });
     }
 
+    function clearLinkedSelection(tab) {
+      if (!tab.uiState?.linkedGroupSelected) return;
+      const ui = { ...tab.uiState };
+      delete ui.linkedGroupSelected;
+      tab.uiState = Object.keys(ui).length ? ui : null;
+    }
+
+    // A member-local preference survives archive ID remapping. The first
+    // remaining member is the default when no selection survives.
+    function rememberLinkedSelection(selected) {
+      if (!selected.linkGroupId) return;
+      for (const member of workspaceState.tabs) {
+        if (member.linkGroupId !== selected.linkGroupId) continue;
+        if (member === selected) {
+          member.uiState = { ...member.uiState, linkedGroupSelected: true };
+        } else clearLinkedSelection(member);
+      }
+    }
+
     function activateTab(tabId, options = {}) {
       if ((isDocumentInteractionLocked() && options.allowDuringDocumentOperation !== true)
         || (isPrismImportLocked() && options.allowDuringPrismImport !== true)) {
@@ -792,6 +822,7 @@
       if (!requested) return false;
       gallery?.close();
       if (current?.id !== tabId) {
+        window.Shared?.plot3d?.cancelRotationGesturesForTab?.(current?.id, 'activate-switch');
         Main.workspacePresentation?.stage(requested, {
           previousTab: current,
           source: current?.type
@@ -813,6 +844,7 @@
         deactivateWorkspaceForTab(current, options.reason || 'activate-switch');
       }
       workspaceState.activeTabId = tabId;
+      rememberLinkedSelection(requested);
       window.Main?.documentState?.syncTitle?.({ reason: 'tab-activated' });
       renderTabs();
       const target = getActiveTab();

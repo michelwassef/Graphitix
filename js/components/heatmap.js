@@ -730,6 +730,7 @@
     scheduleDraw: () => {},
     fileName: 'correlation-heatmap.graph',
     titleText: 'Heatmap',
+    rowAxisTitleText: '',
     svg: null,
     svgBox: null,
     statsEl: null,
@@ -831,6 +832,7 @@
     return {
       fileName: 'correlation-heatmap.graph',
       titleText: 'Heatmap',
+      rowAxisTitleText: '',
       prismDerivedResult: null,
       logPlusOne: false,
       activeMaterializedViewId: null,
@@ -873,6 +875,7 @@
         : defaults.fileName,
       prismDerivedResult: sourceOnlyPrismCorrelationIdentity(ownerState?.prismDerivedResult),
       titleText: ownerState?.titleText != null ? String(ownerState.titleText) : (state.titleText != null ? String(state.titleText) : defaults.titleText),
+      rowAxisTitleText: ownerState?.rowAxisTitleText == null ? defaults.rowAxisTitleText : String(ownerState.rowAxisTitleText),
       logPlusOne: !!state.logPlusOne,
       activeMaterializedViewId: ownerState?.activeMaterializedViewId == null
         ? (state.activeMaterializedViewId == null ? null : String(state.activeMaterializedViewId))
@@ -908,6 +911,10 @@
       skipExportRefresh: options.skipExportRefresh === true
     });
     state.titleText = source.titleText != null ? String(source.titleText) : defaults.titleText;
+    state.rowAxisTitleText = source.rowAxisTitleText == null ? defaults.rowAxisTitleText : String(source.rowAxisTitleText);
+    if(ownerSession){
+      ownerSession.state.rowAxisTitleText = state.rowAxisTitleText;
+    }
     state.logPlusOne = !!source.logPlusOne;
     setHeatmapColorScheme(source.colorScheme, ownerSession);
     setHeatmapActiveMaterializedViewId(
@@ -945,6 +952,7 @@
       }else{
         restoreHeatmapStatsPanelModel(state.statsPanelModel, ownerSession);
       }
+      projectHeatmapRowAxisTitleControl(ownerSession);
     }
     syncHeatmapNotesStateToSession(ownerSession, source.notes || defaults.notes);
     if(options.syncUi !== false){
@@ -1079,7 +1087,7 @@
     return String(resolved || '').trim();
   }
 
-  function normalizeHeatmapDendrogramSettings(value = {}){
+  function normalizeHeatmapDendrogramStyle(value = {}){
     const source = value && typeof value === 'object' ? value : {};
     const mode = source.mode === 'fixed' ? 'fixed' : DEFAULT_DENDROGRAM_MODE;
     const thicknessPt = Number(source.thicknessPt);
@@ -1093,8 +1101,22 @@
     };
   }
 
+  function normalizeHeatmapDendrogramSettings(value){
+    const row = normalizeHeatmapDendrogramStyle(value);
+    const column = normalizeHeatmapDendrogramStyle({ ...row, ...value?.column });
+    return packHeatmapDendrogramStyles(row, column);
+  }
+
+  function packHeatmapDendrogramStyles(row, column){
+    return Object.keys(row).every(key => row[key] === column[key]) ? row : { ...row, column };
+  }
+
+  function heatmapDendrogramStyle(settings, scope){
+    return normalizeHeatmapDendrogramStyle(scope === 'column' ? settings.column || settings : settings);
+  }
+
   function resolveHeatmapDendrogramStrokeWidthCssPx(settings, autoScaledThickness){
-    const normalized = normalizeHeatmapDendrogramSettings(settings);
+    const normalized = normalizeHeatmapDendrogramStyle(settings);
     if(normalized.mode !== 'fixed'){
       return autoScaledThickness;
     }
@@ -1399,6 +1421,7 @@
       rowCount: Number(options.rowCount) || 0,
       columnCount: Number(options.columnCount) || 0,
       cellSize: Number(options.cellSize) || 0,
+      matrixExtentPt: options.matrixExtentPt,
       ...serializeHeatmapMatrixAppearance(options.matrixAppearance),
       frameWidth: Number(frame.width) || 0,
       frameHeight: Number(frame.height) || 0,
@@ -1924,6 +1947,7 @@
       // fields that the payload does not own.
       [
         'titleText',
+        'rowAxisTitleText',
         'prismDerivedResult',
         'labelPositions',
         'colorScheme',
@@ -2035,13 +2059,32 @@
     return heatmapOverlayController?.force(reason, options) || false;
   }
 
-  function ensureDendrogramSettings(session = null){
-    return getHeatmapDendrogramSettings(session || getActiveHeatmapSessionForState());
-  }
-
   function normalizeHeatmapMatrixExtent(value){
     const extent = Number(value);
     return Number.isFinite(extent * (4 / 3)) && extent >= 1 ? extent : null;
+  }
+
+  function heatmapMatrixRatio(appearance, rows, columns){
+    if(appearance.proportions === 'matrix') return 1;
+    if(appearance.proportions === 'cells') return columns / rows;
+    return appearance.preservedRatio;
+  }
+
+  // Fit inside the space left by the existing label, legend and tree layout.
+  // Automatic scenes may have different horizontal and vertical scales.
+  function fitHeatmapMatrix(layout, ratio, scaleX, scaleY, rows, columns){
+    const logicalRatio = ratio * scaleY / scaleX;
+    const width = Math.min(layout.heatmapWidth, layout.heatmapHeight * logicalRatio);
+    const height = Math.min(layout.heatmapHeight, layout.heatmapWidth / logicalRatio);
+    const dx = (layout.heatmapWidth - width) / 2;
+    const dy = (layout.heatmapHeight - height) / 2;
+    return {
+      ...layout,
+      matrixLeft: layout.matrixLeft + dx, matrixTop: layout.matrixTop + dy,
+      dataStartX: layout.dataStartX + dx, dataStartY: layout.dataStartY + dy,
+      heatmapWidth: width, heatmapHeight: height,
+      cellWidth: width / columns, cellHeight: height / rows
+    };
   }
 
   function resolveHeatmapMatrixCellSize({ rowCount, columnCount, cellSize, matrixExtentPt }){
@@ -2051,7 +2094,7 @@
   }
 
   const HEATMAP_MATRIX_APPEARANCE_DEFAULTS = Object.freeze({
-    rowLabels: 'right', columnLabels: 'top', columnRotation: 'vertical',
+    proportions: 'preserve', preservedRatio: null, rowLabels: 'right', columnLabels: 'top', columnRotation: 'vertical',
     cellGrid: true, missingMarker: 'none', matrixBorder: false,
     colorBarWidthPx: null, colorBarGapPx: null, colorBarTickPx: null, colorBarTickCount: null
   });
@@ -2062,9 +2105,17 @@
     return Number.isFinite(number) && number >= minimum ? number : null;
   }
 
-  function normalizeHeatmapMatrixAppearance(value){
+  // Archives and native adapters encode fixed square cells by omitting the
+  // shape, and a fixed square matrix with squareFrame. Keep that wire format.
+  function normalizeHeatmapMatrixAppearance(value, extent = null){
+    const defaultShape = normalizeHeatmapMatrixExtent(extent) === null
+      ? 'preserve' : (value?.squareFrame === true ? 'matrix' : 'cells');
+    const proportions = ['preserve', 'cells', 'matrix'].includes(value?.proportions)
+      ? value.proportions : defaultShape;
     return {
-      rowLabels: value?.rowLabels === 'left' ? 'left' : 'right',
+      proportions,
+      preservedRatio: Number.isFinite(value?.preservedRatio) && value.preservedRatio > 0 ? value.preservedRatio : null,
+      rowLabels: ['left', 'hidden'].includes(value?.rowLabels) ? value.rowLabels : 'right',
       columnLabels: value?.columnLabels === 'bottom' ? 'bottom' : 'top',
       columnRotation: value?.columnRotation === 'horizontal' ? 'horizontal' : 'vertical',
       cellGrid: value?.cellGrid !== false,
@@ -2086,6 +2137,21 @@
     return Object.keys(overrides).length ? {matrixAppearance: overrides} : {};
   }
 
+  function serializeHeatmapMatrixSettings({matrixExtentPt, matrixAppearance}){
+    const config = serializeHeatmapMatrixAppearance(matrixAppearance);
+    if(matrixExtentPt === null) return config;
+    const {proportions = 'preserve', ...fields} = config.matrixAppearance || {};
+    if(proportions === 'preserve') fields.proportions = proportions;
+    if(proportions === 'matrix') fields.squareFrame = true;
+    return Object.keys(fields).length ? {matrixExtentPt, matrixAppearance: fields} : {matrixExtentPt};
+  }
+
+  function projectHeatmapProportions(view){
+    if(!refs.proportions) return;
+    refs.proportions.closest('label').hidden = view !== 'values';
+    refs.proportions.disabled = view !== 'values';
+  }
+
   function projectHeatmapMatrixAppearanceControls(appearance){
     for(const [key,value] of Object.entries(appearance)){
       const input = refs[key];
@@ -2093,6 +2159,14 @@
       if(typeof value === 'boolean') input.checked = value;
       else if(input.type === 'number') chartStyle.dimensionField.project(input,{authored:value});
       else input.value = value ?? '';
+    }
+  }
+
+  function projectHeatmapRowAxisTitleControl(owner){
+    const root = resolveHeatmapRoot(owner?.tabId || null);
+    const input = root?.querySelector?.('#heatmapRowAxisTitle') || null;
+    if(input){
+      input.value = owner?.state?.rowAxisTitleText == null ? '' : String(owner.state.rowAxisTitleText);
     }
   }
 
@@ -2123,20 +2197,45 @@
     const owner = getHeatmapProjectionSession({reason: 'heatmap-matrix-appearance'});
     const tab = global.Main?.session?.workspaceState?.tabs.find(item => item.id === owner?.tabId);
     if(!owner || !tab) return false;
-    const read = () => ({matrixAppearance: normalizeHeatmapMatrixAppearance(owner.state.controls.matrixAppearance)});
-    const next = normalizeHeatmapMatrixAppearance({...read().matrixAppearance, [key]: value});
+    const read = () => {
+      const {matrixExtentPt, matrixAppearance} = owner.state.controls;
+      return {matrixExtentPt, matrixAppearance};
+    };
+    const next = read();
+    const appearance = {...next.matrixAppearance};
+    if(key === 'matrixExtentPt') next.matrixExtentPt = value;
+    else appearance[key] = value;
+
+    // Sample the active matrix once, at the user's transition to a physical
+    // size. Redraw, zoom, history and reopen use the saved ratio directly.
+    if(next.matrixExtentPt === null){
+      appearance.preservedRatio = null;
+    }else if((key === 'matrixExtentPt' || key === 'proportions')
+      && appearance.proportions === 'preserve' && !appearance.preservedRatio
+      && owner.state.controls.view === 'values'){
+      const matrix = measureHeatmapLockedGeometry({container: resolveHeatmapRoot(owner.tabId)});
+      if(!matrix) return false;
+      appearance.preservedRatio = matrix.width / matrix.height;
+    }
+    next.matrixAppearance = normalizeHeatmapMatrixAppearance(appearance);
     const reason = 'heatmap-matrix-appearance';
     const accepted = Shared.undoManager.presentation.commitOwnedConfigFields({
       tab, reason, scope: 'heatmapGraphPanel', label: `heatmap:${key}`,
       isLive: () => heatmapSessionsByTabId.get(owner.tabId) === owner,
-      read, next: {matrixAppearance: next},
-      selectConfig: config => Object.hasOwn(config, 'matrixAppearance') ? {matrixAppearance: config.matrixAppearance} : {},
-      configChange: serializeHeatmapMatrixAppearance(next),
+      read, next,
+      selectConfig: ({matrixExtentPt, matrixAppearance}) => ({
+        ...(matrixExtentPt != null ? {matrixExtentPt} : {}),
+        ...(matrixAppearance ? {matrixAppearance} : {})
+      }),
+      configChange: serializeHeatmapMatrixSettings(next),
       captureInitialPayload: () => getPayload({tabId: owner.tabId, tab}),
       project(snapshot){
-        owner.state.controls.matrixAppearance = normalizeHeatmapMatrixAppearance(snapshot.matrixAppearance);
+        Object.assign(owner.state.controls, snapshot);
         owner.updatedAt = Date.now();
-        if(isHeatmapSessionActiveForModuleState(owner)) projectHeatmapMatrixAppearanceControls(owner.state.controls.matrixAppearance);
+        if(isHeatmapSessionActiveForModuleState(owner)){
+          chartStyle.dimensionField.project(refs.matrixExtent, {authored:snapshot.matrixExtentPt});
+          projectHeatmapMatrixAppearanceControls(snapshot.matrixAppearance);
+        }
       },
       afterCommit(){
         Shared.componentLifecycle.clearPostRestoreDrawSuppression('heatmap', {tabId: owner.tabId, reason});
@@ -2147,6 +2246,38 @@
     return accepted;
   }
 
+  function commitHeatmapRowAxisTitle(value){
+    if(state.suspendControlSchedule) return false;
+    const owner = getHeatmapProjectionSession({reason: 'heatmap-row-axis-title'});
+    const tab = global.Main?.session?.workspaceState?.tabs.find(item => item.id === owner?.tabId);
+    if(!owner || !tab) return false;
+    const read = () => ({ yLabel: String(owner.state.rowAxisTitleText ?? '') });
+    const next = { yLabel: String(value ?? '') };
+    const reason = 'heatmap-row-axis-title';
+    const accepted = Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab, reason, scope: 'heatmapGraphPanel', label: 'heatmap:row-axis-title',
+      isLive: () => heatmapSessionsByTabId.get(owner.tabId) === owner,
+      read, next,
+      selectConfig: config => Object.hasOwn(config, 'yLabel') ? { yLabel: config.yLabel } : {},
+      configChange: next,
+      captureInitialPayload: () => getPayload({tabId: owner.tabId, tab}),
+      project(snapshot){
+        owner.state.rowAxisTitleText = String(snapshot.yLabel ?? '');
+        owner.updatedAt = Date.now();
+        if(isHeatmapSessionActiveForModuleState(owner)){
+          state.rowAxisTitleText = owner.state.rowAxisTitleText;
+          projectHeatmapRowAxisTitleControl(owner);
+        }
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('heatmap', {tabId: owner.tabId, reason});
+        scheduleHeatmapDrawForSession(owner, {reason, userInitiated: true, renderImpact: 'layout'});
+      }
+    });
+    projectHeatmapRowAxisTitleControl(owner);
+    return accepted;
+  }
+
   function normalizeHeatmapControlState(source = {}){
     const src = source && typeof source === 'object' ? source : {};
     const filters = src.filters && typeof src.filters === 'object' ? src.filters : {};
@@ -2154,8 +2285,7 @@
     const clustering = src.clustering && typeof src.clustering === 'object' ? src.clustering : {};
     const rowsCluster = clustering.rows && typeof clustering.rows === 'object' ? clustering.rows : {};
     const columnsCluster = clustering.columns && typeof clustering.columns === 'object' ? clustering.columns : {};
-    const rawView = typeof src.view === 'string' ? src.view.trim() : '';
-    const view = rawView || 'corr-columns';
+    const { view, method, useAbsolute } = heatmapScaleModel.normalizeCorrelationSettings(src);
     const isCorrelation = view.startsWith('corr');
     const decimals = clampDecimals(src.decimals);
     const cellSize = Math.max(12, Number(src.cellSize) || 60);
@@ -2168,8 +2298,8 @@
     };
     return {
       view,
-      method: normalizeHeatmapMetric(src.method ?? src.correlationMethod, 'pearson'),
-      useAbsolute: isCorrelation ? !!(src.useAbsolute ?? src.absValues) : false,
+      method,
+      useAbsolute,
       maskLower: isCorrelation ? !!src.maskLower : false,
       showValues: src.showValues !== false,
       showValuesUserOverride: src.showValuesUserOverride === true,
@@ -2185,7 +2315,7 @@
       decimals,
       cellSize,
       matrixExtentPt: normalizeHeatmapMatrixExtent(src.matrixExtentPt),
-      matrixAppearance: normalizeHeatmapMatrixAppearance(src.matrixAppearance),
+      matrixAppearance: normalizeHeatmapMatrixAppearance(src.matrixAppearance, src.matrixExtentPt),
       fontSize,
       filters: {
         presentEnabled: !!filters.presentEnabled,
@@ -2376,11 +2506,7 @@
 
   function updateHeatmapDendrogramSettings(patch = {}, session = null){
     const shaped = ensureHeatmapSessionOwnershipShape(session || getActiveHeatmapSessionForState());
-    const current = getHeatmapDendrogramSettings(shaped);
-    const next = normalizeHeatmapDendrogramSettings({
-      ...current,
-      ...(patch && typeof patch === 'object' ? patch : {})
-    });
+    const next = normalizeHeatmapDendrogramSettings(patch);
     if(!shaped || isHeatmapSessionActiveForModuleState(shaped)){
       state.dendrogramSettings = { ...next };
     }
@@ -2477,6 +2603,7 @@
       refs.cellSize.value = String(normalized.cellSize);
       if(refs.cellSizeVal){ refs.cellSizeVal.textContent = refs.cellSize.value; }
     }
+    projectHeatmapProportions(normalized.view);
     if(refs.matrixExtent){ chartStyle.dimensionField.project(refs.matrixExtent,{authored:normalized.matrixExtentPt}); }
     projectHeatmapMatrixAppearanceControls(normalized.matrixAppearance);
     if(refs.fontSize){
@@ -2562,7 +2689,7 @@
     const root = doc || owner?.root || global.document;
     if(!root?.querySelectorAll) return palette;
     Shared.colorSchemes?.syncQuantitativeFields?.('heatmap', root);
-    root.querySelectorAll('.heatmap-palette-controls-panel [data-heatmap-legend-height-mode]').forEach(select => {
+    root.querySelectorAll('select[data-heatmap-legend-height-mode]').forEach(select => {
       select.value = getHeatmapLegendHeightMode(owner);
     });
     return palette;
@@ -2618,32 +2745,32 @@
     });
   };
 
-  function updateHeatmapLegendHeightMode(mode, options = {}){
-    const legendSession = getActiveHeatmapSessionForState();
-    const next = normalizeHeatmapLegendHeightMode(mode);
-    if(getHeatmapLegendHeightMode(legendSession) === next){
-      syncHeatmapPaletteInputs(options.document);
-      return next;
-    }
-    if(!legendSession || isHeatmapSessionActiveForModuleState(legendSession)){
-      state.legendHeightMode = next;
-    }
-    if(legendSession){
-      legendSession.state.legendHeightMode = next;
-      legendSession.updatedAt = Date.now();
-    }
-    syncHeatmapPaletteInputs(options.document);
-    if(options.skipSchedule !== true){
-      scheduleHeatmapDrawForSession(legendSession, {
-        renderImpact: 'layout',
-        reason: options.reason || 'legend-height-mode-change'
-      });
-    }
-    debugLog('Debug: heatmap legend height mode updated', {
-      reason: options.reason || 'legend-height-mode-change',
-      legendHeightMode: next
+  function commitHeatmapLegendHeightMode(owner, mode){
+    const tab = global.Main?.session?.workspaceState?.tabs.find(item => item.id === owner?.tabId);
+    if(!owner || !tab || state.suspendControlSchedule) return false;
+    const reason = 'legend-height-mode';
+    const read = () => ({ legendHeightMode: getHeatmapLegendHeightMode(owner) });
+    const next = { legendHeightMode: normalizeHeatmapLegendHeightMode(mode) };
+    return Shared.undoManager.presentation.commitOwnedConfigFields({
+      tab, reason, scope: 'heatmapGraphPanel', label: 'heatmap:legend-height-mode',
+      isLive: () => heatmapSessionsByTabId.get(owner.tabId) === owner,
+      read, next,
+      selectConfig: config => Object.hasOwn(config, 'legendHeightMode') ? { legendHeightMode: config.legendHeightMode } : {},
+      configChange: next,
+      captureInitialPayload: () => getPayload({tabId: owner.tabId, tab}),
+      project(snapshot){
+        owner.state.legendHeightMode = normalizeHeatmapLegendHeightMode(snapshot.legendHeightMode);
+        owner.updatedAt = Date.now();
+        if(isHeatmapSessionActiveForModuleState(owner)){
+          state.legendHeightMode = owner.state.legendHeightMode;
+          syncHeatmapPaletteInputs(owner.root);
+        }
+      },
+      afterCommit(){
+        Shared.componentLifecycle.clearPostRestoreDrawSuppression('heatmap', {tabId: owner.tabId, reason});
+        scheduleHeatmapDrawForSession(owner, {reason, userInitiated: true, renderImpact: 'layout'});
+      }
     });
-    return next;
   }
 
   function resolveHeatmapToolbarHost(doc){
@@ -2679,16 +2806,7 @@
     if(!host || typeof host.querySelectorAll !== 'function'){
       return;
     }
-    host.querySelectorAll('.heatmap-palette-controls-panel').forEach(node => {
-      const panel = node.closest ? node.closest('.workspace-toolbar__panel') : null;
-      if(panel && panel.parentNode){
-        panel.parentNode.removeChild(panel);
-        return;
-      }
-      if(node.parentNode){
-        node.parentNode.removeChild(node);
-      }
-    });
+    Shared.getWorkspaceToolbarApi().removePanels(host, '[data-heatmap-format-panel]');
   }
 
   function setHeatmapToolbarHostVisible(host){
@@ -2774,46 +2892,57 @@
       title: 'Heatmap colors',
       panelClass: 'heatmap-palette-controls-panel',
       rowClass: 'workspace-toolbar__form workspace-toolbar__form--single heatmap-palette-controls additional-line-controls-panel__row',
-      dataset: { heatmapPaletteControls: '1' }
+      dataset: { heatmapPaletteControls: '1', heatmapFormatPanel: 'colors' }
     });
     const panel = panelParts.panel;
     const form = panelParts.row;
 
-    const legendHeightMode = getHeatmapLegendHeightMode();
     Shared.colorSchemes.createQuantitativeFields('heatmap', form);
-
-    const legendField = doc.createElement('label');
-    legendField.className = 'additional-line-controls-panel__field heatmap-palette-controls__field';
-
-    const legendCaption = doc.createElement('span');
-    legendCaption.className = 'additional-line-controls-panel__field-label';
-    legendCaption.textContent = 'Legend height';
-    legendField.appendChild(legendCaption);
-
-    const legendSelect = doc.createElement('select');
-    legendSelect.className = 'additional-line-controls-panel__input additional-line-controls-panel__input--select';
-    legendSelect.dataset.heatmapLegendHeightMode = '1';
-    [
-      { value: 'match-heatmap', label: 'Match heatmap' },
-      { value: 'fixed', label: 'Fixed height' }
-    ].forEach(optionConfig => {
-      const option = doc.createElement('option');
-      option.value = optionConfig.value;
-      option.textContent = optionConfig.label;
-      legendSelect.appendChild(option);
+    const createOptionsPanel = (title, key) => toolbarApi.createSubPanel({
+      title,
+      role: 'group',
+      ariaLabel: title,
+      rowClass: 'workspace-toolbar__form workspace-toolbar__form--single additional-line-controls-panel__row',
+      dataset: { heatmapFormatPanel: key }
     });
-    legendSelect.value = legendHeightMode;
-    bindHeatmapControlHandler(legendSelect, 'change', 'legend-height-mode', () => {
-      updateHeatmapLegendHeightMode(legendSelect.value, {
-        reason: 'legend-height-mode',
-        document: doc
+    const optionsPanel = options.target === 'color-bar' ? createOptionsPanel('Color bar', 'color-bar')
+      : options.target === 'matrix' ? createOptionsPanel('Matrix', 'matrix') : null;
+    const borrowedFields = optionsPanel ? [{
+      row: optionsPanel.row,
+      source: resolveHeatmapRoot()?.querySelector(`[data-heatmap-format-fields="${options.target}"]`)
+    }] : [];
+
+    if(options.target === 'color-bar'){
+      const legendField = doc.createElement('label');
+      legendField.className = 'additional-line-controls-panel__field heatmap-palette-controls__field';
+
+      const legendCaption = doc.createElement('span');
+      legendCaption.className = 'additional-line-controls-panel__field-label';
+      legendCaption.textContent = 'Legend height';
+      legendField.appendChild(legendCaption);
+
+      const legendSelect = doc.createElement('select');
+      legendSelect.className = 'additional-line-controls-panel__input additional-line-controls-panel__input--select';
+      legendSelect.dataset.heatmapLegendHeightMode = '1';
+      legendSelect.setAttribute('aria-label', legendCaption.textContent);
+      [
+        { value: 'match-heatmap', label: 'Match heatmap' },
+        { value: 'fixed', label: 'Fixed height' }
+      ].forEach(optionConfig => {
+        const option = doc.createElement('option');
+        option.value = optionConfig.value;
+        option.textContent = optionConfig.label;
+        legendSelect.appendChild(option);
       });
-    });
-    legendField.appendChild(legendSelect);
+      legendSelect.value = getHeatmapLegendHeightMode();
+      bindHeatmapControlHandler(legendSelect, 'change', 'legend-height-mode', (_event, owner) => {
+        commitHeatmapLegendHeightMode(owner.session, legendSelect.value);
+      });
+      legendField.appendChild(legendSelect);
+      optionsPanel.row.appendChild(legendField);
+    }
 
-    form.appendChild(legendField);
-
-    toolbarApi.mountPanels(host, [panel], { appendToHost });
+    toolbarApi.mountPanels(host, optionsPanel ? [panel, optionsPanel.panel] : [panel], { appendToHost, borrowedFields });
     syncHeatmapPaletteInputs(doc);
     if(toolbarApi && typeof toolbarApi.showHost === 'function'){
       toolbarApi.showHost(host, appendToHost ? { hostClass: 'font-toolbar-host--heatmap-dual' } : undefined);
@@ -2848,14 +2977,14 @@
       ? target.closest('[data-heatmap-palette-trigger="legend"]')
       : null;
     if(legendTarget){
-      showHeatmapPaletteFormatControls({ document: global.document });
+      showHeatmapPaletteFormatControls({ document: global.document, target: legendTarget.matches('[data-heatmap-color-scale-bar="1"]') ? 'color-bar' : null });
       return;
     }
     const cellTarget = typeof target.closest === 'function'
       ? target.closest('[data-export-layer="heatmap-cells"], [data-layer="cells"]')
       : null;
     if(cellTarget){
-      showHeatmapPaletteFormatControls({ document: global.document });
+      showHeatmapPaletteFormatControls({ document: global.document, target: 'matrix' });
       return;
     }
     let textTarget = target;
@@ -2887,61 +3016,47 @@
     });
   }
 
-  function getDendrogramMode(){
-    return ensureDendrogramSettings().mode;
-  }
-
-  function getDendrogramThicknessPt(){
-    return ensureDendrogramSettings().thicknessPt;
-  }
-
-  function getDendrogramColor(){
-    return ensureDendrogramSettings().color;
-  }
-
-  function updateDendrogramMode(value){
-    const previous = getHeatmapDendrogramSettings();
-    const mode = value === 'fixed' ? 'fixed' : DEFAULT_DENDROGRAM_MODE;
-    if(previous.mode !== mode){
-      updateHeatmapDendrogramSettings({ mode });
-      debugLog('Debug: heatmap dendrogram mode updated', { value: mode });
-      scheduleActiveHeatmapDraw({ renderImpact: 'paint', reason: 'dendrogram-mode' });
-    }
-  }
-
-  function updateDendrogramThicknessPt(value){
-    const previous = getHeatmapDendrogramSettings();
-    const numeric = Number(value);
-    const thicknessPt = Number.isFinite(numeric) && numeric > 0
-      ? Math.max(MIN_DENDROGRAM_THICKNESS_PT, numeric)
-      : DEFAULT_DENDROGRAM_THICKNESS_PT;
-    if(previous.thicknessPt !== thicknessPt){
-      updateHeatmapDendrogramSettings({ thicknessPt });
-      debugLog('Debug: heatmap dendrogram thickness updated', { valuePt: thicknessPt });
-      scheduleActiveHeatmapDraw({ renderImpact: 'paint', reason: 'dendrogram-thickness' });
-    }
-  }
-
-  function updateDendrogramColor(value){
-    const previous = getHeatmapDendrogramSettings();
-    const newColor = typeof value === 'string' && value.trim() ? value.trim() : DEFAULT_DENDROGRAM_COLOR;
-    if(previous.color !== newColor){
-      updateHeatmapDendrogramSettings({ color: newColor });
-      debugLog('Debug: heatmap dendrogram color updated', { value: newColor });
-      scheduleActiveHeatmapDraw({ renderImpact: 'paint', reason: 'dendrogram-color' });
-    }
-  }
-
-  function createDendrogramControlConfig(orientation){
+  function createDendrogramControlConfig(orientation, tabId){
+    const reason = 'heatmap-dendrogram-style';
+    const getOwner = () => heatmapSessionsByTabId.get(tabId);
     return {
       orientation,
       scopeId: 'heatmap',
-      getMode: getDendrogramMode,
-      getThickness: getDendrogramThicknessPt,
-      getColor: getDendrogramColor,
-      onModeChange: updateDendrogramMode,
-      onThicknessChange: updateDendrogramThicknessPt,
-      onColorChange: updateDendrogramColor
+      ownerTabId: tabId,
+      readScope(scope){
+        const owner = getOwner();
+        if(!owner) return null;
+        const settings = getHeatmapDendrogramSettings(owner);
+        if(scope !== 'both') return heatmapDendrogramStyle(settings, scope);
+        const row = heatmapDendrogramStyle(settings, 'row');
+        const column = heatmapDendrogramStyle(settings, 'column');
+        return Object.fromEntries(Object.keys(row).map(key => [key, row[key] === column[key] ? row[key] : null]));
+      },
+      commitScope(scope, change){
+        const owner = getOwner();
+        const tab = global.Main?.session?.getActiveTab?.();
+        if(!owner || tab?.id !== tabId || state.suspendControlSchedule) return false;
+        const read = () => ({ dendrogram: getHeatmapDendrogramSettings(owner) });
+        const current = read().dendrogram;
+        const style = axis => normalizeHeatmapDendrogramStyle({ ...heatmapDendrogramStyle(current, axis),
+          ...(scope === 'both' || scope === axis ? change : {}) });
+        const next = { dendrogram: packHeatmapDendrogramStyles(style('row'), style('column')) };
+        return Shared.undoManager.presentation.commitOwnedConfigFields({
+          tab, reason, scope: 'heatmapGraphPanel', label: 'heatmap:dendrogram-style',
+          isLive: () => getOwner() === owner,
+          read, next, configChange: next,
+          selectConfig: config => Object.hasOwn(config, 'dendrogram') ? { dendrogram: config.dendrogram } : {},
+          captureInitialPayload: () => getPayload({tabId, tab}),
+          project(snapshot){
+            updateHeatmapDendrogramSettings(snapshot.dendrogram, owner);
+            Shared.dendrogramControls?.refresh?.(tabId);
+          },
+          afterCommit(){
+            Shared.componentLifecycle.clearPostRestoreDrawSuppression('heatmap', {tabId, reason});
+            scheduleHeatmapDrawForSession(owner, {reason, userInitiated: true, renderImpact: 'layout'});
+          }
+        });
+      }
     };
   }
 
@@ -3562,7 +3677,9 @@
     cellSize: 'heatmapCellSize',
     cellSizeVal: 'heatmapCellSizeVal',
     matrixExtent: 'heatmapMatrixExtent',
+    proportions: 'heatmapProportions',
     rowLabels: 'heatmapRowLabelSide',
+    rowAxisTitle: 'heatmapRowAxisTitle',
     columnLabels: 'heatmapColumnLabelSide',
     columnRotation: 'heatmapColumnLabelRotation',
     cellGrid: 'heatmapCellGrid',
@@ -4254,7 +4371,13 @@
     const owner = getHeatmapSession(tab.id, { reason: 'heatmap-source-defaults' }, { create: false });
     if((table && (!owner || !heatmapHotBelongsToSession(table, owner))) || owner?.state.suspendAutoClusterDefaults
       || owner?.state.prismDerivedResult || payload.config?.prismDerivedResult) return null;
-    const before = heatmapSourcePolicy(payload.config || {});
+    // A mounted table can commit immediately after applying presentation to
+    // its owner. Linked peers instead supply their prepared payload endpoint.
+    const currentConfig = table
+      ? { ...owner.state.controls, clusterControlsTouched: owner.state.clusterControlsTouched,
+          clusterDefaultsAutoApplied: owner.state.clusterDefaultsAutoApplied }
+      : (payload.config || {});
+    const before = heatmapSourcePolicy(currentConfig);
     const after = { ...before };
     if(!before.showValuesUserOverride) after.showValues = shouldShowHeatmapValues(payload.data);
     const first = !before.clusterControlsTouched && !before.clusterDefaultsAutoApplied
@@ -4816,7 +4939,9 @@
     refs.cellSize = $('heatmapCellSize');
     refs.cellSizeVal = $('heatmapCellSizeVal');
     refs.matrixExtent = $('heatmapMatrixExtent');
+    refs.proportions = $('heatmapProportions');
     refs.rowLabels = $('heatmapRowLabelSide');
+    refs.rowAxisTitle = $('heatmapRowAxisTitle');
     refs.columnLabels = $('heatmapColumnLabelSide');
     refs.columnRotation = $('heatmapColumnLabelRotation');
     refs.cellGrid = $('heatmapCellGrid');
@@ -4828,7 +4953,7 @@
     refs.colorBarTickCount = $('heatmapColorBarTickCount');
     for(const [key,unit,min] of [['matrixExtent','pt',1],['colorBarWidthPx','px',1],
       ['colorBarGapPx','px',0],['colorBarTickPx','px',0]]){
-      if(refs[key]) chartStyle.dimensionField.configure(refs[key],{unit,min});
+      if(refs[key]) chartStyle.dimensionField.configure(refs[key],{unit,min,help:refs[key].closest('label')?.title});
     }
     refs.fontSize = $('heatmapFontSize');
     refs.fontSizeVal = $('heatmapFontSizeVal');
@@ -4942,6 +5067,7 @@
     const updateViewControlState = ({ previousView = null } = {}) => {
       const view = refs.view?.value || 'corr-columns';
       const isCorrelation = view.startsWith('corr');
+      projectHeatmapProportions(view);
       const isCorrelationColumns = view === 'corr-columns';
       const isCorrelationRows = view === 'corr-rows';
       // Only a user view change leaves a correlation family. Projecting
@@ -5276,39 +5402,13 @@
       scheduleViewOnly('cell-size', 'layout');
     });
     bindHeatmapControlHandler(refs.matrixExtent, 'change', 'matrix-extent', () => {
-      if(state.suspendControlSchedule){ return; }
-      const owner = getHeatmapProjectionSession({ reason: 'heatmap-matrix-extent' });
-      const tab = global.Main?.session?.workspaceState?.tabs.find(item => item.id === owner?.tabId);
-      if(!owner || !tab){ return; }
-      const read = () => ({ matrixExtentPt: owner.state.controls.matrixExtentPt });
-      const input = refs.matrixExtent;
-      const field = chartStyle.dimensionField.read(input);
-      const extent = field.value;
-      const project = snapshot => {
-        owner.state.controls.matrixExtentPt = snapshot.matrixExtentPt;
-        owner.updatedAt = Date.now();
-        if(isHeatmapSessionActiveForModuleState(owner) && refs.matrixExtent){
-          chartStyle.dimensionField.project(refs.matrixExtent,{authored:snapshot.matrixExtentPt});
-        }
-      };
-      if(field.valid){
-        Shared.undoManager.presentation.commitOwnedConfigFields({
-          tab, reason: 'heatmap-matrix-extent', scope: 'heatmapGraphPanel', label: 'heatmap:matrix-extent',
-          isLive: () => heatmapSessionsByTabId.get(owner.tabId) === owner,
-          read, next: { matrixExtentPt: extent },
-          selectConfig: config => Object.hasOwn(config, 'matrixExtentPt') ? { matrixExtentPt: config.matrixExtentPt } : {},
-          configChange: extent === null ? {} : { matrixExtentPt: extent },
-          captureInitialPayload: () => getPayload({ tabId: owner.tabId, tab }),
-          project,
-          afterCommit(){
-            Shared.componentLifecycle.clearPostRestoreDrawSuppression('heatmap', { tabId: owner.tabId, reason: 'heatmap-matrix-extent' });
-            scheduleHeatmapDrawForSession(owner, { reason: 'heatmap-matrix-extent', userInitiated: true, renderImpact: 'layout' });
-          }
-        });
-      }
-      chartStyle.dimensionField.project(input,{authored:read().matrixExtentPt});
+      const field = chartStyle.dimensionField.read(refs.matrixExtent);
+      if(field.valid && commitHeatmapMatrixAppearance('matrixExtentPt', field.value)) return;
+      const owner = getHeatmapProjectionSession();
+      if(owner) chartStyle.dimensionField.project(refs.matrixExtent, {authored:owner.state.controls.matrixExtentPt});
     });
     for(const key of Object.keys(HEATMAP_MATRIX_APPEARANCE_DEFAULTS)){
+      if(key === 'preservedRatio') continue;
       bindHeatmapControlHandler(refs[key], 'change', key, () => {
         const input = refs[key];
         const field = input.type === 'number' ? chartStyle.dimensionField.read(input) : null;
@@ -5319,6 +5419,9 @@
         commitHeatmapMatrixAppearance(key, field ? field.value : input.type === 'checkbox' ? input.checked : input.value);
       });
     }
+    bindHeatmapControlHandler(refs.rowAxisTitle, 'change', 'row-axis-title', () => {
+      commitHeatmapRowAxisTitle(refs.rowAxisTitle?.value || '');
+    });
     bindHeatmapControlHandler(refs.fontSize, 'input', 'font-size', () => {
       if(refs.fontSize){
         if(refs.fontSize.dataset){
@@ -5431,7 +5534,7 @@
             // observations. Never substitute the owner's temporary HOT revision;
             // that would invalidate correct results on reopening a .graph file.
             applyConfig({ ...getConfig(owner), ...result.prismHeatmapPresentation,
-              prismDerivedResult: result.prismAnalysisProvenance }, { session: owner });
+              ...(result.prismAnalysisProvenance ? { prismDerivedResult: result.prismAnalysisProvenance } : {}) }, { session: owner });
           },
           onProcessed: info => debugLog('heatmap data imported', info),
           onCompleted: (_result, meta = {}) => {
@@ -5447,7 +5550,7 @@
             // never whichever Heatmap tab happens to be projected now.
             return { payloadPatch: { config: {
               ...result.prismHeatmapPresentation,
-              prismDerivedResult: result.prismAnalysisProvenance
+              ...(result.prismAnalysisProvenance ? { prismDerivedResult: result.prismAnalysisProvenance } : {})
             } } };
           }
         });
@@ -7579,7 +7682,8 @@
     if(!geometry){
       return null;
     }
-    const settings = ensureDendrogramSettings();
+    const settings = heatmapDendrogramStyle(
+      getHeatmapDendrogramSettings(heatmapSessionsByTabId.get(ownerTabId)), orientation === 'vertical' ? 'row' : 'column');
     const dendrogramColor = settings.color || DEFAULT_DENDROGRAM_COLOR;
     const group = doc.createElementNS(NS, 'g');
     group.setAttribute('class', 'heatmap-dendrogram');
@@ -7641,7 +7745,7 @@
     }
     parent.appendChild(group);
     if(dendrogramControls && typeof dendrogramControls.registerDendrogramElement === 'function'){
-      dendrogramControls.registerDendrogramElement(group, createDendrogramControlConfig(orientation));
+      dendrogramControls.registerDendrogramElement(group, createDendrogramControlConfig(orientation, ownerTabId));
       debugLog('Debug: heatmap dendrogram registered with controls', { orientation });
     }
     debugLog('Debug: heatmap renderDendrogram complete', {
@@ -7709,7 +7813,8 @@
     maxRowLabelWidthPx = 42,
     rowLabelFontSizePx = DEFAULT_HEATMAP_FONT_SIZE_PT,
     rowLabelDisplayScale = 1,
-    rowLabelPaddingPx = 6
+    rowLabelPaddingPx = 6,
+    rowLabels = 'right'
   } = {}){
     const displayScale = Number.isFinite(Number(rowLabelDisplayScale)) && Number(rowLabelDisplayScale) > 0
       ? Number(rowLabelDisplayScale)
@@ -7722,7 +7827,7 @@
       displayedLabelWidthPx,
       displayedFontSizePx,
       labelPaddingPx,
-      labelColumnWidthPx: labelPaddingPx + displayedLabelWidthPx,
+      labelColumnWidthPx: rowLabels === 'hidden' ? 0 : labelPaddingPx + displayedLabelWidthPx,
       legendGapPx: resolveHeatmapRowLabelLegendGapPx(displayedFontSizePx)
     };
   }
@@ -7732,8 +7837,10 @@
     scaleX = 1,
     scaleY = 1,
     rendererAspectLocked = false,
-    independentLabels = false
+    independentLabels = false,
+    rowLabels = 'right'
   } = {}){
+    if(rowLabels === 'hidden') return 1;
     const rawScaleX = Number.isFinite(Number(scaleX)) && Number(scaleX) > 0 ? Number(scaleX) : 1;
     const rawScaleY = Number.isFinite(Number(scaleY)) && Number(scaleY) > 0 ? Number(scaleY) : 1;
     const lockedScale = Math.min(rawScaleX, rawScaleY);
@@ -7766,6 +7873,7 @@
   function placeHeatmapLabelBands(layout, value){
     const appearance = normalizeHeatmapMatrixAppearance(value);
     const left = appearance.rowLabels === 'left';
+    const hidden = appearance.rowLabels === 'hidden';
     const bottom = appearance.columnLabels === 'bottom';
     const columnDendrogramBand = layout.columnDendroHeight
       ? layout.columnDendroHeight + layout.dendrogramPadding : 0;
@@ -7773,7 +7881,7 @@
       ...layout,
       dataStartX: layout.dataStartX + (left ? layout.labelColumnWidth - layout.rowDendroWidth : 0),
       dataStartY: layout.dataStartY + (bottom ? columnDendrogramBand - layout.labelRowHeight : 0),
-      rightMatrixBand: left ? layout.rowDendroWidth : layout.labelColumnWidth
+      rightMatrixBand: left ? layout.rowDendroWidth : (hidden ? 0 : layout.labelColumnWidth)
     };
   }
 
@@ -7848,7 +7956,8 @@
         maxRowLabelWidthPx: options.maxRowLabelWidth,
         rowLabelFontSizePx: rowFontSize,
         rowLabelDisplayScale,
-        rowLabelPaddingPx: labelMatrixGapDisplayPx
+        rowLabelPaddingPx: labelMatrixGapDisplayPx,
+        rowLabels: options.matrixAppearance?.rowLabels
       });
       const colorBar = resolveHeatmapColorBarTargets(options.matrixAppearance, projectedRail.legendGapPx);
       const rightRailTargetWidth = projectedRail.labelColumnWidthPx
@@ -7902,7 +8011,8 @@
         scaleX: rawScaleX,
         scaleY: rawScaleY,
         rendererAspectLocked: false,
-        independentLabels: options.independentLabels === true
+        independentLabels: options.independentLabels === true,
+        rowLabels: options.matrixAppearance?.rowLabels
       });
       if(Math.abs(nextScale - rowLabelDisplayScale) < 0.0001){
         break;
@@ -8689,13 +8799,26 @@
     // The entire scene, including typography, is fitted only by the SVG
     // viewport. Do not counter-scale text against the display projection.
     const physicalScene = svg.dataset?.graphContentPhysicalUnit === 'css-px';
+    const zoomLevel = Number(svgBox?.dataset?.resizerZoomLevel || svgBox?.dataset?.resizerZoom);
+    const displayZoom = Number.isFinite(zoomLevel) && zoomLevel > 0 ? zoomLevel : 1;
+    const measuredRect = svgBox?.getBoundingClientRect?.();
+    const rawDisplayWidth = Number.isFinite(opts.displayWidth)
+      ? Number(opts.displayWidth)
+      : Number(measuredRect?.width);
+    const rawDisplayHeight = Number.isFinite(opts.displayHeight)
+      ? Number(opts.displayHeight)
+      : Number(measuredRect?.height);
+    // Resizer zoom scales the whole image. Remove that display-only factor from
+    // text-aspect measurement so a redraw never bakes zoom into SVG text.
+    const projectionDisplayWidth = Number.isFinite(rawDisplayWidth) ? rawDisplayWidth / displayZoom : undefined;
+    const projectionDisplayHeight = Number.isFinite(rawDisplayHeight) ? rawDisplayHeight / displayZoom : undefined;
     const viewScale = physicalScene ? {scaleX:1,scaleY:1,scale:1} : chartStyle.computeViewBoxScale({
       svg,
       svgBox,
       viewBoxWidth,
       viewBoxHeight,
-      displayWidth: Number(opts.displayWidth),
-      displayHeight: Number(opts.displayHeight),
+      displayWidth: projectionDisplayWidth,
+      displayHeight: projectionDisplayHeight,
       debugLabel: opts.debugLabel || 'heatmap-text-scale'
     });
     const rawScaleX = Number(viewScale?.scaleX);
@@ -8759,7 +8882,7 @@
         || inheritedRole === 'cellValue'
         || (typeof text.dataset?.fontKey === 'string' && /^cell-\d+-\d+$/.test(text.dataset.fontKey));
       const role = inheritedRole;
-      const roleTextScale = role === 'scaleTitle'
+      const roleTextScale = role === 'yTitle' ? heatmapRoleTextScales?.graphTitle : role === 'scaleTitle'
         ? heatmapRoleTextScales?.scaleTick
         : heatmapRoleTextScales?.[role];
       const hasManualDisplaySize = text.dataset?.heatmapFontSizeDisplayOverride === 'true';
@@ -9635,7 +9758,7 @@
       return conflicts;
     };
     return {
-      rows:scan(projection.rowLabelHeights,projection.rowLabelDisplaySizeOverrides,
+      rows:projection.matrixAppearance?.rowLabels === 'hidden' ? 0 : scan(projection.rowLabelHeights,projection.rowLabelDisplaySizeOverrides,
         projection.cellHeight*scales.y,scales.rowLabel),
       columns:scan(projection.columnLabelSpans,projection.columnLabelDisplaySizeOverrides,
         projection.cellWidth*scales.x,scales.columnLabel)
@@ -9709,7 +9832,8 @@
       maxRowLabelWidthPx,
       rowLabelFontSizePx,
       rowLabelDisplayScale,
-      rowLabelPaddingPx: rowLabelPaddingDisplayPx
+      rowLabelPaddingPx: rowLabelPaddingDisplayPx,
+      rowLabels: matrixAppearance?.rowLabels
     });
     const displayTargets = {
       labelColumnWidth: projectedLabelRail.labelColumnWidthPx,
@@ -9818,8 +9942,15 @@
     const scaleFontSize = Math.max(1, Number(options.scaleFontSize) || scaledFontSize * 0.9);
     const extraLabelRowHeight = Math.max(0, Number(options.extraLabelRowHeight) || 0);
     const titleAdditionalExtent = Math.max(0, Number(options.titleAdditionalExtent) || 0);
-    const heatmapWidth = columnCount * cellSize;
-    const heatmapHeight = rowCount * cellSize;
+    const extent = normalizeHeatmapMatrixExtent(options.matrixExtentPt);
+    const appearance = normalizeHeatmapMatrixAppearance(options.matrixAppearance, extent);
+    const ratio = extent !== null && appearance.proportions !== 'cells'
+      ? heatmapMatrixRatio(appearance, rowCount, columnCount) : null;
+    const side = extent * (4 / 3);
+    const heatmapWidth = ratio ? side * Math.min(1, ratio) : columnCount * cellSize;
+    const heatmapHeight = ratio ? side / Math.max(1, ratio) : rowCount * cellSize;
+    const cellWidth = heatmapWidth / columnCount;
+    const cellHeight = heatmapHeight / rowCount;
     const outerPadding = Math.max(24, Math.round(scaledFontSize * 1.25));
     const horizontalEdgePadding = chartStyle.resolveGraphHorizontalEdgePadding
       ? chartStyle.resolveGraphHorizontalEdgePadding()
@@ -9838,7 +9969,9 @@
       ? Math.max(12, Math.round(cellSize * 0.25))
       : Math.max(8, Math.round(cellSize * 0.2));
     const marginRight = horizontalEdgePadding;
-    let marginBottom = 120;
+    // Bottom labels already occupy their own band in the physical scene.
+    let marginBottom = options.matrixExtentPt && options.matrixAppearance?.columnLabels === 'bottom'
+      ? horizontalEdgePadding : 120;
     if(columnDendroHeight){
       marginBottom += columnDendroHeight + dendrogramPadding;
     }
@@ -9993,17 +10126,19 @@
           rowCount,
           columnCount,
           cellSize,
-          cellWidth: cellSize,
-          cellHeight: cellSize,
+          cellWidth,
+          cellHeight,
           maxRowLabelFontSize,
           maxColumnLabelFontSize,
           rowLabelDisplaySizeOverride: options.rowLabelDisplaySizeOverride === true,
-          columnLabelDisplaySizeOverride: options.columnLabelDisplaySizeOverride === true
+          columnLabelDisplaySizeOverride: options.columnLabelDisplaySizeOverride === true,
+          matrixAppearance: options.matrixAppearance
         },
         scaleX: projection.rawScaleX,
         scaleY: projection.rawScaleY,
         rendererAspectLocked: !!options.rendererAspectLocked,
-        independentLabels: options.independentLabels === true
+        independentLabels: options.independentLabels === true,
+        rowLabels: options.matrixAppearance?.rowLabels
       });
       const nextPaddingDisplayPx = solved.layout.paddingY * projection.scaleY;
       if(
@@ -10029,8 +10164,8 @@
       dataStartY: layout.matrixTop + layout.labelRowHeight + extraLabelRowHeight,
       heatmapWidth,
       heatmapHeight,
-      cellWidth: cellSize,
-      cellHeight: cellSize,
+      cellWidth,
+      cellHeight,
       labelColumnWidth: layout.labelColumnWidth,
       rowLabelDisplayScale,
       labelMatrixGapDisplayPx,
@@ -10485,7 +10620,8 @@
     }
     rowGroup.setAttribute('text-anchor', 'start');
     const rowFragment = doc.createDocumentFragment();
-    projection.rowLabels.forEach((label, index) => {
+    const rowLabelsHidden = projection.matrixAppearance?.rowLabels === 'hidden';
+    if(!rowLabelsHidden) projection.rowLabels.forEach((label, index) => {
       const sourceText = sourceRowsByIndex.get(index) || null;
       const text = cloneHeatmapProjectionLabel(doc, sourceText);
       const {x,y,anchor} = resolveHeatmapLabelPlacement(projection, 'row', index);
@@ -10564,7 +10700,7 @@
     });
     columnGroup.appendChild(columnFragment);
     cloneSvg.setAttribute('data-heatmap-export-label-projection', 'full');
-    cloneSvg.setAttribute('data-heatmap-export-row-label-count', String(projection.rowLabels.length));
+    cloneSvg.setAttribute('data-heatmap-export-row-label-count', String(rowLabelsHidden ? 0 : projection.rowLabels.length));
     cloneSvg.setAttribute('data-heatmap-export-column-label-count', String(projection.columnLabels.length));
     return true;
   }
@@ -10717,7 +10853,8 @@
     const rowCount = orderedRowLabels.length;
     const columnCount = orderedColumnLabels.length;
     const fixedMatrixExtent = normalizeHeatmapMatrixExtent(matrixExtentPt) !== null;
-    matrixAppearance = normalizeHeatmapMatrixAppearance(matrixAppearance);
+    matrixAppearance = normalizeHeatmapMatrixAppearance(matrixAppearance, matrixExtentPt);
+    if(modelType === 'correlation') matrixAppearance.preservedRatio = null;
     if(fixedMatrixExtent){
       cellSize = resolveHeatmapMatrixCellSize({ rowCount, columnCount, cellSize, matrixExtentPt });
     }
@@ -10832,6 +10969,16 @@
       fontSize: titleFontSize,
       lineHeight: titleFontSize
     };
+    const rowAxisTitleText = ownerSession?.state?.rowAxisTitleText == null
+      ? '' : String(ownerSession.state.rowAxisTitleText);
+    const rowAxisTitleLayout = rowAxisTitleText
+      ? (chartStyle.resolveTitleBlockLayout?.({
+          text: rowAxisTitleText,
+          role: 'yTitle',
+          styles: labelMetrics.fontStyles,
+          fallbackPx: titleFontSize
+        }) || {text: rowAxisTitleText, fontSize: titleFontSize, lineHeight: titleFontSize})
+      : null;
     const graphTitleLineCount = String(graphTitleText).replace(/\r\n?/g, '\n').split('\n').length;
     const graphTitleLineHeight = Math.max(1, Number(graphTitleLayout.lineHeight) || Number(graphTitleLayout.fontSize) || titleFontSize);
     const resolvedTitleFontSize = Math.max(1, Number(graphTitleLayout.fontSize) || titleFontSize);
@@ -10844,6 +10991,7 @@
       columnCount,
       cellSize,
       matrixAppearance,
+      matrixExtentPt,
       drawableFrame: fixedMatrixExtent ? null : drawableFrame,
       titleFontSize: resolvedTitleFontSize,
       scaleFontSize,
@@ -10904,7 +11052,7 @@
     const extraLabelRowHeight = usesNormalizedHeavyScene
       ? 0
       : Math.max(0, Number(layoutAdjust?.extraLabelRowHeight) || 0);
-    const baseSceneLayout = heavySceneLayout || resolveLogicalHeatmapSceneLayout({
+    let baseSceneLayout = heavySceneLayout || resolveLogicalHeatmapSceneLayout({
       rowCount,
       columnCount,
       cellSize,
@@ -10954,6 +11102,12 @@
     const titleScaleY = rendererAspectLocked
       ? lockedTitleScale
       : (Number.isFinite(rawTitleScaleY) && rawTitleScaleY > 0 ? rawTitleScaleY : 1);
+    const automaticRatio = modelType === 'values' && !fixedMatrixExtent
+      ? heatmapMatrixRatio(matrixAppearance, rowCount, columnCount)
+      : null;
+    if(automaticRatio > 0){
+      baseSceneLayout = fitHeatmapMatrix(baseSceneLayout, automaticRatio, titleScaleX, titleScaleY, rowCount, columnCount);
+    }
     const titleTextMetrics = {
       ...(state.textAspectMetrics || {}),
       normalizedHeavyScene: usesNormalizedHeavyScene,
@@ -11064,6 +11218,8 @@
     // every SVG overlay share these explicit bounds, so generic bbox expansion
     // cannot move the legend or dendrogram away from the matrix.
     state.svg.setAttribute('viewBox', `0 0 ${totalWidth} ${totalHeight}`);
+    // Keep glyphs precise under the independent X/Y transforms used by Data values.
+    state.svg.setAttribute('text-rendering', 'geometricPrecision');
     if(state.svg.dataset){
       state.svg.dataset.heatmapSceneMode = usesNormalizedHeavyScene ? 'normalized-canvas' : 'logical-svg';
       state.svg.dataset.heatmapSceneWidth = String(totalWidth);
@@ -11218,13 +11374,15 @@
     }
     markDenseHeatmapLabelGroup(columnLabelGroup, 'columnLabel', ownerTabId);
     g.appendChild(columnLabelGroup);
-    const renderedRowIndices = resolveHeatmapLiveLabelIndices({
-      count: rowCount,
-      screenSpan: drawableFrame.height,
-      minGapPx: HEATMAP_LIVE_ROW_LABEL_MIN_GAP_PX,
-      hardLimit: HEATMAP_LIVE_MAX_ROW_LABELS,
-      dense: useCanvasCellRender
-    });
+    const renderedRowIndices = matrixAppearance.rowLabels === 'hidden'
+      ? []
+      : resolveHeatmapLiveLabelIndices({
+          count: rowCount,
+          screenSpan: drawableFrame.height,
+          minGapPx: HEATMAP_LIVE_ROW_LABEL_MIN_GAP_PX,
+          hardLimit: HEATMAP_LIVE_MAX_ROW_LABELS,
+          dense: useCanvasCellRender
+        });
     const renderedColumnIndices = resolveHeatmapLiveLabelIndices({
       count: columnCount,
       screenSpan: drawableFrame.width,
@@ -11477,7 +11635,7 @@
       if(renderedPalette[key]) state.svg.setAttribute(attr, renderedPalette[key]);
       else state.svg.removeAttribute(attr);
     }
-    const dendrogramStroke = resolveHeatmapDendrogramStrokeWidthCssPx(dendroSettings, autoScaledThickness);
+    const dendrogramStroke = axis => resolveHeatmapDendrogramStrokeWidthCssPx(heatmapDendrogramStyle(dendroSettings, axis), autoScaledThickness);
     const scaleStroke = 1;
     const scaleGroup = doc.createElementNS(NS, 'g');
     scaleGroup.setAttribute('class', 'heatmap-color-scale');
@@ -11645,7 +11803,7 @@
         maxDistance: rowClustering.maxDistance,
         orientation: 'vertical',
         direction: matrixAppearance.rowLabels === 'left' ? 1 : -1,
-        strokeWidth: dendrogramStroke
+        strokeWidth: dendrogramStroke('row')
       });
     }
     if(showColumnDendrogram && columnClustering?.tree){
@@ -11666,7 +11824,7 @@
         maxDistance: columnClustering.maxDistance,
         orientation: 'horizontal',
         direction: matrixAppearance.columnLabels === 'bottom' ? -1 : 1,
-        strokeWidth: dendrogramStroke
+        strokeWidth: dendrogramStroke('column')
       });
     }
     markRenderStage('legendAndDendrogramMs');
@@ -12056,12 +12214,36 @@
         Number.isFinite(rawScaleX) && rawScaleX > 0 ? rawScaleX : 1,
         Number.isFinite(rawScaleY) && rawScaleY > 0 ? rawScaleY : 1
       );
+      // Reserve the rotated title outside the base scene at its projected text size.
+      const renderedScaleX = rendererAspectLocked
+        ? lockedScale
+        : (Number.isFinite(rawScaleX) && rawScaleX > 0 ? rawScaleX : 1);
+      const rowAxisTitleBandWidth = rowAxisTitleLayout
+        ? (Number(rowAxisTitleLayout.lineHeight) || titleFontSize) * graphTitleTextScale * 2 / renderedScaleX
+        : 0;
+      if(rowAxisTitleLayout){
+        const rowAxisTitle = doc.createElementNS(NS, 'text');
+        const x = -rowAxisTitleBandWidth / 2;
+        const y = dataStartY + heatmapHeight / 2;
+        rowAxisTitle.setAttribute('data-layer', 'row-axis-title');
+        rowAxisTitle.setAttribute('x', String(x));
+        rowAxisTitle.setAttribute('y', String(y));
+        rowAxisTitle.setAttribute('text-anchor', 'middle');
+        rowAxisTitle.setAttribute('dominant-baseline', 'middle');
+        rowAxisTitle.setAttribute('font-size', String(Number(rowAxisTitleLayout.fontSize) || titleFontSize));
+        rowAxisTitle.setAttribute('transform', `rotate(-90 ${x} ${y})`);
+        rowAxisTitle.textContent = rowAxisTitleText;
+        markFontEditable(rowAxisTitle, 'yTitle', 'yTitle', ownerTabId);
+        fontControls?.applySavedStyle?.(rowAxisTitle);
+        g.appendChild(rowAxisTitle);
+      }
       const titleViewportOptions = {
         svg: state.svg,
         plot: state.svg.parentElement,
         svgBox,
         baseWidth: totalWidth,
         baseHeight: baseSceneHeight,
+        leftWidth: rowAxisTitleBandWidth,
         bottomHeight: sceneTitleAdditionalExtent,
         contentBounds: {
           minX: 0,
@@ -12069,13 +12251,11 @@
           maxX: totalWidth,
           maxY: totalHeight
         },
-        renderedScaleX: rendererAspectLocked
-          ? lockedScale
-          : (Number.isFinite(rawScaleX) && rawScaleX > 0 ? rawScaleX : 1),
+        renderedScaleX,
         renderedScaleY: rendererAspectLocked
           ? lockedScale
           : (Number.isFinite(rawScaleY) && rawScaleY > 0 ? rawScaleY : 1),
-        lockedContentProjection: modelType === 'values' && resizerAspectLocked && !fixedMatrixExtent
+        lockedContentProjection: modelType === 'values' && resizerAspectLocked && !fixedMatrixExtent && !automaticRatio
           ? { sourceRatio: heatmapWidth / heatmapHeight,
               targetRatio: Number(svgBox?.dataset?.resizerLockedGeometryRatio) }
           : null,
@@ -13327,6 +13507,7 @@
     const targetSession = session || getActiveHeatmapSessionForState();
     const owner=global.Main?.session?.workspaceState?.tabs?.find(tab=>tab.id===targetSession?.tabId);
     const groupedRoleIdentity=owner?.payload?.config?.groupedRoleIdentity;
+    const prismDerivedResult = sourceOnlyPrismCorrelationIdentity(targetSession?.state?.prismDerivedResult);
     const controls = getHeatmapControlState(targetSession, { syncFromDom: !targetSession || isHeatmapSessionActiveForModuleState(targetSession) });
     const dendroSettings = getHeatmapDendrogramSettings(targetSession);
     return {
@@ -13350,8 +13531,8 @@
       valueScale: targetSession?.state?.palette?.version === 1 ? null : getHeatmapValueScale(targetSession),
       legendHeightMode: getHeatmapLegendHeightMode(targetSession),
       cellSize: controls.cellSize,
-      ...(controls.matrixExtentPt !== null ? { matrixExtentPt: controls.matrixExtentPt } : {}),
-      ...serializeHeatmapMatrixAppearance(controls.matrixAppearance),
+      ...serializeHeatmapMatrixSettings(controls),
+      yLabel: targetSession?.state?.rowAxisTitleText == null ? '' : String(targetSession.state.rowAxisTitleText),
       fontSize: controls.fontSize,
       ...(groupedRoleIdentity ? {groupedRoleIdentity:cloneSimple(groupedRoleIdentity)} : {}),
       ...(owner?.payload?.config?.matrixInputRoles==='labelled' ? {matrixInputRoles:'labelled'} : {}),
@@ -13359,13 +13540,9 @@
         tabId: targetSession?.tabId || getHeatmapProjectionTabId() || null
       }) || undefined,
       title: targetSession?.state?.titleText ?? state.titleText,
-      prismDerivedResult: sourceOnlyPrismCorrelationIdentity(targetSession?.state?.prismDerivedResult) || undefined,
+      ...(prismDerivedResult ? { prismDerivedResult } : {}),
       labelPositions: targetSession?.state?.labelPositions || state.labelPositions || null,
-      dendrogram: {
-        mode: dendroSettings.mode,
-        thicknessPt: dendroSettings.thicknessPt,
-        color: dendroSettings.color
-      },
+      dendrogram: dendroSettings,
       filters: { ...controls.filters },
       adjust: {
         logTransform: !!controls.adjust.logTransform,
@@ -13423,14 +13600,20 @@
       const nextTitle = resolvedConfig.title !== undefined
         ? (resolvedConfig.title != null ? String(resolvedConfig.title) : '')
         : (activeSessionForConfig?.state?.titleText ?? state.titleText ?? 'Heatmap');
+      const nextRowAxisTitle = resolvedConfig.yLabel !== undefined
+        ? (resolvedConfig.yLabel != null ? String(resolvedConfig.yLabel) : '')
+        : String(activeSessionForConfig?.state?.rowAxisTitleText ?? '');
       if(activeSessionForConfig){
         activeSessionForConfig.state.prismDerivedResult =
           sourceOnlyPrismCorrelationIdentity(resolvedConfig.prismDerivedResult);
         activeSessionForConfig.state.titleText = nextTitle;
+        activeSessionForConfig.state.rowAxisTitleText = nextRowAxisTitle;
         activeSessionForConfig.updatedAt = Date.now();
       }
       if(canUseLiveProjection){
         state.titleText = nextTitle;
+        state.rowAxisTitleText = nextRowAxisTitle;
+        projectHeatmapRowAxisTitleControl(activeSessionForConfig);
       }
       if(resolvedConfig.labelPositions){
         const nextPositions = { title: resolvedConfig.labelPositions.title || null };
@@ -13443,11 +13626,7 @@
         }
       }
       if(resolvedConfig.dendrogram && typeof resolvedConfig.dendrogram === 'object'){
-        const settings = updateHeatmapDendrogramSettings({
-          mode: resolvedConfig.dendrogram.mode,
-          thicknessPt: resolvedConfig.dendrogram.thicknessPt,
-          color: resolvedConfig.dendrogram.color
-        }, activeSessionForConfig);
+        const settings = updateHeatmapDendrogramSettings(resolvedConfig.dendrogram, activeSessionForConfig);
         debugLog('Debug: heatmap dendrogram settings restored', {
           mode: settings.mode,
           thicknessPt: settings.thicknessPt,
@@ -13521,6 +13700,16 @@
         tabId: activeSessionForConfig?.tabId || null
       });
       syncHeatmapControlStateToSession(activeSessionForConfig, restoredControls);
+      const clusterStatePatch = {};
+      if(Object.prototype.hasOwnProperty.call(resolvedConfig, 'clusterControlsTouched')){
+        clusterStatePatch.clusterControlsTouched = resolvedConfig.clusterControlsTouched === true;
+      }
+      if(Object.prototype.hasOwnProperty.call(resolvedConfig, 'clusterDefaultsAutoApplied')){
+        clusterStatePatch.clusterDefaultsAutoApplied = resolvedConfig.clusterDefaultsAutoApplied === true;
+      }
+      if(Object.keys(clusterStatePatch).length){
+        updateHeatmapClusterState(clusterStatePatch, activeSessionForConfig);
+      }
     });
   }
   function getColorSchemePayload(options = {}){
@@ -14657,6 +14846,7 @@
   const HEATMAP_SVG_ROOT_ATTRIBUTES = Object.freeze([
     'viewBox',
     'preserveAspectRatio',
+    'text-rendering',
     HEATMAP_RENDER_COMPLETE_ATTRIBUTE,
     HEATMAP_RENDER_STATE_ATTRIBUTE,
     HEATMAP_ROW_LAYOUT_ATTRIBUTE,

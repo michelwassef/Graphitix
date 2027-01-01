@@ -99,6 +99,16 @@ test('large correlation Heatmap places dendrogram left and row labels right of t
   expect(editedGap).toBeGreaterThanOrEqual(editedLayout.targetGap - 2);
   expect(editedGap).toBeLessThanOrEqual(editedLayout.targetGap + 2);
   expect(Math.abs(editedLayout.rowLabelFontSize - editedLayout.columnLabelFontSize)).toBeLessThan(0.1);
+  await page.locator('#heatmapRowLabelSide').selectOption('hidden');
+  const svg = page.locator('#heatmapSvg');
+  await expect(svg.locator('text[data-font-role="rowLabel"]')).toHaveCount(0);
+  const gap = await svg.evaluate(node => {
+    const matrix = node.querySelector('[data-export-layer="heatmap-cells"]').getBoundingClientRect();
+    const bar = node.querySelector('[data-heatmap-color-scale-bar="1"]').getBoundingClientRect();
+    return bar.left - matrix.right;
+  });
+  expect(gap).toBeGreaterThanOrEqual(18);
+  expect(gap).toBeLessThanOrEqual(32);
   expect(issues.critical).toEqual([]);
 });
 

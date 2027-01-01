@@ -1,3 +1,4 @@
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const {test,expect}=require('@playwright/test');
 const fs=require('node:fs');
 const path=require('node:path');
@@ -91,7 +92,7 @@ test(`native ${family} results follow source exclusions, isolate owners and reop
     await expect(page.locator('#boxComputeStats')).toHaveText('Calculate '+title.toLowerCase());
     owners.push({id,sourceId:await page.evaluate(id=>Main.session.workspaceState.tabs.find(tab=>tab.id===id).prismBinding.sourceId,id),baseline:await capture(page,id)});
   }
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${owners[0].id}"]`).click();
+  await clickWorkspaceTab(page, owners[0].id);
   await ready(page,owners[0].id);
   await page.locator('#boxAnalysisRecipeSelect').selectOption('ordinary');
   await expect(page.locator('#statsControls')).toBeVisible();
@@ -129,7 +130,7 @@ test(`native ${family} results follow source exclusions, isolate owners and reop
     await expect.poll(()=>reopened.evaluate(()=>Main.session.workspaceState.tabs.filter(tab=>!tab.isWelcome).length)).toBe(2);
     for(const [index,owner]of owners.entries()){
       const id=await reopened.evaluate(sourceId=>Main.session.workspaceState.tabs.find(tab=>tab.prismBinding?.sourceId===sourceId)?.id,owner.sourceId);
-      await reopened.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+      await clickWorkspaceTab(reopened, id);
       await ready(reopened,id);
       expect(await capture(reopened,id)).toEqual(index===0?edited:owner.baseline);
     }

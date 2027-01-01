@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -40,7 +41,7 @@ const read = page => page.evaluate(() => {
 });
 const activate = async (page, id, type) => {
   if (await page.evaluate(() => Main.session.getActiveTab().id) !== id) {
-    await page.locator('.workspace-tab[data-tab-id="' + id + '"]').click();
+    await clickWorkspaceTab(page, id);
   }
   await waitForOwnerReady(page, { type, expectedTabId: id, requireIdle: true, requirePublished: true });
 };

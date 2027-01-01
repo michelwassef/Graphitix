@@ -1,3 +1,4 @@
+const { clickWorkspaceTab, workspaceTabTarget } = require('../helpers/uiDriver');
 const { installPrismCopyProbe, exportPrismCopy } = require('../helpers/prismCopyDriver');
 const path = require('path');
 const fs = require('fs');
@@ -28,7 +29,7 @@ test('retains native graph membership and exports an edited summary after worksp
   const tabs = await owners();
   const activate = async tab => {
     if (await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== tab.id) {
-      await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tab.id}"] .workspace-tab__label`).click();
+      await clickWorkspaceTab(page, tab.id);
     }
     await expect.poll(() => page.evaluate(() => window.Main.session.workspaceState.activeTabId)).toBe(tab.id);
     await waitForComponentOwnerReady(page, 'box', { tabId: tab.id, requireMountedRoot: true, requireIdle: true });
@@ -147,7 +148,7 @@ for (const extension of ['prism', 'pzfx']) {
         .find(tab => tab.title === title)?.id, graphTitle), { timeout: 60_000 }).toBeTruthy();
       const tabId = await page.evaluate(title => window.Main.session.workspaceState.tabs.find(tab => tab.title === title).id, graphTitle);
       if (await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== tabId) {
-        const label = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"] .workspace-tab__label`);
+        const label = await workspaceTabTarget(page, tabId);
         await label.hover();
         await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
         await label.click();
@@ -216,8 +217,8 @@ for (const extension of ['prism', 'pzfx']) {
     await expect.poll(() => page.evaluate(() => window.Main.session.workspaceState.tabs
       .some(tab => tab.title === 'H3K4me3')), { timeout: 30_000 }).toBe(true);
     const tabId = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.title === 'H3K4me3').id);
-    const tabLabel = page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${tabId}"] .workspace-tab__label`);
     if (await page.evaluate(() => window.Main.session.workspaceState.activeTabId) !== tabId) {
+      const tabLabel = await workspaceTabTarget(page, tabId);
       await tabLabel.hover();
       await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await tabLabel.click();
@@ -492,7 +493,7 @@ for (const [name, component] of [['column', 'box'], ['x_y_no_rep', 'scatter']]) 
     await expect.poll(() => page.evaluate(type => window.Main.session.workspaceState.tabs.find(tab => tab.type === type)?.prismBinding?.graphId, component),
       { timeout: 60_000 }).toBeTruthy();
     const tabId = await page.evaluate(type => window.Main.session.workspaceState.tabs.find(tab => tab.type === type).id, component);
-    await page.locator(`.workspace-tab[data-tab-id="${tabId}"]`).click();
+    await clickWorkspaceTab(page, tabId);
     await waitForComponentOwnerReady(page, component, { tabId, requireMountedRoot: true, requireIdle: true });
     const workspace = page.locator(`#${component}Page:not([hidden])`);
     const edit = await commitNumericCellWithEnter(workspace);
@@ -836,7 +837,7 @@ for (const [component, fixture, folder = 'controlled'] of [
       { timeout: 60_000 }).toBe(expectedTables);
     const targetId = await page.evaluate(type => window.Main.session.workspaceState.tabs.find(tab => tab.type === type)?.id, component);
     expect(targetId).toBeTruthy();
-    await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${targetId}"]`).click();
+    await clickWorkspaceTab(page, targetId);
     const availability = await page.evaluate(id => ({ ...window.Main.prismDocuments.getSaveAvailability(id),
       traces: window.__prismBaselineTraces?.filter(event => event.tabId === id) }), targetId);
     expect(availability.available, JSON.stringify(availability)).toBe(true);
@@ -1735,7 +1736,7 @@ test('PNAS bulk global color saves while preserving mixed title formatting', asy
   await expect.poll(() => page.evaluate(() => window.Main.session.workspaceState.tabs.filter(tab => tab.prismBinding).length),
     { timeout: 60_000 }).toBe(4);
   const id = await page.evaluate(() => window.Main.session.workspaceState.tabs.find(tab => tab.title.endsWith('MKI67 bulk')).id);
-  await page.locator(`#workspaceTabsList .workspace-tab[data-tab-id="${id}"]`).click();
+  await clickWorkspaceTab(page, id);
   await waitForComponentOwnerReady(page, 'scatter', { tabId: id, requireMountedRoot: true, requireIdle: true });
   expect(await page.evaluate(id => window.Main.prismDocuments.getSaveAvailability(id), id)).toMatchObject({ available: true });
   await page.evaluate(id => {

@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const {test,expect}=require('@playwright/test');
 const {installLocalCdnOverrides}=require('../helpers/vendorOverrides');
 const {openComponentFromWelcome}=require('../helpers/workspaceDriver');
@@ -23,8 +24,7 @@ test('linked creation preserves prior source history and exact target identity a
   await page.evaluate(()=>Shared.hot.getOwnedTable(Main.session.getActiveTab()).setDataAtCell(1,1,123,'edit'));
   await expect.poll(async()=>(await snapshot()).rows[1][1]).toBe(123);
   const edited=await snapshot();
-  const selector='.workspace-tab[data-tab-id="'+source+'"]';
-  await page.locator(selector).click({button:'right'});
+  await clickWorkspaceTab(page, source, { button: 'right' });
   await page.locator('#tabContextCreateLinked').click();
   await page.locator('[data-linked-type="scatter"]').click();
   await expect.poll(async()=>(await snapshot()).id).not.toBe(source);
@@ -57,7 +57,7 @@ test('linked creation preserves prior source history and exact target identity a
   await expect.poll(async()=>(await snapshot()).rows[1][1]).toBe(456);
   expect(await page.evaluate(id=>!!Shared.hot.__tabTablePools.scatter?.byTab?.[id],target)).toBe(false);
   expect(await page.evaluate(id=>Shared.undoManager.canRedo({tabId:id}),source)).toBe(false);
-  await page.locator(selector).click({button:'right'});
+  await clickWorkspaceTab(page, source, { button: 'right' });
   await page.locator('#tabContextCreateLinked').click();
   await page.locator('[data-linked-type="scatter"]').click();
   await expect.poll(async()=>(await snapshot()).id).not.toBe(source);
@@ -65,9 +65,9 @@ test('linked creation preserves prior source history and exact target identity a
   await waitForOwnerReady(page,{type:'scatter',expectedTabId:sibling,requireIdle:true,requirePublished:true});
   await expect.poll(()=>page.evaluate(()=>Main.session.workspaceState.documentOperation?.active===true)).toBe(false);
   const sharedSource=(await snapshot()).dataset;
-  await page.locator(selector).click({button:'right'});
+  await clickWorkspaceTab(page, source, { button: 'right' });
   await page.locator('#tabContextUnlink').click();
-  await page.locator(selector).click();
+  await clickWorkspaceTab(page, source);
   await waitForOwnerReady(page,{type:'scatter',expectedTabId:source,requireIdle:true});
   const fork=await snapshot();
   expect(fork.dataset).toBeNull();
@@ -94,7 +94,7 @@ for(const type of ['line','scatter']){
     await ready(type,source);
     const create=async component=>{
       const previous=await page.evaluate(()=>Main.session.workspaceState.tabs.map(tab=>tab.id));
-      await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click({button:'right'});
+      await clickWorkspaceTab(page, source, {button:'right'});
       await page.locator('#tabContextCreateLinked').click();
       const option=page.locator(`[data-linked-type="${component}"]`);
       await expect(option).toBeEnabled();

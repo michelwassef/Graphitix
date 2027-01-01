@@ -1,3 +1,4 @@
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
@@ -85,7 +86,7 @@ for (const fixture of cases) {
       ),{layout,orientation,rows,matrix,sd})).toBe(true);
       sourceId=await page.evaluate(()=>Main.session.getActiveTab().id);
       await waitForOwnerReady(page,{type,expectedTabId:sourceId,requireIdle:true});
-      await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click({button:'right'});
+      await clickWorkspaceTab(page, sourceId, {button:'right'});
       await page.locator('#tabContextCreateLinked').click();
       await page.locator(`[data-linked-type="${type}"]`).click({timeout:10000});
       await expect.poll(()=>page.evaluate(()=>Main.session.getActiveTab().id)).not.toBe(sourceId);
@@ -103,10 +104,10 @@ for (const fixture of cases) {
         raw:manager?.getView('raw').data ?? null,
         history:Shared.undoManager.getTabHistoryInfo({tabId:owner.id})};
     });
-    await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click();
+    await clickWorkspaceTab(page, sourceId);
     await ready(sourceId);
     const siblingInitial=await snapshot();
-    await page.locator(`.workspace-tab[data-tab-id="${id}"]`).click();
+    await clickWorkspaceTab(page, id);
     await ready(id);
     const target=await page.evaluate(()=>{
       const owner=Main.session.getActiveTab(),grid=Shared.hot.getOwnedTable(owner);
@@ -132,7 +133,7 @@ for (const fixture of cases) {
     expect(moved.data[target.to.row][target.to.column]).toBe(String(target.value));
     expect(moved.history.pointer).toBe(cut.history.pointer);
     const endpoint=({cells,rowIds,columnIds,data,editor,raw,capacity})=>({cells,rowIds,columnIds,data,editor,raw,capacity});
-    await page.locator(`.workspace-tab[data-tab-id="${sourceId}"]`).click();
+    await clickWorkspaceTab(page, sourceId);
     await ready(sourceId);
     expect(await page.evaluate(()=>Shared.undoManager.undo())).toBe(true);
     await ready(sourceId);
@@ -445,10 +446,10 @@ for (const fixture of cases) {
     await history('redo',edited);
     await history('redo',converted);
     await history('redo',withoutN);
-    await page.locator(`.workspace-tab[data-tab-id="${sibling.id}"]`).click();
+    await clickWorkspaceTab(page, sibling.id);
     await waitForOwnerReady(page,{type,expectedTabId:sibling.id,requireIdle:true});
     expect(await page.evaluate(()=>Main.session.getActiveTab().payload.data)).toEqual(sibling.data);
-    await page.locator(`.workspace-tab[data-tab-id="${initial.id}"]`).click();
+    await clickWorkspaceTab(page, initial.id);
     await ready();
     expect((await readOwner(page)).source).toEqual(withoutN.source);
     const archive = await buildWorkspaceArchive(page,{scope:'workspace',useWorker:false});
@@ -502,7 +503,7 @@ for (const type of ['box', 'scatter', 'line']) {
       });
     };
     const activate = async id => {
-      await page.locator('.workspace-tab[data-tab-id="' + id + '"]').click();
+      await clickWorkspaceTab(page, id);
       await waitForOwnerReady(page, { type, expectedTabId: id, requireIdle: true });
     };
     const verify = async expected => {

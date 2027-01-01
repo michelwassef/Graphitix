@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('@playwright/test');
@@ -28,7 +29,7 @@ for (const extension of ['prism', 'pzfx']) {
     const activate = async graphId => {
       const owner = (await owners()).find(t => t.graphId === graphId);
       if (await page.evaluate(() => Main.session.workspaceState.activeTabId) !== owner.id) {
-        await page.locator('#workspaceTabsList .workspace-tab[data-tab-id="' + owner.id + '"] .workspace-tab__label').click();
+        await clickWorkspaceTab(page, owner.id);
       }
       await expect.poll(() => page.evaluate(() => Main.session.workspaceState.activeTabId)).toBe(owner.id);
       await waitForComponentOwnerReady(page, owner.type, { tabId: owner.id, requireMountedRoot: true, requireIdle: true, requirePublished: true });

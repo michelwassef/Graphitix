@@ -9,17 +9,22 @@
     'sage', 'blue', 'sand', 'lavender', 'rose', 'turquoise', 'peach', 'olive'
   ]);
 
-  // The linked store guarantees contiguous groups and one source per group.
-  function getLinkedGroupIndices(tabs) {
-    const memberCounts = new Map();
-    for (const { linkGroupId } of tabs) {
-      if (linkGroupId) memberCounts.set(linkGroupId, (memberCounts.get(linkGroupId) || 0) + 1);
+  // Members are contiguous in document order. The first survivor anchors the group.
+  function tabSlots(tabs, activeId) {
+    const slots = [];
+    let groupIndex = 0;
+    for (let index = 0; index < tabs.length;) {
+      const first = tabs[index];
+      let end = index + 1;
+      while (first.linkGroupId && tabs[end]?.linkGroupId === first.linkGroupId) end++;
+      const members = tabs.slice(index, end);
+      const tab = members.find(item => item.id === activeId)
+        || members.find(item => item.uiState?.linkedGroupSelected)
+        || first;
+      slots.push({ tab, index, members, groupIndex: members.length > 1 ? groupIndex++ : null });
+      index = end;
     }
-    const indices = new Map();
-    for (const [groupId, count] of memberCounts) {
-      if (count > 1) indices.set(groupId, indices.size);
-    }
-    return indices;
+    return slots;
   }
 
   namespace.createRenderHelpers = function createRenderHelpers(options = {}) {
@@ -37,6 +42,10 @@
       : () => {};
     const dragHandlers = options.dragHandlers || {};
     const isGalleryExpanded = options.isGalleryExpanded || (() => false);
+    const linkedMenu = namespace.createLinkedMenu?.({
+      workspaceState, previews, activateTab, isInteractionLocked, beginRenameTab,
+      openMemberMenu: options.openMemberMenu, isGalleryExpanded
+    });
     let overflowObserver = null;
 
     if (!dom || !workspaceState || !session || typeof getTabById !== 'function') {
@@ -315,6 +324,10 @@
       } else if (event.key === 'F2' && !tabButton.classList.contains('is-welcome')) {
         event.preventDefault();
         beginRenameTab(tabButton.dataset.tabId);
+      } else if (tabButton.classList.contains('is-data-linked')
+        && ['Enter', ' ', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        tabButton.click();
       } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         const tabId = tabButton.dataset.tabId;
@@ -382,7 +395,8 @@
       const input = dock?.querySelector('.workspace-tab__rename');
       const tabButton = input
         ? Array.from(dom.tabsList.querySelectorAll('.workspace-tab[role="tab"]'))
-          .find(button => button.dataset.tabId === input.dataset.renameTabId)
+          .find(button => button.dataset.tabId === input.dataset.renameTabId
+            || button.dataset.renameOwner === input.dataset.renameTabId)
         : null;
       if (!input || !tabButton) {
         return;
@@ -411,24 +425,25 @@
       if (typeof previews.hideTabPreviewTooltip === 'function') {
         previews.hideTabPreviewTooltip('render');
       }
+      linkedMenu?.close();
       dom.tabsList.innerHTML = '';
       ensureTabScrollHandlers();
-      const linkedGroupIndices = getLinkedGroupIndices(workspaceState.tabs);
-      workspaceState.tabs.forEach((tab, index) => {
-        const groupIndex = linkedGroupIndices.get(tab.linkGroupId);
-        const isLinked = groupIndex !== undefined;
+      const slots = tabSlots(workspaceState.tabs, workspaceState.activeTabId);
+      slots.forEach(({ tab, index, members, groupIndex }, position) => {
+        const isLinked = groupIndex !== null;
+        const renameOwner = members.find(member => member.isRenaming);
+        const displayed = members.some(member => member.id === displayedTabId);
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'workspace-tab'
-          + (tab.id === displayedTabId ? ' is-active' : '')
+          + (displayed ? ' is-active' : '')
           + (tab.isWelcome ? ' is-welcome' : '')
-          + (tab.isRenaming ? ' is-renaming' : '')
+          + (renameOwner ? ' is-renaming' : '')
           + (tab.activationError ? ' has-activation-error' : '')
           + (isLinked ? ' is-data-linked' : '');
         if (isLinked) {
           btn.dataset.linkGroupColor = LINKED_GROUP_COLORS[groupIndex % LINKED_GROUP_COLORS.length];
-          const nextGroupId = workspaceState.tabs[index + 1]?.linkGroupId;
-          if (nextGroupId !== tab.linkGroupId && linkedGroupIndices.has(nextGroupId)) {
+          if (slots[position + 1]?.members.length > 1) {
             btn.classList.add('is-linked-group-end');
           }
         }
@@ -446,7 +461,7 @@
           delete btn.dataset.hasPreview;
         }
         btn.setAttribute('role', 'tab');
-        btn.setAttribute('aria-selected', tab.id === displayedTabId ? 'true' : 'false');
+        btn.setAttribute('aria-selected', displayed ? 'true' : 'false');
         btn.setAttribute('aria-controls', getPanelForTab(tab)?.id || 'welcomeScreen');
         btn.setAttribute('aria-haspopup', 'menu');
         btn.setAttribute('aria-expanded', 'false');
@@ -459,14 +474,19 @@
         ];
         if (!tab.isWelcome) shortcuts.unshift('F2');
         btn.setAttribute('aria-keyshortcuts', shortcuts.join(' '));
-        btn.tabIndex = tab.id === rovingTabId ? 0 : -1;
+        btn.tabIndex = members.some(member => member.id === rovingTabId) ? 0 : -1;
         btn.disabled = interactionLocked;
         btn.setAttribute('aria-disabled', interactionLocked ? 'true' : 'false');
-        btn.draggable = !interactionLocked && !tab.isRenaming;
+        btn.draggable = !interactionLocked && !renameOwner;
         const displayTitle = tab.title || `Workspace ${index + 1}`;
         btn.addEventListener('click', event => {
           if (isInteractionLocked()) {
             event.preventDefault();
+            return;
+          }
+          if (renameOwner) return;
+          if (isLinked) {
+            linkedMenu.toggle(btn, members, tab);
             return;
           }
           if (!isGalleryExpanded() && handleClickForRename(tab, event)) {
@@ -494,36 +514,40 @@
         if (typeof dragHandlers.handleTabDrop === 'function') {
           btn.addEventListener('drop', event => dragHandlers.handleTabDrop(event, tab));
         }
-        if (typeof previews.handleTabPreviewEnter === 'function') {
-          btn.addEventListener('mouseenter', event => previews.handleTabPreviewEnter(event, tab));
-        }
-        if (typeof previews.handleTabPreviewLeave === 'function') {
-          btn.addEventListener('mouseleave', () => previews.handleTabPreviewLeave('leave'));
-          btn.addEventListener('blur', () => previews.handleTabPreviewLeave('blur'));
+        if (isLinked) {
+          if (!renameOwner) linkedMenu?.bind(btn, members, tab);
+        } else {
+          btn.addEventListener('mouseenter', event => {
+            if (!linkedMenu || linkedMenu.allowSinglePreview()) previews.handleTabPreviewEnter?.(event, tab);
+          });
+          btn.addEventListener('mouseleave', () => previews.handleTabPreviewLeave?.('leave'));
+          btn.addEventListener('blur', () => previews.handleTabPreviewLeave?.('blur'));
         }
 
         const label = document.createElement('span');
         label.className = 'workspace-tab__label';
         label.textContent = isLinked
           ? `🔗 ${displayTitle}` : displayTitle;
-        const linkedDescription = isLinked
-          ? `Linked data, group ${groupIndex + 1}. Graph settings are independent.`
-          : '';
         if (isLinked) {
-          btn.title = linkedDescription;
-          btn.setAttribute('aria-label', `${displayTitle}, linked data, group ${groupIndex + 1}`);
+          btn.setAttribute('aria-label', `${displayTitle}, linked data, group ${groupIndex + 1}, ${members.length} tabs`);
         }
         const handleRenameDoubleClick = event => {
           triggerTabRename(tab, event, { reason: 'native-dblclick', source: 'dblclick-handler' });
         };
-        if (!tab.isWelcome) {
+        if (!tab.isWelcome && !isLinked) {
           label.title = tab.activationError
             ? `Activation issue: ${tab.activationError.message || tab.activationError.reason || 'Unable to fully restore this tab'}`
-            : [linkedDescription, 'Double-click or press F2 to rename this tab'].filter(Boolean).join(' ');
+            : 'Double-click or press F2 to rename this tab';
           label.addEventListener('dblclick', handleRenameDoubleClick);
           btn.addEventListener('dblclick', handleRenameDoubleClick);
         }
         btn.appendChild(label);
+        if (isLinked) {
+          const count = document.createElement('span');
+          count.className = 'workspace-tab__count';
+          count.textContent = members.length;
+          btn.append(count);
+        }
 
         if (tab.activationError && !tab.isWelcome) {
           const errorBadge = document.createElement('span');
@@ -534,28 +558,29 @@
           btn.appendChild(errorBadge);
         }
 
-        if (tab.isRenaming) {
+        if (renameOwner) {
+          btn.dataset.renameOwner = renameOwner.id;
           let renameInput = Array.from(dock?.querySelectorAll('.workspace-tab__rename') || [])
-            .find(input => input.dataset.renameTabId === tab.id);
+            .find(input => input.dataset.renameTabId === renameOwner.id);
           if (!renameInput) {
             renameInput = document.createElement('input');
             renameInput.type = 'text';
             renameInput.className = 'workspace-tab__rename';
-            renameInput.value = displayTitle;
-            renameInput.dataset.renameTabId = tab.id;
+            renameInput.value = renameOwner.title || displayTitle;
+            renameInput.dataset.renameTabId = renameOwner.id;
             renameInput.setAttribute('aria-label', 'Rename workspace tab');
             let renameHandled = false;
             const commitRename = (value, reason) => {
               if (renameHandled) return;
               renameHandled = true;
-              console.debug('Debug: tab rename commit requested', { tabId: tab.id, reason, nextTitle: value });
-              commitTabRename(tab.id, value, { reason });
+              console.debug('Debug: tab rename commit requested', { tabId: renameOwner.id, reason, nextTitle: value });
+              commitTabRename(renameOwner.id, value, { reason });
             };
             const cancelRename = reason => {
               if (renameHandled) return;
               renameHandled = true;
-              console.debug('Debug: tab rename cancel requested', { tabId: tab.id, reason });
-              cancelTabRename(tab.id, reason);
+              console.debug('Debug: tab rename cancel requested', { tabId: renameOwner.id, reason });
+              cancelTabRename(renameOwner.id, reason);
             };
             renameInput.addEventListener('keydown', event => {
               const key = event.key;
@@ -583,7 +608,7 @@
                 if (typeof renameInput.setSelectionRange === 'function') {
                   renameInput.setSelectionRange(nextCaret, nextCaret);
                 }
-                console.debug('Debug: tab rename space inserted', { tabId: tab.id, caret: nextCaret });
+                console.debug('Debug: tab rename space inserted', { tabId: renameOwner.id, caret: nextCaret });
               } else {
                 event.stopPropagation();
               }
@@ -608,10 +633,10 @@
 
         dom.tabsList.appendChild(btn);
 
-        if (tab.isRenaming && workspaceState.renameFocusId === tab.id) {
+        if (renameOwner && workspaceState.renameFocusId === renameOwner.id) {
           requestAnimationFrame(() => {
             const input = Array.from(dock?.querySelectorAll('.workspace-tab__rename') || [])
-              .find(node => node.dataset.renameTabId === tab.id);
+              .find(node => node.dataset.renameTabId === renameOwner.id);
             if (input) {
               input.focus();
               input.select();

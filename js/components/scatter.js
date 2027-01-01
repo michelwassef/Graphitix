@@ -12411,8 +12411,11 @@
     }
     const opts = options && typeof options === 'object' ? options : {};
     const fallbackThickness = Number.isFinite(Number(opts.fallbackThickness)) ? Number(opts.fallbackThickness) : getScatterAxisStrokeWidth();
+    const owner = opts.session || getActiveScatterSessionForState();
+    if(!owner){ return; }
     gridControls.registerGraphElement(target, {
       scopeId: 'scatter',
+      ownerTabId: owner.tabId,
       hostClass: 'font-toolbar-host--scatter-dual',
       getVisible: () => !!scatterShowGrid?.checked,
       onVisibleChange: value => {
@@ -12421,10 +12424,15 @@
         }
         scheduleScatterViewRefresh('grid-visible', { renderImpact: 'paint' });
       },
-      getStyle: () => getScatterGridStyle(fallbackThickness),
+      getStyle: () => sanitizeScatterGridStyle(owner.state.gridStyle, fallbackThickness),
       onStyleChange: style => {
-        setScatterGridStyle(style, fallbackThickness);
-        scheduleScatterViewRefresh('grid-style', { renderImpact: 'paint' });
+        const reason = 'grid-style';
+        const gridStyle = setScatterGridStyle(style, fallbackThickness, owner);
+        // A redraw may replay the tab payload; publish the edit before requesting it.
+        Shared.componentLifecycle.persistOwnedUserState('scatter', owner, {
+          reason, payloadPatch: { config: { gridStyle } }, replaceConfigFields: ['gridStyle']
+        });
+        scheduleScatterViewRefresh(reason, { tabId: owner.tabId, renderImpact: 'paint', userInitiated: false });
       },
       defaults: createDefaultScatterGridStyle(fallbackThickness)
     });
@@ -24006,7 +24014,7 @@
         clearScatter3dRotationRenderer(drawSession, { clearModel: true });
       }
 
-      registerScatterGridControlTarget(svg3, { fallbackThickness: axisStrokeWidthBase });
+      registerScatterGridControlTarget(svg3, { session: drawSession, fallbackThickness: axisStrokeWidthBase });
       legendProjection = typeof chartStyle.stagePlot3dViewport === 'function'
         ? chartStyle.stagePlot3dViewport({
             svgBox: scatterSvgBoxRef || scatterRefs?.svgBox,
@@ -28546,7 +28554,7 @@ async function drawScatter(drawOptions = {}){
         component: 'scatter',
         token
       });
-      registerScatterGridControlTarget(svg, { fallbackThickness: axisStrokeWidthBase });
+      registerScatterGridControlTarget(svg, { session: drawSession, fallbackThickness: axisStrokeWidthBase });
       ensureGraphViewport(svg, {
         padding: Math.max(fs, 16),
         debugLabel: 'scatter-graph',
@@ -33147,6 +33155,7 @@ async function drawScatter(drawOptions = {}){
     configureScatterChartPointKeyboard(plot, session?.tabId || meta.tabId || getScatterProjectionTabId());
     const svg = plot?.querySelector?.('#scatterSvg') || meta.svgs?.find?.(node => node?.id === 'scatterSvg') || null;
     if(!session || !plot || !svg){ return false; }
+    registerScatterGridControlTarget(svg, { session, fallbackThickness: session.state?.axisSettings?.strokeWidth });
     const axesReady = axisControls?.rehydrateAxisElements?.(svg, (axis, _element, metadata) =>
       buildScatterAxisControlConfig(axis, session, metadata)
     ) !== false;

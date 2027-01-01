@@ -1,4 +1,5 @@
 'use strict';
+const { clickWorkspaceTab } = require('../helpers/uiDriver');
 const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const { privateWitnessUnavailable } = require('../helpers/privateWitness');
@@ -34,7 +35,7 @@ for (const variable of ['GRAPHITIX_PRISM_LEGACY_MEAN_PZFX', 'GRAPHITIX_PRISM_LEG
         expect(owner.config.graphType).toBe('strip');
         expect(owner.config.individualSummary).toBe('mean-point');
         if(await target.evaluate(()=>Main.session.getActiveTab().id)!==owner.id){
-          await target.locator('.workspace-tab[data-tab-id="'+owner.id+'"]').click();
+          await clickWorkspaceTab(target, owner.id);
         }
         await waitForComponentOwnerReady(target,'box',{expectedTabId:owner.id,requireIdle:true,requirePublished:true,requireMountedRoot:true});
         await expect(target.locator('#boxGraphType')).toHaveValue('strip');

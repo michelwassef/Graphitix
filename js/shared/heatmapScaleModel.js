@@ -340,6 +340,7 @@
     }
     const ramp = compileLegacyRamp(palette, useAbsolute ? 'positive' : 'diverging');
     return {
+      domain: { domainMin: useAbsolute ? 0 : -1, domainMax: 1 },
       stops: ramp.stops,
       valueToRatio: useAbsolute
         ? value => Math.min(1, Math.max(0, value))
@@ -348,7 +349,17 @@
     };
   }
 
+  function normalizeCorrelationSettings(config = {}){
+    const view = (typeof config?.view === 'string' && config.view.trim()) || 'corr-columns';
+    return {
+      view,
+      method: normalizeHeatmapMetric(config?.method ?? config?.correlationMethod, 'pearson'),
+      useAbsolute: view.startsWith('corr') && !!(config?.useAbsolute ?? config?.absValues)
+    };
+  }
+
   Object.assign(namespace, {
+    normalizeCorrelationSettings,
     DEFAULT_HEATMAP_PALETTE,
     DEFAULT_HEATMAP_LEGEND_HEIGHT_MODE,
     normalizeHeatmapPalette,

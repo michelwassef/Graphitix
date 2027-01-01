@@ -6,6 +6,14 @@ const {waitForComponentOwnerReady}=require('../helpers/contractWaits');
 const {activateToolbarSection}=require('../helpers/uiDriver');
 const {buildWorkspaceArchive,openWorkspaceArchiveBuffer,parseWorkspaceArchive}=require('../helpers/archiveDriver');
 
+async function revealMinorTicks(page){
+  const button = page.getByRole('button', { name: 'Minor ticks', exact: true });
+  const toggle = page.getByRole('checkbox', { name: 'Toggle minor ticks' });
+  await expect(button.or(toggle).first()).toBeVisible();
+  if (!await toggle.isVisible()) await button.click();
+  await expect(toggle).toBeVisible();
+}
+
 async function assertMinorAppearance(page,component,axis){
   const label=page.locator('.axis-controls-panel__mini-field-label:visible');
   await expect(label).toHaveText('Count');
@@ -40,6 +48,7 @@ for(const type of ['box','scatter','line','hist','roc','survival']){
     },{type,axis,id});
     const open=async p=>{
       await p.locator('#'+component.pageId+':not([hidden]) [data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click();
+      await revealMinorTicks(p);
       const select=p.getByRole('combobox',{name:'Minor tick spacing'});
       await expect(select).toBeVisible();
       return select;
@@ -174,6 +183,7 @@ for(const type of ['line', 'scatter']) {
     const ready = p => waitForComponentOwnerReady(p, type, {requireMountedRoot: true, requirePublished: true, requireIdle: true, timeout: 30000});
     const open = async p => {
       await root(p).locator(`[data-axis-hit-target="1"][data-axis-key="${axis}"]`).first().click();
+      await revealMinorTicks(p);
       await expect(p.getByRole('spinbutton', {name: 'Minor tick length percent'})).toBeVisible();
     };
     const read = (p, id = null) => p.evaluate(({type, id}) => {
@@ -199,8 +209,12 @@ for(const type of ['line', 'scatter']) {
         && [Number(mark.getAttribute(perpendicular + '1')), Number(mark.getAttribute(perpendicular + '2'))].includes(center)
         && majorPositions.some(value => Math.abs(value - Number(mark.getAttribute(axis + '1'))) < 1e-6));
       if(!major.length) throw Error('Missing published major marks');
-      const majorLengths = major.map(mark => Math.abs(Number(mark.getAttribute(perpendicular + '2')) - Number(mark.getAttribute(perpendicular + '1'))));
-      return {axisWidth: Number(spine.getAttribute('stroke-width')), majorLengths, marks: marks.map(mark => ({
+      const majorMarks = major.map(mark => ({
+        length: Math.abs(Number(mark.getAttribute(perpendicular + '2')) - Number(mark.getAttribute(perpendicular + '1'))),
+        cap: getComputedStyle(mark).strokeLinecap,
+        width: parseFloat(getComputedStyle(mark).strokeWidth)
+      }));
+      return {axisWidth: Number(spine.getAttribute('stroke-width')), majorMarks, marks: marks.map(mark => ({
         length: Math.abs(Number(mark.getAttribute(perpendicular + '2')) - Number(mark.getAttribute(perpendicular + '1'))),
         width: Number(mark.getAttribute('stroke-width')), opacity: Number(mark.getAttribute('opacity')), cap: mark.getAttribute('stroke-linecap')
       }))};
@@ -232,6 +246,8 @@ for(const type of ['line', 'scatter']) {
     await major.fill('10');
     await major.press('Tab');
     await ready(page);
+    // Editing the major tick field moves focus outside the minor tick menu.
+    await revealMinorTicks(page);
     const percent = page.getByRole('spinbutton', {name: 'Minor tick length percent'});
     const stroke = page.getByRole('combobox', {name: 'Minor tick stroke'});
     await expect(percent).toHaveValue('');
@@ -273,7 +289,7 @@ for(const type of ['line', 'scatter']) {
       expect(mark.opacity).toBe(1);
       expect(mark.cap).toBe('butt');
     }
-    expect(painted.majorLengths.every(value => Math.abs(value - 10) < 1e-8)).toBe(true);
+    expect(painted.majorMarks.every(mark => Math.abs(mark.length - 10) < 1e-8)).toBe(true);
     const reference = page.getByRole('combobox', {name: 'Tick length reference'});
     await expect(reference).toHaveValue('');
     await reference.selectOption('edge');
@@ -282,7 +298,12 @@ for(const type of ['line', 'scatter']) {
     expect(edge.accepted).toEqual({...matched.accepted, ['tickLengthReference' + suffix]: 'edge'});
     expect(edge.live).toEqual(edge.accepted);
     const verifyEdge = frame => {
-      for(const value of frame.majorLengths) expect(value).toBeCloseTo(10 + frame.axisWidth / 2, 8);
+      // Square major caps extend past the SVG endpoint. Minor caps are flat.
+      for(const mark of frame.majorMarks) {
+        expect(mark.cap).toBe('square');
+        expect(mark.width).toBe(frame.axisWidth);
+        expect(mark.length + mark.width / 2).toBeCloseTo(10 + frame.axisWidth / 2, 8);
+      }
       for(const mark of frame.marks) {
         expect(mark.length).toBeCloseTo(5 + frame.axisWidth / 2, 8);
         expect(mark.width).toBe(frame.axisWidth);
@@ -292,7 +313,9 @@ for(const type of ['line', 'scatter']) {
     };
     const edgePaint = await capture(page);
     verifyEdge(edgePaint);
-    await root(page).locator('.axis-controls-panel__field--style .shared-border-style-chip:visible').click();
+    const styleChip = root(page).locator('.axis-controls-panel__field--style .shared-border-style-chip');
+    if(!await styleChip.isVisible()) await page.getByRole('button', {name: 'Size & style', exact: true}).click();
+    await styleChip.click();
     const thickness = page.getByRole('spinbutton', {name: 'Thickness', exact: true});
     const originalWidth = await thickness.inputValue();
     const widthEndpoint = () => page.evaluate(({type, id}) => {
@@ -416,6 +439,7 @@ for(const type of ['line', 'scatter']) {
       expect(await read(reopened)).toEqual(matched);
       expect(await capture(reopened)).toEqual(painted);
       // Explicitly clearing both settings restores the pre-extension policy.
+      await revealMinorTicks(reopened);
       const reopenedPercent = reopened.getByRole('spinbutton', {name: 'Minor tick length percent'});
       await reopenedPercent.fill('');
       await reopenedPercent.press('Tab');
@@ -443,7 +467,7 @@ for(const type of ['pca','pie']){
       await page.locator('#pieChartType').selectOption('stacked');
       await ready();
     }
-    const open=()=>page.locator('#'+component.pageId+':not([hidden]) [data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click();
+    const open=()=> page.locator('#'+component.pageId+':not([hidden]) [data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click().then(() => revealMinorTicks(page));
     await open();
     const read=id=>page.evaluate(({id,axis})=>{
       const tab=id?Main.session.workspaceState.tabs.find(tab=>tab.id===id):Main.session.getActiveTab();
@@ -508,6 +532,7 @@ for(const type of ['box','scatter','line','hist','roc','survival','pca','pie']){
     const ready=p=>waitForComponentOwnerReady(p,type,{requireMountedRoot:true,requirePublished:true,requireIdle:true,timeout:30000});
     const open=async p=>{
       await p.locator('#'+component.pageId+':not([hidden]) [data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click();
+      await revealMinorTicks(p);
       await expect(p.getByRole('combobox',{name:'Minor tick extent'})).toBeVisible();
     };
     const read=(p,id=null)=>p.evaluate(({type,axis,id})=>{
@@ -605,6 +630,7 @@ for(const type of ['box','scatter','line','hist','roc','survival','pca','pie']){
       await expect(reopened.getByRole('spinbutton',{name:'Minor ticks per interval'})).toHaveValue('');
       await expect(reopened.getByRole('combobox',{name:'Minor tick extent'})).toHaveValue('full');
       await reopened.setViewportSize({width:1024,height:850});
+      await revealMinorTicks(reopened);
       await expect(reopened.getByRole('combobox',{name:'Minor tick extent'})).toBeVisible();
       await reopened.screenshot({path:testInfo.outputPath('automatic-minors-narrow.png')});
     }finally{await context.close();}
@@ -642,6 +668,7 @@ for(const {type,axis} of [
     const origin=root.locator('.axis-controls-panel__field--tick-origin input');
     await set(interval,5*factor);
     await set(origin,0);
+    await revealMinorTicks(page);
     const toggle=page.getByRole('checkbox',{name:'Toggle minor ticks'});
     if(!(await toggle.isChecked())) await toggle.check();
     await set(page.getByRole('spinbutton',{name:'Minor ticks per interval'}),'');
@@ -690,6 +717,7 @@ for(const {type,axis} of [
     await page.screenshot({path:testInfo.outputPath('full-minor-lattice.png')});
     await set(interval,3*factor);
     await check([0,3,6,9,12],[]);
+    await revealMinorTicks(page);
     await expect(page.getByRole('spinbutton',{name:'Minor ticks per interval'})).toHaveValue('');
     expect(await page.evaluate(()=>Shared.undoManager.undo({tabId:Main.session.getActiveTab().id}))).toBe(true);
     await ready();
@@ -733,10 +761,11 @@ for (const {type,axis,factor,fractional=false} of [
     await activateToolbarSection(page,type,'Format');
     await set(root.locator('#' + type + axis.toUpperCase() + 'Min'),0);
     await set(root.locator('#' + type + axis.toUpperCase() + 'Max'),15 * factor);
-    const open = ()=>root.locator(`[data-axis-hit-target="1"][data-axis-key="${axis}"]`).first().click();
+    const open = ()=> root.locator(`[data-axis-hit-target="1"][data-axis-key="${axis}"]`).first().click().then(() => revealMinorTicks(page));
     await open();
     await set(root.locator('.axis-controls-panel__field--tick-interval input'),5 * factor);
     await set(root.locator('.axis-controls-panel__field--tick-origin input'),0);
+    await revealMinorTicks(page);
     const toggle = page.getByRole('checkbox',{name:'Toggle minor ticks'});
     if(!(await toggle.isChecked())) await toggle.check();
     await set(page.getByRole('spinbutton',{name:'Minor ticks per interval'}),'');
@@ -821,6 +850,7 @@ for (const {type,axis,factor,fractional=false} of [
     await open();
     await expect(page.getByRole('spinbutton',{name:'Minor ticks per interval'})).toHaveValue('');
     await page.setViewportSize({width:1024,height:850});
+    await revealMinorTicks(page);
     await expect(page.getByRole('combobox',{name:'Minor tick extent'})).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('geometry-density-narrow.png')});
     // A real archive with the previous density algorithm's missing marks.

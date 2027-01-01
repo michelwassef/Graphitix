@@ -424,6 +424,7 @@
     }
     const context = getContext();
     const controls = resolveControls(config);
+    panelEl.dataset.ribbonProvider = config.ribbonProvider || 'additional-line';
     if(panelTitleEl){
       panelTitleEl.textContent = controls.panelTitle;
     }
@@ -456,14 +457,19 @@
       scopeField.hidden = !controls.showScope || !hasScopeOptions;
     }
     if(thicknessField){
-      // Thickness is edited via the shared border-style chip section in the color picker.
-      thicknessField.hidden = true;
+      thicknessField.hidden = !controls.showThickness;
+    }
+    if(styleChipValueEl){
+      styleChipValueEl.hidden = controls.showThickness;
+    }
+    if(styleChipEl){
+      styleChipEl.setAttribute('aria-label', `${controls.colorLabel} color`);
     }
     if(colorField){
-      colorField.hidden = true;
+      colorField.hidden = !controls.showColor;
     }
     if(styleField){
-      styleField.hidden = !(controls.showColor || controls.showThickness);
+      styleField.hidden = !controls.showColor;
     }
     if(patternField){
       patternField.hidden = !controls.showPattern;
