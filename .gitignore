@@ -35,7 +35,6 @@ _site/
 # Native Prism files and local workspaces may contain private research data.
 # Keep them local; public fixtures must be synthetic or explicitly sanitized.
 *.[Pp][Rr][Ii][Ss][Mm]
-!__tests__/fixtures/prism/v1/panel-visibility/test-empty-sheet.prism
 *.[Pp][Zz][Ff][Xx]
 *.[Pp][Zz][Ff]
 *.[Pp][Zz][Tt]

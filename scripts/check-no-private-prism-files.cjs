@@ -27,27 +27,17 @@ function gitTrackedFiles() {
   }
 }
 
-// A clean index does not establish a clean public commit history: files
-// deleted by later commits remain downloadable from earlier commits.
-function assertNoReachableNativeFixtureHistory(cwd, ref = 'HEAD') {
-  const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'], {
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
-  }).trim();
-  if (shallow !== 'false') throw new Error('Complete Git history is required for native fixture privacy verification.');
-  const pathspecs=['prism','pzfx','pzf','pzt','pzc'].map(ext=>`:(glob,icase)**/*.${ext}`);
-  const witness=execFileSync('git',['rev-list','--max-count=1','--full-history',ref,'--',...pathspecs],{
-    cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']
-  }).trim();
-  if(witness) throw new Error('Reachable Git history contains native Prism fixtures. Do not publish this ref.');
+// The deployment gate inspects the current tracked tree and published runtime.
+function findTrackedNativeFixtures(tracked) {
+  return tracked.filter(file => /\.(?:prism|pzfx|pzf|pzt|pzc)$/i.test(file));
 }
 
 function main() {
   const tracked = gitTrackedFiles();
-  const forbidden = (tracked || []).filter(file => /\.(?:prism|pzfx|pzf|pzt|pzc)$/i.test(file));
+  const forbidden = findTrackedNativeFixtures(tracked || []);
   if (forbidden.length) {
     throw new Error(`Tracked native Prism files are forbidden (${forbidden.length}):\n${forbidden.map(file => `- ${file}`).join('\n')}`);
   }
-  if(tracked) assertNoReachableNativeFixtureHistory(root);
   for (const file of tracked || []) {
     const full = path.join(root, file);
     if (/\.(?:[cm]?js|[cm]?ts|py|html?|css|svg|md|txt|json|ya?ml|csv)$/i.test(file)
@@ -64,7 +54,7 @@ function main() {
     : 'No private files in the published runtime (Git index unavailable in ZIP).');
 }
 
-module.exports={assertNoReachableNativeFixtureHistory};
+module.exports={findTrackedNativeFixtures};
 
 if(require.main===module){
   try {

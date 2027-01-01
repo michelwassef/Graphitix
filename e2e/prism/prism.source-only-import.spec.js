@@ -15,7 +15,7 @@ const { buildWorkspaceArchive, openWorkspaceArchiveBuffer } = require('../helper
 const { installPrismCopyProbe, exportPrismCopy } = require('../helpers/prismCopyDriver');
 
 const fixtures = path.resolve(__dirname, '../../__tests__/fixtures/prism-binary/v10/matched-pzfx');
-const mixedPanelFixture = path.resolve(__dirname, '../../__tests__/fixtures/prism/v1/panel-visibility/test-empty-sheet.prism');
+const mixedPanelFixture = process.env.GRAPHITIX_PRISM_PANEL_VISIBILITY_FIXTURE || '';
 function unknownPlot(bytes) {
   const plot = parseOuter(bytes).records.find(record => record.type === 0x8028);
   expect(plot).toBeTruthy();
@@ -151,6 +151,8 @@ for (const extension of ['prism','pzfx']) {
 
 test('mixed Prism import keeps its ungraphed data sheet data-only through cold reopen', async ({ page, browser, baseURL }, testInfo) => {
   test.setTimeout(180_000);
+  test.skip(externalFixtureUnavailable('GRAPHITIX_PRISM_PANEL_VISIBILITY_FIXTURE', mixedPanelFixture),
+    '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-06-30 gate=external-fixture-provisioning] Requires an external native panel-visibility fixture.');
   const bytes = await fs.readFile(mixedPanelFixture);
   await open(page, bytes, 'test-empty-sheet.prism');
   const owners = await page.evaluate(() => Main.session.workspaceState.tabs
