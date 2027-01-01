@@ -731,7 +731,7 @@ function runLane(lane, options = {}) {
 }
 
 function parseArgs(argv) {
-  const options = { diagnosticRetry: false, json: false, reportFile: null, playwrightShard: null };
+  const options = { diagnosticRetry: false, json: false, reportFile: null };
   let lane = null;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
