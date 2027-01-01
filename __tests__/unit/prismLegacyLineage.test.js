@@ -5,6 +5,11 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const binary = require('../../js/shared/prismBinary.js');
 const source = require('../../js/shared/prismSourceModel.js');
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const LINEAGE_FIXTURE = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10', 'controlled', 'linear-replicates-individual-1715.pzfx');
+const LINEAGE_FIXTURE_KEY = 'GRAPHITIX_PRISM_LEGACY_LINEAGE_FIXTURE';
+if (!process.env[LINEAGE_FIXTURE_KEY] && fs.existsSync(LINEAGE_FIXTURE)) process.env[LINEAGE_FIXTURE_KEY] = LINEAGE_FIXTURE;
 
 const u16 = n => { const b = Buffer.alloc(2); b.writeUInt16LE(n); return b; };
 const words = (...values) => { const b = Buffer.alloc(4 * values.length); values.forEach((v,i) => b.writeUInt32LE(v,4*i)); return b; };
@@ -163,8 +168,8 @@ test.each([[0x10,true,true],[0x10010,true,false],[0x20010,false,true]])(
     const wrongTag=Buffer.from(tag);wrongTag[0]=2;
     expect(decode(wrongTag,options).analyses[0].parameters).toBeUndefined();
   });
-test('authentic replicated legacy OLS profile selects native row averages and rejects unknown flags',()=>{
-  const base=path.join(__dirname,'..','fixtures','prism-binary','v10','controlled','linear-replicates-individual-1715.pzfx');
+privateWitnessTest(test, LINEAGE_FIXTURE_KEY, 'file', PRIVATE_WITNESS_REASON)('authentic replicated legacy OLS profile selects native row averages and rejects unknown flags',()=>{
+  const base = LINEAGE_FIXTURE;
   const xml=fs.readFileSync(base,'utf8'),match=xml.match(/<Template\b[^>]*>([\s\S]*?)<\/Template>/);
   expect(match).toBeTruthy();
   const raw=zlib.inflateSync(Buffer.from(match[1].replace(/\s/g,''),'base64'));

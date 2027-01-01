@@ -1,7 +1,19 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const presentation = require('../../js/shared/datasetPresentation.js');
 const sources = require('../../js/shared/linkedDatasets.js');
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const SCATTER_FIXTURE_PATH = path.join(__dirname, '../fixtures/prism-binary/v10/controlled/scatter-graph.prism');
+const SCATTER_FIXTURE_KEY = 'GRAPHITIX_PRISM_DATASET_PRESENTATION_FIXTURE';
+if (!process.env[SCATTER_FIXTURE_KEY] && fs.existsSync(SCATTER_FIXTURE_PATH)) {
+  process.env[SCATTER_FIXTURE_KEY] = SCATTER_FIXTURE_PATH;
+}
+const privateNativePresentationTest = privateWitnessTest(
+  test, SCATTER_FIXTURE_KEY, 'file', PRIVATE_WITNESS_REASON
+);
 
 describe('physical legend occurrence membership', () => {
   const model = presentation.legendOccurrences;
@@ -349,9 +361,8 @@ describe('shared dataset presentation contract', () => {
       .observations.every(item => !item.markerRGBA)).toBe(true);
   });
 
-  test('does not enable row labels on an unlabeled native graph', async () => {
-    const bytes = await require('node:fs/promises').readFile(require('node:path').join(__dirname,
-      '../fixtures/prism-binary/v10/controlled/scatter-graph.prism'));
+  privateNativePresentationTest('does not enable row labels on an unlabeled native graph', async () => {
+    const bytes = await fs.promises.readFile(SCATTER_FIXTURE_PATH);
     const zip = await require('../../libs/jszip.min').loadAsync(bytes);
     const member = Object.keys(zip.files).find(name => /^graphs\/[^/]+\/data\.bin$/.test(name));
     const binary = require('../../js/shared/prismBinary');

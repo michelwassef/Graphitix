@@ -18,6 +18,8 @@ describe('Shared.plot3d helper', () => {
 
   function createPointerEvent(type, props){
     const event = new window.Event(type, { bubbles: true, cancelable: true });
+    event.button = 0;
+    event.isPrimary = true;
     if(props){
       Object.keys(props).forEach((key) => {
         event[key] = props[key];

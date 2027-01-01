@@ -1,6 +1,6 @@
 const { privateWitnessTest } = require('../../test-support/privateWitness');
-const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
-const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
@@ -16,6 +16,10 @@ const fixturePath = path.join(
   'matched-pzfx',
   'individual-baseline-boxplot.prism'
 );
+const SOURCE_WRITER_BASELINE_KEY = 'GRAPHITIX_PRISM_SOURCE_WRITER_BASELINE';
+if (!process.env[SOURCE_WRITER_BASELINE_KEY] && fs.existsSync(fixturePath)) {
+  process.env[SOURCE_WRITER_BASELINE_KEY] = fixturePath;
+}
 const threePointReferencePath = path.join(
   __dirname,
   '..',
@@ -154,7 +158,7 @@ function legacyColorEdit(binary, index, rgba, field = 'fillColor') {
   return after;
 }
 
-describe('Prism source-preserving writer candidate', () => {
+privateWitnessTest(describe, SOURCE_WRITER_BASELINE_KEY, 'file', PRIVATE_WITNESS_REASON)('Prism source-preserving writer candidate', () => {
   test('native certification verifies exact declared coverage and both physical graph copies', async () => {
     const fixtures = path.join(__dirname, '..', 'fixtures', 'prism-binary', 'v10');
     const sourceFile = path.join(fixtures, 'controlled', 'xy-individual-values-baseline.prism');

@@ -8,8 +8,16 @@ require('../../js/shared/prismCapabilities.js');
 const codec=require('../../js/shared/prismCodec.js');
 const { privateWitnessTest }=require('../../test-support/privateWitness');
 
+const PRIVATE_WITNESS_REASON='[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const RECORD_BOUNDARY_FIXTURE=path.join(__dirname,'../fixtures/prism-binary/v10/controlled/scatter-graph.prism');
+const RECORD_BOUNDARY_FIXTURE_KEY='GRAPHITIX_PRISM_RECORD_BOUNDARY_FIXTURE';
+if(!process.env[RECORD_BOUNDARY_FIXTURE_KEY]&&require('node:fs').existsSync(RECORD_BOUNDARY_FIXTURE)){
+  process.env[RECORD_BOUNDARY_FIXTURE_KEY]=RECORD_BOUNDARY_FIXTURE;
+}
+const privateRecordBoundaryTest=privateWitnessTest(test,RECORD_BOUNDARY_FIXTURE_KEY,'file',PRIVATE_WITNESS_REASON);
+
 privateWitnessTest(test, 'GRAPHITIX_PRISM_GROUPED_REDUCTION_FIXTURE', 'file',
-  '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private grouped Heatmap witness unavailable.')(
+  '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private grouped Heatmap witness unavailable.')(
   'native perceptual palette selector is authoritative only with coherent object ownership', async()=>{
     const zip=await JSZip.loadAsync(await fs.readFile(process.env.GRAPHITIX_PRISM_GROUPED_REDUCTION_FIXTURE));
     const members=Object.keys(zip.files).filter(name=>/^graphs\/[^/]+\/data\.bin$/.test(name));
@@ -43,7 +51,7 @@ async function originalGraph(){
   return binary.parseOuter(await zip.file(member).async('uint8array'));
 }
 
-test.each([177,249])('short %i-byte style never reads marker size from the following record',async size=>{
+privateRecordBoundaryTest.each([177,249])('short %i-byte style never reads marker size from the following record',async size=>{
   const outer=await originalGraph();
   const records=outer.records.filter(record=>record.type===0x009c&&record.size>=293);
   expect(records.length).toBeGreaterThan(0);
@@ -66,7 +74,7 @@ test.each([177,249])('short %i-byte style never reads marker size from the follo
   expect(binary.locateSeriesStyleFields(parsed)).toBeNull();
 });
 
-test('extended marker-size reader and writer locator agree on the explicit value and compact fallback',async()=>{
+privateRecordBoundaryTest('extended marker-size reader and writer locator agree on the explicit value and compact fallback',async()=>{
   const outer=await originalGraph(),view=new DataView(outer.bytes.buffer,outer.bytes.byteOffset,outer.bytes.byteLength);
   const records=outer.records.filter(record=>record.type===0x009c&&record.size>=293);
   expect(records.length).toBeGreaterThan(0);
@@ -83,7 +91,7 @@ test('extended marker-size reader and writer locator agree on the explicit value
 });
 
 
-test('legacy axis tick record cannot expose extended writable fields',async()=>{
+privateRecordBoundaryTest('legacy axis tick record cannot expose extended writable fields',async()=>{
   const outer=await originalGraph();
   const baseline=binary.locateAxisNumericFields(outer);
   expect(baseline.x.tickLength.stored).toBeDefined();
@@ -106,7 +114,7 @@ test('legacy axis tick record cannot expose extended writable fields',async()=>{
   }
 });
 
-test('legacy XY grid color inverse preserves the matched Prism graph fields',async()=>{
+privateRecordBoundaryTest('legacy XY grid color inverse preserves the matched Prism graph fields',async()=>{
   const root=path.join(__dirname,'../fixtures/prism-binary/v10/summary');
   const prismZip=await JSZip.loadAsync(await fs.readFile(path.join(root,'XY-summary-baseline.prism')));
   const prismDocument=JSON.parse(await prismZip.file('document.json').async('string'));

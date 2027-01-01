@@ -249,7 +249,7 @@ function buildFileManifest({ jestPaths = [], e2ePaths = [], rootDir = DEFAULT_RO
   const entries = [
     ...jestPaths.map(file => classifyTestFile(file, 'jest', rootDir)),
     ...e2ePaths.map(file => classifyTestFile(file, 'playwright', rootDir))
-  ].sort((left, right) => left.file.localeCompare(right.file));
+  ].sort((left, right) => left.file < right.file ? -1 : left.file > right.file ? 1 : 0);
   const ids = new Set();
   for (const entry of entries) {
     if (ids.has(entry.id)) {

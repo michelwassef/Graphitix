@@ -5,10 +5,10 @@
   "previewSource": "Graphitix owner-scoped SVG projection",
   "width": 320,
   "height": 220,
-  "sourceFingerprint": "f7b45d482204d1b29b6a56b952d57f45ff43ee22bb8e3d27d656aecf32109ced",
+  "sourceFingerprint": "06228b2814f8556ea0ef450355034fb648f08365b1c3593cca108b331056f68c",
   "registry": {
     "file": "thumbnails.js",
-    "sha256": "2057c80efb447e099069f570cbb4ea01b9bc8bffb4b1e25c7dfdb3ddeb9eb056",
+    "sha256": "cf5a7c4a33291787939a82645b8f97d43866659cc8dc58f26da951f99ce6f5af",
     "inline": true
   },
   "examples": [
@@ -20,13 +20,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 295.710446,
-      "sourceHeight": 333,
+      "sourceWidth": 302.909724,
+      "sourceHeight": 337,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 295.710446,
-        "height": 333
+        "width": 302.909724,
+        "height": 337
       },
       "sourcePreserveAspectRatio": "none",
       "exportProjection": "svg",
@@ -47,10 +47,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.600600600601,
+      "visualScale": 0.593471810089,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "1308bac9c6d099150b20d5f98e7b0e2732b8f320495bf6a4ae18d682c0edc9f9",
-      "sha256": "8504f9b6441ef1242f8430f2702726a20c78ed7b05f8d117d2238d5df94a2e1d"
+      "sourceFingerprint": "aee0f655c90e40301b46a3d3870c9486cdccd602591e0de1b583966933bfc011",
+      "sha256": "f6f35ecfcc9984ba32c714bec799a24a6b24ea2ec9560f918e195388b9ad1542"
     },
     {
       "type": "scatter",
@@ -60,13 +60,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 303,
-      "sourceHeight": 294.771236,
+      "sourceWidth": 307.583326,
+      "sourceHeight": 295.771236,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 303,
-        "height": 294.771236
+        "width": 307.583326,
+        "height": 295.771236
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -87,10 +87,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.678492252887,
+      "visualScale": 0.676198276427,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "6b94065b01ff13e3cc0ea47c2ee2790648b175b097ba341dc7e5be3860bd2cad",
-      "sha256": "52f4a2153e51bc72e0888d179d72a517109a6fdff6760f65b2b639bdcba322a5"
+      "sourceFingerprint": "40d2e8efbbacdb8380adffebfa486b18e4b0009e50f202697bd60698b4c75953",
+      "sha256": "98f60493a0e286a1193904f75343bdf4d0f35e25688185ef0c472380daf2a490"
     },
     {
       "type": "line",
@@ -100,13 +100,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 309,
-      "sourceHeight": 303.77,
+      "sourceWidth": 314.265158,
+      "sourceHeight": 305.77,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 309,
-        "height": 303.77
+        "width": 314.265158,
+        "height": 305.77
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -127,10 +127,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.658392863021,
+      "visualScale": 0.654086404814,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "0ec20653c5b5ba696e8ff752c438d9fc52715d9fdedd1274d63ee5ee7a3c70df",
-      "sha256": "0d1d4660f186807259e572d6eb257a96f3962c4575abd4c1aea99589ac76734d"
+      "sourceFingerprint": "d0b4f4a00be00670f2216afe84a1ee4c492f1dc0308c92047331c289c06e356b",
+      "sha256": "cd1ef8429500807e858fdc23e70a0d0fad72944f036b48128fbd76d0cfc2bd15"
     },
     {
       "type": "hist",
@@ -140,13 +140,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 306,
-      "sourceHeight": 300.771236,
+      "sourceWidth": 310.042969,
+      "sourceHeight": 302.771236,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 306,
-        "height": 300.771236
+        "width": 310.042969,
+        "height": 302.771236
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -167,10 +167,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.664957203554,
+      "visualScale": 0.660564730792,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "b6568bc0ae63fa1aa2d2971f3a4eb96795999331f90294cb4aac7539578219a9",
-      "sha256": "f9c030284719f1211d809ccf7f52ba6f487d9ec0c3e39fca5d950a21c21012ab"
+      "sourceFingerprint": "4bbb96a32fbbbbedcad950251d1eee49b5db17b850403d9b4a7dea6823cb0e2d",
+      "sha256": "7fd650e3966e5b1cc103351a459fc61a8bac93afe3b5e44acb5440c3fd2474e6"
     },
     {
       "type": "heatmap",
@@ -180,13 +180,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 4659.866973150104,
-      "sourceHeight": 4684.60377582177,
+      "sourceWidth": 4677.507855675651,
+      "sourceHeight": 4708.467678091945,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
         "width": 270,
-        "height": 310.314042
+        "height": 310.76123
       },
       "sourcePreserveAspectRatio": "xMinYMid meet",
       "exportProjection": "svg",
@@ -205,10 +205,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.042693045041,
+      "visualScale": 0.042476664103,
       "nonScalingStrokeCount": 10,
-      "sourceFingerprint": "b0dbb886494d46ea848e8ad966b7c64b04b4b42b6e7f2543c19f359f243b1290",
-      "sha256": "fac6b950474b39ae64eb3554d52a58c48966cb717a4039595a697a551fbd8d1f"
+      "sourceFingerprint": "a86670d2369432209ddb7a3dd152a091ea29d715fc665dbea03b019fda0a2121",
+      "sha256": "8c93438070f89cec40eb55cb033f1313a4edf6c7b749824b00680ef6cbcfa4dc"
     },
     {
       "type": "pca",
@@ -218,13 +218,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 300,
-      "sourceHeight": 292.771237,
+      "sourceWidth": 304.008621,
+      "sourceHeight": 293.771237,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 300,
-        "height": 292.771237
+        "width": 304.008621,
+        "height": 293.771237
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -245,10 +245,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.683127215806,
+      "visualScale": 0.680801844464,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "faa7fb15529dcf76536c93e5a0898d2e6bc17a60e9f4936aab993751177147ef",
-      "sha256": "cba6e1005ce6dccde27757c14efb023c7d9a6782b0c651b01c980861349af5c2"
+      "sourceFingerprint": "239b16c08a3e814dead980643ec7dbd42b8f836305a82d006999c6b611c83901",
+      "sha256": "7a89a699088e35afb4e367e1ab2d4eb19f1867b0d4bfff952dc99bc23c54ed2e"
     },
     {
       "type": "pie",
@@ -258,12 +258,12 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 274.5,
+      "sourceWidth": 280.734567,
       "sourceHeight": 284,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 274.5,
+        "width": 280.734567,
         "height": 284
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
@@ -287,8 +287,8 @@
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
       "visualScale": 0.704225352113,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "d9a9734bd96bf9080edb75e24769d9397b36d3cb943399e6635cece3c4ca2fbf",
-      "sha256": "2f0cd44cc297b653588c44cd8e95db9cd7bee3fc455bd92f434b0e9e608e83ce"
+      "sourceFingerprint": "6dfc44529026ba463457e1e0f1c0e3db3a15fc5d6fb6a48d6e7f46d2ecf2e6e1",
+      "sha256": "5b59ae1af4e20d305ce7f78f93420f9a74832f2a3448c3487be4ec90384bf8e1"
     },
     {
       "type": "roc",
@@ -298,13 +298,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 301,
-      "sourceHeight": 297.771236,
+      "sourceWidth": 305.352604,
+      "sourceHeight": 299.771236,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 301,
-        "height": 297.771236
+        "width": 305.352604,
+        "height": 299.771236
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -325,10 +325,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.671656546437,
+      "visualScale": 0.667175419059,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "d5a3537f7e3b8454b9a69af702216595824a0e5e2c308369a8328bc512efbe38",
-      "sha256": "957dcdd146bfcb0e6729ca8bf865edf92d42c6b11110d36343bd3febbaf0df91"
+      "sourceFingerprint": "c79ca5571544c3602b6e37b6c54296aa4c81c92d59375a9e355c6d40ba204c4c",
+      "sha256": "8b64aa8fc4e3ee028dfb5195040fc238b214998f4bc816864007f1786e2c5a90"
     },
     {
       "type": "survival",
@@ -338,13 +338,13 @@
       "source": "Graphitix owner-scoped SVG projection",
       "captureMode": "canonical-export",
       "sourceFormat": "svg",
-      "sourceWidth": 311,
-      "sourceHeight": 300.771236,
+      "sourceWidth": 316.477458,
+      "sourceHeight": 302.771236,
       "sourceViewBox": {
         "x": 0,
         "y": 0,
-        "width": 311,
-        "height": 300.771236
+        "width": 316.477458,
+        "height": 302.771236
       },
       "sourcePreserveAspectRatio": "xMidYMid meet",
       "exportProjection": "svg",
@@ -365,10 +365,10 @@
         "verified": true
       },
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
-      "visualScale": 0.664957203554,
+      "visualScale": 0.660564730792,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "c893129f8c05facd64695f8b389deaddcdb2fc8581e5c082069b3cfbdf227354",
-      "sha256": "a3c0d37e48707536a52d5f26d6d6b4c92982a03111553e60caeb51416bacf02c"
+      "sourceFingerprint": "4f5e55a3e18434af602b8f11b8c6622c233065580550df180b743938d47b3efb",
+      "sha256": "044eb666091cefebee649b60e719831d1f5b14ea8b1567e88e518bd80425b461"
     },
     {
       "type": "venn",
@@ -405,8 +405,8 @@
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
       "visualScale": 0.704225352113,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "12b66cb9c58607fc84f2305b62d90cbb9b0ab290127b3ee865862a285f7081e8",
-      "sha256": "997c4bd2ddaf21ef872b4665224d299361f38afa697a3dd66fd1a8110d99aac3"
+      "sourceFingerprint": "99cb460646e1db309f0228b5e64773d8e687e99dd87e291911585cd74dd5bbd2",
+      "sha256": "050bb7460b05979a4b4e47356d4b8b2836744a217067805c64ca7fd360ff5ffa"
     },
     {
       "type": "surface",
@@ -445,8 +445,8 @@
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
       "visualScale": 0.704225352113,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "a3c4c8a4fa7f06b60392944ef302292ddb2bd7f16bbc41df622da3ecef3b03a2",
-      "sha256": "6571bd4f1376776fa5e0eed9f0315604c2615e8f562d76fe0bdf6cc8224a2c22"
+      "sourceFingerprint": "bbfa667da5d4cc02afed707181ab3fdf03c3ece6149d3931ad3d9d1caaaf7f88",
+      "sha256": "931bc6ee14a1b2f69dc5f2367c21cf16a08ded69848df68dc4cf0ef5b843d8bd"
     }
   ]
 }

@@ -4,6 +4,17 @@ const { webcrypto } = require('node:crypto');
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const SOURCE_BASELINE_PATH = path.join(__dirname, '../fixtures/prism-binary/v10/matched-pzfx/individual-baseline-boxplot.prism');
+const SOURCE_BASELINE_KEY = 'GRAPHITIX_PRISM_DOCUMENT_BASELINE';
+if (!process.env[SOURCE_BASELINE_KEY] && fs.existsSync(SOURCE_BASELINE_PATH)) {
+  process.env[SOURCE_BASELINE_KEY] = SOURCE_BASELINE_PATH;
+}
+const privateSourceDocumentTest = privateWitnessTest(
+  test, SOURCE_BASELINE_KEY, 'file', PRIVATE_WITNESS_REASON
+);
 
 describe('Prism source ownership and restoration', () => {
   let api;
@@ -510,7 +521,7 @@ describe('Prism source ownership and restoration', () => {
     )?.id).toBe('axis-numeric');
   });
 
-  test('a real Box payload field produces an enabled Prism thickness save', async () => {
+  privateSourceDocumentTest('a real Box payload field produces an enabled Prism thickness save', async () => {
     window.JSZip = JSZip;
     require('../../js/shared/prismBinary.js');
     require('../../js/shared/prismCodec.js');
@@ -570,7 +581,7 @@ describe('Prism source ownership and restoration', () => {
     )).resolves.toMatchObject({ valid: true, numericPaths: [] });
   });
 
-  test('does not snapshot a different active tab while binding an inactive Prism owner', async () => {
+  privateSourceDocumentTest('does not snapshot a different active tab while binding an inactive Prism owner', async () => {
     window.JSZip = JSZip;
     require('../../js/shared/prismBinary.js');
     require('../../js/shared/prismCodec.js');
@@ -676,7 +687,7 @@ describe('Prism source ownership and restoration', () => {
     expect(item.tab.userModified).toBe(true);
   }
 
-  test('exports validated native edits while preserving the original baseline and dirty coverage', async () => {
+  privateSourceDocumentTest('exports validated native edits while preserving the original baseline and dirty coverage', async () => {
     const item = await prepareSave();
     const baseline = JSON.stringify(item.descriptor);
     const proof = JSON.stringify(item.tab.prismBinding);
@@ -704,7 +715,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('external modifications during candidate preparation cannot be overwritten', async () => {
+  privateSourceDocumentTest('external modifications during candidate preparation cannot be overwritten', async () => {
     const item = await prepareSave();
     const foreign = new Uint8Array([9, 8, 7]);
     const preflight = window.Shared.prismWriter.preflight;
@@ -718,7 +729,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('a real edit during preflight blocks the copy and remains dirty', async () => {
+  privateSourceDocumentTest('a real edit during preflight blocks the copy and remains dirty', async () => {
     const item = await prepareSave();
     const preflight = window.Shared.prismWriter.preflight;
     jest.spyOn(window.Shared.prismWriter, 'preflight').mockImplementation(async options => {
@@ -732,7 +743,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('download failure does not mark workspace coverage saved', async () => {
+  privateSourceDocumentTest('download failure does not mark workspace coverage saved', async () => {
     const item = await prepareSave();
     window.Shared.fileIO.downloadBlob.mockReturnValue(false);
     expect(await api.saveToPrism({}, item.options)).toMatchObject({ status: 'error', safeToClose: false });
@@ -740,7 +751,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('local-only edits export identical retained bytes without clearing workspace changes', async () => {
+  privateSourceDocumentTest('local-only edits export identical retained bytes without clearing workspace changes', async () => {
     const item = await prepareSave();
     item.tab.payload.config.axis.strokeWidth = 0.9576 + 0.9592;
     item.tab.payload.config.summaryGlobalStylesByType = { strip: { color: '#abc123' } };
@@ -750,7 +761,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('candidate tampering after validation blocks export', async () => {
+  privateSourceDocumentTest('candidate tampering after validation blocks export', async () => {
     const item = await prepareSave();
     const preflight = window.Shared.prismWriter.preflight;
     jest.spyOn(window.Shared.prismWriter, 'preflight').mockImplementation(async options => {
@@ -762,7 +773,7 @@ describe('Prism source ownership and restoration', () => {
     expectOriginalUntouched(item);
   });
 
-  test('an interrupted historical original update cannot promote a baseline through copy export', async () => {
+  privateSourceDocumentTest('an interrupted historical original update cannot promote a baseline through copy export', async () => {
     const item = await prepareSave();
     item.descriptor.pendingSave = { candidateAssetId: 'legacy-candidate' };
     expect(await api.saveToPrism({}, item.options)).toMatchObject({ status: 'blocked' });

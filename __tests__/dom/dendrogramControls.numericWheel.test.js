@@ -102,7 +102,7 @@ describe('dendrogramControls numeric wheel editing', () => {
     });
 
     line.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    const select = host.querySelector('.dendrogram-controls-panel select');
+    const select = host.querySelector('.dendrogram-controls-panel__field select');
     const input = host.querySelector('.dendrogram-controls-panel input[type="number"]');
     expect(select.value).toBe('auto');
     expect(input.disabled).toBe(false);

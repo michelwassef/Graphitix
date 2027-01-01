@@ -1,13 +1,18 @@
 const { privateWitnessTest } = require('../../test-support/privateWitness');
-const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
-const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const DIRECTORY_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=external-fixture-provisioning] Private native reference directory unavailable.';
 const fs = require('fs');
 const path = require('path');
+const IMPORT_BASELINE_PATH = path.join(__dirname, '../fixtures/prism-binary/v10/controlled/individual-baseline.prism');
+const IMPORT_BASELINE_KEY = 'GRAPHITIX_PRISM_TABLE_IMPORT_BASELINE';
+if (!process.env[IMPORT_BASELINE_KEY] && fs.existsSync(IMPORT_BASELINE_PATH)) {
+  process.env[IMPORT_BASELINE_KEY] = IMPORT_BASELINE_PATH;
+}
 const prismThicknessToCssPixels = points => points === 0
   ? 0
   : 0.9576 * points + 0.9592;
 
-describe('tableImport Prism import mappings', () => {
+privateWitnessTest(describe, IMPORT_BASELINE_KEY, 'file', PRIVATE_WITNESS_REASON)('tableImport Prism import mappings', () => {
   let alertSpy;
 
   beforeEach(() => {

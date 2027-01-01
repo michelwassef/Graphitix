@@ -256,7 +256,7 @@ function collectSkipDeclarations(filePaths, rootDir = ROOT_DIR) {
           line: node.loc.start.line, text, reasonText,
           registration: node.callee.name,
           fixtureKind: kind,
-          validRegistration: node.arguments[0]?.name === 'test'
+          validRegistration: ['test', 'describe'].includes(node.arguments[0]?.name)
             && (native ? node.arguments.length === 4 && isWitnessKeyArgument(node.arguments[1])
               && ['file', 'directory'].includes(kind) : node.arguments.length === 2),
           skipPolicy: parseSkipPolicy(reasonText)

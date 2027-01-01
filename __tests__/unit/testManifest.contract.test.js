@@ -270,12 +270,12 @@ describe('generated test manifest', () => {
 
   test('sorts discovery output so generated inventory is reproducible', () => {
     const entries = buildFileManifest({
-      jestPaths: ['__tests__/z.test.js', '__tests__/a.test.js'],
+      jestPaths: ['__tests__/z.test.js', '__tests__/a.test.js', '__tests__/A.test.js'],
       e2ePaths: ['e2e/z.spec.js', 'e2e/a.spec.js']
     });
 
     expect(entries.map(entry => entry.file)).toEqual([
-      '__tests__/a.test.js', '__tests__/z.test.js', 'e2e/a.spec.js', 'e2e/z.spec.js'
+      '__tests__/A.test.js', '__tests__/a.test.js', '__tests__/z.test.js', 'e2e/a.spec.js', 'e2e/z.spec.js'
     ]);
   });
 

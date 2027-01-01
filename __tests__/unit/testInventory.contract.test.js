@@ -177,15 +177,16 @@ describe('test inventory static contract', () => {
         'const alias = test["skip"];',
         'test.skip("direct", () => {});',
         'privateWitnessTest(test, "GRAPHITIX_TEST_PRIVATE", "file", "[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.")("native", () => {});',
+        'privateWitnessTest(describe, "GRAPHITIX_TEST_PRIVATE_SUITE", "file", "[skip-policy issue=GTX-053 owner=test-infrastructure expires=2026-12-31 gate=private-native-fixture-provisioning] Private native file unavailable.")("native suite", () => {});',
         '// test.skip("comment");',
         'const literal = "test.skip()";',
         'expect(privateWitnessTest(fakeTest, key, "file", reason)).toBe(fakeTest);'
       ].join('\n'));
       const matches = collectSkipDeclarations([filename], directory).files[0].matches;
       expect(matches.map(match => match.registration)).toEqual([
-        'unreviewed-reference', 'unreviewed-reference', 'direct', 'privateWitnessTest'
+        'unreviewed-reference', 'unreviewed-reference', 'direct', 'privateWitnessTest', 'privateWitnessTest'
       ]);
-      expect(matches.map(match => isGovernedJestSkip(match, filename))).toEqual([false,false,false,true]);
+      expect(matches.map(match => isGovernedJestSkip(match, filename))).toEqual([false,false,false,true,true]);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

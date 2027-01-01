@@ -42,8 +42,8 @@ function externalFixtureUnavailable(key, candidatePath) {
   return false;
 }
 
-// Jest selects the test registration function at discovery, whereas Playwright
-// declares the skip at runtime. Both use the same path/strict-mode admission.
+// Jest selects the test or suite registration function at discovery, whereas
+// Playwright declares the skip at runtime. Both share path/strict-mode admission.
 function privateWitnessTest(testCase, key, kind, reason) {
   const policy = parseSkipPolicy(reason);
   const gate = kind === 'file' ? 'private-native-fixture-provisioning'

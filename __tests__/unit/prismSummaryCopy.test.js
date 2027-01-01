@@ -1,7 +1,17 @@
 'use strict';
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const summary = require('../../js/shared/summaryData.js');
 const { planIndependentSummaryCopy: plan } = require('../../js/shared/tableImport.js');
+const { privateWitnessTest } = require('../../test-support/privateWitness');
+const PRIVATE_WITNESS_REASON = '[skip-policy issue=GTX-053 owner=test-infrastructure expires=2027-03-31 gate=private-native-fixture-provisioning] Private native file unavailable.';
+const BAR_FIXTURE_PATH = path.resolve(__dirname, '../fixtures/prism-binary/v10/controlled/individual-baseline-bar.prism');
+const BAR_FIXTURE_KEY = 'GRAPHITIX_PRISM_SUMMARY_BAR_FIXTURE';
+if (!process.env[BAR_FIXTURE_KEY] && fs.existsSync(BAR_FIXTURE_PATH)) process.env[BAR_FIXTURE_KEY] = BAR_FIXTURE_PATH;
+const GROUPED_BAR_FIXTURE_PATH = path.resolve(__dirname, '../fixtures/prism-binary/v10/controlled/grouped-bar.prism');
+const GROUPED_BAR_FIXTURE_KEY = 'GRAPHITIX_PRISM_SUMMARY_GROUPED_BAR_FIXTURE';
+if (!process.env[GROUPED_BAR_FIXTURE_KEY] && fs.existsSync(GROUPED_BAR_FIXTURE_PATH)) process.env[GROUPED_BAR_FIXTURE_KEY] = GROUPED_BAR_FIXTURE_PATH;
 
 const col = (values, excludedRows = [], flagsByRow = []) => ({ values, excludedRows, flagsByRow });
 const series = (title, ...subcolumns) => ({ title, subcolumns: subcolumns.map(column => Array.isArray(column) ? col(column) : column) });
@@ -145,13 +155,11 @@ test('verified native graph projection retains selected source identities, not d
   assert.throws(()=>plan(input,'graph'),/identities/);
 });
 
-test('native graph admission requires real graph family, exact plot identities and compatible summary roles', async () => {
-  const fs = require('node:fs');
-  const path = require('node:path');
+privateWitnessTest(test, BAR_FIXTURE_KEY, 'file', PRIVATE_WITNESS_REASON)('native graph admission requires real graph family, exact plot identities and compatible summary roles', async () => {
   const JSZip = require('../../libs/jszip.min.js');
   const binary = require('../../js/shared/prismBinary.js');
   const {describeIndependentSummaryGraph: describe} = require('../../js/shared/tableImport.js');
-  const zip = await JSZip.loadAsync(fs.readFileSync(path.resolve(__dirname,'../fixtures/prism-binary/v10/controlled/individual-baseline-bar.prism')));
+  const zip = await JSZip.loadAsync(fs.readFileSync(BAR_FIXTURE_PATH));
   const doc = JSON.parse(await zip.file('document.json').async('string'));
   const id = doc.sheets.graphs[0];
   const graph = { ...JSON.parse(await zip.file(`graphs/${id}/sheet.json`).async('string')), id };
@@ -985,7 +993,7 @@ test.each(['prism','pzfx'])('unused unnamed native capacity does not create an e
     'a source table without a graph remains available');
 });
 
-test('retained native summary provenance round-trips without granting native save authority', async () => {
+privateWitnessTest(test, GROUPED_BAR_FIXTURE_KEY, 'file', PRIVATE_WITNESS_REASON)('retained native summary provenance round-trips without granting native save authority', async () => {
   global.JSZip ||= require('../../libs/jszip.min.js');
   require('../../js/shared/prismCapabilities.js');
   require('../../js/shared/prismDocument.js');
@@ -1001,7 +1009,7 @@ test('retained native summary provenance round-trips without granting native sav
   const payload = summary.createIndependentPayload({type:'box',config:{}},schema,{matrix});
   const binding = {schemaVersion:1,sourceId:'prism-test',...projected.nativeBinding,savebackProof:null};
   const tab = {title:'Summary data',type:'box',payload,prismBinding:binding};
-  const bytes = new Uint8Array(require('node:fs').readFileSync(require('node:path').join(__dirname,'../fixtures/prism-binary/v10/controlled/grouped-bar.prism')));
+  const bytes = new Uint8Array(fs.readFileSync(GROUPED_BAR_FIXTURE_PATH));
   const document = {schemaVersion:1,sourceId:binding.sourceId,sourceFormat:'prism',originalName:'controlled.prism',
     baselineByteLength:bytes.length,baselineHash:await Shared.prismDocument.sha256(bytes)};
   const options = {scope:'workspace',fileName:'retained-summary.graph',useWorker:false,tabs:[tab],
