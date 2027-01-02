@@ -10,7 +10,7 @@ describe('session.assignTabPayload: assignment guards', () => {
 
   const createTabWithPayload = () => createPayloadTabForSession(session);
 
-  test.each(['box', 'scatter'])('%s keeps pending results through visibility changes and rejects them after an input edit', async type => {
+  test.each(['box', 'scatter', 'survival'])('%s keeps pending results through visibility changes and rejects them after an input edit', async type => {
     require('../../js/shared/undo.js');
     require('../../js/shared/componentLifecycle.js');
     const tab = session.createTab({
@@ -44,7 +44,14 @@ describe('session.assignTabPayload: assignment guards', () => {
     expect(lifecycle.isCurrentOwnerDrawPublication(draw, tab)).toBe(true);
     session.markTabCoverageSaved([coverage], sessionRevision);
     expect(session.isTabUserModified(tab)).toBe(true);
-    expect(session.publishDerivedTabPayload(pending, { 'config.stats.lastRunVersion': 1 })).toBe(true);
+    const results = version => type === 'survival'
+      ? { stats: null, 'config.statsPanels': { summary: { version } } }
+      : { 'config.stats.lastRunVersion': version };
+    if (type === 'survival') {
+      expect(session.publishDerivedTabPayload(pending, { stats: null })).toBe(false);
+      expect(tab.payload).toBe(payload);
+    }
+    expect(session.publishDerivedTabPayload(pending, results(1))).toBe(true);
 
     peer.uiState = { toolbarActiveSection: 'format' };
     session.copyPanelVisibility(tab, peer);
@@ -60,7 +67,7 @@ describe('session.assignTabPayload: assignment guards', () => {
       origin: 'user', reason: 'edit-source'
     })).toBe(true);
     expect(lifecycle.isCurrentOwnerDrawPublication(draw, tab)).toBe(false);
-    expect(session.publishDerivedTabPayload(stale, { 'config.stats.lastRunVersion': 2 })).toBe(false);
+    expect(session.publishDerivedTabPayload(stale, results(2))).toBe(false);
   });
 
   test('visibility intake normalizes both states, ignores truthy coercion and clears a stored preview', () => {

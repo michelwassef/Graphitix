@@ -1064,7 +1064,7 @@
     }, 2200);
   }
 
-  async function buildRecoveryRecord(reason, phaseMetrics = {}) {
+  async function buildRecoveryRecord(reason, phaseMetrics, assertSaveTarget) {
     if (!state?.sessionActions || typeof state.sessionActions.buildWorkspaceArchiveBlob !== 'function') {
       return null;
     }
@@ -1075,12 +1075,14 @@
       useWorker: true,
       snapshotKind: 'recovery',
       policyMode: 'recovery',
+      assertSaveTarget,
       onPhase: metric => {
         if(metric?.phase && Number.isFinite(Number(metric.ms))){
           phaseMetrics[metric.phase] = Number(metric.ms);
         }
       }
     });
+    assertSaveTarget();
     if (!blob || !currentWorkspaceHasRecoverableData()) {
       return null;
     }
@@ -1135,7 +1137,7 @@
 
   function startRecoverySnapshotRequest(request) {
     recoverySnapshotActiveRequest = request;
-    const run = writeRecoverySnapshotOnce(request.reason, request);
+    const run = writeRecoverySnapshotOnce(request);
     return run.finally(() => {
       if (recoverySnapshotActiveRequest !== request) return;
       recoverySnapshotActiveRequest = null;
@@ -1172,11 +1174,14 @@
     });
   }
 
-  async function writeRecoverySnapshotOnce(reason = 'recovery', request = null) {
-    if (request && (request.state !== state
-      || request.workspaceState !== state?.workspaceState
-      || request.scope !== recoveryScope
-      || request.documentGeneration !== state?.workspaceState?.documentGeneration)) {
+  function ownsRecoverySnapshot(request) {
+    return request.state === state && request.workspaceState === state?.workspaceState
+      && request.scope === recoveryScope && request.documentGeneration === state?.workspaceState?.documentGeneration;
+  }
+
+  async function writeRecoverySnapshotOnce(request) {
+    const { reason, revision } = request;
+    if (!ownsRecoverySnapshot(request)) {
       return { status: 'skipped', reason: 'stale-owner', revision: request.revision };
     }
     if (state?.restoringRecovery) {
@@ -1188,8 +1193,7 @@
     if (recoveryClearInFlightCount > 0) {
       return { status: 'skipped', reason: 'recovery-clear-in-progress' };
     }
-    const revision = request ? request.revision : getSessionRevision();
-    if (request && revision !== getSessionRevision()) {
+    if (revision !== getSessionRevision()) {
       return {
         status: 'skipped',
         reason: 'stale-revision',
@@ -1230,7 +1234,12 @@
     const totalStartedAt = now();
     const phaseMetrics = {};
     try {
-      const record = await buildRecoveryRecord(reason, phaseMetrics);
+      // Readiness and preview capture can yield across document replacement.
+      const record = await buildRecoveryRecord(reason, phaseMetrics, () => {
+        if (!ownsRecoverySnapshot(request)) {
+          throw Object.assign(new Error('Recovery owner retired.'), { code: 'GRAPHITIX_RECOVERY_OWNER_RETIRED' });
+        }
+      });
       const currentRevision = getSessionRevision();
       if(revision > 0 && currentRevision !== revision){
         debug('recovery.write.staleRevision', { reason, revision, currentRevision });
@@ -1284,6 +1293,9 @@
       debug(`recovery.write.${via}`, { bytes: record.blob.size, reason });
       return { status: 'saved', via, bytes: record.blob.size };
     } catch (err) {
+      if (err?.code === 'GRAPHITIX_RECOVERY_OWNER_RETIRED') {
+        return { status: 'skipped', reason: 'stale-owner', revision };
+      }
       if (err?.code === 'GRAPHITIX_RECOVERY_INTERACTION_ACTIVE') {
         interactionDeferred = true;
         deferRecoveryForInteraction(`${reason}:${err.stage || 'checkpoint'}`);

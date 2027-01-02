@@ -2911,6 +2911,7 @@
 
   const derivedResultPaths = Object.freeze({
     hist: Object.freeze([]),
+    survival: Object.freeze(['stats', 'config.statsPanels']),
     heatmap: Object.freeze(['stats','config.statsPanelModel','renderModelCache']),
     venn: Object.freeze(['analysis.goResult','analysis.goFormatted','analysis.goOrganism',
       'analysis.goPerformed','analysis.stringSvg','analysis.stringEnrichment','analysis.stringPerformed']),
@@ -3050,6 +3051,8 @@
       || (receipt.scope==='xy-fit'&&paths.length!==derivedResultPaths[receipt.component].length)
       || (receipt.scope === 'xy-prediction' && paths.length)) return false;
     if (!tab.payload || tab.payload.type !== receipt.component) return false;
+    // Survival's descriptive panels and optional inference describe one calculation.
+    if (receipt.component === 'survival' && paths.length !== derivedResultPaths.survival.length) return false;
     // Heatmap publishes the report and its computed topology as one bundle.
     // The existing terminal-result receipt contract remains unchanged.
     const computedOutput = receipt.component === 'heatmap'

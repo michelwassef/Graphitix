@@ -1052,6 +1052,18 @@ describe('documentState recovery snapshot throttling', () => {
       }
     });
 
+    // A replacement can reuse the same tab ID while readiness is pending.
+    sessionActions.buildWorkspaceArchiveBlob.mockImplementationOnce(async ({ workspaceState }, options) => {
+      await Promise.resolve();
+      workspaceState.documentGeneration = 2;
+      options.assertSaveTarget();
+      checkpointBuilt = true;
+    });
+    await expect(window.Main.documentState.writeRecoverySnapshot('recovery-interval'))
+      .resolves.toMatchObject({ status: 'skipped', reason: 'stale-owner' });
+    expect(checkpointBuilt).toBe(false);
+    expect(window.desktop.writeRecoverySnapshot).not.toHaveBeenCalled();
+
     const result = await window.Main.documentState.writeRecoverySnapshot('recovery-interval');
 
     expect(sessionActions.persistActiveTabIfNeeded).not.toHaveBeenCalled();

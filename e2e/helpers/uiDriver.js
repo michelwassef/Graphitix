@@ -1,5 +1,6 @@
 'use strict';
 
+const { expect } = require('@playwright/test');
 const { getComponentByType } = require('../../test-support/componentCatalog.js');
 const { waitForOwnerReady } = require('../../test-support/readiness.js');
 
@@ -115,7 +116,16 @@ async function selectReplicateMode(page, componentOrType, value) {
   return toolbar;
 }
 
+async function revealMinorTicks(page){
+  const button = page.getByRole('button', { name: 'Minor ticks', exact: true });
+  const toggle = page.getByRole('checkbox', { name: 'Toggle minor ticks' });
+  await expect(button.or(toggle).first()).toBeVisible();
+  if (!await toggle.isVisible()) await button.click();
+  await expect(toggle).toBeVisible();
+}
+
 module.exports = {
+  revealMinorTicks,
   workspaceTabTarget,
   clickWorkspaceTab,
   activateTab,

@@ -68,7 +68,11 @@ async function computeCurrentScatterStats(regressionMode = 'linear'){
 }
 
 async function loadScatterSeedAndComputeStats(scatterComponent, regressionMode = 'linear'){
-  scatterComponent.loadFromPayload(createSeedPayload(scatterComponent), { source: `test-scatter-stats-${regressionMode}` });
+  const tab = window.Main.session.getActiveTab();
+  const payload = createSeedPayload(scatterComponent);
+  const source = `test-scatter-stats-${regressionMode}`;
+  window.Main.session.commitTabPayload(tab, payload, { reason: source, origin: 'lifecycle' });
+  await scatterComponent.loadFromPayload(payload, { source, tab, tabId: tab.id });
   await settleScatterOwner();
   return computeCurrentScatterStats(regressionMode);
 }

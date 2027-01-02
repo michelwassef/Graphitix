@@ -49,6 +49,8 @@ afterEach(() => {
   let consoleFailure = null;
   let leakFailure = null;
   try {
+    // Retire document timers before a new fixture can reuse the same tab IDs.
+    window.Main?.documentState?.dispose?.();
     const scopedTeardown=window.__GRAPHITIX_TEST_FIXTURE_LIFETIME__?.dispose()
       || window.__GRAPHITIX_TEST_FIXTURE_TEARDOWN__ || null;
     if(scopedTeardown && (scopedTeardown.disposalUnavailable || scopedTeardown.disposalFailures.length>0

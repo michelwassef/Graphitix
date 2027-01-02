@@ -6,13 +6,7 @@ const {waitForComponentOwnerReady}=require('../helpers/contractWaits');
 const {activateToolbarSection}=require('../helpers/uiDriver');
 const {buildWorkspaceArchive,openWorkspaceArchiveBuffer,parseWorkspaceArchive}=require('../helpers/archiveDriver');
 
-async function revealMinorTicks(page){
-  const button = page.getByRole('button', { name: 'Minor ticks', exact: true });
-  const toggle = page.getByRole('checkbox', { name: 'Toggle minor ticks' });
-  await expect(button.or(toggle).first()).toBeVisible();
-  if (!await toggle.isVisible()) await button.click();
-  await expect(toggle).toBeVisible();
-}
+const { revealMinorTicks } = require('../helpers/uiDriver');
 
 async function assertMinorAppearance(page,component,axis){
   const label=page.locator('.axis-controls-panel__mini-field-label:visible');

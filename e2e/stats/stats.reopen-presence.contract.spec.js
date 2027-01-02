@@ -371,12 +371,15 @@ test('Survival descriptive single-cohort summary survives reopen without optiona
   await installLocalCdnOverrides(page);
   await page.goto('/index.html', { waitUntil: 'domcontentloaded' });
   await openComponentFromWelcome(page, { type: 'survival', pageId: 'survivalPage' }, { first: true });
-  await page.evaluate(() => {
+  const input = await page.evaluate(() => {
     const survival = Components.survival;
     const payload = survival.createEmptyPayload();
     payload.data = [['Cohort', 2, 1], ['Cohort', 3, 0], ['Cohort', 4, 1], ['Cohort', 5, 0],
       ['Cohort', 7, 1], ['Cohort', 9, 0], ['Cohort', 10, 1], ['Cohort', 12, 0]];
-    survival.loadFromPayload(payload);
+    const tab = Main.session.getActiveTab();
+    Main.session.commitTabPayload(tab, payload, { reason: 'single-cohort-input', origin: 'lifecycle' });
+    survival.loadFromPayload(payload, { tab, tabId: tab.id });
+    return payload.data;
   });
   await waitForComponentOwnerReady(page, { type: 'survival', pageId: 'survivalPage' }, { requireMountedRoot: true });
   const summary = page.locator('#survivalStatsSummary');
@@ -388,6 +391,7 @@ test('Survival descriptive single-cohort summary survives reopen without optiona
     const tab = Main.session.getActiveTab();
     return Components.survival.getPayload({ tabId: tab.id }).stats || null;
   });
+  expect(await page.evaluate(() => Main.session.getActiveTab().payload.data)).toEqual(input);
   expect(await inferentialResults()).toBeNull();
   const archivePath = await captureArchive(page, 'single-cohort-survival', testInfo.outputPath('single-cohort-survival.graph'));
   await openWorkspaceArchive(page, archivePath, { componentType: 'survival' });
@@ -395,5 +399,6 @@ test('Survival descriptive single-cohort summary survives reopen without optiona
   await waitForComponentOwnerReady(page, { type: 'survival', pageId: 'survivalPage' }, { requireMountedRoot: true });
   await expect(summary).toContainText('Group Summary');
   expect(await row.locator('th, td').allTextContents()).toEqual(before);
+  expect(await page.evaluate(() => Main.session.getActiveTab().payload.data)).toEqual(input);
   expect(await inferentialResults()).toBeNull();
 });

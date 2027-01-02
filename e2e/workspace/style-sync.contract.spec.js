@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, waitForDocumentOpenComplete } = require('../helpers/workspaceDriver');
-const { activateTab, activateToolbarSection, selectReplicateMode, clickExampleButton } = require('../helpers/uiDriver');
+const { activateTab, revealMinorTicks, activateToolbarSection, selectReplicateMode, clickExampleButton } = require('../helpers/uiDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
 const { buildWorkspaceArchive, openWorkspaceArchiveBuffer, parseWorkspaceArchive } = require('../helpers/archiveDriver');
@@ -38,7 +38,10 @@ for (const type of ['line','scatter','box','survival','hist','roc','pca','pie'])
       }
       return page.evaluate(()=>({id:Main.session.getActiveTab().id,title:Main.session.getActiveTab().title}));
     };
-    const open=()=>root.locator('[data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click();
+    const open=async()=>{
+      await root.locator('[data-axis-hit-target="1"][data-axis-key="'+axis+'"]').first().click();
+      await revealMinorTicks(page);
+    };
     const extent=root.getByRole('combobox',{name:'Minor tick extent'});
     const alignment=root.getByRole('combobox',{name:'Automatic tick alignment'});
     const read=id=>page.evaluate(({type,id,axis})=>{
@@ -276,6 +279,7 @@ for(const type of ['line', 'scatter']) {
     const peer = await read(target);
     expect(peer.accepted).toEqual(original.accepted);
     await root.locator(`[data-axis-hit-target="1"][data-axis-key="${axis}"]`).first().click();
+    await revealMinorTicks(page);
     const toggle = root.getByRole('checkbox', {name: 'Toggle minor ticks'});
     if(!(await toggle.isChecked())) await toggle.check();
     await ready();
@@ -286,7 +290,19 @@ for(const type of ['line', 'scatter']) {
     const stroke = root.getByRole('combobox', {name: 'Minor tick stroke'});
     await stroke.selectOption('axis');
     await ready();
+    // Measure each field while its ribbon tray is open.
+    await expect(percent).toBeVisible();
+    const fits = await percent.evaluate(element => {
+      const field = element.closest('.axis-controls-panel__field');
+      const tray = element.closest('.ribbon-tray');
+      if(!field || !tray) return false;
+      const f = field.getBoundingClientRect(), t = tray.getBoundingClientRect();
+      return f.top >= t.top - 1 && f.bottom <= t.bottom + 1 && t.top >= 0 && t.bottom <= innerHeight;
+    });
+    expect(fits).toBe(true);
+    await page.screenshot({path: testInfo.outputPath('narrow-minor-appearance.png')});
     const reference = root.getByRole('combobox', {name: 'Tick length reference'});
+    if(!await reference.isVisible()) await root.getByRole('button', {name: 'Major ticks', exact: true}).click();
     await reference.selectOption('edge');
     await ready();
     const explicit = await read(target);
@@ -294,25 +310,16 @@ for(const type of ['line', 'scatter']) {
       ['minorTickStroke' + axis.toUpperCase()]: 'axis', ['tickLengthReference' + axis.toUpperCase()]: 'edge'});
     expect(explicit.live).toEqual(explicit.accepted);
     expect(explicit.data).toEqual(peer.data);
-    // Real controls must fit vertically in the existing toolbar at narrow width.
-    const fits = await percent.evaluate(element => {
-      const field = element.closest('.axis-controls-panel__field');
-      const toolbar = element.closest('.font-toolbar-host');
-      if(!field || !toolbar) return false;
-      const f = field.getBoundingClientRect(), t = toolbar.getBoundingClientRect();
-      return f.top >= t.top - 1 && f.bottom <= t.bottom + 1;
-    });
-    expect(fits).toBe(true);
-    await page.screenshot({path: testInfo.outputPath('narrow-minor-appearance.png')});
     await reference.scrollIntoViewIfNeeded();
     const referenceLayout = await reference.evaluate(element => {
       const field = element.closest('.axis-controls-panel__field');
-      const toolbar = element.closest('.font-toolbar-host');
-      const major = toolbar.querySelector('[aria-label="Tick length in pixels"]');
-      const f = field.getBoundingClientRect(), t = toolbar.getBoundingClientRect();
+      const tray = element.closest('.ribbon-tray');
+      const major = tray.querySelector('[aria-label="Tick length in pixels"]');
+      const f = field.getBoundingClientRect(), t = tray.getBoundingClientRect();
       return {label: field.querySelector('.axis-controls-panel__field-label')?.textContent,
-        fits: f.top >= t.top - 1 && f.bottom <= t.bottom + 1,
-        aligned: Math.abs(element.getBoundingClientRect().top - major.getBoundingClientRect().top) <= 2};
+        fits: f.top >= t.top - 1 && f.bottom <= t.bottom + 1 && t.top >= 0 && t.bottom <= innerHeight,
+        aligned: Math.abs(element.getBoundingClientRect().left - major.getBoundingClientRect().left) <= 2
+          && element.getBoundingClientRect().top >= major.getBoundingClientRect().bottom};
     });
     expect(referenceLayout).toEqual({label: 'Reference', fits: true, aligned: true});
     await page.screenshot({path: testInfo.outputPath('narrow-tick-reference.png')});
@@ -758,7 +765,10 @@ for (const type of ['heatmap', 'surface']) {
         data:tab.payload.data, stats:tab.payload.stats, style,
         ownerPalette:Components[type].getQuantitativeStyle(tab.id).palette,
         frame:svg.getAttribute('viewBox'),
-        stops:Array.from(svg.querySelectorAll('stop[data-quantitative-ramp]'),node=>[node.getAttribute('offset'),node.getAttribute('stop-color')]),
+        stops:Array.from(svg.querySelectorAll('stop[data-quantitative-ramp],rect[data-heatmap-color-scale-step]'),
+          node=>node.localName==='rect'
+            ? [node.getAttribute('data-heatmap-color-scale-step'),node.getAttribute('fill')]
+            : [node.getAttribute('offset'),node.getAttribute('stop-color')]),
         marks:Array.from(svg.querySelectorAll(markSelector),node=>node.outerHTML)
       };
     },type);
@@ -852,6 +862,9 @@ for (const type of ['heatmap', 'surface']) {
     await expect(field('interpolation')).toHaveValue('toward-next');
     await page.setViewportSize({ width: 900, height: 900 });
     await ready(page);
+    if(!await field('interpolation').isVisible()){
+      await root.getByRole('button', {name: 'Scale & range', exact: true}).click();
+    }
     await expect(field('interpolation')).toBeVisible();
     await page.screenshot({path:testInfo.outputPath('palette-narrow.png')});
     await page.setViewportSize(viewport);
@@ -999,8 +1012,12 @@ for (const type of ['line', 'scatter']) {
       await root.locator(type === 'scatter' ? '#scatterShowLine' : '#lineShowTrendLine').check();
       await root.locator(type === 'scatter' ? '#scatterShowCI' : '#lineShowIntervals').check();
       await page.keyboard.press('Escape');
+      await waitForComponentOwnerReady(page, type, {
+        expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
+      });
       await activateToolbarSection(page, type, 'Format');
       await scope.selectOption('confidence');
+      await expect(scope).toHaveValue('confidence');
       return id;
     };
     const read = async id => (await getTabConfig(page, id)).overlayStyles.confidence;

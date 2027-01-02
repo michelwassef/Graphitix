@@ -5917,15 +5917,31 @@
     });
   }
 
+  function survivalStatsPayload(stats, panels){
+    return stats ? { ...cloneSimple(stats), statsPanels: panels } : null;
+  }
+
   async function runSurvivalOwnedDraw(options, owner){
     const tabId = owner?.tabId || options?.tabId || null;
     const reason = options?.reason || 'survival-draw';
+    const publicationApi = global.Main?.session;
     const publication = Shared.componentLifecycle.beginOwnerDrawPublication('survival', tabId);
+    const receipt = publication && publicationApi.captureDerivedPublicationOwner(publication.tab);
+    const isCurrent = () => (!owner || isSurvivalSessionActive(owner))
+      && (!publication || Shared.componentLifecycle.isCurrentOwnerDrawPublication(publication, publication.tab));
     let status = 'cancelled';
     try{
-      const result = await drawSurvival(options, owner);
-      if(result === true && (!owner || isSurvivalSessionActive(owner))){
-        captureSurvivalSessionStateFromActive(owner, { reason, captureStatsPanels: true });
+      const result = await drawSurvival(options, owner, isCurrent);
+      if(result === true && isCurrent()){
+        // updateStats already published the panels into the drawing session.
+        captureSurvivalSessionStateFromActive(owner, { reason, captureStatsPanels: false });
+        if(receipt && owner){
+          const { stats, statsPanelModels } = owner.results;
+          publicationApi.publishDerivedTabPayload(receipt, {
+            stats: survivalStatsPayload(stats, statsPanelModels),
+            'config.statsPanels': statsPanelModels
+          }, { reason: 'survival-draw-results-published', renderEquivalent: true });
+        }
         status = 'complete';
       }
       return result;
@@ -5941,7 +5957,7 @@
     }
   }
 
-  async function drawSurvival(options = {}, session = null){
+  async function drawSurvival(options, session, isCurrent){
     options = sanitizeSurvivalDrawOptions(options, {
       tabId: session?.tabId || options?.tabId || getSurvivalProjectionTabId() || null,
       reason: options?.reason || 'survival-draw'
@@ -5973,7 +5989,7 @@
         if(execution?.signal?.aborted || execution?.isCurrent?.() === false){ return false; }
         throw err;
       }
-      return execution?.isCurrent?.() !== false;
+      return isCurrent() && execution?.isCurrent?.() !== false;
     };
     let framePublication = null;
     try{
@@ -8148,7 +8164,7 @@
         labelPositions: cloneSimple(payloadState.labelPositions) || null,
         statsPanels: statsPanelModels
       },
-      stats: statsPayload ? { ...(cloneSimple(statsPayload) || statsPayload), statsPanels: statsPanelModels } : null
+      stats: survivalStatsPayload(statsPayload, statsPanelModels)
     };
     if(payloadSession?.state){
       payloadSession.state = createDefaultSurvivalDurableState({

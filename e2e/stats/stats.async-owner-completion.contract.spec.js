@@ -3,7 +3,7 @@ const { installLocalCdnOverrides } = require('../helpers/vendorOverrides');
 const { openComponentFromWelcome, clickExpectedExampleButton } = require('../helpers/workspaceDriver');
 const { registerIssueCollectors } = require('../helpers/diagnostics');
 const { waitForComponentOwnerReady } = require('../helpers/contractWaits');
-const { activateTab: activateTabWithUi } = require('../helpers/uiDriver');
+const { clickWorkspaceTab, activateTab: activateTabWithUi } = require('../helpers/uiDriver');
 const { legendLayoutControls, markerPolicyControl } = require('../helpers/graphPresentationToolbar');
 
 async function activeTabId(page) {
@@ -332,7 +332,7 @@ test('Linked Scatter retirement rejects a held worker after redo and admits a ne
   await ready();
   const create=async()=>{
     const previous=await page.evaluate(()=>Main.session.workspaceState.tabs.map(tab=>tab.id));
-    await page.locator(`.workspace-tab[data-tab-id="${source}"]`).click({button:'right'});
+    await clickWorkspaceTab(page, source, {button:'right'});
     await page.locator('#tabContextCreateLinked').click();
     await page.locator('[data-linked-type="scatter"]').click();
     await expect.poll(()=>page.evaluate(ids=>!ids.includes(Main.session.getActiveTab()?.id),previous)).toBe(true);

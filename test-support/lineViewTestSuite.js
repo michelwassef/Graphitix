@@ -38,7 +38,7 @@ function createLineViewTestContext() {
     }
   };
   const pointerEvent = (type, props = {}) => {
-    const event = new window.Event(type, { bubbles: true, cancelable: true });
+    const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0 });
     Object.entries(props).forEach(([key, value]) => {
       Object.defineProperty(event, key, { configurable: true, value });
     });
