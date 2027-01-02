@@ -90,6 +90,7 @@ describe('Style controls remain functional and tab-isolated across components', 
     }
 
     loadProductionBootstrap({
+      fixtureLifetime: true,
       vendorMode: 'fake',
       beforeMain: () => {
         if (window.Main?.components?.preloadAllBundlesSync) {
@@ -100,6 +101,7 @@ describe('Style controls remain functional and tab-isolated across components', 
   });
 
   afterEach(() => {
+    resetProductionNamespaces();
     if (typeof global.__suppressTestDebugLogs === 'function') {
       global.__suppressTestDebugLogs();
     }

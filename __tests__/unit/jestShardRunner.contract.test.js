@@ -59,10 +59,14 @@ describe('bounded Jest shard runner', () => {
     expect(Math.max(...groups.map(group => group.length))).toBeLessThanOrEqual(2);
   });
 
-  test('enables teardown enforcement in integration child processes', () => {
-    expect(childEnvironment('integration', { NODE_ENV: 'test' })).toMatchObject({
+  test('gives integration child processes enough heap while preserving Node options', () => {
+    expect(childEnvironment('integration', {
       NODE_ENV: 'test',
-      TEST_ENFORCE_INTEGRATION_LEAKS: '1'
+      NODE_OPTIONS: '--trace-warnings'
+    })).toMatchObject({
+      NODE_ENV: 'test',
+      TEST_ENFORCE_INTEGRATION_LEAKS: '1',
+      NODE_OPTIONS: '--trace-warnings --max-old-space-size=4096'
     });
     expect(childEnvironment('unit-node', { NODE_ENV: 'test' })).toEqual({ NODE_ENV: 'test' });
   });

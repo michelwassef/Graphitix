@@ -999,6 +999,13 @@ for (const type of ['line', 'scatter']) {
     const boundary = panel.getByLabel('Interval boundary geometry', { exact: true });
     const opacity = panel.getByLabel('Boundary transparency', { exact: true });
     const scope = panel.getByLabel('Regression overlay scope', { exact: true });
+    const activeSection = root.locator('.workspace-toolbar__section--active');
+    const overlayDisclosure = activeSection.locator('[data-ribbon-disclosure="1"][aria-label="Overlay"]');
+    const revealOverlayTray = async () => {
+      if(!(await overlayDisclosure.count())) return;
+      if(await overlayDisclosure.getAttribute('aria-expanded') !== 'true') await overlayDisclosure.click();
+      await expect(activeSection.locator('.ribbon-tray[aria-label="Overlay"]:not([hidden])')).toBeVisible();
+    };
     const setup = async first => {
       await openComponentFromWelcome(page, component, { first, loadExample: true });
       const id = await activeTabId(page);
@@ -1016,8 +1023,13 @@ for (const type of ['line', 'scatter']) {
         expectedTabId: id, requireMountedRoot: true, requirePublished: true, requireIdle: true
       });
       await activateToolbarSection(page, type, 'Format');
+      await revealOverlayTray();
       await scope.selectOption('confidence');
       await expect(scope).toHaveValue('confidence');
+      // Scope changes can regroup controls into the ribbon tray after layout.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await revealOverlayTray();
+      await expect(boundary).toBeVisible();
       return id;
     };
     const read = async id => (await getTabConfig(page, id)).overlayStyles.confidence;

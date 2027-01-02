@@ -11,6 +11,7 @@ const { buildJestCaseEvidence } = require('../test-support/jestCaseEvidence.js')
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const JEST_CLI = path.join(ROOT_DIR, 'node_modules', 'jest', 'bin', 'jest.js');
+const INTEGRATION_HEAP_LIMIT_MB = 4096;
 
 function parseArgs(argv) {
   const options = {
@@ -43,9 +44,16 @@ function partition(files, size) {
 }
 
 function childEnvironment(project, baseEnvironment = process.env) {
+  if (project !== 'integration') {
+    return { ...baseEnvironment };
+  }
   return {
     ...baseEnvironment,
-    ...(project === 'integration' ? { TEST_ENFORCE_INTEGRATION_LEAKS: '1' } : {})
+    TEST_ENFORCE_INTEGRATION_LEAKS: '1',
+    NODE_OPTIONS: [
+      String(baseEnvironment.NODE_OPTIONS || '').trim(),
+      `--max-old-space-size=${INTEGRATION_HEAP_LIMIT_MB}`
+    ].filter(Boolean).join(' ')
   };
 }
 

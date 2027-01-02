@@ -5,7 +5,7 @@
   "previewSource": "Graphitix owner-scoped SVG projection",
   "width": 320,
   "height": 220,
-  "sourceFingerprint": "06228b2814f8556ea0ef450355034fb648f08365b1c3593cca108b331056f68c",
+  "sourceFingerprint": "d19eae382e51b6aedea6eb02f2d9d178f4b2c101fe2c0c0888565a793f3b377c",
   "registry": {
     "file": "thumbnails.js",
     "sha256": "cf5a7c4a33291787939a82645b8f97d43866659cc8dc58f26da951f99ce6f5af",
@@ -367,7 +367,7 @@
       "proportionalStrokeContract": "source-viewport-baked-strokes-v1",
       "visualScale": 0.660564730792,
       "nonScalingStrokeCount": 0,
-      "sourceFingerprint": "4f5e55a3e18434af602b8f11b8c6622c233065580550df180b743938d47b3efb",
+      "sourceFingerprint": "730360190bf054abed30c55f0e3a87119bec54895be7b3eab44e6367e01a881a",
       "sha256": "044eb666091cefebee649b60e719831d1f5b14ea8b1567e88e518bd80425b461"
     },
     {
